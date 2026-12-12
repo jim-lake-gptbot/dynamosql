@@ -25,6 +25,8 @@ import type {
   DropTableParams,
   TableInfo,
   TableInfoParams,
+  TableListEntry,
+  TableListParams,
 } from '../index';
 import type { MvccContext } from './storage';
 import type { DdlChange, SchemaCatalog } from '@dynamodb/mvcc-types';
@@ -70,6 +72,10 @@ export async function createTable(params: CreateTableParams): Promise<void> {
 }
 
 export async function dropTable(params: DropTableParams): Promise<void> {
+  const snapshot = await readSnapshot(params);
+  if (snapshot === undefined) {
+    throw new SQLError({ err: 'table_not_found', args: [params.table] });
+  }
   await runDdl(params, (catalog) => {
     const target = findTable(catalog, params.database, params.table);
     if (target === undefined) {
@@ -93,11 +99,24 @@ export async function dropTable(params: DropTableParams): Promise<void> {
   });
 }
 
+export async function getTableList(
+  params: TableListParams
+): Promise<TableListEntry[]> {
+  const snapshot = await readSnapshot(params);
+  if (snapshot === undefined) {
+    return [];
+  }
+  return snapshot.catalog.databases.flatMap((db) =>
+    db.tables.map((table) => ({ database: db.name, table: table.name }))
+  );
+}
+
 export async function getTableInfo(
   params: TableInfoParams
 ): Promise<TableInfo> {
-  const { catalog } = await readSnapshot(params);
-  const table = findTable(catalog, params.database, params.table);
+  const snapshot = await readSnapshot(params);
+  const table =
+    snapshot && findTable(snapshot.catalog, params.database, params.table);
   if (table === undefined) {
     throw new SQLError({ err: 'table_not_found', args: [params.table] });
   }
@@ -112,6 +131,9 @@ async function runDdl(
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     ctx.signal?.throwIfAborted();
     const snapshot = await readSnapshot(ctx);
+    if (snapshot === undefined) {
+      throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`);
+    }
     const next = plan(snapshot.catalog);
     const txUuid = randomUUID();
     const tx = await allocateId(
@@ -170,6 +192,9 @@ async function runDdl(
         }
         ctx.signal?.throwIfAborted();
         const current = await readSnapshot(ctx);
+        if (current === undefined) {
+          throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`);
+        }
         if (current.schemaId !== snapshot.schemaId || tx < current.floor) {
           break;
         }
@@ -201,7 +226,14 @@ async function runDdl(
           }
           let cursor: number;
           try {
-            cursor = (await readSnapshot(ctx)).head;
+            const head = await readSnapshot(ctx);
+            if (head === undefined) {
+              throw new Error(
+                `mvcc ${MVCC_TABLES.state} has no row for ${domain}`,
+                { cause: err }
+              );
+            }
+            cursor = head.head;
             while (cursor !== 0 && cursor !== tx) {
               ctx.signal?.throwIfAborted();
               const [link] = await ctx.dynamodb.queryQL({

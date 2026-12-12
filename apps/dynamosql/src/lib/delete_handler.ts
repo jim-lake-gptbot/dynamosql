@@ -50,7 +50,13 @@ async function _runDelete(
   }
   const database = firstFrom.db ?? undefined;
   const table = firstFrom.table;
-  const engine = SchemaManager.getEngine(database, table, session);
+  const engine = await SchemaManager.getEngine({
+    dynamodb,
+    session,
+    database,
+    table,
+    signal,
+  });
 
   if (ast.from.length === 1) {
     try {
@@ -78,7 +84,7 @@ async function _runDelete(
 async function _multipleDelete(
   params: HandlerParams<Delete> & RequestInfo
 ): Promise<AffectedResult> {
-  const { dynamodb, session, ast } = params;
+  const { dynamodb, session, signal, ast } = params;
   let affectedRows = 0;
 
   // Get rows to delete
@@ -109,7 +115,10 @@ async function _multipleDelete(
   }
 
   if (from_list.length > 0) {
-    const groups = makeEngineGroups(session, from_list);
+    const groups = await makeEngineGroups(
+      { dynamodb, session, signal },
+      from_list
+    );
     for (const group of groups) {
       const { engine, list } = group;
       const opts = { dynamodb, session, list };

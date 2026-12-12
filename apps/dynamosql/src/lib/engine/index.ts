@@ -140,6 +140,12 @@ export interface CommitParams<T = Row> {
 }
 export interface TableListParams {
   dynamodb: DynamoDBClient;
+  session: Session;
+  signal?: AbortSignal;
+}
+export interface TableListEntry {
+  database: string;
+  table: string;
 }
 export interface TableInfoParams {
   dynamodb: DynamoDBClient;
@@ -268,7 +274,7 @@ export interface InsertParams {
 export interface Engine {
   commit(params: CommitParams): Promise<void>;
   rollback(params: CommitParams): Promise<void>;
-  getTableList(params: TableListParams): Promise<string[]>;
+  getTableList(params: TableListParams): Promise<TableListEntry[]>;
   createTable(params: CreateTableParams): Promise<void>;
   dropTable(params: DropTableParams): Promise<void>;
   createIndex(params: IndexParams): Promise<AffectedResult>;

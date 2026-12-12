@@ -267,15 +267,25 @@ export function readAttr(
   return value;
 }
 
-export async function readSnapshot(ctx: MvccContext): Promise<Snapshot> {
+export async function readSnapshot(
+  ctx: MvccContext
+): Promise<Snapshot | undefined> {
   const domain = ctx.session.transactionDomain;
-  const [state] = await ctx.dynamodb.queryQL({
-    sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.state)} WHERE tx_domain = ${escapeValue(domain)}`,
-    consistent: true,
-    limit: 1,
-  });
+  let state: ItemRecord | undefined;
+  try {
+    [state] = await ctx.dynamodb.queryQL({
+      sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.state)} WHERE tx_domain = ${escapeValue(domain)}`,
+      consistent: true,
+      limit: 1,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'resource_not_found') {
+      return undefined;
+    }
+    throw err;
+  }
   if (state === undefined) {
-    throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`);
+    return undefined;
   }
   const schemaId = readAttr(state, MVCC_TABLES.state, 'schema_id', 'N');
   const cached = snapshotCache.get(ctx.dynamodb)?.get(domain);
@@ -322,6 +332,10 @@ interface ChainWalk {
 }
 
 const chainWalks = new WeakMap<Snapshot, ChainWalk>();
+const committedLinks = new WeakMap<
+  DynamoDBClient,
+  Map<string, Map<number, number>>
+>();
 
 export async function isVisible(
   ctx: MvccContext,
@@ -340,19 +354,41 @@ export async function isVisible(
     chainWalks.set(snapshot, walk);
   }
   const domain = ctx.session.transactionDomain;
+  let domains = committedLinks.get(ctx.dynamodb);
+  if (domains === undefined) {
+    domains = new Map();
+    committedLinks.set(ctx.dynamodb, domains);
+  }
+  let links = domains.get(domain);
+  if (links === undefined) {
+    links = new Map();
+    domains.set(domain, links);
+  }
+  let fetched = new Map<number, number>();
   while (walk.cursor > txId) {
     ctx.signal?.throwIfAborted();
-    const [link] = await ctx.dynamodb.queryQL({
-      sql: `SELECT parent_tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${walk.cursor}`,
-      consistent: true,
-      limit: 1,
-    });
-    if (link === undefined) {
-      throw new Error(
-        `mvcc ${MVCC_TABLES.transaction} has no row for tx ${walk.cursor}`
+    let parent = links.get(walk.cursor) ?? fetched.get(walk.cursor);
+    if (parent === undefined) {
+      const rows = await ctx.dynamodb.queryQL({
+        sql: `SELECT tx_id, parent_tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id BETWEEN ${txId} AND ${walk.cursor}`,
+        consistent: true,
+        signal: ctx.signal,
+      });
+      fetched = new Map(
+        rows.map((row) => [
+          readAttr(row, MVCC_TABLES.transaction, 'tx_id', 'N'),
+          readAttr(row, MVCC_TABLES.transaction, 'parent_tx_id', 'N'),
+        ])
       );
+      parent = fetched.get(walk.cursor);
+      if (parent === undefined) {
+        throw new Error(
+          `mvcc ${MVCC_TABLES.transaction} has no row for tx ${walk.cursor}`
+        );
+      }
     }
-    walk.cursor = readAttr(link, MVCC_TABLES.transaction, 'parent_tx_id', 'N');
+    links.set(walk.cursor, parent);
+    walk.cursor = parent;
     walk.ids.add(walk.cursor);
   }
   return walk.ids.has(txId);

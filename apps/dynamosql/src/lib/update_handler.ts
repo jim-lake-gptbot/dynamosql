@@ -52,7 +52,13 @@ async function _runUpdate(
     throw new SQLError('Invalid from clause');
   }
   const { db, table } = firstFrom;
-  const engine = SchemaManager.getEngine(db ?? undefined, table, session);
+  const engine = await SchemaManager.getEngine({
+    dynamodb,
+    session,
+    database: db ?? undefined,
+    table,
+    signal,
+  });
   if (ast.table.length === 1) {
     const opts = {
       dynamodb,
@@ -169,7 +175,10 @@ async function _multipleUpdate(
     .filter((obj) => obj.update_list.length > 0);
 
   if (from_list.length > 0) {
-    const groups = makeEngineGroups<UpdateChange>(session, from_list);
+    const groups = await makeEngineGroups<UpdateChange>(
+      { dynamodb, session, signal },
+      from_list
+    );
     for (const group of groups) {
       const { engine, list } = group;
       const opts = { dynamodb, session, list, ignore: Boolean(ast.ignore) };

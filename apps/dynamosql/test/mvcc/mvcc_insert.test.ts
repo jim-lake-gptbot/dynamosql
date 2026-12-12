@@ -8,6 +8,7 @@ import {
   primaryColumnsOf,
 } from '../../src/lib/engine/mvcc/catalog';
 import { readAttr } from '../../src/lib/engine/mvcc/storage';
+import { decodeDecimalCoefficient } from '../../src/lib/engine/mvcc/values';
 import { createIndexEncoder } from '@dynamosql/mvcc-index-encode';
 import { testNamespace } from '../test_namespace';
 
@@ -200,7 +201,7 @@ describe('mvcc INSERT', function () {
     assert.deepEqual(row[dn('d')], { N: '1.5' });
     assert.deepEqual(row[dn('dc')], { N: '12.34' });
     assert.deepEqual(row[dn('dt')], {
-      N: String(Date.UTC(2024, 0, 2, 3, 4, 5, 123)),
+      N: String(Date.UTC(2024, 0, 2, 3, 4, 5, 123) * 1000),
     });
     assert.deepEqual(decodeZstdJson(readAttr(row, 'wide', dn('j'), 'B')), {
       a: 1,
@@ -258,7 +259,7 @@ describe('mvcc INSERT', function () {
     assert.deepEqual(change.values[dn('dflt')], 7);
     assert.deepEqual(
       change.values[dn('dt')],
-      Date.UTC(2024, 0, 2, 3, 4, 5, 123)
+      Date.UTC(2024, 0, 2, 3, 4, 5, 123) * 1000
     );
     assert.deepEqual(
       decodeZstdJson(
@@ -405,14 +406,34 @@ describe('mvcc INSERT', function () {
     assert.deepEqual(row[table.columns[1]?.dynamodb_name ?? ''], {
       N: '18446744073709551615',
     });
-    assert.deepEqual(row[table.columns[2]?.dynamodb_name ?? ''], { N: digits });
+    assert.equal(
+      decodeDecimalCoefficient(
+        readAttr(
+          row,
+          table.dynamodb_table,
+          table.columns[2]?.dynamodb_name ?? '',
+          'B'
+        )
+      ).toString(),
+      digits
+    );
     const record = await txRecord(num(row, 'TX_ID'));
     const text = zstdDecompressSync(
       readAttr(record, 'tx', 'payload_zstd', 'B')
     ).toString('utf8');
     assert.include(text, '9007199254740993');
     assert.include(text, '18446744073709551615');
-    assert.include(text, digits);
+    const payload = decodeZstdJson(
+      readAttr(record, 'tx', 'payload_zstd', 'B')
+    ) as { changes: { values: Record<string, { base64: string }> }[] };
+    const dcBytes =
+      payload.changes[0]?.values[table.columns[2]?.dynamodb_name ?? ''];
+    assert.equal(
+      decodeDecimalCoefficient(
+        Buffer.from(dcBytes?.base64 ?? '', 'base64')
+      ).toString(),
+      digits
+    );
   });
 
   async function insertError(sql: string): Promise<unknown> {

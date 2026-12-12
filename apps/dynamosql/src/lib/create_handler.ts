@@ -111,7 +111,13 @@ async function _createIndex(
   if (!table || !ast.index) {
     throw new SQLError('bad_table_name');
   }
-  const engine = SchemaManager.getEngine(database, table, session);
+  const engine = await SchemaManager.getEngine({
+    dynamodb,
+    session,
+    database,
+    table,
+    signal,
+  });
   const info = await engine.getTableInfo({
     dynamodb,
     session,
@@ -143,7 +149,7 @@ async function _createIndex(
 async function _createDatabase(
   params: HandlerParams<CreateDatabase | CreateSchema>
 ): Promise<AffectedResult> {
-  const { ast } = params;
+  const { ast, dynamodb, session, signal } = params;
   const nameNode = ast.keyword === 'schema' ? ast.schema : ast.database;
   if (!nameNode) {
     throw new SQLError('bad_database_name');
@@ -169,7 +175,13 @@ async function _createDatabase(
     collation = CHARSET_DEFAULT_COLLATION_MAP[charset];
   }
   collation ??= COLLATIONS.UTF8MB4_0900_AI_CI;
-  const success = SchemaManager.createDatabase({ database, collation });
+  const success = await SchemaManager.createDatabase({
+    database,
+    collation,
+    dynamodb,
+    session,
+    signal,
+  });
   if (!success && !ast.if_not_exists) {
     throw new SQLError({ err: 'ER_DB_CREATE_EXISTS' });
   }
@@ -187,7 +199,12 @@ async function _createTable(
   if (!table) {
     throw new SQLError('bad_table_name');
   }
-  const db_info = SchemaManager.getDatabase(database);
+  const db_info = await SchemaManager.getDatabase({
+    dynamodb,
+    session,
+    database,
+    signal,
+  });
   if (!db_info) {
     throw new SQLError({ err: 'db_not_found', args: [database] });
   }
@@ -559,7 +576,13 @@ async function _createTable(
     throw err;
   }
   if (list && list.length > 0) {
-    const engine = SchemaManager.getEngine(database, table, session);
+    const engine = await SchemaManager.getEngine({
+      dynamodb,
+      session,
+      database,
+      table,
+      signal,
+    });
     const insertOpts = {
       dynamodb,
       session,

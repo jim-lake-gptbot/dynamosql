@@ -95,7 +95,7 @@ export async function loadFromSources(
   const list = from
     .filter(isBaseFrom)
     .map((item) => ({ database: item.db, table: item.table, item }));
-  const groups = makeEngineGroups(session, list);
+  const groups = await makeEngineGroups({ dynamodb, session, signal }, list);
 
   const orderBy = new Map<From, OrderBySpec>();
   const first = from[0];

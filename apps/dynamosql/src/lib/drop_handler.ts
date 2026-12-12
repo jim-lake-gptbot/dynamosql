@@ -74,11 +74,21 @@ export async function query(
     const table = indexAst.table.table;
     const index_name = String(indexAst.name.column);
     try {
-      return await SchemaManager.getEngine(
+      const engine = await SchemaManager.getEngine({
+        dynamodb,
+        session,
         database,
         table,
-        session
-      ).deleteIndex({ dynamodb, session, database, table, index_name, signal });
+        signal,
+      });
+      return await engine.deleteIndex({
+        dynamodb,
+        session,
+        database,
+        table,
+        index_name,
+        signal,
+      });
     } catch (err) {
       if (err instanceof Error && err.message === 'index_not_found') {
         throw new SQLError({

@@ -42,6 +42,7 @@ import type {
   Row,
   RowListResult,
   QueryTableInfo,
+  TableInfo,
 } from '../index';
 import type { BaseFrom } from 'node-sql-parser/build/mysql';
 
@@ -62,23 +63,41 @@ export async function getRowList(
 async function _getFromTable(
   params: RowListParams & { from: BaseFrom }
 ): Promise<{ results: Row[]; tableInfo: QueryTableInfo }> {
-  const { dynamodb, session } = params;
+  const { dynamodb, session, signal } = params;
   switch (params.from.table.toLowerCase()) {
     case 'catalogs':
       return { results: deepClone(CATALOGS_LIST), tableInfo: CATALOGS_INFO };
     case 'schemata': {
-      const list = getDatabaseList();
+      const list = await getDatabaseList({ dynamodb, session, signal });
       const results: Row[] = [];
-      for (const name of list) {
-        results.push(_dbToSchemata(name));
+      for (const database of list) {
+        const db = await getDatabase({ dynamodb, session, database, signal });
+        if (!db) {
+          throw new Error('bad_database');
+        }
+        results.push({
+          catalog_name: 'def',
+          schema_name: database,
+          default_character_set_name: charsetName(
+            COLLATION_CHARSET_MAP[db.collation]
+          ),
+          default_collation_name: collationName(db.collation),
+          sql_path: null,
+          default_encryption: 'NO',
+        });
       }
       return { results, tableInfo: SCHEMATA_INFO };
     }
     case 'tables': {
-      const list = getDatabaseList();
+      const list = await getDatabaseList({ dynamodb, session, signal });
       const results: Row[] = [];
       for (const database of list) {
-        const tables = await getTableList({ dynamodb, database });
+        const tables = await getTableList({
+          dynamodb,
+          database,
+          session,
+          signal,
+        });
         for (const table of tables) {
           results.push(await _tableToTable(database, table, params));
         }
@@ -110,12 +129,22 @@ async function _getFromTable(
     case 'user_privileges':
       return { results: [], tableInfo: USER_PRIVILEGES_INFO };
     case 'columns': {
-      const list = getDatabaseList();
+      const list = await getDatabaseList({ dynamodb, session, signal });
       const results: Row[] = [];
       for (const database of list) {
-        const tables = await getTableList({ dynamodb, database });
+        const tables = await getTableList({
+          dynamodb,
+          database,
+          session,
+          signal,
+        });
         for (const table of tables) {
-          const engine = getEngine(database, table, session);
+          const engine = await getEngine({
+            dynamodb,
+            session,
+            database,
+            table,
+          });
           const data = await engine.getTableInfo({
             dynamodb,
             database,
@@ -124,7 +153,7 @@ async function _getFromTable(
           });
           results.push(
             ...data.column_list.map((column, i) =>
-              _columnToColumns(database, table, i, column)
+              _columnToColumns(database, table, i, column, data)
             )
           );
         }
@@ -133,22 +162,6 @@ async function _getFromTable(
     }
   }
   throw new SQLError({ err: 'ER_BAD_TABLE_ERROR', args: [params.from.table] });
-}
-function _dbToSchemata(database: string): Row {
-  const db = getDatabase(database);
-  if (!db) {
-    throw new Error('bad_database');
-  }
-  const collation = collationName(db.collation);
-  const charset = charsetName(COLLATION_CHARSET_MAP[db.collation]);
-  return {
-    catalog_name: 'def',
-    schema_name: database,
-    default_character_set_name: charset,
-    default_collation_name: collation,
-    sql_path: null,
-    default_encryption: 'NO',
-  };
 }
 async function _tableToTable(
   database: string,
@@ -160,12 +173,9 @@ async function _tableToTable(
     database.toLowerCase() === '_dynamodb'
       ? undefined
       : (
-          await getEngine(database, table, session).getTableInfo({
-            dynamodb,
-            database,
-            table,
-            session,
-          })
+          await (
+            await getEngine({ dynamodb, session, database, table })
+          ).getTableInfo({ dynamodb, database, table, session })
         ).comment;
   return {
     table_catalog: 'def',
@@ -195,8 +205,20 @@ function _columnToColumns(
   database: string,
   table: string,
   index: number,
-  column: ColumnDef
+  column: ColumnDef,
+  info: TableInfo
 ): Row {
+  const name_lc = column.name.toLowerCase();
+  const firstOf = info.indexList.filter(
+    (idx) => idx.column_list[0]?.toLowerCase() === name_lc
+  );
+  const column_key = info.primary_key.some((c) => c.toLowerCase() === name_lc)
+    ? 'PRI'
+    : firstOf.some((idx) => idx.unique && idx.column_list.length === 1)
+      ? 'UNI'
+      : firstOf.length > 0
+        ? 'MUL'
+        : '';
   const collation_name = column.collation
     ? collationName(column.collation)
     : null;
@@ -250,7 +272,7 @@ function _columnToColumns(
     column_name: column.name,
     ordinal_position: index + 1,
     column_default: null,
-    is_nullable: column.nullable === true ? 'yes' : 'no',
+    is_nullable: column.nullable === true ? 'YES' : 'NO',
     data_type: column.mysqlType.toLowerCase(),
     character_maximum_length: character_maximum_length,
     character_octet_length: character_octet_length,
@@ -260,7 +282,7 @@ function _columnToColumns(
     character_set_name: charset_name,
     collation_name: collation_name,
     column_type: column_type,
-    column_key: 'pri',
+    column_key,
     extra: '',
     privileges: 'select,insert,update,references',
     column_comment: column.comment ?? '',

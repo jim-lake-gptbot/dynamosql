@@ -19,7 +19,13 @@ import {
   tableEncoders,
   txGuesses,
 } from './storage';
-import { encodeRow, fitsDecimalExactly, payloadJson } from './values';
+import {
+  decodeDecimalCoefficient,
+  doubleFromOrderedBytes,
+  encodeRow,
+  fitsDecimalExactly,
+  payloadJson,
+} from './values';
 
 import type { ItemRecord } from '../../../tools/dynamodb_helper';
 import type { AffectedResult, CellRow, InsertParams } from '../index';
@@ -37,8 +43,6 @@ const ROW_ID_RESERVE = 32;
 const MAX_TRANSACTION_ITEMS = 100;
 const MAX_TX_ID = 2n ** 64n - 1n;
 const MAX_CHANGE_ORDINAL = 0xffffffff;
-const MS_PER_DAY = 86400000;
-const ZERO_TEMPORAL_MS = -9000000000000000;
 const CONFLICT_MESSAGE =
   'mvcc insert kept conflicting with other commits; retry the statement';
 const UNRESOLVED_MESSAGE =
@@ -75,6 +79,9 @@ export async function insertRowList(
   let snapshot =
     snapshotCache.get(params.dynamodb)?.get(domain) ??
     (await readSnapshot(ctx));
+  if (snapshot === undefined) {
+    throw new SQLError({ err: 'table_not_found', args: [params.table] });
+  }
 
   let ranges = rowIdRanges.get(params.dynamodb);
   if (ranges === undefined) {
@@ -93,7 +100,11 @@ export async function insertRowList(
     ctx.signal.throwIfAborted();
     let table = findTable(snapshot.catalog, params.database, params.table);
     if (table === undefined && attempt === 0) {
-      snapshot = await readSnapshot(ctx);
+      const reloaded = await readSnapshot(ctx);
+      if (reloaded === undefined) {
+        throw new SQLError({ err: 'table_not_found', args: [params.table] });
+      }
+      snapshot = reloaded;
       table = findTable(snapshot.catalog, params.database, params.table);
     }
     if (table === undefined) {
@@ -153,14 +164,16 @@ export async function insertRowList(
           strict: params.session.strictMode,
           singleRow: params.single_row ?? false,
           ignore: params.is_ignore ?? false,
-          timeZone: params.session.timeZone,
+          timeZone:
+            column.mysqlType === 'DATETIME' ? 'UTC' : params.session.timeZone,
         });
       } else if (column.default !== undefined) {
         cellRow[column.name] = cellConvert(column.default, column, {
           strict: true,
           singleRow: true,
           ignore: false,
-          timeZone: params.session.timeZone,
+          timeZone:
+            column.mysqlType === 'DATETIME' ? 'UTC' : params.session.timeZone,
         });
       } else if (column.nullable) {
         cellRow[column.name] = null;
@@ -171,7 +184,7 @@ export async function insertRowList(
         });
       }
     }
-    const row = encodeRow(table, cellRow, params.session.timeZone);
+    const row = encodeRow(table, cellRow);
 
     let dataKey: { name: string; attr: AttributeValue; encoded: EncodedKey };
     if (encoders.primary.encode === undefined) {
@@ -389,7 +402,14 @@ export async function insertRowList(
         if (typeof status === 'number' && status >= 400 && status < 500) {
           throw err;
         }
-        let cursor = (await readSnapshot(ctx)).head;
+        const state = await readSnapshot(ctx);
+        if (state === undefined) {
+          throw new Error(
+            `mvcc ${MVCC_TABLES.state} has no row for ${domain}`,
+            { cause: err }
+          );
+        }
+        let cursor = state.head;
         while (cursor > tx) {
           ctx.signal.throwIfAborted();
           const [link] = await params.dynamodb.queryQL({
@@ -408,7 +428,13 @@ export async function insertRowList(
         rememberTxGuess(ctx, tx);
         return { affectedRows: 1 };
       }
-      snapshot = await readSnapshot(ctx);
+      const reloaded = await readSnapshot(ctx);
+      if (reloaded === undefined) {
+        throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`, {
+          cause: err,
+        });
+      }
+      snapshot = reloaded;
       const [latest] = await params.dynamodb.queryQL({
         sql: `SELECT tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} ORDER BY tx_id DESC`,
         consistent: true,
@@ -447,16 +473,6 @@ function indexPayload(
   return `{"kind":"insert","table_uuid":${JSON.stringify(table.table_uuid)},"dynamodb_table":${JSON.stringify(dynamodbTable)},"pk":${payloadJson(pk)},"values":${payloadJson(values)}}`;
 }
 
-function msTextToMicros(text: string): bigint {
-  const negative = text.startsWith('-');
-  const [whole = '0', fraction = ''] = (negative ? text.slice(1) : text).split(
-    '.'
-  );
-  const micros =
-    BigInt(whole) * 1000n + BigInt(fraction.padEnd(3, '0').slice(0, 3));
-  return negative ? -micros : micros;
-}
-
 function encoderInput(col: ColumnDef, row: ItemRecord): EncoderInput {
   const attr = row[col.dynamodb_name];
   if (attr === undefined || attr.NULL === true) {
@@ -467,15 +483,10 @@ function encoderInput(col: ColumnDef, row: ItemRecord): EncoderInput {
   }
   if (attr.B !== undefined) {
     if (col.mysql_type === 'DOUBLE' || col.mysql_type === 'FLOAT') {
-      const restored = Buffer.from(attr.B);
-      if ((restored[0] ?? 0) & 0x80) {
-        restored[0] = (restored[0] ?? 0) ^ 0x80;
-      } else {
-        for (let i = 0; i < restored.length; i++) {
-          restored[i] = ~(restored[i] ?? 0) & 0xff;
-        }
-      }
-      return restored.readDoubleBE(0);
+      return doubleFromOrderedBytes(attr.B);
+    }
+    if (col.mysql_type === 'DECIMAL') {
+      return decodeDecimalCoefficient(attr.B);
     }
     return Buffer.from(attr.B);
   }
@@ -485,48 +496,13 @@ function encoderInput(col: ColumnDef, row: ItemRecord): EncoderInput {
   }
   switch (col.mysql_type) {
     case 'BIGINT':
+    case 'DATETIME':
+    case 'TIMESTAMP':
       return BigInt(text);
     case 'BIT':
       return (col.length ?? 1) <= 53 ? Number(text) : BigInt(text);
-    case 'DECIMAL': {
-      if ((col.precision ?? 0) <= 15) {
-        return Number(text);
-      }
-      const scale = col.scale ?? 0;
-      const negative = text.startsWith('-');
-      const digits = negative ? text.slice(1) : text;
-      const [whole = '0', fraction = ''] = digits.split('.');
-      const scaled = (whole + fraction.padEnd(scale, '0')).replace(
-        /^0+(?=\d)/,
-        ''
-      );
-      return BigInt(negative ? `-${scaled}` : scaled);
-    }
-    case 'DATE': {
-      const ms = Number(text);
-      if (ms === ZERO_TEMPORAL_MS || ms % MS_PER_DAY !== 0) {
-        throw new SQLError({
-          err: 'ER_DATA_OUT_OF_RANGE',
-          args: [col.column_name],
-        });
-      }
-      return ms / MS_PER_DAY;
-    }
-    case 'DATETIME':
-    case 'TIMESTAMP':
-      return msTextToMicros(text);
-    case 'TIME':
-      return Number(msTextToMicros(text));
-    case 'YEAR': {
-      const ms = Number(text);
-      if (ms === ZERO_TEMPORAL_MS) {
-        throw new SQLError({
-          err: 'ER_DATA_OUT_OF_RANGE',
-          args: [col.column_name],
-        });
-      }
-      return new Date(ms).getUTCFullYear();
-    }
+    case 'DECIMAL':
+      return Number(text);
     default:
       return Number(text);
   }

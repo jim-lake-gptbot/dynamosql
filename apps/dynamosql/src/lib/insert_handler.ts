@@ -62,7 +62,13 @@ export async function query(
   }
   _checkAst(ast);
 
-  const engine = SchemaManager.getEngine(database, table, session);
+  const engine = await SchemaManager.getEngine({
+    dynamodb: params.dynamodb,
+    session,
+    database,
+    table,
+    signal: params.signal,
+  });
   const opts = { ...params, database, engine, duplicate_mode };
   return await TransactionManager.run(_runInsert, opts);
 }

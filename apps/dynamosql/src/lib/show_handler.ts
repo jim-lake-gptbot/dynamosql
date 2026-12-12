@@ -52,7 +52,7 @@ interface ShowIndex {
 }
 
 export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
-  const { ast, session, dynamodb } = params;
+  const { ast, session, dynamodb, signal } = params;
 
   if (ast.keyword === 'databases' || ast.keyword === 'schemas') {
     const name = 'Database' + _likeSuffix(ast.expr);
@@ -62,7 +62,9 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
       name,
       orgName: name,
     });
-    const list = SchemaManager.getDatabaseList().filter(_likeFilter(ast.expr));
+    const list = (
+      await SchemaManager.getDatabaseList({ dynamodb, session, signal })
+    ).filter(_likeFilter(ast.expr));
     const rows = await _whereRows(
       params,
       ast.expr,
@@ -72,7 +74,15 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
     return { rows, columns: [column] };
   } else if (ast.keyword === 'tables') {
     const fromDatabase = ast.from;
-    if (fromDatabase && !SchemaManager.getDatabase(fromDatabase)) {
+    if (
+      fromDatabase &&
+      !(await SchemaManager.getDatabase({
+        dynamodb,
+        session,
+        database: fromDatabase,
+        signal,
+      }))
+    ) {
       throw new SQLError({ err: 'db_not_found', args: [fromDatabase] });
     }
     const database = fromDatabase ?? session.getCurrentDatabase();
@@ -90,7 +100,9 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
         orgName: name,
       }),
     ];
-    const list = (await SchemaManager.getTableList({ dynamodb, database }))
+    const list = (
+      await SchemaManager.getTableList({ dynamodb, database, session, signal })
+    )
       .filter(_likeFilter(ast.expr))
       .sort();
     if (ast.full) {
@@ -276,7 +288,12 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
     ast.keyword === 'create' &&
     (ast.suffix === 'database' || ast.suffix === 'schema')
   ) {
-    const info = SchemaManager.getDatabase(ast.database);
+    const info = await SchemaManager.getDatabase({
+      dynamodb,
+      session,
+      database: ast.database,
+      signal,
+    });
     if (!info) {
       throw new SQLError({ err: 'db_not_found', args: [ast.database] });
     }
@@ -681,7 +698,12 @@ async function _tableInfo(
   if (!database) {
     throw new SQLError('no_current_database');
   }
-  const engine = SchemaManager.getEngine(database, target.table, session);
+  const engine = await SchemaManager.getEngine({
+    dynamodb,
+    session,
+    database,
+    table: target.table,
+  });
   const info = await engine.getTableInfo({
     dynamodb,
     session,

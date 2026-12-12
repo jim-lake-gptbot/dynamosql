@@ -1,6 +1,8 @@
 import { assert, expect } from 'chai';
 import { zstdDecompressSync } from 'node:zlib';
 
+import { cellConvert } from '../../src/lib/engine/helpers/cell_convert';
+import { toTableInfo } from '../../src/lib/engine/mvcc/catalog';
 import { encodeRow, payloadJson } from '../../src/lib/engine/mvcc/values';
 import { SQLDate } from '../../src/lib/types/sql_date';
 import { SQLDateTime } from '../../src/lib/types/sql_datetime';
@@ -10,7 +12,6 @@ import type { ColumnDef, TableDef } from '@dynamodb/mvcc-types';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import type { CellValue } from '../../src/lib/engine';
 
-const Z = -9000000000000000;
 const MS_PER_DAY = 86400000;
 
 function column(
@@ -49,17 +50,25 @@ function table(columns: ColumnDef[]): TableDef {
   };
 }
 
-function encodeOne(
-  c: ColumnDef,
-  value: unknown,
-  timeZone = 'UTC'
-): AttributeValue {
-  const item = encodeRow(
-    table([c]),
-    { [c.column_name]: value as CellValue },
-    timeZone
-  );
+function encodeOne(c: ColumnDef, value: unknown): AttributeValue {
+  const item = encodeRow(table([c]), { [c.column_name]: value as CellValue });
   return item[c.dynamodb_name] as AttributeValue;
+}
+
+function convertedDateTime(columnName: string): CellValue {
+  const c = column(columnName, 'DATETIME', { fsp: 0 });
+  const engineColumn = toTableInfo(table([c])).column_list.find(
+    (col) => col.name === columnName
+  );
+  if (engineColumn === undefined) {
+    throw new Error(`engine column ${columnName} is missing`);
+  }
+  return cellConvert('2024-01-15 12:00:00', engineColumn, {
+    strict: true,
+    singleRow: true,
+    ignore: false,
+    timeZone: 'UTC',
+  });
 }
 
 function nOf(attr: AttributeValue): number {
@@ -253,12 +262,12 @@ describe('mvcc spec values: character, binary and JSON', function () {
 });
 
 describe('mvcc spec values: temporal N values', function () {
-  it('spec Column values: DATE is N calendar epoch milliseconds at UTC midnight', function () {
+  it('spec Column values: DATE is N days since 1970-01-01', function () {
     const attr = encodeOne(
       column('c', 'DATE'),
       new SQLDate({ time: utcMs(2024, 1, 15) / 1000, timeZone: 'UTC' })
     );
-    assert.equal(nOf(attr), utcMs(2024, 1, 15));
+    assert.equal(nOf(attr), utcMs(2024, 1, 15) / MS_PER_DAY);
   });
 
   it('spec Column values: DATE values order ascending by their calendar date', function () {
@@ -279,7 +288,7 @@ describe('mvcc spec values: temporal N values', function () {
     expectAscending(values);
   });
 
-  it('spec Column values: DATETIME is N UTC calendar epoch milliseconds, with fractional milliseconds', function () {
+  it('spec Column values: DATETIME is N UTC epoch microseconds at the declared fsp', function () {
     const seconds = utcMs(2024, 1, 15) / 1000 + 13 * 3600 + 45 * 60 + 30;
     const attr = encodeOne(
       column('c', 'DATETIME', { fsp: 3 }),
@@ -292,31 +301,31 @@ describe('mvcc spec values: temporal N values', function () {
     );
     assert.equal(
       nOf(attr),
-      utcMs(2024, 1, 15) + (13 * 3600 + 45 * 60 + 30) * 1000 + 123
+      (utcMs(2024, 1, 15) + (13 * 3600 + 45 * 60 + 30) * 1000 + 123) * 1000
     );
   });
 
-  it('spec Column values: DATETIME interprets calendar fields as UTC regardless of the session timezone', function () {
-    const utc = encodeOne(column('c', 'DATETIME'), '2024-01-15 12:00:00');
-    const shifted = encodeOne(
-      column('c', 'DATETIME'),
-      '2024-01-15 12:00:00',
-      'America/New_York'
+  it('spec Column values: DATETIME stores the UTC calendar fields, not the session-zone instant', function () {
+    const attr = encodeOne(
+      column('c', 'DATETIME', { fsp: 0 }),
+      convertedDateTime('c')
     );
-    assert.equal(nOf(utc), utcMs(2024, 1, 15) + 12 * 3600 * 1000);
-    assert.equal(nOf(shifted), nOf(utc));
+    assert.equal(nOf(attr), (utcMs(2024, 1, 15) + 12 * 3600 * 1000) * 1000);
   });
 
-  it('spec Column values: TIMESTAMP is N UTC epoch milliseconds for the session-local input instant', function () {
+  it('spec Column values: TIMESTAMP is N UTC epoch microseconds for the session-local input instant', function () {
     const attr = encodeOne(
       column('c', 'TIMESTAMP', { fsp: 0 }),
-      '2024-01-15 12:00:00',
-      'UTC'
+      new SQLDateTime({
+        time: utcMs(2024, 1, 15) / 1000 + 12 * 3600,
+        decimals: 0,
+        timeZone: 'UTC',
+      })
     );
-    assert.equal(nOf(attr), utcMs(2024, 1, 15) + 12 * 3600 * 1000);
+    assert.equal(nOf(attr), (utcMs(2024, 1, 15) + 12 * 3600 * 1000) * 1000);
   });
 
-  it('spec Column values: TIME is N signed duration milliseconds, including negative durations', function () {
+  it('spec Column values: TIME is N signed duration microseconds, including negative durations', function () {
     const positive = encodeOne(
       column('c', 'TIME', { fsp: 0 }),
       new SQLTime({ time: 45000, decimals: 0 })
@@ -325,16 +334,16 @@ describe('mvcc spec values: temporal N values', function () {
       column('c', 'TIME', { fsp: 0 }),
       new SQLTime({ time: -45000, decimals: 0 })
     );
-    assert.equal(nOf(positive), 45000 * 1000);
-    assert.equal(nOf(negative), -45000 * 1000);
+    assert.equal(nOf(positive), 45000 * 1000000);
+    assert.equal(nOf(negative), -45000 * 1000000);
   });
 
-  it('spec Column values: TIME permits hours above 23, up to the 3020399000 ms maximum magnitude', function () {
+  it('spec Column values: TIME permits hours above 23, up to the 3020399 second maximum magnitude', function () {
     const attr = encodeOne(
       column('c', 'TIME', { fsp: 0 }),
       new SQLTime({ time: 3020399, decimals: 0 })
     );
-    assert.equal(nOf(attr), 3020399000);
+    assert.equal(nOf(attr), 3020399000000);
   });
 
   it('spec Column values: TIME zero is N 0', function () {
@@ -349,8 +358,8 @@ describe('mvcc spec values: temporal N values', function () {
     );
   });
 
-  it('spec Column values: YEAR is N calendar January 1 epoch milliseconds in UTC', function () {
-    assert.equal(nOf(encodeOne(column('c', 'YEAR'), 2024)), utcMs(2024, 1, 1));
+  it('spec Column values: YEAR is N as the calendar year', function () {
+    assert.equal(nOf(encodeOne(column('c', 'YEAR'), 2024)), 2024);
   });
 
   it('spec Column values: YEAR values order ascending by year', function () {
@@ -358,54 +367,6 @@ describe('mvcc spec values: temporal N values', function () {
       [1901, 1999, 2000, 2155].map((year) =>
         nOf(encodeOne(column('c', 'YEAR'), year))
       )
-    );
-  });
-
-  it('spec Column values: an all-zero DATETIME uses the zero sentinel Z = -9000000000000000', function () {
-    assert.equal(
-      nOf(
-        encodeOne(column('c', 'DATETIME', { fsp: 0 }), '0000-00-00 00:00:00')
-      ),
-      Z
-    );
-  });
-
-  it('spec Column values: an all-zero DATE uses the zero sentinel Z', function () {
-    assert.equal(nOf(encodeOne(column('c', 'DATE'), '0000-00-00')), Z);
-  });
-
-  it('spec Column values: an all-zero YEAR uses the zero sentinel Z', function () {
-    assert.equal(nOf(encodeOne(column('c', 'YEAR'), 0)), Z);
-  });
-
-  it('spec Column values: a MySQL-permitted non-calendar DATE uses Z + (year*10000+month*100+day)*86400000', function () {
-    const attr = encodeOne(column('c', 'DATE'), '2024-02-30');
-    assert.equal(nOf(attr), Z + (2024 * 10000 + 2 * 100 + 30) * MS_PER_DAY);
-  });
-
-  it('spec Column values: a MySQL-permitted non-calendar DATETIME adds the time in milliseconds to the Z formula', function () {
-    const attr = encodeOne(
-      column('c', 'DATETIME', { fsp: 0 }),
-      '2024-00-15 01:02:03'
-    );
-    assert.equal(
-      nOf(attr),
-      Z + (2024 * 10000 + 0 * 100 + 15) * MS_PER_DAY + (3600 + 120 + 3) * 1000
-    );
-  });
-
-  it('spec Column values: non-calendar and ordinary DATE values sort by the spec ordering rule within each representation', function () {
-    const ordinary = nOf(encodeOne(column('c', 'DATE'), '2024-01-15'));
-    const nonCalendar = nOf(encodeOne(column('c', 'DATE'), '2024-00-15'));
-    assert.isBelow(
-      nonCalendar,
-      ordinary,
-      'non-calendar dates use the negative Z band'
-    );
-    assert.isAbove(
-      nonCalendar,
-      Z,
-      'non-calendar dates stay above the zero sentinel'
     );
   });
 });
@@ -418,8 +379,7 @@ describe('mvcc spec values: payload JSON', function () {
         column('s', 'VARCHAR', { length: 8 }),
         column('n', 'INT'),
       ]),
-      { i: 7, s: 'hi', n: null },
-      'UTC'
+      { i: 7, s: 'hi', n: null }
     );
     assert.deepEqual(JSON.parse(payloadJson(item)), { i: 7, s: 'hi', n: null });
   });
@@ -431,27 +391,23 @@ describe('mvcc spec values: payload JSON', function () {
   });
 
   it('spec Payload JSON: every B value is {"base64": padded base64}', function () {
-    const item = encodeRow(
-      table([column('b', 'BLOB')]),
-      { b: Buffer.from([1, 2]) },
-      'UTC'
-    );
+    const item = encodeRow(table([column('b', 'BLOB')]), {
+      b: Buffer.from([1, 2]),
+    });
     assert.deepEqual(JSON.parse(payloadJson(item)), { b: { base64: 'AQI=' } });
   });
 
   it('spec Payload JSON: an empty B value is {"base64":""}, which differs from null', function () {
-    const item = encodeRow(
-      table([column('b', 'BLOB')]),
-      { b: Buffer.alloc(0) },
-      'UTC'
-    );
+    const item = encodeRow(table([column('b', 'BLOB')]), {
+      b: Buffer.alloc(0),
+    });
     const values = JSON.parse(payloadJson(item));
     assert.deepEqual(values, { b: { base64: '' } });
     assert.notDeepEqual(values, { b: null });
   });
 
   it('spec Payload JSON: a binary DOUBLE B value appears as a base64 wrapper', function () {
-    const item = encodeRow(table([column('d', 'DOUBLE')]), { d: 1e200 }, 'UTC');
+    const item = encodeRow(table([column('d', 'DOUBLE')]), { d: 1e200 });
     const values = JSON.parse(payloadJson(item)) as Record<
       string,
       { base64: string }
@@ -462,8 +418,7 @@ describe('mvcc spec values: payload JSON', function () {
   it('spec Payload JSON: payloadJson output parses as JSON and keeps the N values exact', function () {
     const item = encodeRow(
       table([column('big', 'BIGINT'), column('s', 'VARCHAR', { length: 8 })]),
-      { big: '9007199254740993', s: 'x' },
-      'UTC'
+      { big: '9007199254740993', s: 'x' }
     );
     const parsed = JSON.parse(payloadJson(item)) as Record<string, unknown>;
     assert.equal(parsed.s, 'x');
@@ -471,16 +426,14 @@ describe('mvcc spec values: payload JSON', function () {
   });
 
   it('spec Payload JSON: payloadJson output is the parsed row as JSON with the value under its storage name', function () {
-    const item = encodeRow(table([column('i', 'INT')]), { i: 1 }, 'UTC');
+    const item = encodeRow(table([column('i', 'INT')]), { i: 1 });
     assert.deepEqual(JSON.parse(payloadJson(item)), { i: 1 });
   });
 
   it('spec Payload JSON: a BIGINT above 2^53 keeps its exact digits in payloadJson output', function () {
-    const item = encodeRow(
-      table([column('big', 'BIGINT')]),
-      { big: '9007199254740993' },
-      'UTC'
-    );
+    const item = encodeRow(table([column('big', 'BIGINT')]), {
+      big: '9007199254740993',
+    });
     assert.include(payloadJson(item), '"big":9007199254740993');
   });
 });

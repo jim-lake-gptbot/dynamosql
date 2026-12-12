@@ -7,7 +7,12 @@ import {
   COLUMNS_INFO,
 } from './schema';
 
-import type { TableInfoParams, TableInfo, TableListParams } from '../index';
+import type {
+  TableInfoParams,
+  TableInfo,
+  TableListParams,
+  TableListEntry,
+} from '../index';
 
 export async function getTableInfo(
   params: TableInfoParams
@@ -67,6 +72,9 @@ export async function getTableInfo(
 }
 export async function getTableList(
   _params: TableListParams
-): Promise<string[]> {
-  return ['CATALOGS', 'SCHEMATA', 'TABLES', 'COLUMNS'];
+): Promise<TableListEntry[]> {
+  return ['CATALOGS', 'SCHEMATA', 'TABLES', 'COLUMNS'].map((table) => ({
+    database: 'information_schema',
+    table,
+  }));
 }

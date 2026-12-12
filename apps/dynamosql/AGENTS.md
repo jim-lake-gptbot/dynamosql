@@ -131,6 +131,11 @@ The entire point of the query engine is its async iterator, end to end. Rows flo
 - Match the Prettier style: single quotes, 2-space indent, ES5 trailing commas. Do not run `npm run pretty` unless the user explicitly instructs you to. Never run it on your own initiative, including before finishing. When the user does ask for it, `npm run pretty` writes changes to files on disk, so do not assume files stay unchanged after it runs. Never revert those changes, and never mention them in reports.
 - ESLint enforces Unix line endings.
 
+### Raw engine
+
+- The raw engine never screens, filters, or hides anything. It lists and exposes every DynamoDB table in the namespace exactly as DynamoDB returns it, including tables owned by other engines, such as mvcc system and data tables. Never add name-based filtering to raw.
+- `_dynamodb` always resolves to the raw engine and `information_schema` always resolves to the information_schema engine. No memory or mvcc table can exist in either database.
+
 ### Comments
 
 - No file-level comments.

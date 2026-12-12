@@ -38,6 +38,84 @@ describe('setup.sql', function () {
   SQL_LIST.forEach((sql) => _runTest(sql));
 });
 
+const MVCC_SQL_LIST = fs
+  .readFileSync(path.join(__dirname, 'setup_mvcc.sql'), 'utf8')
+  .split(';')
+  .map((s) => s.trim())
+  .filter((s) => s.length > 0);
+
+const HEAP_EXISTS_SQL = "SHOW TABLES FROM mvcc_boot LIKE 'heap'";
+
+describe('setup_mvcc.sql', function () {
+  this.timeout(60000);
+  const heap_exists = {};
+
+  before(async function () {
+    heap_exists.mysql = await tableExists(mysqlQuery);
+    heap_exists.ddb = await tableExists(ddbQuery);
+  });
+
+  MVCC_SQL_LIST.forEach((sql) => _runMvccTest(sql, heap_exists));
+});
+
+async function tableExists(query) {
+  try {
+    return (await query(HEAP_EXISTS_SQL)).length > 0;
+  } catch (err) {
+    if (err.code === 'ER_BAD_DB_ERROR') {
+      return false;
+    }
+    throw err;
+  }
+}
+
+function mysqlQuery(sql) {
+  return new Promise((resolve, reject) => {
+    mysql_conn.query(sql, (err, results) => {
+      if (err) {
+        reject(err);
+      } else {
+        resolve(results);
+      }
+    });
+  });
+}
+
+function ddbQuery(sql) {
+  return new Promise((resolve, reject) => {
+    ddb_session.query(sql, (err, results) => {
+      if (err) {
+        reject(err);
+      } else {
+        resolve(results);
+      }
+    });
+  });
+}
+
+function _runMvccTest(sql, heap_exists) {
+  it(sql, async function () {
+    const is_heap_insert = sql.startsWith('INSERT IGNORE INTO mvcc_boot.heap ');
+    const is_insert = sql.startsWith('INSERT IGNORE INTO ');
+    const mysql_sql = sql.replace('ENGINE=mvcc', 'ENGINE=InnoDB');
+    const ddb_sql = sql.replace(/^INSERT IGNORE INTO/, 'INSERT INTO');
+
+    if (!(is_heap_insert && heap_exists.mysql)) {
+      await mysqlQuery(mysql_sql);
+    }
+    if (is_heap_insert && heap_exists.ddb) {
+      return;
+    }
+    try {
+      await ddbQuery(ddb_sql);
+    } catch (err) {
+      if (!is_insert || err.code !== 'ER_DUP_ENTRY') {
+        throw err;
+      }
+    }
+  });
+}
+
 function _runTest(sql) {
   it(sql, async function () {
     const mysql_result = {};

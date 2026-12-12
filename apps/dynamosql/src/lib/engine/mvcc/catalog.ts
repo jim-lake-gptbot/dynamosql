@@ -459,14 +459,21 @@ export function buildTable(
   };
 }
 
+export function findDatabase(
+  catalog: SchemaCatalog,
+  database: string
+): DatabaseDef | undefined {
+  return catalog.databases.find(
+    (d) => d.name.toLowerCase() === database.toLowerCase()
+  );
+}
+
 export function findTable(
   catalog: SchemaCatalog,
   database: string,
   table: string
 ): TableDef | undefined {
-  const db = catalog.databases.find(
-    (d) => d.name.toLowerCase() === database.toLowerCase()
-  );
+  const db = findDatabase(catalog, database);
   return db?.tables.find((t) => t.name.toLowerCase() === table.toLowerCase());
 }
 

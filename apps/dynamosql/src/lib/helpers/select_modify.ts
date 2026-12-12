@@ -50,7 +50,13 @@ export async function runSelect(
     if (!db || !table) {
       continue;
     }
-    const engine = getEngine(db, table, session);
+    const engine = await getEngine({
+      dynamodb,
+      session,
+      database: db,
+      table,
+      signal,
+    });
     const opts = { dynamodb, session, database: db, table, signal };
 
     try {

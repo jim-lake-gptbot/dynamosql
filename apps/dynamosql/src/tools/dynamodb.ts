@@ -158,6 +158,8 @@ export class DynamoDB {
   ): AsyncIterableIterator<ItemRecord[]> {
     const command = new ExecuteStatementCommand({
       Statement: namespacePartiQL(params.sql, this.namespace),
+      Parameters: params.bound,
+      ConsistentRead: params.consistent,
       Limit: 3,
       ReturnValuesOnConditionCheckFailure:
         params.return ?? ReturnValuesOnConditionCheckFailure.NONE,

@@ -9,6 +9,7 @@ import type {
   TableInfoParams,
   TableInfo,
   TableListParams,
+  TableListEntry,
   CreateTableParams,
   DropTableParams,
   IndexParams,
@@ -117,11 +118,14 @@ export async function getTableInfo(
     throw err;
   }
 }
-export async function getTableList(params: TableListParams): Promise<string[]> {
+export async function getTableList(
+  params: TableListParams
+): Promise<TableListEntry[]> {
   const { dynamodb } = params;
 
   try {
-    return await dynamodb.getTableList();
+    const tables = await dynamodb.getTableListCached();
+    return tables.map((table) => ({ database: '_dynamodb', table }));
   } catch (err) {
     logger.error('raw_engine.getTableList: err:', err);
     throw err;

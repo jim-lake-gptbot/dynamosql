@@ -1,5 +1,6 @@
 import * as ddl from './ddl';
 import * as insert from './insert';
+import * as select from './select';
 import { bootstrap } from './storage';
 
 import type {
@@ -15,7 +16,9 @@ import type {
   MultiDeleteParams,
   MultiUpdateParams,
   RowListParams,
+  RowListResult,
   TableInfoParams,
+  TableListEntry,
   TableListParams,
   UpdateParams,
 } from '../index';
@@ -25,9 +28,9 @@ export async function commit(_params: CommitParams): Promise<void> {}
 export async function rollback(_params: CommitParams): Promise<void> {}
 
 export async function getTableList(
-  _params: TableListParams
-): Promise<string[]> {
-  return [];
+  params: TableListParams
+): Promise<TableListEntry[]> {
+  return ddl.getTableList(params);
 }
 
 export async function createTable(params: CreateTableParams): Promise<void> {
@@ -36,12 +39,10 @@ export async function createTable(params: CreateTableParams): Promise<void> {
 }
 
 export async function dropTable(params: DropTableParams): Promise<void> {
-  await bootstrap(params);
   await ddl.dropTable(params);
 }
 
 export async function getTableInfo(params: TableInfoParams) {
-  await bootstrap(params);
   return ddl.getTableInfo(params);
 }
 
@@ -57,8 +58,10 @@ export async function addColumn(_params: AddColumnParams): Promise<never> {
   throw new Error('unsupported');
 }
 
-export async function getRowList(_params: RowListParams): Promise<never> {
-  throw new Error('unsupported');
+export async function getRowList(
+  params: RowListParams
+): Promise<RowListResult> {
+  return select.getRowList(params);
 }
 
 export async function singleDelete(_params: DeleteParams): Promise<never> {
@@ -84,6 +87,5 @@ export async function multipleUpdate(
 export async function insertRowList(
   params: InsertParams
 ): Promise<AffectedResult> {
-  await bootstrap(params);
   return insert.insertRowList(params);
 }

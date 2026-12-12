@@ -44,6 +44,7 @@ export interface TableState {
   indexList: MemoryIndex[];
 }
 export interface TableData extends TableState {
+  database: string;
   table: string;
   collation: COLLATIONS;
   comment: string;
@@ -57,7 +58,7 @@ export interface TxData {
 }
 export type TxMap = Record<string, TxData>;
 
-const g_tableMap = new Map<string, TableData>();
+export const g_tableMap = new Map<string, TableData>();
 
 export function getTable(
   database: string,

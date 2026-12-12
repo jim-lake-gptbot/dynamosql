@@ -17,7 +17,13 @@ export async function query(params: HandlerParams<Alter>): Promise<void> {
   const database = dbRaw ?? session.getCurrentDatabase();
   const table =
     firstTable && 'table' in firstTable ? firstTable.table : undefined;
-  const engine = SchemaManager.getEngine(database ?? undefined, table, session);
+  const engine = await SchemaManager.getEngine({
+    dynamodb,
+    session,
+    database: database ?? undefined,
+    table,
+    signal,
+  });
 
   if (database) {
     const opts = { dynamodb, ast, engine, session, signal, database };

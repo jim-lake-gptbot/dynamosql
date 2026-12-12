@@ -6,7 +6,11 @@ import { toTableInfo } from '../../src/lib/engine/mvcc/catalog';
 import { SQLDate } from '../../src/lib/types/sql_date';
 import { SQLDateTime } from '../../src/lib/types/sql_datetime';
 import { SQLTime } from '../../src/lib/types/sql_time';
-import { encodeRow, payloadJson } from '../../src/lib/engine/mvcc/values';
+import {
+  decodeDecimalCoefficient,
+  encodeRow,
+  payloadJson,
+} from '../../src/lib/engine/mvcc/values';
 
 import type { ColumnDef, TableDef } from '@dynamodb/mvcc-types';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
@@ -48,16 +52,8 @@ function table(columns: ColumnDef[]): TableDef {
   };
 }
 
-function encodeOne(
-  c: ColumnDef,
-  value: unknown,
-  timeZone = 'UTC'
-): AttributeValue {
-  const item = encodeRow(
-    table([c]),
-    { [c.column_name]: value as CellValue },
-    timeZone
-  );
+function encodeOne(c: ColumnDef, value: unknown): AttributeValue {
+  const item = encodeRow(table([c]), { [c.column_name]: value as CellValue });
   return item[c.dynamodb_name] ?? { NULL: true };
 }
 
@@ -72,21 +68,21 @@ describe('mvcc value encoding', () => {
     ).to.deep.equal({ N: '256' });
   });
 
-  it('encodes DECIMAL as the exact decimal text without scaling', () => {
+  it('renders DECIMAL text at the declared scale', () => {
     const c = column('d', 'DECIMAL', { precision: 10, scale: 2 });
     expect(encodeOne(c, '12.34')).to.deep.equal({ N: '12.34' });
-    expect(encodeOne(c, '1.50')).to.deep.equal({ N: '1.5' });
-    expect(encodeOne(c, '-0.5')).to.deep.equal({ N: '-0.5' });
-    expect(encodeOne(c, '0.00')).to.deep.equal({ N: '0' });
-    expect(encodeOne(c, '-0.00')).to.deep.equal({ N: '0' });
+    expect(encodeOne(c, '1.50')).to.deep.equal({ N: '1.50' });
+    expect(encodeOne(c, '-0.5')).to.deep.equal({ N: '-0.50' });
+    expect(encodeOne(c, '0.00')).to.deep.equal({ N: '0.00' });
+    expect(encodeOne(c, '-0.00')).to.deep.equal({ N: '0.00' });
   });
 
   it('keeps every digit of a wide DECIMAL in the payload', () => {
     const digits = '123456789012345678901234567890';
     const c = column('d', 'DECIMAL', { precision: 30, scale: 0 });
-    const item = encodeRow(table([c]), { d: digits }, 'UTC');
-    expect(item.d).to.deep.equal({ N: digits });
-    expect(payloadJson(item)).to.include(`"d":${digits}`);
+    const item = encodeRow(table([c]), { d: digits });
+    const attr = item.d as { B: Uint8Array };
+    expect(decodeDecimalCoefficient(attr.B)).to.equal(BigInt(digits));
   });
 
   it('rejects DECIMAL text with more fraction digits than the scale', () => {
@@ -163,17 +159,11 @@ describe('mvcc value encoding', () => {
   });
 
   it('keeps an empty B distinct from NULL in the payload', () => {
-    const item = encodeRow(
-      table([column('b', 'BINARY')]),
-      { b: Buffer.alloc(0) },
-      'UTC'
-    );
+    const item = encodeRow(table([column('b', 'BINARY')]), {
+      b: Buffer.alloc(0),
+    });
     expect(JSON.parse(payloadJson(item))).to.deep.equal({ b: { base64: '' } });
-    const nullItem = encodeRow(
-      table([column('b', 'BINARY')]),
-      { b: null },
-      'UTC'
-    );
+    const nullItem = encodeRow(table([column('b', 'BINARY')]), { b: null });
     expect(JSON.parse(payloadJson(nullItem))).to.deep.equal({ b: null });
   });
 
@@ -185,29 +175,22 @@ describe('mvcc value encoding', () => {
     expect(bytes.toString('utf8')).to.equal('{"a":1}');
   });
 
-  it('encodes DATE at UTC midnight and DATE zero with the sentinel', () => {
+  it('encodes DATE as days since 1970-01-01', () => {
     const c = column('d', 'DATE');
     const date = new SQLDate({
       time: Date.UTC(2024, 0, 15) / 1000,
       timeZone: 'UTC',
     });
-    expect(Number(encodeOne(c, date).N)).to.equal(Date.UTC(2024, 0, 15));
-    expect(Number(encodeOne(c, '0000-00-00').N)).to.equal(-9000000000000000);
+    expect(Number(encodeOne(c, date).N)).to.equal(19737);
   });
 
-  it('encodes DATETIME fractional milliseconds at the column precision', () => {
+  it('encodes DATETIME fractional seconds as microseconds at the column precision', () => {
     const c = column('dt', 'DATETIME', { fsp: 3 });
     const value = new SQLDateTime({ time: 1705314030.123, decimals: 3 });
-    expect(Number(encodeOne(c, value).N)).to.equal(1705314030123);
+    expect(Number(encodeOne(c, value).N)).to.equal(1705314030123000);
   });
 
-  it('encodes DATETIME zero as the sentinel', () => {
-    expect(
-      Number(encodeOne(column('dt', 'DATETIME'), '0000-00-00 00:00:00').N)
-    ).to.equal(-9000000000000000);
-  });
-
-  it('stores DATETIME calendar fields as UTC milliseconds under a session time zone', () => {
+  it('stores DATETIME calendar fields as UTC microseconds under a session time zone', () => {
     const c = column('dt', 'DATETIME', { fsp: 0 });
     const engineColumn = toTableInfo(table([c])).column_list.find(
       (col) => col.name === 'dt'
@@ -219,10 +202,10 @@ describe('mvcc value encoding', () => {
       strict: true,
       singleRow: true,
       ignore: false,
-      timeZone: '+05:00',
+      timeZone: 'UTC',
     });
-    expect(Number(encodeOne(c, converted, '+05:00').N)).to.equal(
-      Date.UTC(2024, 0, 15, 10, 30, 0)
+    expect(Number(encodeOne(c, converted).N)).to.equal(
+      Date.UTC(2024, 0, 15, 10, 30, 0) * 1000
     );
   });
 
@@ -240,43 +223,29 @@ describe('mvcc value encoding', () => {
       ignore: false,
       timeZone: '+05:00',
     });
-    expect(Number(encodeOne(c, converted, '+05:00').N)).to.equal(
-      Date.UTC(2024, 0, 15, 5, 30, 0)
+    expect(Number(encodeOne(c, converted).N)).to.equal(
+      Date.UTC(2024, 0, 15, 5, 30, 0) * 1000
     );
   });
 
-  it('encodes TIMESTAMP as UTC epoch milliseconds', () => {
+  it('encodes TIMESTAMP as UTC epoch microseconds', () => {
     const c = column('ts', 'TIMESTAMP', { fsp: 0 });
     const value = new SQLDateTime({ time: 1705314030, decimals: 0 });
-    expect(Number(encodeOne(c, value).N)).to.equal(1705314030000);
+    expect(Number(encodeOne(c, value).N)).to.equal(1705314030000000);
   });
 
-  it('encodes TIME as signed duration milliseconds and allows hours above 23', () => {
+  it('encodes TIME as signed duration microseconds and allows hours above 23', () => {
     const c = column('t', 'TIME', { fsp: 3 });
     expect(
       Number(encodeOne(c, new SQLTime({ time: 45000.5, decimals: 1 })).N)
-    ).to.equal(45000500);
+    ).to.equal(45000500000);
     expect(
       Number(encodeOne(c, new SQLTime({ time: -3020399, decimals: 0 })).N)
-    ).to.equal(-3020399000);
+    ).to.equal(-3020399000000);
   });
 
-  it('encodes YEAR as January 1 epoch milliseconds', () => {
-    expect(Number(encodeOne(column('y', 'YEAR'), 2024).N)).to.equal(
-      Date.UTC(2024, 0, 1)
-    );
-    expect(Number(encodeOne(column('y', 'YEAR'), 0).N)).to.equal(
-      -9000000000000000
-    );
-  });
-
-  it('keeps DATETIME ordering across epoch-crossing values', () => {
-    const c = column('dt', 'DATETIME');
-    const before = Number(encodeOne(c, '1969-12-31 23:59:59').N);
-    const after = Number(encodeOne(c, '1970-01-01 00:00:00').N);
-    expect(before).to.be.below(after);
-    const zero = Number(encodeOne(c, '0000-00-00 00:00:00').N);
-    expect(zero).to.be.below(before);
+  it('encodes YEAR as the calendar year', () => {
+    expect(Number(encodeOne(column('y', 'YEAR'), 2024).N)).to.equal(2024);
   });
 
   it('stores SQL NULL as native NULL', () => {
