@@ -45,7 +45,7 @@ Run these from `apps/dynamosql/`:
 | Include slow tests                                                             | `npm run test:slow` or `npm run test:single:slow -- <file>`             |
 | Type check                                                                     | `npm run ts:check`                                                      |
 | Lint                                                                           | `npm run lint` (runs `eslint src test examples --fix`)                  |
-| Format (run only when the user explicitly asks)                                | `npm run pretty`                                                        |
+| Format (user only; agents never run it)                                        | `npm run pretty`                                                        |
 | Build                                                                          | `npm run build`                                                         |
 | Export check                                                                   | `npm run test:export:check`                                             |
 | Memory engine benchmarks (default: dynamosql-memory, small scale, under 2 min) | `npm run bench -- [--target=mysql-memory] [--scale=...]`                |
@@ -128,7 +128,8 @@ The entire point of the query engine is its async iterator, end to end. Rows flo
 - Any wait, poll, retry, or sleep loop in an engine or shared helper accepts the caller's `AbortSignal`, calls `signal.throwIfAborted()` on each iteration, and passes the signal to the sleep so cancelled queries stop promptly.
 - Import directly from the defining module. Do not add unnecessary re-export chains.
 - Never use non-null assertions (`!`), in source, tests, or generators, under any circumstance.
-- Match the Prettier style: single quotes, 2-space indent, ES5 trailing commas. Do not run `npm run pretty` unless the user explicitly instructs you to. Never run it on your own initiative, including before finishing. When the user does ask for it, `npm run pretty` writes changes to files on disk, so do not assume files stay unchanged after it runs. Never revert those changes, and never mention them in reports.
+- Never run Prettier in any form: not `npm run pretty`, not `prettier --check`, not `prettier --write`, not `npx prettier`. Formatting is left to the user. Never format code by hand for any reason, and never ask a subagent to. When the user runs `npm run pretty`, it writes changes to files on disk, so do not assume files stay unchanged. Never revert those changes.
+- Never comment on code being reformatted by lint or Prettier, in reports or anywhere else.
 - ESLint enforces Unix line endings.
 
 ### Raw engine

@@ -153,6 +153,15 @@ export async function createTable(params: CreateTableParams): Promise<void> {
     if (col.default !== undefined) {
       ret.default = col.default;
     }
+    if (col.defaultExpr !== undefined) {
+      ret.defaultExpr = col.defaultExpr;
+    }
+    if (col.defaultNow) {
+      ret.defaultNow = col.defaultNow;
+    }
+    if (col.onUpdateNow) {
+      ret.onUpdateNow = col.onUpdateNow;
+    }
     ret.defaultValue = _getDefault(ret, session.timeZone);
     return ret;
   });

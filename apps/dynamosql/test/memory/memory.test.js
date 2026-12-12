@@ -48,6 +48,36 @@ describe('Temp', function () {
     { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
   );
   runTests(
+    'memory_default_expr.sql',
+    path.join(__dirname, 'memory_default_expr.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_default_timestamp.sql',
+    path.join(__dirname, 'memory_default_timestamp.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_on_update.sql',
+    path.join(__dirname, 'memory_on_update.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_default_show.sql',
+    path.join(__dirname, 'memory_default_show.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_default_ctas.sql',
+    path.join(__dirname, 'memory_default_ctas.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_default_expr_error.sql',
+    path.join(__dirname, 'memory_default_expr_error.sql'),
+    { checkChanged: true, allowedErrors: 'SAME_CODE' }
+  );
+  runTests(
     'memory_field_types.sql',
     path.join(__dirname, 'memory_field_types.sql'),
     { checkChanged: true, verify_field_types: true }

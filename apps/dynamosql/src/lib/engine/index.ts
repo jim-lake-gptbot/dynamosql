@@ -27,6 +27,7 @@ import type {
   BaseFrom,
   From,
   SetList,
+  ExpressionValue,
 } from 'node-sql-parser/build/mysql';
 
 export type {
@@ -52,6 +53,9 @@ export interface ColumnDef {
   nullable?: boolean;
   default?: MysqlValue;
   defaultValue?: CellValue;
+  defaultExpr?: ExpressionValue;
+  defaultNow?: boolean;
+  onUpdateNow?: boolean;
   comment?: string;
 }
 export interface ColumnDefParam {
@@ -66,6 +70,9 @@ export interface ColumnDefParam {
   collation: COLLATIONS | null;
   nullable?: boolean;
   default?: MysqlValue;
+  defaultExpr?: ExpressionValue;
+  defaultNow?: boolean;
+  onUpdateNow?: boolean;
   comment?: string;
 }
 export type IndexType = 'btree' | 'hash' | null;

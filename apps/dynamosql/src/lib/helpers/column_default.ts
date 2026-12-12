@@ -1,0 +1,144 @@
+import { Parser } from 'node-sql-parser/build/mysql';
+
+import { cellConvert } from '../engine/helpers/cell_convert';
+import { SQLDateTime } from '../types/sql_datetime';
+
+import { buildSyntheticTable, lowerKeys } from './duplicate_update';
+import { evaluateCell } from './run_value';
+import { convertString } from './sql_conversion';
+
+import type { Session } from '../../session';
+import type { CellRow, CellValue, ColumnDef, Row } from '../engine';
+import type { CellConvertFlags } from '../engine/helpers/cell_convert';
+import type { From } from 'node-sql-parser/build/mysql';
+
+const g_parser = new Parser();
+
+export interface ColumnDefaultFiller {
+  fill: (row: CellRow, targets: ReadonlySet<string>) => Promise<CellRow>;
+}
+
+export function createColumnDefaultFiller(params: {
+  columns: readonly ColumnDef[];
+  session: Session;
+  signal: AbortSignal;
+  convertFlags: CellConvertFlags;
+}): ColumnDefaultFiller | null {
+  const { columns, session, signal, convertFlags } = params;
+  const dynamic = columns.filter(
+    (column) => column.defaultExpr !== undefined || column.defaultNow
+  );
+  if (dynamic.length === 0) {
+    return null;
+  }
+  const { from, columnRefMap, tableInfoMap } = buildSyntheticTable(
+    columns,
+    dynamic.map((column) => column.defaultExpr)
+  );
+  const state = {
+    session,
+    signal,
+    columnRefMap,
+    tableInfoMap,
+    isWrite: true,
+    isIgnore: convertFlags.ignore,
+  };
+  return {
+    fill: async (row, targets) => {
+      const result: CellRow = { ...row };
+      for (const column of dynamic) {
+        const name = column.name.toLowerCase();
+        if (!targets.has(name)) {
+          continue;
+        }
+        if (column.defaultExpr !== undefined) {
+          const current: CellRow = {};
+          for (const col of columns) {
+            const colName = col.name.toLowerCase();
+            const cell = colName in result ? result[colName] : col.defaultValue;
+            if (cell !== undefined) {
+              current[colName] = cell;
+            }
+          }
+          const source = new Map<From, Row | null>([
+            [from, lowerKeys(current)],
+          ]);
+          const value = await evaluateCell(column.defaultExpr, state, {
+            source,
+            group: null,
+            result: null,
+          });
+          result[name] = cellConvert(value, column, convertFlags);
+        } else {
+          result[name] = statementTimeCell({ column, session, convertFlags });
+        }
+      }
+      return result;
+    },
+  };
+}
+
+export function statementTimeCell(params: {
+  column: ColumnDef;
+  session: Session;
+  convertFlags: CellConvertFlags;
+}): CellValue {
+  const { column, session, convertFlags } = params;
+  const decimals = column.fsp ?? 0;
+  const [whole = '0', digits = ''] = String(session.timestamp).split('.');
+  const time = new SQLDateTime({
+    time: Number(
+      decimals > 0 ? `${whole}.${digits.slice(0, decimals) || '0'}` : whole
+    ),
+    decimals,
+  });
+  return cellConvert(time, column, convertFlags);
+}
+
+export function columnDefaultText(
+  column: ColumnDef,
+  timeZone: string
+): string | null {
+  if (column.defaultExpr !== undefined) {
+    const expr = column.defaultExpr;
+    return g_parser.exprToSQL(
+      'type' in expr && expr.type === 'binary_expr'
+        ? expr
+        : { ...expr, parentheses: false }
+    );
+  }
+  if (column.defaultNow) {
+    return nowText(column);
+  }
+  if (column.defaultValue === undefined || column.defaultValue === null) {
+    return null;
+  }
+  return convertString({
+    value: column.defaultValue,
+    decimals:
+      column.mysqlType === 'DECIMAL'
+        ? (column.scale ?? undefined)
+        : column.mysqlType === 'TIME' ||
+            column.mysqlType === 'DATETIME' ||
+            column.mysqlType === 'TIMESTAMP'
+          ? (column.fsp ?? undefined)
+          : undefined,
+    timeZone,
+  });
+}
+
+export function nowText(column: ColumnDef): string {
+  const fsp = column.fsp ?? 0;
+  return fsp > 0 ? `CURRENT_TIMESTAMP(${fsp})` : 'CURRENT_TIMESTAMP';
+}
+
+export function columnExtraParts(column: ColumnDef): string[] {
+  const parts: string[] = [];
+  if (column.defaultExpr !== undefined || column.defaultNow) {
+    parts.push('DEFAULT_GENERATED');
+  }
+  if (column.onUpdateNow) {
+    parts.push(`on update ${nowText(column)}`);
+  }
+  return parts;
+}

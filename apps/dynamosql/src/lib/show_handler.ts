@@ -19,10 +19,15 @@ import {
   charsetName,
 } from './helpers/charset';
 import { collationName } from './helpers/collation';
+import {
+  columnDefaultText,
+  columnExtraParts,
+  nowText,
+} from './helpers/column_default';
 import { convertType } from './helpers/column_type_helper';
 import { likeToRegExp } from './helpers/like_helper';
 import { evaluateCell } from './helpers/run_value';
-import { convertString, convertTruthValue } from './helpers/sql_conversion';
+import { convertTruthValue } from './helpers/sql_conversion';
 import * as SchemaManager from './schema_manager';
 
 import type { FieldInfo } from '../types';
@@ -336,14 +341,24 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
       }
       const isNullable = nullable.has(col.name);
       line += isNullable ? '' : ' NOT NULL';
-      const defaultText = _defaultText(col, session.timeZone);
-      if (defaultText !== null) {
+      if (isNullable && col.mysqlType === 'TIMESTAMP') {
+        line += ' NULL';
+      }
+      const defaultText = columnDefaultText(col, session.timeZone);
+      if (col.defaultExpr !== undefined && defaultText !== null) {
+        line += ` DEFAULT (${defaultText})`;
+      } else if (col.defaultNow && defaultText !== null) {
+        line += ` DEFAULT ${defaultText}`;
+      } else if (defaultText !== null) {
         const escaped = defaultText
           .replaceAll('\\', '\\\\')
           .replaceAll("'", "''");
         line += ` DEFAULT '${escaped}'`;
       } else if (isNullable) {
         line += ' DEFAULT NULL';
+      }
+      if (col.onUpdateNow) {
+        line += ` ON UPDATE ${nowText(col)}`;
       }
       lines.push(line);
     }
@@ -513,8 +528,12 @@ export async function showColumns(
     row.push(
       nullable.has(col.name) ? 'YES' : 'NO',
       key,
-      _defaultText(col, session.timeZone),
-      temp ? 'NULL' : ''
+      columnDefaultText(col, session.timeZone),
+      temp
+        ? col.onUpdateNow
+          ? `on update ${nowText(col)}`
+          : 'NULL'
+        : columnExtraParts(col).join(' ')
     );
     if (full) {
       row.push('select,insert,update,references', col.comment ?? '');
@@ -711,24 +730,6 @@ async function _tableInfo(
     table: target.table,
   });
   return { database, info };
-}
-
-function _defaultText(col: ColumnDef, timeZone: string): string | null {
-  if (col.defaultValue === undefined || col.defaultValue === null) {
-    return null;
-  }
-  return convertString({
-    value: col.defaultValue,
-    decimals:
-      col.mysqlType === 'DECIMAL'
-        ? (col.scale ?? undefined)
-        : col.mysqlType === 'TIME' ||
-            col.mysqlType === 'DATETIME' ||
-            col.mysqlType === 'TIMESTAMP'
-          ? (col.fsp ?? undefined)
-          : undefined,
-    timeZone,
-  });
 }
 
 function _columnType(col: ColumnDef): string {

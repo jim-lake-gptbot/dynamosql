@@ -45,9 +45,9 @@ npm test
 # Run server package tests
 npm test --workspace=apps/server
 
-# Lint and format all workspaces
+# Lint all workspaces
 npm run lint
-# Only when the user explicitly asks; this rewrites files on disk
+# Format: user only; agents never run Prettier in any form
 npm run pretty
 ```
 
@@ -56,7 +56,7 @@ Run package-specific commands from inside the package directory, as described in
 ## Development Workflow
 
 1. Make changes in `apps/dynamosql/src/` or `apps/server/src/`.
-2. Lint and test the package you changed. Run `npm run pretty` only when the user explicitly asks for it. The package `AGENTS.md` lists the exact commands.
+2. Lint and test the package you changed. Never run Prettier in any form (`npm run pretty`, `prettier --check`, `prettier --write`); formatting is left to the user. Never format code by hand, and never comment on code being reformatted by lint or Prettier. The package `AGENTS.md` lists the exact commands.
 
 ## Notes
 

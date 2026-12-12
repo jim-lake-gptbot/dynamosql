@@ -21,6 +21,10 @@ import {
 } from '../../helpers/charset';
 import { collationName } from '../../helpers/collation';
 import {
+  columnDefaultText,
+  columnExtraParts,
+} from '../../helpers/column_default';
+import {
   getEngine,
   getDatabaseList,
   getDatabase,
@@ -36,6 +40,7 @@ import {
   COLUMNS_INFO,
 } from './schema';
 
+import type { Session } from '../../../session';
 import type {
   ColumnDef,
   RowListParams,
@@ -153,7 +158,7 @@ async function _getFromTable(
           });
           results.push(
             ...data.column_list.map((column, i) =>
-              _columnToColumns(database, table, i, column, data)
+              _columnToColumns(database, table, i, column, data, session)
             )
           );
         }
@@ -206,7 +211,8 @@ function _columnToColumns(
   table: string,
   index: number,
   column: ColumnDef,
-  info: TableInfo
+  info: TableInfo,
+  session: Session
 ): Row {
   const name_lc = column.name.toLowerCase();
   const firstOf = info.indexList.filter(
@@ -271,7 +277,7 @@ function _columnToColumns(
     table_name: table,
     column_name: column.name,
     ordinal_position: index + 1,
-    column_default: null,
+    column_default: columnDefaultText(column, session.timeZone),
     is_nullable: column.nullable === true ? 'YES' : 'NO',
     data_type: column.mysqlType.toLowerCase(),
     character_maximum_length: character_maximum_length,
@@ -283,7 +289,7 @@ function _columnToColumns(
     collation_name: collation_name,
     column_type: column_type,
     column_key,
-    extra: '',
+    extra: columnExtraParts(column).join(' '),
     privileges: 'select,insert,update,references',
     column_comment: column.comment ?? '',
     generation_expression: '',

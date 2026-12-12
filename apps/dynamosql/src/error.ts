@@ -128,6 +128,10 @@ const ERROR_MAP: Record<string, ErrorMapEntry> = {
     code: 'ER_BAD_FIELD_ERROR',
     sqlMessage: errStr`Unknown column '${0}'`,
   },
+  default_expr_column_not_found: {
+    code: 'ER_BAD_FIELD_ERROR',
+    sqlMessage: errStr`Unknown column '${0}' in 'default value expression'`,
+  },
   ER_BAD_TABLE_ERROR: {
     code: 'ER_BAD_TABLE_ERROR',
     sqlMessage: errStr`Unknown table '${0}'`,
@@ -199,6 +203,35 @@ const ERROR_MAP: Record<string, ErrorMapEntry> = {
   ER_INVALID_DEFAULT: {
     code: 'ER_INVALID_DEFAULT',
     sqlMessage: errStr`Invalid default value for '${0}'`,
+  },
+  ER_BLOB_CANT_HAVE_DEFAULT: {
+    code: 'ER_BLOB_CANT_HAVE_DEFAULT',
+    sqlMessage: errStr`BLOB, TEXT, GEOMETRY or JSON column '${0}' can't have a default value`,
+  },
+  ER_INVALID_ON_UPDATE: {
+    code: 'ER_INVALID_ON_UPDATE',
+    sqlMessage: errStr`Invalid ON UPDATE clause for '${0}' column`,
+  },
+  ER_DEFAULT_VAL_GENERATED_NON_PRIOR: {
+    code: 'ER_DEFAULT_VAL_GENERATED_NON_PRIOR',
+    sqlMessage: errStr`Default value expression of column '${0}' cannot refer to a column defined after it if that column is a generated column or has an expression as default value.`,
+  },
+  ER_DEFAULT_VAL_GENERATED_REF_AUTO_INC: {
+    code: 'ER_DEFAULT_VAL_GENERATED_REF_AUTO_INC',
+    sqlMessage: errStr`Default value expression of column '${0}' cannot refer to an auto-increment column.`,
+  },
+  ER_DEFAULT_VAL_GENERATED_NAMED_FUNCTION_IS_NOT_ALLOWED: {
+    code: 'ER_DEFAULT_VAL_GENERATED_NAMED_FUNCTION_IS_NOT_ALLOWED',
+    sqlMessage: errStr`Default value expression of column '${0}' contains a disallowed function: \`${1}\`.`,
+  },
+  ER_DEFAULT_VAL_GENERATED_VARIABLES: {
+    code: 'ER_DEFAULT_VAL_GENERATED_VARIABLES',
+    sqlMessage: errStr`Default value expression of column '${0}' cannot refer user or system variables.`,
+  },
+  ER_DEFAULT_AS_VAL_GENERATED: {
+    code: 'ER_DEFAULT_AS_VAL_GENERATED',
+    sqlMessage:
+      'DEFAULT function cannot be used with default value expressions',
   },
   ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT: {
     code: 'ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT',

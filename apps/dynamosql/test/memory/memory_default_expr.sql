@@ -1,0 +1,79 @@
+CREATE DATABASE IF NOT EXISTS b5_expr;
+USE b5_expr;
+SET TIMESTAMP = 1700000100;
+CREATE TEMPORARY TABLE lit (
+  id INT PRIMARY KEY,
+  i INT DEFAULT 5,
+  neg INT DEFAULT -3,
+  d DECIMAL(10,2) DEFAULT 1.5,
+  s VARCHAR(10) DEFAULT 'abc',
+  dq VARCHAR(10) DEFAULT "dq",
+  dt DATE DEFAULT '2024-02-29',
+  dtm DATETIME DEFAULT '2024-02-29 12:34:56',
+  t BOOLEAN DEFAULT TRUE,
+  f BOOLEAN DEFAULT FALSE,
+  nd INT DEFAULT NULL,
+  nn INT NOT NULL DEFAULT 9,
+  plain INT
+);
+INSERT INTO lit (id) VALUES (1);
+INSERT INTO lit (id, i, s) VALUES (2, 20, 'two');
+SELECT id, i, neg, d, s, dq, dt, dtm, t, f, nd, nn, plain FROM lit ORDER BY id;
+CREATE TEMPORARY TABLE ex (
+  id INT PRIMARY KEY,
+  a INT DEFAULT 3,
+  b INT DEFAULT (a + 1),
+  c VARCHAR(20) DEFAULT (CONCAT('x', a, b)),
+  later INT,
+  d INT DEFAULT (later * 2),
+  js JSON DEFAULT (JSON_ARRAY(1, 'two')),
+  jo JSON DEFAULT (JSON_OBJECT('k', a)),
+  tx TEXT DEFAULT ('abc'),
+  cs INT DEFAULT (CAST('42' AS SIGNED)),
+  dd DATE DEFAULT (DATE '2024-01-15'),
+  cd DATE DEFAULT (CURDATE()),
+  ex2 DOUBLE DEFAULT (a / 2)
+);
+INSERT INTO ex (id, a, later) VALUES (1, 10, 4);
+INSERT INTO ex (id) VALUES (2);
+INSERT INTO ex (id, a) VALUES (3, '5');
+INSERT INTO ex (id, a, b) VALUES (4, 1, DEFAULT);
+INSERT INTO ex VALUES (5, DEFAULT, DEFAULT, DEFAULT, 7, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT);
+SELECT id, a, b, c, later, d, js, jo, tx, cs, dd, cd, ex2 FROM ex ORDER BY id;
+CREATE TEMPORARY TABLE rnd (
+  id INT PRIMARY KEY,
+  u CHAR(36) DEFAULT (UUID()),
+  r DOUBLE DEFAULT (RAND())
+);
+INSERT INTO rnd (id) VALUES (1), (2), (3);
+SELECT COUNT(*) = 3 AS rows_ok, COUNT(DISTINCT u) = 3 AS uuid_distinct, MIN(CHAR_LENGTH(u)) = 36 AS uuid_len, MIN(r) >= 0 AND MAX(r) < 1 AS rand_range FROM rnd;
+CREATE TEMPORARY TABLE kw (
+  id INT DEFAULT 1,
+  k INT DEFAULT 2,
+  v VARCHAR(5) DEFAULT 'v'
+);
+INSERT INTO kw () VALUES ();
+INSERT INTO kw () VALUES (), ();
+INSERT INTO kw VALUES ();
+INSERT INTO kw SET id = 7;
+INSERT INTO kw (id, k, v) VALUES (8, DEFAULT, DEFAULT), (9, 9, DEFAULT);
+SELECT id, k, v, DEFAULT(k) AS dk, DEFAULT(v) AS dv FROM kw ORDER BY id, k, v;
+CREATE TEMPORARY TABLE src (x INT);
+INSERT INTO src VALUES (1), (2);
+INSERT INTO kw (id, k) SELECT x + 100, x FROM src;
+SELECT id, k, v FROM kw WHERE id > 99 ORDER BY id;
+CREATE TEMPORARY TABLE up (
+  id INT PRIMARY KEY,
+  a INT DEFAULT 1,
+  b INT DEFAULT (a * 2),
+  c VARCHAR(5) DEFAULT 'c'
+);
+INSERT INTO up (id) VALUES (1);
+UPDATE up SET a = 100, b = DEFAULT WHERE id = 1;
+SELECT id, a, b, c FROM up ORDER BY id;
+UPDATE up SET c = DEFAULT WHERE id = 1;
+REPLACE INTO up (id, a) VALUES (1, 5);
+INSERT INTO up SET id = 20, a = DEFAULT;
+SELECT id, a, b, c FROM up ORDER BY id;
+USE _dynamodb;
+DROP DATABASE b5_expr;

@@ -8,6 +8,7 @@ import type {
   ColumnDef,
   EngineValue,
   Row,
+  TableInfoMap,
 } from '../engine';
 import type { ColumnRefInfo } from './column_ref_helper';
 import type {
@@ -175,27 +176,24 @@ export function buildSetReferences(
   return columnRefMap;
 }
 
-export async function evaluateDuplicateUpdate(params: {
-  session: Session;
-  signal: AbortSignal;
-  set: SetList[];
-  existing: Row;
-  inserted: CellRow;
-  columns: readonly ColumnDef[];
-  isIgnore?: boolean;
-}): Promise<DuplicateSetValue[]> {
-  const { session, signal, set, existing, inserted, columns, isIgnore } =
-    params;
+export interface SyntheticTable {
+  from: BaseFrom;
+  columnRefMap: Map<ColumnRef, ColumnRefInfo>;
+  tableInfoMap: TableInfoMap;
+}
+
+export function buildSyntheticTable(
+  columns: readonly ColumnDef[],
+  expressions: unknown[]
+): SyntheticTable {
   const from = { db: null, table: null, as: null } as unknown as BaseFrom;
-  const columnRefMap = buildSetReferences(set, from);
-  const row = {
-    source: new Map<From, Row | null>([
-      [from, lowerKeys<EngineValue>(existing)],
-    ]),
-    group: null,
-    result: null,
-  };
-  const tableInfoMap = new Map([
+  const columnRefMap = new Map<ColumnRef, ColumnRefInfo>();
+  for (const expression of expressions) {
+    walkColumnRefs(expression, (ref) => {
+      columnRefMap.set(ref as ColumnRef, { from });
+    });
+  }
+  const tableInfoMap: TableInfoMap = new Map([
     [
       from,
       {
@@ -208,6 +206,31 @@ export async function evaluateDuplicateUpdate(params: {
       },
     ],
   ]);
+  return { from, columnRefMap, tableInfoMap };
+}
+
+export async function evaluateDuplicateUpdate(params: {
+  session: Session;
+  signal: AbortSignal;
+  set: SetList[];
+  existing: Row;
+  inserted: CellRow;
+  columns: readonly ColumnDef[];
+  isIgnore?: boolean;
+}): Promise<DuplicateSetValue[]> {
+  const { session, signal, set, existing, inserted, columns, isIgnore } =
+    params;
+  const { from, columnRefMap, tableInfoMap } = buildSyntheticTable(
+    columns,
+    set.map((item) => item.value)
+  );
+  const row = {
+    source: new Map<From, Row | null>([
+      [from, lowerKeys<EngineValue>(existing)],
+    ]),
+    group: null,
+    result: null,
+  };
   const insertRow = lowerKeys(inserted);
   const state = {
     session,

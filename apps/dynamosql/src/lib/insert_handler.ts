@@ -3,6 +3,7 @@ import { logger } from '@dynamosql/shared';
 import { SQLError } from '../error';
 
 import { isDefaultValue } from './helpers/ast_helper';
+import { createColumnDefaultFiller } from './helpers/column_default';
 import { rewriteSetValue } from './helpers/duplicate_update';
 import { columnDefs } from './helpers/row_pipeline';
 import { evaluateCell } from './helpers/run_value';
@@ -116,6 +117,19 @@ async function _runInsert(
     isIgnore: is_ignore,
     subqueryValues,
   };
+  const { column_list, is_open } = await engine.getTableInfo({
+    dynamodb,
+    database: params.database,
+    table: table ?? '',
+    session,
+    signal,
+  });
+  const convertFlags = {
+    strict: session.strictMode,
+    singleRow: is_single_row,
+    ignore: is_ignore,
+    timeZone: session.timeZone,
+  };
 
   // Build the list of rows to insert
   if (ast.set && ast.set.length > 0) {
@@ -138,17 +152,7 @@ async function _runInsert(
     const { rows, queryColumns, state } =
       await SelectHandler.internalQuery(opts);
     const defs = columnDefs(queryColumns, state);
-    const names =
-      ast.columns ??
-      (
-        await engine.getTableInfo({
-          dynamodb,
-          database: params.database,
-          table: table ?? '',
-          session,
-          signal,
-        })
-      ).column_list.map((col) => col.name);
+    const names = ast.columns ?? column_list.map((col) => col.name);
     if (names.length !== defs.length) {
       throw new SQLError({ err: 'ER_WRONG_VALUE_COUNT_ON_ROW', args: [1] });
     }
@@ -180,13 +184,6 @@ async function _runInsert(
       }
     }
   } else {
-    const { column_list, is_open } = await engine.getTableInfo({
-      dynamodb,
-      database: params.database,
-      table: table ?? '',
-      session,
-      signal,
-    });
     if (is_open) {
       logger.error('unsupported insert without column names');
       throw new SQLError('unsupported');
@@ -195,12 +192,12 @@ async function _runInsert(
     const values = ast.values?.type === 'values' ? ast.values.values : [];
     if (Array.isArray(values)) {
       for (const [i, row] of values.entries()) {
-        if (row.value.length !== column_list.length) {
+        if (row.value.length !== 0 && row.value.length !== column_list.length) {
           throw new SQLError({ err: 'ER_WRONG_VALUE_COUNT_ON_ROW', args: [i] });
         }
         const obj: CellRow = {};
         for (const [j, col] of column_list.entries()) {
-          if (!isDefaultValue(row.value[j])) {
+          if (row.value.length > 0 && !isDefaultValue(row.value[j])) {
             obj[col.name] = await evaluateCell(row.value[j], writeState);
           }
         }
@@ -214,15 +211,25 @@ async function _runInsert(
     throw new SQLError('bad_table_name');
   }
   if (list.length > 0) {
+    const filler = createColumnDefaultFiller({
+      columns: column_list,
+      session,
+      signal,
+      convertFlags,
+    });
+    if (filler) {
+      const names = column_list.map((col) => col.name.toLowerCase());
+      for (const [i, row] of list.entries()) {
+        const given = new Set(
+          Object.keys(row).map((name) => name.toLowerCase())
+        );
+        const targets = new Set(names.filter((name) => !given.has(name)));
+        list[i] = await filler.fill(row, targets);
+      }
+    }
     let on_duplicate_update = ast.on_duplicate_update?.set;
     const row_alias = ast.on_duplicate_update?.row_alias;
     if (row_alias && on_duplicate_update) {
-      const { column_list } = await engine.getTableInfo({
-        dynamodb,
-        database: params.database,
-        table,
-        session,
-      });
       const insert_columns = ast.set?.length
         ? ast.set.map((item) => item.column)
         : (ast.columns ?? column_list.map((col) => col.name));

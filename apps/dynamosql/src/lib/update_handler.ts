@@ -1,7 +1,13 @@
 import { SQLError, NoSingleOperationError } from '../error';
 
+import { cellConvert, cellValueEqual } from './engine/helpers/cell_convert';
 import { getDatabaseFromUpdate, isDefaultValue } from './helpers/ast_helper';
+import {
+  createColumnDefaultFiller,
+  statementTimeCell,
+} from './helpers/column_default';
 import { resolveReferences } from './helpers/column_ref_helper';
+import { lowerKeys } from './helpers/duplicate_update';
 import { makeEngineGroups } from './helpers/engine_groups';
 import { evaluateCell } from './helpers/run_value';
 import { runSelect } from './helpers/select_modify';
@@ -9,7 +15,7 @@ import * as SchemaManager from './schema_manager';
 import * as SelectHandler from './select_handler';
 import * as TransactionManager from './transaction_manager';
 
-import type { CellValue, UpdateChange, EngineValue } from './engine';
+import type { CellRow, CellValue, UpdateChange, EngineValue } from './engine';
 import type { SubqueryValues } from './expression';
 import type { HandlerParams, ChangedResult } from './handler_types';
 import type { RequestInfo } from './helpers/column_ref_helper';
@@ -85,6 +91,12 @@ async function _multipleUpdate(
   params: HandlerParams<Update> & RequestInfo
 ): Promise<ChangedResult> {
   const { dynamodb, session, signal, ast, columnRefMap, setListMap } = params;
+  const updateConvertFlags = {
+    strict: session.strictMode,
+    singleRow: false,
+    ignore: Boolean(ast.ignore),
+    timeZone: session.timeZone,
+  };
   let affectedRows = 0;
   let changedRows = 0;
 
@@ -109,6 +121,19 @@ async function _multipleUpdate(
     const found = result_list.find((result) => result.from === object);
     const updateList: { key: EngineValue[]; set_list: SetListWithValue[] }[] =
       [];
+    const queryColumns = tableInfoMap.get(object)?.columns ?? [];
+    const columnDefs = queryColumns.flatMap((col) =>
+      col.mysqlType === undefined ? [] : [{ ...col, mysqlType: col.mysqlType }]
+    );
+    const filler = createColumnDefaultFiller({
+      columns: columnDefs,
+      session,
+      signal,
+      convertFlags: updateConvertFlags,
+    });
+    const onUpdateColumns = columnDefs.filter(
+      (column) => column.onUpdateNow === true
+    );
     for (const { key, row } of found?.list ?? []) {
       const set_list: SetListWithValue[] = [];
       for (const item of ast.set.filter(
@@ -116,16 +141,37 @@ async function _multipleUpdate(
       )) {
         let value: CellValue;
         if (isDefaultValue(item.value)) {
-          const column = tableInfoMap
-            .get(object)
-            ?.columns.find((col) => col.name_lc === item.column.toLowerCase());
+          const column = queryColumns.find(
+            (col) => col.name_lc === item.column.toLowerCase()
+          );
           if (!column) {
             throw new SQLError({
               err: 'column_not_found',
               args: [item.column],
             });
           }
-          if (column.defaultValue === undefined) {
+          if (column.defaultExpr !== undefined || column.defaultNow) {
+            const current: CellRow = lowerKeys<CellValue>(
+              row.source.get(object) ?? {}
+            );
+            for (const prior of set_list) {
+              const priorColumn = columnDefs.find(
+                (col) => col.name.toLowerCase() === prior.column.toLowerCase()
+              );
+              if (priorColumn) {
+                current[prior.column.toLowerCase()] = cellConvert(
+                  prior.value,
+                  priorColumn,
+                  updateConvertFlags
+                );
+              }
+            }
+            const filled = await filler?.fill(
+              current,
+              new Set([column.name.toLowerCase()])
+            );
+            value = filled?.[column.name.toLowerCase()] ?? null;
+          } else if (column.defaultValue === undefined) {
             if (session.strictMode && !ast.ignore) {
               throw new SQLError({
                 err: 'ER_NO_DEFAULT_FOR_FIELD',
@@ -152,6 +198,37 @@ async function _multipleUpdate(
           );
         }
         set_list.push({ column: item.column, value });
+      }
+      if (onUpdateColumns.length > 0 && set_list.length > 0) {
+        const old_row = lowerKeys<CellValue>(row.source.get(object) ?? {});
+        const changed = set_list.some((item) => {
+          const name = item.column.toLowerCase();
+          const column = columnDefs.find((col) => col.name_lc === name);
+          return (
+            column !== undefined &&
+            !cellValueEqual(
+              old_row[name],
+              cellConvert(item.value, column, updateConvertFlags)
+            )
+          );
+        });
+        if (changed) {
+          for (const column of onUpdateColumns) {
+            const assigned = set_list.some(
+              (item) => item.column.toLowerCase() === column.name_lc
+            );
+            if (!assigned) {
+              set_list.push({
+                column: column.name,
+                value: statementTimeCell({
+                  column,
+                  session,
+                  convertFlags: updateConvertFlags,
+                }),
+              });
+            }
+          }
+        }
       }
       if (set_list.length > 0) {
         updateList.push({ key, set_list });

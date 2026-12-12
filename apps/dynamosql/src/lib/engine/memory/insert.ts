@@ -1,4 +1,5 @@
 import { SQLError } from '../../../error';
+import { statementTimeCell } from '../../helpers/column_default';
 import { evaluateDuplicateUpdate } from '../../helpers/duplicate_update';
 import { cellConvert, cellValueEqual } from '../helpers/cell_convert';
 
@@ -99,11 +100,18 @@ export async function insertRowList(
         signal,
         set: on_duplicate_update,
         existing: old_row,
-        inserted: row,
+        inserted: cellRow,
         columns: data.column_list,
         isIgnore: is_ignore,
       });
       const new_row: CellRow = { ...old_row };
+      const convertFlags = {
+        strict: session.strictMode,
+        singleRow: single_row ?? false,
+        ignore: !!is_ignore,
+        timeZone: session.timeZone,
+      };
+      const assigned = new Set<string>();
       let changed = false;
       for (const { column: set_column, value } of sets) {
         const name = set_column.toLowerCase();
@@ -111,15 +119,22 @@ export async function insertRowList(
         if (!column) {
           throw new SQLError({ err: 'column_not_found', args: [set_column] });
         }
-        const stored = cellConvert(value, column, {
-          strict: session.strictMode,
-          singleRow: single_row ?? false,
-          ignore: !!is_ignore,
-          timeZone: session.timeZone,
-        });
+        const stored = cellConvert(value, column, convertFlags);
         new_row[name] = stored;
+        assigned.add(name);
         if (!cellValueEqual(old_row[name], stored)) {
           changed = true;
+        }
+      }
+      if (changed) {
+        for (const column of data.column_list) {
+          if (column.onUpdateNow && !assigned.has(column.name_lc)) {
+            new_row[column.name_lc] = statementTimeCell({
+              column,
+              session,
+              convertFlags,
+            });
+          }
         }
       }
       if (Storage.findConflicts(state, new_row, primary_key, target).length) {

@@ -593,6 +593,12 @@ export const MiscFunctions: Record<string, FunctionHandler> = {
     if (!column) {
       throw new SQLError({ err: 'column_not_found', args: [name] });
     }
+    if (column.defaultExpr !== undefined) {
+      throw new SQLError({ err: 'ER_DEFAULT_AS_VAL_GENERATED' });
+    }
+    if (column.defaultNow) {
+      return { kind: 'static', value: null };
+    }
     if (column.defaultValue === undefined) {
       throw new SQLError({
         err: 'ER_NO_DEFAULT_FOR_FIELD',
