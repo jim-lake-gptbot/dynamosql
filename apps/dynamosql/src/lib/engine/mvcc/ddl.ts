@@ -15,6 +15,7 @@ import {
   isConditionFailed,
   readAttr,
   readSnapshot,
+  snapshotCache,
   rememberSnapshot,
   rememberTxGuess,
 } from './storage';
@@ -114,9 +115,16 @@ export async function getTableList(
 export async function getTableInfo(
   params: TableInfoParams
 ): Promise<TableInfo> {
-  const snapshot = await readSnapshot(params);
-  const table =
-    snapshot && findTable(snapshot.catalog, params.database, params.table);
+  const cached = snapshotCache
+    .get(params.dynamodb)
+    ?.get(params.session.transactionDomain);
+  let table =
+    cached && findTable(cached.catalog, params.database, params.table);
+  if (table === undefined) {
+    const snapshot = await readSnapshot(params);
+    table =
+      snapshot && findTable(snapshot.catalog, params.database, params.table);
+  }
   if (table === undefined) {
     throw new SQLError({ err: 'table_not_found', args: [params.table] });
   }

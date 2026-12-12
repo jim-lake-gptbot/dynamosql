@@ -320,10 +320,7 @@ export function exactKeyItem(
       literal === undefined ||
       engineColumn === undefined ||
       !EXACT_KEY_TYPES.has(column.mysql_type) ||
-      (STRING_KEY_TYPES.has(column.mysql_type) &&
-        (typeof literal !== 'string' ||
-          (column.mysql_type === 'VARCHAR' &&
-            column.collation?.startsWith('utf8mb4_0900_') !== true)))
+      (STRING_KEY_TYPES.has(column.mysql_type) && typeof literal !== 'string')
     ) {
       return undefined;
     }

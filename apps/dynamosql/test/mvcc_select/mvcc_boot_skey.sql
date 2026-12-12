@@ -1,0 +1,18 @@
+DELETE FROM mvcc_boot.skey WHERE k = 's1';
+DELETE FROM mvcc_boot.skey WHERE k = 's2';
+SELECT k, v FROM mvcc_boot.skey ORDER BY k;
+SELECT k, v FROM mvcc_boot.skey WHERE k = 'a';
+SELECT k, v FROM mvcc_boot.skey WHERE k = 'A';
+SELECT k, v FROM mvcc_boot.skey WHERE k = '';
+SELECT k, v FROM mvcc_boot.skey WHERE v = 'y';
+SELECT k, v FROM mvcc_boot.skey WHERE v = '';
+INSERT INTO mvcc_boot.skey (k, v) VALUES ('s1', '');
+INSERT INTO mvcc_boot.skey (k, v) VALUES ('s2', 'x');
+SELECT k, v FROM mvcc_boot.skey WHERE v = '' ORDER BY k;
+SELECT k, v FROM mvcc_boot.skey WHERE v = 'x' ORDER BY k;
+DELETE FROM mvcc_boot.skey WHERE k = '';
+DELETE FROM mvcc_boot.skey WHERE k = 's1';
+SELECT k, v FROM mvcc_boot.skey WHERE v = '' ORDER BY k;
+DELETE FROM mvcc_boot.skey WHERE k = 's2';
+SELECT k, v FROM mvcc_boot.skey WHERE v = 'x' ORDER BY k;
+SELECT k, v FROM mvcc_boot.skey ORDER BY k;

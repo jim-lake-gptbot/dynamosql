@@ -26,6 +26,8 @@ const UNSUPPORTED_SQL = [
   'DELETE FROM mvcc_boot.typed WHERE id = 1.505',
   'DELETE FROM mvcc_boot.orders WHERE id = 1.5',
   "DELETE FROM mvcc_boot.orders WHERE id = 'abc'",
+  'DELETE FROM mvcc_boot.orders WHERE id = 1 AND TRUE',
+  'DELETE FROM mvcc_boot.orders WHERE 1 = 1',
 ];
 
 function parseDelete(sql: string): Delete {
