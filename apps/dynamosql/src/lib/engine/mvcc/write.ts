@@ -3,8 +3,9 @@ import { zstdCompressSync } from 'node:zlib';
 
 import { SQLError } from '../../../error';
 import { escapeIdentifier, escapeValue } from '../../../tools/dynamodb_helper';
+import { cellConvert } from '../helpers/cell_convert';
 
-import { findTable } from './catalog';
+import { findTable, toTableInfo } from './catalog';
 import {
   MVCC_TABLES,
   cancellationCodes,
@@ -19,10 +20,13 @@ import {
 import {
   decodeDecimalCoefficient,
   doubleFromOrderedBytes,
+  encodeRow,
+  fitsDecimalExactly,
   payloadJson,
 } from './values';
 
 import type { ItemRecord } from '../../../tools/dynamodb_helper';
+import type { CellRow, CellValue } from '../index';
 import type {
   EncodedKey,
   EncoderInput,
@@ -35,8 +39,20 @@ import type { ColumnDef, TableDef } from '@dynamodb/mvcc-types';
 
 const MAX_ATTEMPTS = 20;
 const MAX_TRANSACTION_ITEMS = 100;
-const MAX_TX_ID = 2n ** 64n - 1n;
 const MAX_CHANGE_ORDINAL = 0xffffffff;
+
+const STRING_KEY_TYPES: ReadonlySet<string> = new Set(['VARCHAR', 'VARBINARY']);
+const EXACT_KEY_TYPES: ReadonlySet<string> = new Set([
+  'TINYINT',
+  'SMALLINT',
+  'MEDIUMINT',
+  'INT',
+  'BIGINT',
+  'DECIMAL',
+  ...STRING_KEY_TYPES,
+]);
+
+export type KeyLiteral = string | number;
 
 interface WriteStart {
   snapshot: Snapshot;
@@ -183,18 +199,20 @@ export async function commitWithRetry(
         rememberTxGuess(ctx, tx);
         return true;
       }
-      const reloaded = await readSnapshot(ctx);
+      const [reloaded, [latest]] = await Promise.all([
+        readSnapshot(ctx),
+        ctx.dynamodb.queryQL({
+          sql: `SELECT tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} ORDER BY tx_id DESC`,
+          consistent: true,
+          limit: 1,
+        }),
+      ]);
       if (reloaded === undefined) {
         throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`, {
           cause: err,
         });
       }
       snapshot = reloaded;
-      const [latest] = await ctx.dynamodb.queryQL({
-        sql: `SELECT tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} ORDER BY tx_id DESC`,
-        consistent: true,
-        limit: 1,
-      });
       const transactionHighest =
         latest === undefined
           ? 0
@@ -258,6 +276,84 @@ export function declaredDataKey(
     throw new SQLError({ err: 'ER_DATA_OUT_OF_RANGE', args: [key.name] });
   }
   return { name: key.name, attr, encoded };
+}
+
+export function keyLiteral(expr: unknown): KeyLiteral | undefined {
+  if (
+    typeof expr !== 'object' ||
+    expr === null ||
+    !('type' in expr) ||
+    !('value' in expr)
+  ) {
+    return undefined;
+  }
+  const { type, value } = expr;
+  if (
+    (type === 'number' || type === 'bigint') &&
+    (typeof value === 'number' || typeof value === 'string')
+  ) {
+    return value;
+  }
+  if (
+    (type === 'single_quote_string' || type === 'double_quote_string') &&
+    typeof value === 'string'
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+export function exactKeyItem(
+  table: TableDef,
+  columns: ColumnDef[],
+  literals: Map<string, KeyLiteral>,
+  timeZone: string
+): ItemRecord | undefined {
+  const engineColumns = toTableInfo(table).column_list;
+  const keyRow: CellRow = {};
+  for (const column of columns) {
+    const literal = literals.get(column.column_name.toLowerCase());
+    const engineColumn = engineColumns.find(
+      (item) => item.name === column.column_name
+    );
+    if (
+      literal === undefined ||
+      engineColumn === undefined ||
+      !EXACT_KEY_TYPES.has(column.mysql_type) ||
+      (STRING_KEY_TYPES.has(column.mysql_type) &&
+        (typeof literal !== 'string' ||
+          (column.mysql_type === 'VARCHAR' &&
+            column.collation?.startsWith('utf8mb4_0900_') !== true)))
+    ) {
+      return undefined;
+    }
+    if (column.mysql_type === 'DECIMAL') {
+      if (!fitsDecimalExactly(column, literal)) {
+        return undefined;
+      }
+      keyRow[column.column_name] = String(literal);
+      continue;
+    }
+    let value: CellValue;
+    try {
+      value = cellConvert(literal, engineColumn, {
+        strict: true,
+        singleRow: true,
+        ignore: false,
+        timeZone,
+      });
+    } catch (err) {
+      if (err instanceof SQLError) {
+        return undefined;
+      }
+      throw err;
+    }
+    if (value === null || String(value) !== String(literal)) {
+      return undefined;
+    }
+    keyRow[column.column_name] = value;
+  }
+  return encodeRow(table, keyRow);
 }
 
 export function secondaryWrites(
@@ -326,7 +422,7 @@ export function secondaryWrites(
           bound: [
             { S: 'ALL' },
             { B: encoder.encode(values, 0, 0) },
-            { B: encoder.encode(values, MAX_TX_ID, MAX_CHANGE_ORDINAL) },
+            { B: encoder.encode(values, snapshot.highest, MAX_CHANGE_ORDINAL) },
           ],
         });
       }
@@ -385,7 +481,10 @@ export function changeJson(
   return `{"kind":"${kind}","table_uuid":${JSON.stringify(table.table_uuid)},"dynamodb_table":${JSON.stringify(dynamodbTable)},"pk":${payloadJson(pk)}${valuesPart}}`;
 }
 
-function keyAttr(type: 'B' | 'N' | 'S', value: EncodedKey): AttributeValue {
+export function keyAttr(
+  type: 'B' | 'N' | 'S',
+  value: EncodedKey
+): AttributeValue {
   if (type === 'B') {
     return { B: Buffer.from(value as Buffer) };
   }
@@ -399,7 +498,7 @@ export function isEmptyKey(attr: AttributeValue): boolean {
   return attr.S === '' || (attr.B !== undefined && attr.B.length === 0);
 }
 
-function encoderInput(col: ColumnDef, row: ItemRecord): EncoderInput {
+export function encoderInput(col: ColumnDef, row: ItemRecord): EncoderInput {
   const attr = row[col.dynamodb_name];
   if (attr === undefined || attr.NULL === true) {
     return null;

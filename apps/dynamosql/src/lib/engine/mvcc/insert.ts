@@ -3,7 +3,12 @@ import { escapeIdentifier } from '../../../tools/dynamodb_helper';
 import { cellConvert } from '../helpers/cell_convert';
 
 import { toTableInfo } from './catalog';
-import { MVCC_TABLES, isVisible, readAttr, tableEncoders } from './storage';
+import {
+  MVCC_TABLES,
+  firstVisibleVersion,
+  readAttr,
+  tableEncoders,
+} from './storage';
 import { encodeRow, fitsDecimalExactly } from './values';
 import {
   assertItemLimit,
@@ -18,7 +23,6 @@ import {
 
 import type { ItemRecord } from '../../../tools/dynamodb_helper';
 import type { AffectedResult, CellRow, InsertParams } from '../index';
-import type { MvccContext, Snapshot } from './storage';
 import type { DataKey } from './write';
 
 const ROW_ID_RESERVE = 32;
@@ -192,32 +196,40 @@ export async function insertRowList(
         ...writes.changes,
       ];
 
+      const checks = writes.uniqueChecks.map((check) => ({
+        keyName: check.keyName,
+        keyValue: check.keyValue,
+        query: { sql: check.sql, bound: check.bound },
+      }));
       if (declared.length > 0) {
-        const rows = await ctx.dynamodb.queryQL({
-          sql: `SELECT * FROM ${escapeIdentifier(`_${table.dynamodb_table}`)} WHERE ${escapeIdentifier(dataKey.name)} = ? AND TX_ID <= ${current.highest} ORDER BY TX_ID DESC`,
-          bound: [dataKey.attr],
-          consistent: true,
+        checks.unshift({
+          keyName: 'PRIMARY',
+          keyValue:
+            dataKey.attr.B === undefined
+              ? String(dataKey.attr.S ?? dataKey.attr.N)
+              : Buffer.from(dataKey.attr.B).toString('hex'),
+          query: {
+            sql: `SELECT * FROM ${escapeIdentifier(`_${table.dynamodb_table}`)} WHERE ${escapeIdentifier(dataKey.name)} = ? AND TX_ID <= ${current.highest} ORDER BY TX_ID DESC`,
+            bound: [dataKey.attr],
+          },
         });
-        const keyValue =
-          dataKey.attr.B === undefined
-            ? String(dataKey.attr.S ?? dataKey.attr.N)
-            : Buffer.from(dataKey.attr.B).toString('hex');
-        await throwIfLiveVisible(ctx, current, rows, 'PRIMARY', keyValue);
       }
-      for (const check of writes.uniqueChecks) {
-        const rows = await ctx.dynamodb.queryQL({
-          sql: check.sql,
-          bound: check.bound,
-          consistent: true,
-        });
-        await throwIfLiveVisible(
-          ctx,
-          current,
-          rows,
-          check.keyName,
-          check.keyValue
-        );
-      }
+      const versions = await Promise.all(
+        checks.map((check) => firstVisibleVersion(ctx, current, check.query))
+      );
+      versions.forEach((version, i) => {
+        const check = checks[i];
+        if (
+          check !== undefined &&
+          version !== undefined &&
+          version.DELETED?.BOOL !== true
+        ) {
+          throw new SQLError({
+            err: 'dup_primary_key_entry',
+            args: [check.keyValue, check.keyName],
+          });
+        }
+      });
 
       return {
         snapshot: current,
@@ -230,27 +242,4 @@ export async function insertRowList(
     }
   );
   return { affectedRows: committed ? 1 : 0 };
-}
-
-async function throwIfLiveVisible(
-  ctx: MvccContext,
-  snapshot: Snapshot,
-  rows: ItemRecord[],
-  keyName: string,
-  keyValue: string
-): Promise<void> {
-  for (const row of rows) {
-    ctx.signal?.throwIfAborted();
-    const txId = Number(readAttr(row, keyName, 'TX_ID', 'N'));
-    if (!(await isVisible(ctx, snapshot, txId))) {
-      continue;
-    }
-    if (row.DELETED?.BOOL !== true) {
-      throw new SQLError({
-        err: 'dup_primary_key_entry',
-        args: [keyValue, keyName],
-      });
-    }
-    return;
-  }
 }

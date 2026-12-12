@@ -71,6 +71,7 @@ export interface QueryQLParams {
   signal?: AbortSignal;
   consistent?: boolean;
   limit?: number;
+  pageSize?: number;
   bound?: AttributeValue[];
 }
 export interface WaitForTableParams {
@@ -160,7 +161,7 @@ export class DynamoDB {
       Statement: namespacePartiQL(params.sql, this.namespace),
       Parameters: params.bound,
       ConsistentRead: params.consistent,
-      Limit: 3,
+      Limit: params.pageSize ?? 3,
       ReturnValuesOnConditionCheckFailure:
         params.return ?? ReturnValuesOnConditionCheckFailure.NONE,
     });

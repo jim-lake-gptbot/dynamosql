@@ -1,17 +1,20 @@
 import { zstdDecompressSync } from 'node:zlib';
 
 import { SQLError } from '../../../error';
-import { escapeIdentifier, escapeValue } from '../../../tools/dynamodb_helper';
+import { escapeIdentifier } from '../../../tools/dynamodb_helper';
+import { parallelLimit } from '../../../tools/parallel_limit';
+import { isColumnRef } from '../../helpers/ast_helper';
 import { SQLDate } from '../../types/sql_date';
 import { SQLDateTime } from '../../types/sql_datetime';
 import { SQLTime } from '../../types/sql_time';
 
-import { findTable, toTableInfo } from './catalog';
+import { findTable, primaryColumnsOf, toTableInfo } from './catalog';
 import {
-  MVCC_TABLES,
+  firstVisibleVersion,
   isVisible,
   readAttr,
   readSnapshot,
+  snapshotCache,
   tableEncoders,
 } from './storage';
 import {
@@ -19,29 +22,38 @@ import {
   decodeDecimalCoefficient,
   doubleFromOrderedBytes,
 } from './values';
+import {
+  declaredDataKey,
+  encoderInput,
+  exactKeyItem,
+  isEmptyKey,
+  keyAttr,
+  keyLiteral,
+} from './write';
 
 import type { ItemRecord } from '../../../tools/dynamodb_helper';
 import type {
   CellRow,
   CellValue,
+  FromJoin,
   RowListParams,
   RowListResult,
 } from '../index';
 import type { MvccContext, Snapshot } from './storage';
+import type { KeyLiteral } from './write';
+import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import type { ColumnDef, TableDef } from '@dynamodb/mvcc-types';
 
-const MAX_ATTEMPTS = 20;
 const BATCH_SIZE = 100;
+const SCAN_PAGE_SIZE = 1000;
+const ROW_READ_CONCURRENCY = 16;
 const SECONDS_PER_DAY = 86400;
 const MICROS_PER_SECOND = 1000000n;
 const MAX_TIME_MICROS = 3020399000000n;
 const MIN_YEAR = 1901;
 const MAX_YEAR = 2155;
-
-interface ChangePayload {
-  overflow?: boolean;
-  changes: { dynamodb_table?: string }[];
-}
+const SCHEMA_CHANGED_MESSAGE =
+  'mvcc table definition changed during the read; retry the statement';
 
 export async function getRowList(
   params: RowListParams
@@ -51,17 +63,42 @@ export async function getRowList(
     session: params.session,
     signal: params.signal,
   };
-  const snapshot = await readSnapshot(ctx);
-  if (snapshot === undefined) {
+  const cached = snapshotCache
+    .get(ctx.dynamodb)
+    ?.get(ctx.session.transactionDomain);
+  const fresh = readSnapshot(ctx);
+  fresh.catch(() => undefined);
+  let launch = cached ?? (await fresh);
+  if (
+    launch !== undefined &&
+    launch === cached &&
+    params.list.some(
+      (from) =>
+        findTable(cached.catalog, from.db ?? '', from.table) === undefined
+    )
+  ) {
+    launch = await fresh;
+  }
+  if (launch === undefined) {
     throw new SQLError({
       err: 'table_not_found',
       args: [params.list[0]?.table ?? ''],
     });
   }
+  const snapshot = fresh.then((resolved) => {
+    if (resolved === undefined) {
+      throw new SQLError({
+        err: 'table_not_found',
+        args: [params.list[0]?.table ?? ''],
+      });
+    }
+    return resolved;
+  });
+  snapshot.catch(() => undefined);
   const sourceMap: RowListResult['sourceMap'] = new Map();
   const tableInfoMap: RowListResult['tableInfoMap'] = new Map();
   for (const from of params.list) {
-    const def = findTable(snapshot.catalog, from.db ?? '', from.table);
+    const def = findTable(launch.catalog, from.db ?? '', from.table);
     if (def === undefined) {
       throw new SQLError({ err: 'table_not_found', args: [from.table] });
     }
@@ -70,271 +107,410 @@ export async function getRowList(
       name_lc: column.name.toLowerCase(),
     }));
     tableInfoMap.set(from, { isCaseSensitive: false, is_open: false, columns });
-    sourceMap.set(from, rowBatches(ctx, def, snapshot));
+    const equalities = new Map<string, KeyLiteral>();
+    if (
+      !from.join?.includes('LEFT') &&
+      params.nullableFroms?.has(from) !== true
+    ) {
+      collectEqualities(params, from, params.where, equalities);
+    }
+    sourceMap.set(
+      from,
+      rowBatches(ctx, from, def, launch, snapshot, equalities)
+    );
   }
   return { sourceMap, tableInfoMap, orderMap: new Map() };
 }
 
-async function* rowBatches(
+function collectEqualities(
+  params: RowListParams,
+  from: FromJoin,
+  expr: unknown,
+  equalities: Map<string, KeyLiteral>
+): void {
+  if (
+    typeof expr !== 'object' ||
+    expr === null ||
+    !('type' in expr) ||
+    expr.type !== 'binary_expr' ||
+    !('operator' in expr) ||
+    !('left' in expr) ||
+    !('right' in expr)
+  ) {
+    return;
+  }
+  if (expr.operator === 'AND') {
+    collectEqualities(params, from, expr.left, equalities);
+    collectEqualities(params, from, expr.right, equalities);
+    return;
+  }
+  if (expr.operator !== '=') {
+    return;
+  }
+  const ref = isColumnRef(expr.left) ? expr.left : expr.right;
+  const literal = keyLiteral(ref === expr.left ? expr.right : expr.left);
+  if (
+    !isColumnRef(ref) ||
+    literal === undefined ||
+    typeof ref.column !== 'string' ||
+    params.columnRefMap.get(ref)?.from !== from
+  ) {
+    return;
+  }
+  const name = ref.column.toLowerCase();
+  if (!equalities.has(name)) {
+    equalities.set(name, literal);
+  }
+}
+
+function sameSnapshot(a: Snapshot, b: Snapshot): boolean {
+  return (
+    a.head === b.head &&
+    a.highest === b.highest &&
+    a.floor === b.floor &&
+    a.schemaId === b.schemaId
+  );
+}
+
+function keyText(attr: AttributeValue | undefined): string {
+  if (attr === undefined) {
+    throw new Error('mvcc version is missing its row key');
+  }
+  return attr.B !== undefined
+    ? `B${Buffer.from(attr.B).toString('hex')}`
+    : attr.S !== undefined
+      ? `S${attr.S}`
+      : `N${attr.N}`;
+}
+
+type ReadPlan =
+  | { kind: 'rows'; rows: CellRow[] }
+  | { kind: 'scan'; pages: AsyncIterator<ItemRecord[]> };
+
+async function planRead(
   ctx: MvccContext,
-  def: TableDef,
-  first: Snapshot
-): AsyncIterable<CellRow[]> {
+  from: FromJoin,
+  tableUuid: string,
+  snapshot: Snapshot,
+  equalities: Map<string, KeyLiteral>
+): Promise<{
+  def: TableDef;
+  plan: ReadPlan;
+  first?: IteratorResult<ItemRecord[]>;
+}> {
+  const def = findTable(snapshot.catalog, from.db ?? '', from.table);
+  if (def === undefined || def.table_uuid !== tableUuid) {
+    throw new Error(SCHEMA_CHANGED_MESSAGE);
+  }
   const encoders = tableEncoders.get(def);
   if (encoders === undefined) {
     throw new Error(`mvcc table ${def.name} has no loaded index encoders`);
   }
-  const dataTable = `_${def.dynamodb_table}`;
+  const dataTable = escapeIdentifier(`_${def.dynamodb_table}`);
   const keyName = encoders.primary.key.name;
-  let snapshot = first;
-  for (let attempt = 1; ; attempt++) {
-    ctx.signal?.throwIfAborted();
-    let emitted = false;
-    let batch: CellRow[] = [];
-    let group: ItemRecord[] = [];
-    let groupKey: string | undefined;
-
-    async function closeGroup(): Promise<void> {
-      const versions = group.sort(
-        (a, b) =>
-          readAttr(b, dataTable, 'TX_ID', 'N') -
-          readAttr(a, dataTable, 'TX_ID', 'N')
-      );
-      group = [];
-      for (const version of versions) {
-        const txId = readAttr(version, dataTable, 'TX_ID', 'N');
-        if (!(await isVisible(ctx, snapshot, txId))) {
-          continue;
-        }
-        if (version.DELETED?.BOOL === true) {
-          return;
-        }
-        const row: CellRow = {};
-        for (const column of def.columns) {
-          const attr = version[column.dynamodb_name];
-          let value: CellValue;
-          if (attr === undefined || attr.NULL === true) {
-            value = null;
-          } else if (attr.S !== undefined) {
-            value = attr.S;
-          } else if (attr.B !== undefined) {
-            const bytes = attr.B;
-            switch (column.mysql_type) {
-              case 'DOUBLE':
-              case 'FLOAT':
-                value = doubleFromOrderedBytes(bytes);
-                break;
-              case 'DECIMAL':
-                value = decimalText(column, decodeDecimalCoefficient(bytes));
-                break;
-              case 'JSON':
-                value = zstdDecompressSync(bytes).toString('utf8');
-                break;
-              default:
-                value = Buffer.from(bytes);
-            }
-          } else if (attr.N !== undefined) {
-            const text = attr.N;
-            switch (column.mysql_type) {
-              case 'TINYINT':
-              case 'SMALLINT':
-              case 'MEDIUMINT':
-              case 'INT':
-              case 'BIGINT':
-              case 'BIT': {
-                if (!/^-?\d+$/.test(text)) {
-                  throw storageError(column);
-                }
-                const big = BigInt(text);
-                const safe = Number(big);
-                if (Number.isSafeInteger(safe)) {
-                  value = safe;
-                } else if (
-                  column.mysql_type === 'BIGINT' ||
-                  column.mysql_type === 'BIT'
-                ) {
-                  value = big;
-                } else {
-                  throw storageError(column);
-                }
-                break;
-              }
-              case 'DECIMAL':
-              case 'FLOAT':
-              case 'DOUBLE': {
-                value = Number(text);
-                if (!Number.isFinite(value)) {
-                  throw storageError(column);
-                }
-                break;
-              }
-              case 'YEAR': {
-                const year = Number(text);
-                if (
-                  !Number.isInteger(year) ||
-                  year < MIN_YEAR ||
-                  year > MAX_YEAR
-                ) {
-                  throw storageError(column);
-                }
-                value = year;
-                break;
-              }
-              case 'DATE': {
-                const days = Number(text);
-                if (!Number.isInteger(days)) {
-                  throw storageError(column);
-                }
-                value = new SQLDate({
-                  time: days * SECONDS_PER_DAY,
-                  timeZone: '+00:00',
-                });
-                break;
-              }
-              case 'DATETIME':
-              case 'TIMESTAMP': {
-                const micros = BigInt(text);
-                const seconds =
-                  micros >= 0n
-                    ? micros / MICROS_PER_SECOND
-                    : (micros - MICROS_PER_SECOND + 1n) / MICROS_PER_SECOND;
-                value = new SQLDateTime({
-                  time: Number(seconds),
-                  fraction: Number(micros - seconds * MICROS_PER_SECOND) / 1e6,
-                  decimals: declaredFsp(column),
-                });
-                break;
-              }
-              case 'TIME': {
-                const micros = BigInt(text);
-                if (micros > MAX_TIME_MICROS || micros < -MAX_TIME_MICROS) {
-                  throw storageError(column);
-                }
-                value = new SQLTime({
-                  time: Number(micros) / 1e6,
-                  decimals: declaredFsp(column),
-                });
-                break;
-              }
-              default:
-                throw storageError(column);
-            }
-          } else {
-            throw storageError(column);
-          }
-          row[column.column_name] = value;
-        }
-        batch.push(row);
-        return;
-      }
+  const timeZone = ctx.session.timeZone;
+  const primaryColumns = primaryColumnsOf(def);
+  const primaryItem =
+    primaryColumns.length > 0
+      ? exactKeyItem(def, primaryColumns, equalities, timeZone)
+      : undefined;
+  if (primaryItem !== undefined) {
+    const lookup = declaredDataKey(encoders, primaryItem);
+    if (isEmptyKey(lookup.attr)) {
+      return { def, plan: { kind: 'rows', rows: [] } };
     }
-
-    const scan = ctx.dynamodb.queryQLIter({
-      sql: `SELECT * FROM ${escapeIdentifier(dataTable)} WHERE TX_ID <= ${snapshot.highest}`,
-      consistent: true,
-      signal: ctx.signal,
+    const version = await firstVisibleVersion(ctx, snapshot, {
+      sql: `SELECT * FROM ${dataTable} WHERE ${escapeIdentifier(lookup.name)} = ? AND TX_ID <= ${snapshot.highest} ORDER BY TX_ID DESC`,
+      bound: [lookup.attr],
     });
-    for await (const page of scan) {
-      ctx.signal?.throwIfAborted();
-      for (const item of page) {
-        const attr = item[keyName];
-        if (attr === undefined) {
-          throw new Error(`mvcc ${dataTable} row is missing ${keyName}`);
-        }
-        const key =
-          attr.B !== undefined
-            ? `B${Buffer.from(attr.B).toString('hex')}`
-            : attr.S !== undefined
-              ? `S${attr.S}`
-              : `N${attr.N}`;
-        if (key !== groupKey) {
-          await closeGroup();
-          groupKey = key;
-        }
-        group.push(item);
-      }
-      if (batch.length >= BATCH_SIZE) {
-        emitted = true;
-        yield batch;
-        batch = [];
-      }
-    }
-    await closeGroup();
-
-    const current = await readSnapshot(ctx);
-    if (current === undefined) {
-      throw new Error(
-        `mvcc ${MVCC_TABLES.state} has no row for ${ctx.session.transactionDomain}`
-      );
-    }
-    let consistent = current.floor <= snapshot.floor;
-    let cursor = current.head;
-    while (consistent && cursor !== snapshot.head) {
-      ctx.signal?.throwIfAborted();
-      if (cursor === 0) {
-        consistent = false;
-        break;
-      }
-      const [tx] = await ctx.dynamodb.queryQL({
-        sql: `SELECT parent_tx_id, payload_zstd FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND tx_id = ${cursor}`,
-        consistent: true,
-        limit: 1,
-        signal: ctx.signal,
-      });
-      if (tx === undefined) {
-        throw new Error(
-          `mvcc ${MVCC_TABLES.transaction} has no row for tx ${cursor}`
-        );
-      }
-      const payload = JSON.parse(
-        zstdDecompressSync(
-          readAttr(tx, MVCC_TABLES.transaction, 'payload_zstd', 'B')
-        ).toString('utf8')
-      ) as ChangePayload;
-      const changes = [...payload.changes];
-      if (payload.overflow === true) {
-        const spills = ctx.dynamodb.queryQLIter({
-          sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.spill)} WHERE tx_id = ${cursor}`,
-          consistent: true,
-          signal: ctx.signal,
-        });
-        for await (const page of spills) {
-          for (const spill of page) {
-            const spilled = JSON.parse(
-              zstdDecompressSync(
-                readAttr(spill, MVCC_TABLES.spill, 'payload_zstd', 'B')
-              ).toString('utf8')
-            ) as ChangePayload;
-            changes.push(...spilled.changes);
-          }
-        }
-      }
-      if (
-        changes.some((change) => change.dynamodb_table === def.dynamodb_table)
-      ) {
-        consistent = false;
-      }
-      cursor = readAttr(tx, MVCC_TABLES.transaction, 'parent_tx_id', 'N');
-    }
-
-    if (!consistent) {
-      if (
-        emitted ||
-        attempt >= MAX_ATTEMPTS ||
-        current.schemaId !== snapshot.schemaId
-      ) {
-        throw new Error(
-          'mvcc read overlapped a concurrent commit or vacuum; retry the statement'
-        );
-      }
-      snapshot = current;
+    const rows =
+      version === undefined || version.DELETED?.BOOL === true
+        ? []
+        : [decodeRow(def, version)];
+    return { def, plan: { kind: 'rows', rows } };
+  }
+  const ranked = [...encoders.secondary].sort(
+    (a, b) => Number(b.index.unique) - Number(a.index.unique)
+  );
+  for (const encoder of ranked) {
+    const item = exactKeyItem(def, encoder.columns, equalities, timeZone);
+    if (item === undefined) {
       continue;
     }
-    if (batch.length > 0) {
-      yield batch;
+    const values = encoder.columns.map((col) => encoderInput(col, item));
+    const indexTable = escapeIdentifier(`_${encoder.index.dynamodb_table}`);
+    let entries: ItemRecord[];
+    if (encoder.indexType === 'BTREE') {
+      entries = await ctx.dynamodb.queryQL({
+        sql: `SELECT * FROM ${indexTable} WHERE INDEX_PARTITION = ? AND INDEX_TX_ID BETWEEN ? AND ? ORDER BY INDEX_TX_ID DESC`,
+        bound: [
+          { S: 'ALL' },
+          { B: encoder.encode(values, 0, 0) },
+          { B: encoder.encode(values, snapshot.highest, 0xffffffff) },
+        ],
+        consistent: true,
+        signal: ctx.signal,
+      });
+    } else {
+      const partition = keyAttr(encoder.key.type, encoder.encode(values));
+      if (isEmptyKey(partition)) {
+        continue;
+      }
+      entries = await ctx.dynamodb.queryQL({
+        sql: `SELECT * FROM ${indexTable} WHERE ${escapeIdentifier(encoder.key.name)} = ? AND TX_ID <= ${snapshot.highest} ORDER BY TX_ID DESC`,
+        bound: [partition],
+        consistent: true,
+        signal: ctx.signal,
+      });
+    }
+    const resolved = new Set<string>();
+    const targets: AttributeValue[] = [];
+    for (const entry of entries) {
+      const target = entry[keyName];
+      if (target === undefined) {
+        throw new Error(`mvcc ${indexTable} entry is missing ${keyName}`);
+      }
+      const identity = keyText(target);
+      if (
+        resolved.has(identity) ||
+        !(await isVisible(
+          ctx,
+          snapshot,
+          readAttr(entry, indexTable, 'TX_ID', 'N')
+        ))
+      ) {
+        continue;
+      }
+      resolved.add(identity);
+      if (entry.DELETED?.BOOL !== true) {
+        targets.push(target);
+      }
+    }
+    const versions = await parallelLimit(
+      targets,
+      ROW_READ_CONCURRENCY,
+      async (target) =>
+        firstVisibleVersion(ctx, snapshot, {
+          sql: `SELECT * FROM ${dataTable} WHERE ${escapeIdentifier(keyName)} = ? AND TX_ID <= ${snapshot.highest} ORDER BY TX_ID DESC`,
+          bound: [target],
+        })
+    );
+    const rows = versions
+      .filter(
+        (version): version is ItemRecord =>
+          version !== undefined && version.DELETED?.BOOL !== true
+      )
+      .map((version) => decodeRow(def, version));
+    return { def, plan: { kind: 'rows', rows } };
+  }
+  const pages = ctx.dynamodb.queryQLIter({
+    sql: `SELECT * FROM ${dataTable} WHERE TX_ID <= ${snapshot.highest}`,
+    consistent: true,
+    pageSize: SCAN_PAGE_SIZE,
+    signal: ctx.signal,
+  });
+  return { def, plan: { kind: 'scan', pages }, first: await pages.next() };
+}
+
+async function* rowBatches(
+  ctx: MvccContext,
+  from: FromJoin,
+  launchDef: TableDef,
+  launch: Snapshot,
+  fresh: Promise<Snapshot>,
+  equalities: Map<string, KeyLiteral>
+): AsyncIterable<CellRow[]> {
+  const speculative = planRead(
+    ctx,
+    from,
+    launchDef.table_uuid,
+    launch,
+    equalities
+  );
+  speculative.catch(() => undefined);
+  const current = await fresh;
+  const read = sameSnapshot(current, launch)
+    ? await speculative
+    : await planRead(ctx, from, launchDef.table_uuid, current, equalities);
+  const { def, plan } = read;
+  if (
+    def !== launchDef &&
+    JSON.stringify(def.columns) !== JSON.stringify(launchDef.columns)
+  ) {
+    throw new Error(SCHEMA_CHANGED_MESSAGE);
+  }
+  if (plan.kind === 'rows') {
+    if (plan.rows.length > 0) {
+      yield plan.rows;
     }
     return;
   }
+  const encoders = tableEncoders.get(def);
+  if (encoders === undefined) {
+    throw new Error(`mvcc table ${def.name} has no loaded index encoders`);
+  }
+  const keyName = encoders.primary.key.name;
+  let batch: CellRow[] = [];
+  let group: ItemRecord[] = [];
+  let groupKey: string | undefined;
+
+  async function closeGroup(): Promise<void> {
+    const versions = group.sort(
+      (a, b) =>
+        readAttr(b, def.dynamodb_table, 'TX_ID', 'N') -
+        readAttr(a, def.dynamodb_table, 'TX_ID', 'N')
+    );
+    group = [];
+    for (const version of versions) {
+      const txId = readAttr(version, def.dynamodb_table, 'TX_ID', 'N');
+      if (!(await isVisible(ctx, current, txId))) {
+        continue;
+      }
+      if (version.DELETED?.BOOL !== true) {
+        batch.push(decodeRow(def, version));
+      }
+      return;
+    }
+  }
+
+  for (
+    let page = read.first;
+    page !== undefined && page.done !== true;
+    page = await plan.pages.next()
+  ) {
+    ctx.signal?.throwIfAborted();
+    for (const item of page.value) {
+      const key = keyText(item[keyName]);
+      if (key !== groupKey) {
+        await closeGroup();
+        groupKey = key;
+      }
+      group.push(item);
+    }
+    if (batch.length >= BATCH_SIZE) {
+      yield batch;
+      batch = [];
+    }
+  }
+  await closeGroup();
+  if (batch.length > 0) {
+    yield batch;
+  }
+}
+
+function decodeRow(def: TableDef, version: ItemRecord): CellRow {
+  const row: CellRow = {};
+  for (const column of def.columns) {
+    const attr = version[column.dynamodb_name];
+    let value: CellValue;
+    if (attr === undefined || attr.NULL === true) {
+      value = null;
+    } else if (attr.S !== undefined) {
+      value = attr.S;
+    } else if (attr.B !== undefined) {
+      const bytes = attr.B;
+      switch (column.mysql_type) {
+        case 'DOUBLE':
+        case 'FLOAT':
+          value = doubleFromOrderedBytes(bytes);
+          break;
+        case 'DECIMAL':
+          value = decimalText(column, decodeDecimalCoefficient(bytes));
+          break;
+        case 'JSON':
+          value = zstdDecompressSync(bytes).toString('utf8');
+          break;
+        default:
+          value = Buffer.from(bytes);
+      }
+    } else if (attr.N !== undefined) {
+      const text = attr.N;
+      switch (column.mysql_type) {
+        case 'TINYINT':
+        case 'SMALLINT':
+        case 'MEDIUMINT':
+        case 'INT':
+        case 'BIGINT':
+        case 'BIT': {
+          if (!/^-?\d+$/.test(text)) {
+            throw storageError(column);
+          }
+          const big = BigInt(text);
+          const safe = Number(big);
+          if (Number.isSafeInteger(safe)) {
+            value = safe;
+          } else if (
+            column.mysql_type === 'BIGINT' ||
+            column.mysql_type === 'BIT'
+          ) {
+            value = big;
+          } else {
+            throw storageError(column);
+          }
+          break;
+        }
+        case 'DECIMAL':
+        case 'FLOAT':
+        case 'DOUBLE': {
+          value = Number(text);
+          if (!Number.isFinite(value)) {
+            throw storageError(column);
+          }
+          break;
+        }
+        case 'YEAR': {
+          const year = Number(text);
+          if (!Number.isInteger(year) || year < MIN_YEAR || year > MAX_YEAR) {
+            throw storageError(column);
+          }
+          value = year;
+          break;
+        }
+        case 'DATE': {
+          const days = Number(text);
+          if (!Number.isInteger(days)) {
+            throw storageError(column);
+          }
+          value = new SQLDate({
+            time: days * SECONDS_PER_DAY,
+            timeZone: '+00:00',
+          });
+          break;
+        }
+        case 'DATETIME':
+        case 'TIMESTAMP': {
+          const micros = BigInt(text);
+          const seconds =
+            micros >= 0n
+              ? micros / MICROS_PER_SECOND
+              : (micros - MICROS_PER_SECOND + 1n) / MICROS_PER_SECOND;
+          value = new SQLDateTime({
+            time: Number(seconds),
+            fraction: Number(micros - seconds * MICROS_PER_SECOND) / 1e6,
+            decimals: declaredFsp(column),
+          });
+          break;
+        }
+        case 'TIME': {
+          const micros = BigInt(text);
+          if (micros > MAX_TIME_MICROS || micros < -MAX_TIME_MICROS) {
+            throw storageError(column);
+          }
+          value = new SQLTime({
+            time: Number(micros) / 1e6,
+            decimals: declaredFsp(column),
+          });
+          break;
+        }
+        default:
+          throw storageError(column);
+      }
+    } else {
+      throw storageError(column);
+    }
+    row[column.column_name] = value;
+  }
+  return row;
 }
 
 function declaredFsp(column: ColumnDef): number {

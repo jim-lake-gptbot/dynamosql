@@ -15,12 +15,15 @@ import type { Session } from '../../../session';
 import type { KeyDefinition } from '../../../tools/dynamodb';
 import type { ItemRecord } from '../../../tools/dynamodb_helper';
 import type { DynamoDBClient } from '../../handler_types';
+import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import type {
   ColumnDef,
   SchemaCatalog,
   SecondaryIndexDef,
   TableDef,
 } from '@dynamodb/mvcc-types';
+
+const VERSION_PAGE_SIZE = 2;
 
 export interface MvccContext {
   dynamodb: DynamoDBClient;
@@ -329,6 +332,7 @@ export async function readSnapshot(
 interface ChainWalk {
   ids: Set<number>;
   cursor: number;
+  pending: Promise<void>;
 }
 
 const chainWalks = new WeakMap<Snapshot, ChainWalk>();
@@ -350,7 +354,11 @@ export async function isVisible(
   }
   let walk = chainWalks.get(snapshot);
   if (walk === undefined) {
-    walk = { ids: new Set<number>([snapshot.head]), cursor: snapshot.head };
+    walk = {
+      ids: new Set<number>([snapshot.head]),
+      cursor: snapshot.head,
+      pending: Promise.resolve(),
+    };
     chainWalks.set(snapshot, walk);
   }
   const domain = ctx.session.transactionDomain;
@@ -364,34 +372,67 @@ export async function isVisible(
     links = new Map();
     domains.set(domain, links);
   }
-  let fetched = new Map<number, number>();
-  while (walk.cursor > txId) {
-    ctx.signal?.throwIfAborted();
-    let parent = links.get(walk.cursor) ?? fetched.get(walk.cursor);
-    if (parent === undefined) {
-      const rows = await ctx.dynamodb.queryQL({
-        sql: `SELECT tx_id, parent_tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id BETWEEN ${txId} AND ${walk.cursor}`,
-        consistent: true,
-        signal: ctx.signal,
-      });
-      fetched = new Map(
-        rows.map((row) => [
-          readAttr(row, MVCC_TABLES.transaction, 'tx_id', 'N'),
-          readAttr(row, MVCC_TABLES.transaction, 'parent_tx_id', 'N'),
-        ])
-      );
-      parent = fetched.get(walk.cursor);
+  const chain = walk;
+  const linkMap = links;
+  async function advance(): Promise<void> {
+    let fetched = new Map<number, number>();
+    while (chain.cursor > txId) {
+      ctx.signal?.throwIfAborted();
+      let parent = linkMap.get(chain.cursor) ?? fetched.get(chain.cursor);
       if (parent === undefined) {
-        throw new Error(
-          `mvcc ${MVCC_TABLES.transaction} has no row for tx ${walk.cursor}`
+        const rows = await ctx.dynamodb.queryQL({
+          sql: `SELECT tx_id, parent_tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id BETWEEN ${txId} AND ${chain.cursor}`,
+          consistent: true,
+          signal: ctx.signal,
+        });
+        fetched = new Map(
+          rows.map((row) => [
+            readAttr(row, MVCC_TABLES.transaction, 'tx_id', 'N'),
+            readAttr(row, MVCC_TABLES.transaction, 'parent_tx_id', 'N'),
+          ])
         );
+        parent = fetched.get(chain.cursor);
+        if (parent === undefined) {
+          throw new Error(
+            `mvcc ${MVCC_TABLES.transaction} has no row for tx ${chain.cursor}`
+          );
+        }
+      }
+      linkMap.set(chain.cursor, parent);
+      chain.cursor = parent;
+      chain.ids.add(chain.cursor);
+    }
+  }
+  if (chain.cursor > txId) {
+    const run = chain.pending.then(advance);
+    chain.pending = run.catch(() => undefined);
+    await run;
+  }
+  return chain.ids.has(txId);
+}
+
+export async function firstVisibleVersion(
+  ctx: MvccContext,
+  snapshot: Snapshot | Promise<Snapshot>,
+  query: { sql: string; bound: AttributeValue[] }
+): Promise<ItemRecord | undefined> {
+  const pages = ctx.dynamodb.queryQLIter({
+    sql: query.sql,
+    bound: query.bound,
+    consistent: true,
+    pageSize: VERSION_PAGE_SIZE,
+    signal: ctx.signal,
+  });
+  const [resolved, first] = await Promise.all([snapshot, pages.next()]);
+  for (let page = first; page.done !== true; page = await pages.next()) {
+    for (const item of page.value) {
+      const txId = readAttr(item, 'version', 'TX_ID', 'N');
+      if (await isVisible(ctx, resolved, txId)) {
+        return item;
       }
     }
-    links.set(walk.cursor, parent);
-    walk.cursor = parent;
-    walk.ids.add(walk.cursor);
   }
-  return walk.ids.has(txId);
+  return undefined;
 }
 
 export function encodePayload(value: object): Buffer {

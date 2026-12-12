@@ -1,33 +1,26 @@
-import { SQLError, NoSingleOperationError } from '../../../error';
+import { NoSingleOperationError } from '../../../error';
 import { escapeIdentifier } from '../../../tools/dynamodb_helper';
 import { isColumnRef } from '../../helpers/ast_helper';
-import { cellConvert } from '../helpers/cell_convert';
 
-import { primaryColumnsOf, toTableInfo } from './catalog';
-import { isVisible, readAttr, tableEncoders } from './storage';
-import { encodeRow, fitsDecimalExactly } from './values';
+import { primaryColumnsOf } from './catalog';
+import { firstVisibleVersion, tableEncoders } from './storage';
 import {
   assertItemLimit,
   changeJson,
   commitWithRetry,
   declaredDataKey,
+  exactKeyItem,
   findCurrentTable,
   isEmptyKey,
+  keyLiteral,
   secondaryWrites,
   startWrite,
 } from './write';
 
-import type { ItemRecord } from '../../../tools/dynamodb_helper';
-import type {
-  AffectedResult,
-  CellRow,
-  CellValue,
-  DeleteParams,
-} from '../index';
+import type { AffectedResult, DeleteParams } from '../index';
 import type { MvccContext } from './storage';
+import type { KeyLiteral } from './write';
 import type { Binary } from 'node-sql-parser/build/mysql';
-
-type Literal = string | number;
 
 const CONFLICT_MESSAGE =
   'mvcc delete kept conflicting with other commits; retry the statement';
@@ -42,7 +35,7 @@ export async function singleDelete(
   if (!database || where === null || !isBinary(where)) {
     throw new NoSingleOperationError();
   }
-  const predicates = new Map<string, Literal>();
+  const predicates = new Map<string, KeyLiteral>();
   collectPredicates(where, from.as ?? from.table, predicates);
 
   const ctx: MvccContext = { dynamodb, session, signal };
@@ -69,65 +62,21 @@ export async function singleDelete(
         );
       }
       const keyColumns = primaryColumnsOf(table);
-      if (keyColumns.length === 0 || keyColumns.length !== predicates.size) {
+      const keyItem =
+        keyColumns.length === predicates.size
+          ? exactKeyItem(table, keyColumns, predicates, session.timeZone)
+          : undefined;
+      if (keyColumns.length === 0 || keyItem === undefined) {
         throw new NoSingleOperationError();
       }
-      const engineColumns = toTableInfo(table).column_list;
-      const keyRow: CellRow = {};
-      for (const column of keyColumns) {
-        const literal = predicates.get(column.column_name.toLowerCase());
-        const engineColumn = engineColumns.find(
-          (item) => item.name === column.column_name
-        );
-        if (literal === undefined || engineColumn === undefined) {
-          throw new NoSingleOperationError();
-        }
-        if (column.mysql_type === 'DECIMAL') {
-          if (!fitsDecimalExactly(column, literal)) {
-            throw new NoSingleOperationError();
-          }
-          keyRow[column.column_name] = String(literal);
-          continue;
-        }
-        let value: CellValue;
-        try {
-          value = cellConvert(literal, engineColumn, {
-            strict: true,
-            singleRow: true,
-            ignore: false,
-            timeZone: session.timeZone,
-          });
-        } catch (err) {
-          if (err instanceof SQLError) {
-            throw new NoSingleOperationError();
-          }
-          throw err;
-        }
-        if (value === null || String(value) !== String(literal)) {
-          throw new NoSingleOperationError();
-        }
-        keyRow[column.column_name] = value;
-      }
-      const lookup = declaredDataKey(encoders, encodeRow(table, keyRow));
+      const lookup = declaredDataKey(encoders, keyItem);
       if (isEmptyKey(lookup.attr)) {
         return undefined;
       }
-
-      const dataTable = `_${table.dynamodb_table}`;
-      const versions = await dynamodb.queryQL({
-        sql: `SELECT * FROM ${escapeIdentifier(dataTable)} WHERE ${escapeIdentifier(lookup.name)} = ? AND TX_ID <= ${current.highest} ORDER BY TX_ID DESC`,
+      const visible = await firstVisibleVersion(ctx, current, {
+        sql: `SELECT * FROM ${escapeIdentifier(`_${table.dynamodb_table}`)} WHERE ${escapeIdentifier(lookup.name)} = ? AND TX_ID <= ${current.highest} ORDER BY TX_ID DESC`,
         bound: [lookup.attr],
-        consistent: true,
       });
-      let visible: ItemRecord | undefined;
-      for (const item of versions) {
-        signal.throwIfAborted();
-        const txId = Number(readAttr(item, dataTable, 'TX_ID', 'N'));
-        if (await isVisible(ctx, current, txId)) {
-          visible = item;
-          break;
-        }
-      }
       if (visible === undefined || visible.DELETED?.BOOL === true) {
         return undefined;
       }
@@ -153,7 +102,7 @@ export async function singleDelete(
         ],
         rows: [
           {
-            table: dataTable,
+            table: `_${table.dynamodb_table}`,
             item: {
               [oldKey.name]: oldKey.attr,
               TX_ID: { N: String(tx) },
@@ -171,7 +120,7 @@ export async function singleDelete(
 function collectPredicates(
   node: Binary,
   alias: string,
-  predicates: Map<string, Literal>
+  predicates: Map<string, KeyLiteral>
 ): void {
   if (node.operator === 'AND') {
     for (const side of [node.left, node.right]) {
@@ -198,15 +147,8 @@ function collectPredicates(
     throw new NoSingleOperationError();
   }
   const name = ref.column.toLowerCase();
-  const value = 'value' in literal ? literal.value : undefined;
-  const type = 'type' in literal ? literal.type : undefined;
-  const isNumber =
-    type === 'number' &&
-    (typeof value === 'number' || typeof value === 'string');
-  const isString =
-    (type === 'single_quote_string' || type === 'double_quote_string') &&
-    typeof value === 'string';
-  if ((!isNumber && !isString) || predicates.has(name)) {
+  const value = keyLiteral(literal);
+  if (value === undefined || predicates.has(name)) {
     throw new NoSingleOperationError();
   }
   predicates.set(name, value);
