@@ -1,7 +1,7 @@
 import { logger } from '@dynamosql/shared';
 
 import { SQLError, NoSingleOperationError } from '../../../error';
-import { cellConvert, cellValueEqual } from '../helpers/cell_convert';
+import { cellValueEqual } from '../helpers/cell_convert';
 
 import * as Storage from './storage';
 
@@ -49,7 +49,7 @@ export async function multipleUpdate(
           if (!column) {
             throw new SQLError({ err: 'column_not_found', args: [set.column] });
           }
-          new_row[set.column] = cellConvert(set.value, column, {
+          new_row[set.column] = Storage.storeCell(set.value, column, {
             strict: session.strictMode,
             singleRow: false,
             ignore: !!ignore,

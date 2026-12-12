@@ -7,6 +7,7 @@ import {
   convertNum,
   convertString,
   roundDecimalText,
+  truncateDecimalText,
 } from '../../helpers/sql_conversion';
 import { offsetAtTime } from '../../helpers/timezone';
 import { SQLDate } from '../../types/sql_date';
@@ -107,7 +108,10 @@ function fspDecimals(expr: FunctionExpr): number {
 function nowHandler(expr: FunctionExpr, state: CompileState): GetValueResult {
   const decimals = fspDecimals(expr);
   return compileArgs(expr, state, [], () => {
-    return new SQLDateTime({ time: state.session.timestamp, decimals });
+    return new SQLDateTime({
+      time: truncateDecimalText(state.session.timestamp, decimals),
+      decimals,
+    });
   });
 }
 
@@ -115,7 +119,11 @@ function sysdateHandler(expr: FunctionExpr): GetValueResult {
   const decimals = fspDecimals(expr);
   return {
     kind: 'row',
-    func: () => new SQLDateTime({ time: Date.now() / 1000, decimals }),
+    func: () =>
+      new SQLDateTime({
+        time: truncateDecimalText(Date.now() / 1000, decimals),
+        decimals,
+      }),
   };
 }
 
@@ -260,7 +268,10 @@ function utcTimestampHandler(
 ): GetValueResult {
   const decimals = fspDecimals(expr);
   return compileArgs(expr, state, [], () => {
-    return new SQLDateTime({ time: state.session.timestamp, decimals });
+    return new SQLDateTime({
+      time: truncateDecimalText(state.session.timestamp, decimals),
+      decimals,
+    });
   });
 }
 

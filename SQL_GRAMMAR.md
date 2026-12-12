@@ -294,6 +294,7 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 | `VALUES` without a column list                                        |    ✅     | Memory engine. |
 | `INSERT INTO t () VALUES ()` | ✅ | Memory engine. `memory/memory_default_expr.sql`. |
 | `INSERT INTO t VALUES ()` | ✅ | Memory engine. `memory/memory_default_expr.sql`. |
+| Column references to earlier columns in `INSERT ... VALUES` / `SET` | ✅ | Memory engine. `memory/memory_insert_column_ref.sql`, `memory/memory_insert_column_ref_error.sql`. |
 | `DEFAULT` as a value                                                  |    ✅     | `memory/memory_insert_default.sql`, `insert/default_insert_raw.sql`                     |
 | `VALUES ROW(...)` row constructor form                                |    ✅     | `insert/syntax.sql`                                                                     |
 | `INSERT ... TABLE tbl_name`                                           |    ❌     |                                                                                         |

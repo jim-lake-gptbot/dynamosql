@@ -2,20 +2,26 @@ import { logger } from '@dynamosql/shared';
 
 import { SQLError } from '../error';
 
+import { cellConvert } from './engine/helpers/cell_convert';
 import { isDefaultValue } from './helpers/ast_helper';
 import { createColumnDefaultFiller } from './helpers/column_default';
-import { rewriteSetValue } from './helpers/duplicate_update';
+import {
+  buildSyntheticTable,
+  rewriteSetValue,
+} from './helpers/duplicate_update';
 import { columnDefs } from './helpers/row_pipeline';
 import { evaluateCell } from './helpers/run_value';
 import * as SchemaManager from './schema_manager';
 import * as SelectHandler from './select_handler';
 import * as TransactionManager from './transaction_manager';
 
-import type { CellRow, Engine as EngineType } from './engine';
-import type { SubqueryValues } from './expression';
-import type { HandlerParams, AffectedResult } from './handler_types';
+import type { CellRow, ColumnDef, Engine as EngineType, Row } from './engine';
+import type { CellConvertFlags } from './engine/helpers/cell_convert';
+import type { EvaluationState, SubqueryValues } from './expression';
+import type { HandlerParams, AffectedResult, SourceRow } from './handler_types';
 import type {
   ColumnRef,
+  From,
   Insert_Replace,
   SetList,
 } from 'node-sql-parser/build/mysql';
@@ -110,13 +116,6 @@ async function _runInsert(
       }
     }
   }
-  const writeState = {
-    session,
-    signal,
-    isWrite: true,
-    isIgnore: is_ignore,
-    subqueryValues,
-  };
   const { column_list, is_open } = await engine.getTableInfo({
     dynamodb,
     database: params.database,
@@ -124,22 +123,46 @@ async function _runInsert(
     session,
     signal,
   });
+  const rowRefs: ColumnRef[] = [];
+  collectRowRefs(
+    [
+      ...(ast.set ?? []).map((item) => item.value),
+      ...(ast.values?.type === 'values' ? ast.values.values : []).flatMap(
+        (row) => row.value
+      ),
+    ],
+    rowRefs
+  );
+  const synthetic = buildSyntheticTable(column_list, rowRefs);
   const convertFlags = {
     strict: session.strictMode,
     singleRow: is_single_row,
     ignore: is_ignore,
     timeZone: session.timeZone,
   };
+  const scope: InsertScope = {
+    state: {
+      session,
+      signal,
+      isWrite: true,
+      isIgnore: is_ignore,
+      subqueryValues,
+      columnRefMap: synthetic.columnRefMap,
+      tableInfoMap: synthetic.tableInfoMap,
+    },
+    from: synthetic.from,
+    columns: column_list,
+    hasRefs: synthetic.columnRefMap.size > 0,
+    flags: convertFlags,
+  };
 
   // Build the list of rows to insert
   if (ast.set && ast.set.length > 0) {
-    const obj: CellRow = {};
-    for (const item of ast.set) {
-      if (!isDefaultValue(item.value)) {
-        obj[item.column] = await evaluateCell(item.value, writeState);
-      }
-    }
-    list = [obj];
+    const cells = ast.set.map((item) => ({
+      column: item.column,
+      expr: item.value,
+    }));
+    list = [await evaluateInsertRow(cells, scope)];
   } else if (ast.values && ast.values.type === 'select') {
     const opts = {
       ast: ast.values,
@@ -171,16 +194,14 @@ async function _runInsert(
     const values = ast.values?.type === 'values' ? ast.values.values : [];
     if (Array.isArray(values)) {
       for (const [i, row] of values.entries()) {
-        const obj: CellRow = {};
         if (row.value.length !== ast.columns.length) {
           throw new SQLError({ err: 'ER_WRONG_VALUE_COUNT_ON_ROW', args: [i] });
         }
-        for (const [j, name] of ast.columns.entries()) {
-          if (!isDefaultValue(row.value[j])) {
-            obj[name] = await evaluateCell(row.value[j], writeState);
-          }
-        }
-        list.push(obj);
+        const cells = ast.columns.map((name, j) => ({
+          column: name,
+          expr: row.value[j],
+        }));
+        list.push(await evaluateInsertRow(cells, scope));
       }
     }
   } else {
@@ -195,13 +216,14 @@ async function _runInsert(
         if (row.value.length !== 0 && row.value.length !== column_list.length) {
           throw new SQLError({ err: 'ER_WRONG_VALUE_COUNT_ON_ROW', args: [i] });
         }
-        const obj: CellRow = {};
-        for (const [j, col] of column_list.entries()) {
-          if (row.value.length > 0 && !isDefaultValue(row.value[j])) {
-            obj[col.name] = await evaluateCell(row.value[j], writeState);
-          }
-        }
-        list.push(obj);
+        const cells =
+          row.value.length > 0
+            ? column_list.map((col, j) => ({
+                column: col.name,
+                expr: row.value[j],
+              }))
+            : [];
+        list.push(await evaluateInsertRow(cells, scope));
       }
     }
   }
@@ -322,5 +344,97 @@ function _checkAst(ast: InsertReplaceExtended) {
     if (ast.columns && ast.columns.length !== ast.values.columns.length) {
       throw new SQLError({ err: 'ER_WRONG_VALUE_COUNT_ON_ROW', args: [1] });
     }
+  }
+}
+
+interface InsertCell {
+  column: string;
+  expr: unknown;
+}
+
+interface InsertScope {
+  state: EvaluationState;
+  from: From;
+  columns: readonly ColumnDef[];
+  hasRefs: boolean;
+  flags: CellConvertFlags;
+}
+
+async function evaluateInsertRow(
+  cells: InsertCell[],
+  scope: InsertScope
+): Promise<CellRow> {
+  const obj: CellRow = {};
+  if (!scope.hasRefs) {
+    for (const { column, expr } of cells) {
+      if (!isDefaultValue(expr)) {
+        obj[column] = await evaluateCell(expr, scope.state);
+      }
+    }
+    return obj;
+  }
+  const current: CellRow = {};
+  for (const col of scope.columns) {
+    current[col.name.toLowerCase()] =
+      col.defaultExpr !== undefined || col.defaultNow
+        ? null
+        : (col.defaultValue ??
+          (col.nullable || (scope.flags.strict && !scope.flags.ignore)
+            ? null
+            : cellConvert(null, col, { ...scope.flags, singleRow: false })));
+  }
+  const assigned = new Set<string>();
+  const row: SourceRow = {
+    source: new Map<From, Row | null>([[scope.from, current]]),
+    group: null,
+    result: null,
+  };
+  for (const { column, expr } of cells) {
+    if (isDefaultValue(expr)) {
+      continue;
+    }
+    const refs: ColumnRef[] = [];
+    collectRowRefs(expr, refs);
+    for (const ref of refs) {
+      const name = ref.column.toLowerCase();
+      const def = scope.columns.find((col) => col.name.toLowerCase() === name);
+      if (!def) {
+        throw new SQLError({ err: 'column_not_found', args: [name] });
+      }
+      if (
+        !def.nullable &&
+        def.defaultValue === undefined &&
+        def.defaultExpr === undefined &&
+        !def.defaultNow &&
+        !assigned.has(name) &&
+        scope.flags.strict &&
+        !scope.flags.ignore
+      ) {
+        throw new SQLError({ err: 'ER_NO_DEFAULT_FOR_FIELD', args: [name] });
+      }
+    }
+    const value = await evaluateCell(expr, scope.state, row);
+    const def = scope.columns.find(
+      (col) => col.name.toLowerCase() === column.toLowerCase()
+    );
+    obj[column] = value;
+    assigned.add(column.toLowerCase());
+    current[column.toLowerCase()] = def
+      ? cellConvert(value, def, scope.flags)
+      : value;
+  }
+  return obj;
+}
+
+function collectRowRefs(node: unknown, refs: ColumnRef[]): void {
+  if (typeof node !== 'object' || node === null || 'ast' in node) {
+    return;
+  }
+  if ('type' in node && node.type === 'column_ref') {
+    refs.push(node as ColumnRef);
+    return;
+  }
+  for (const child of Object.values(node)) {
+    collectRowRefs(child, refs);
   }
 }

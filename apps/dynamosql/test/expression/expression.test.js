@@ -325,6 +325,11 @@ describe('Expression', function () {
     verify_field_types: true,
   });
   runTests(
+    'function_clock_precision.sql',
+    path.join(__dirname, 'function_clock_precision.sql'),
+    { verify_field_types: true }
+  );
+  runTests(
     'function_days_seconds.sql',
     path.join(__dirname, 'function_days_seconds.sql'),
     { verify_field_types: true }

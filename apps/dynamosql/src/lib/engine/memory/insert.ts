@@ -1,7 +1,7 @@
 import { SQLError } from '../../../error';
 import { statementTimeCell } from '../../helpers/column_default';
 import { evaluateDuplicateUpdate } from '../../helpers/duplicate_update';
-import { cellConvert, cellValueEqual } from '../helpers/cell_convert';
+import { cellValueEqual } from '../helpers/cell_convert';
 
 import * as Storage from './storage';
 import { ROW_ID_NAME } from './storage';
@@ -48,19 +48,26 @@ export async function insertRowList(
     for (const column of data.column_list) {
       const cell = row[column.name_lc];
       if (cell !== undefined) {
-        cellRow[column.name_lc] = cellConvert(cell, column, {
+        cellRow[column.name_lc] = Storage.storeCell(cell, column, {
           strict: session.strictMode,
           singleRow: single_row ?? false,
           ignore: is_ignore ?? false,
           timeZone: session.timeZone,
         });
-      } else if (column.defaultValue === undefined) {
+      } else if (column.defaultValue !== undefined) {
+        cellRow[column.name_lc] = column.defaultValue;
+      } else if (session.strictMode && !is_ignore) {
         throw new SQLError({
           err: 'ER_NO_DEFAULT_FOR_FIELD',
           args: [column.name],
         });
       } else {
-        cellRow[column.name_lc] = column.defaultValue;
+        cellRow[column.name_lc] = Storage.storeCell(null, column, {
+          strict: false,
+          singleRow: false,
+          ignore: false,
+          timeZone: session.timeZone,
+        });
       }
     }
     if (primary_key.columns[0] === ROW_ID_NAME) {
@@ -119,7 +126,7 @@ export async function insertRowList(
         if (!column) {
           throw new SQLError({ err: 'column_not_found', args: [set_column] });
         }
-        const stored = cellConvert(value, column, convertFlags);
+        const stored = Storage.storeCell(value, column, convertFlags);
         new_row[name] = stored;
         assigned.add(name);
         if (!cellValueEqual(old_row[name], stored)) {

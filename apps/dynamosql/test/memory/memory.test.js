@@ -48,6 +48,16 @@ describe('Temp', function () {
     { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
   );
   runTests(
+    'memory_insert_column_ref.sql',
+    path.join(__dirname, 'memory_insert_column_ref.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_insert_column_ref_error.sql',
+    path.join(__dirname, 'memory_insert_column_ref_error.sql'),
+    { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
+  );
+  runTests(
     'memory_default_expr.sql',
     path.join(__dirname, 'memory_default_expr.sql'),
     { checkChanged: true, verify_field_types: true }
@@ -354,6 +364,7 @@ describe('Temp', function () {
     'memory_convert_precision.sql',
     'memory_convert_trim.sql',
     'memory_convert_numeric_literal.sql',
+    'memory_insert_implicit_default.sql',
     'time_insert_range.sql',
   ]) {
     runTests(name, path.join(__dirname, name), {
@@ -372,6 +383,7 @@ describe('Temp', function () {
     'memory_convert_precision_error.sql',
     'memory_convert_empty_error.sql',
     'memory_convert_char_error.sql',
+    'memory_convert_date_error.sql',
     'time_insert_range_error.sql',
   ]) {
     runTests(name, path.join(__dirname, name), {

@@ -102,6 +102,12 @@ export function roundDecimalText(value: number, scale: number): number {
   const sign = value < 0 ? '-' : '';
   return Number(`${sign}${units}e-${scale}`);
 }
+export function truncateDecimalText(value: number, scale: number): number {
+  const [whole = '0', digits = ''] = String(value).split('.');
+  return Number(
+    scale > 0 ? `${whole}.${digits.slice(0, scale) || '0'}` : whole
+  );
+}
 export function convertBigInt(value: MysqlValue | undefined): bigint | null {
   if (value === null || value === undefined) {
     return null;

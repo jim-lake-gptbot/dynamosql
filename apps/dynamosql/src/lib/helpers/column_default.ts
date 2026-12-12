@@ -5,7 +5,7 @@ import { SQLDateTime } from '../types/sql_datetime';
 
 import { buildSyntheticTable, lowerKeys } from './duplicate_update';
 import { evaluateCell } from './run_value';
-import { convertString } from './sql_conversion';
+import { convertString, truncateDecimalText } from './sql_conversion';
 
 import type { Session } from '../../session';
 import type { CellRow, CellValue, ColumnDef, Row } from '../engine';
@@ -85,11 +85,8 @@ export function statementTimeCell(params: {
 }): CellValue {
   const { column, session, convertFlags } = params;
   const decimals = column.fsp ?? 0;
-  const [whole = '0', digits = ''] = String(session.timestamp).split('.');
   const time = new SQLDateTime({
-    time: Number(
-      decimals > 0 ? `${whole}.${digits.slice(0, decimals) || '0'}` : whole
-    ),
+    time: truncateDecimalText(session.timestamp, decimals),
     decimals,
   });
   return cellConvert(time, column, convertFlags);

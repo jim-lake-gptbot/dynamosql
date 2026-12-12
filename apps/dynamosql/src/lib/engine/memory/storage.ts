@@ -12,6 +12,7 @@ import type {
 } from '../../helpers/hash_unique_index';
 import type { OrderedNullableKeyPart } from '../../helpers/ordered_nullable_index';
 import type { OrderedUniqueKey } from '../../helpers/ordered_unique_index';
+import type { CellConvertFlags } from '../helpers/cell_convert';
 import type { CellValue, ColumnDef, CellRow } from '../index';
 
 export interface MemoryColumnDef extends ColumnDef {
@@ -19,6 +20,31 @@ export interface MemoryColumnDef extends ColumnDef {
 }
 
 export const ROW_ID_NAME = 'DB_ROW_ID';
+
+const TEMPORAL_ZERO: Partial<Record<string, string>> = {
+  DATE: '0000-00-00',
+  DATETIME: '0000-00-00 00:00:00',
+  TIMESTAMP: '0000-00-00 00:00:00',
+};
+
+export function storeCell(
+  cell: CellValue,
+  column: ColumnDef,
+  flags: CellConvertFlags
+): CellValue {
+  const converted = cellConvert(cell, column, flags);
+  const zero_value = TEMPORAL_ZERO[column.mysqlType];
+  if (zero_value === undefined || converted !== null) {
+    return converted;
+  }
+  if (cell === null) {
+    return column.nullable ? null : zero_value;
+  }
+  if (flags.strict && !flags.ignore) {
+    throw new SQLError({ err: 'ER_TRUNCATED_WRONG_VALUE' });
+  }
+  return zero_value;
+}
 
 export interface PrimaryKey {
   columns: string[];

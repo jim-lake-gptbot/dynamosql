@@ -4,6 +4,7 @@ import {
   convertNum,
   convertString,
   convertTime,
+  truncateDecimalText,
 } from '../../helpers/sql_conversion';
 import { offsetAtTime } from '../../helpers/timezone';
 import { createSQLTime } from '../../types/sql_time';
@@ -313,7 +314,8 @@ function currentTimeHandler(
           args: [utc ? 'utc_time' : 'curtime'],
         });
       }
-      const time = (((session.timestamp + offset) % DAY) + DAY) % DAY;
+      const seconds = truncateDecimalText(session.timestamp, decimals);
+      const time = (((seconds + offset) % DAY) + DAY) % DAY;
       return createSQLTime({ time, decimals });
     }
   );

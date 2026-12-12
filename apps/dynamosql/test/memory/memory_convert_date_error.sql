@@ -1,0 +1,11 @@
+CREATE DATABASE IF NOT EXISTS mem_conv_date_err_db;
+USE mem_conv_date_err_db;
+CREATE TEMPORARY TABLE conv_date_err (id INT PRIMARY KEY, a DATETIME, d DATE);
+INSERT INTO conv_date_err (id, a, d) VALUES (1, 'notadate', '2024-01-02');
+INSERT INTO conv_date_err (id, a, d) VALUES (2, '2024-01-02 03:04:05', 'nope');
+INSERT INTO conv_date_err (id, a, d) VALUES (3, NULL, NULL);
+UPDATE conv_date_err SET a = 'notadate' WHERE id = 3;
+UPDATE conv_date_err SET d = 'nope' WHERE id = 3;
+CREATE TEMPORARY TABLE conv_date_default_err (id INT PRIMARY KEY, a DATETIME DEFAULT 'notadate');
+USE _dynamodb;
+DROP DATABASE mem_conv_date_err_db;

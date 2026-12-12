@@ -1,0 +1,17 @@
+CREATE DATABASE IF NOT EXISTS mem_insert_implicit_db;
+USE mem_insert_implicit_db;
+CREATE TEMPORARY TABLE ins_implicit (id INT PRIMARY KEY, i INT NOT NULL, s VARCHAR(5) NOT NULL, d DATETIME NOT NULL, dd DATE NOT NULL, n INT);
+INSERT IGNORE INTO ins_implicit (id) VALUES (1);
+INSERT IGNORE INTO ins_implicit (id, dd, d) VALUES (2, 'notadate', 'notadate');
+SELECT id, i, s, d, dd, n FROM ins_implicit ORDER BY id;
+SET SESSION sql_mode = '';
+INSERT INTO ins_implicit (id) VALUES (3);
+INSERT INTO ins_implicit (id, dd) VALUES (4, 'bad');
+UPDATE ins_implicit SET d = 'bad' WHERE id = 3;
+SELECT id, i, s, d, dd, n FROM ins_implicit ORDER BY id;
+CREATE TEMPORARY TABLE ins_null_temporal (id INT PRIMARY KEY, a DATETIME DEFAULT NULL, d DATE NULL DEFAULT NULL, t TIMESTAMP NULL DEFAULT NULL);
+INSERT INTO ins_null_temporal (id) VALUES (1);
+SELECT id, a, d, t FROM ins_null_temporal;
+SET SESSION sql_mode = 'STRICT_TRANS_TABLES,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,TRADITIONAL,NO_ENGINE_SUBSTITUTION';
+USE _dynamodb;
+DROP DATABASE mem_insert_implicit_db;

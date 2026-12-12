@@ -374,21 +374,26 @@ async function _createTable(
           collation: col.collation ?? undefined,
         };
         let value: CellValue;
+        let source: CellValue;
         try {
-          value = cellConvert(
-            await evaluateCell(defaultValue, { session, signal }),
-            column,
-            {
-              strict: true,
-              singleRow: true,
-              ignore: false,
-              timeZone: session.timeZone,
-            }
-          );
+          source = await evaluateCell(defaultValue, { session, signal });
+          value = cellConvert(source, column, {
+            strict: true,
+            singleRow: true,
+            ignore: false,
+            timeZone: session.timeZone,
+          });
         } catch {
           throw new SQLError({ err: 'ER_INVALID_DEFAULT', args: [col.name] });
         }
-        if (value === null && col.nullable === false) {
+        if (
+          value === null &&
+          (col.nullable === false ||
+            (source !== null &&
+              (col.mysqlType === 'DATE' ||
+                col.mysqlType === 'DATETIME' ||
+                col.mysqlType === 'TIMESTAMP')))
+        ) {
           throw new SQLError({ err: 'ER_INVALID_DEFAULT', args: [col.name] });
         }
         col.default = value;
