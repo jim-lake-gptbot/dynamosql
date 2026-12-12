@@ -1,4 +1,5 @@
 import * as ddl from './ddl';
+import * as delete_ from './delete';
 import * as insert from './insert';
 import * as select from './select';
 import { bootstrap } from './storage';
@@ -64,8 +65,10 @@ export async function getRowList(
   return select.getRowList(params);
 }
 
-export async function singleDelete(_params: DeleteParams): Promise<never> {
-  throw new Error('unsupported');
+export async function singleDelete(
+  params: DeleteParams
+): Promise<AffectedResult> {
+  return delete_.singleDelete(params);
 }
 
 export async function multipleDelete(

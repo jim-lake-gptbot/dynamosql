@@ -1,0 +1,433 @@
+import { randomUUID } from 'node:crypto';
+import { zstdCompressSync } from 'node:zlib';
+
+import { SQLError } from '../../../error';
+import { escapeIdentifier, escapeValue } from '../../../tools/dynamodb_helper';
+
+import { findTable } from './catalog';
+import {
+  MVCC_TABLES,
+  cancellationCodes,
+  isConditionFailed,
+  readAttr,
+  readSnapshot,
+  rememberSnapshot,
+  rememberTxGuess,
+  snapshotCache,
+  txGuesses,
+} from './storage';
+import {
+  decodeDecimalCoefficient,
+  doubleFromOrderedBytes,
+  payloadJson,
+} from './values';
+
+import type { ItemRecord } from '../../../tools/dynamodb_helper';
+import type {
+  EncodedKey,
+  EncoderInput,
+  MvccContext,
+  Snapshot,
+  TableEncoders,
+} from './storage';
+import type { AttributeValue } from '@aws-sdk/client-dynamodb';
+import type { ColumnDef, TableDef } from '@dynamodb/mvcc-types';
+
+const MAX_ATTEMPTS = 20;
+const MAX_TRANSACTION_ITEMS = 100;
+const MAX_TX_ID = 2n ** 64n - 1n;
+const MAX_CHANGE_ORDINAL = 0xffffffff;
+
+interface WriteStart {
+  snapshot: Snapshot;
+  tx: number;
+}
+
+interface CommitMessages {
+  conflict: string;
+  unresolved: string;
+}
+
+export interface DataKey {
+  name: string;
+  attr: AttributeValue;
+  encoded: EncodedKey;
+}
+
+interface CommitPlan {
+  snapshot: Snapshot;
+  changes: string[];
+  rows: { table: string; item: ItemRecord }[];
+}
+
+type CommitPlanner = (
+  snapshot: Snapshot,
+  tx: number,
+  attempt: number
+) => Promise<CommitPlan | undefined>;
+
+interface UniqueCheck {
+  keyName: string;
+  keyValue: string;
+  sql: string;
+  bound: AttributeValue[];
+}
+
+interface SecondaryWrites {
+  changes: string[];
+  rows: { table: string; item: ItemRecord }[];
+  uniqueChecks: UniqueCheck[];
+}
+
+export async function startWrite(
+  ctx: MvccContext,
+  table: string
+): Promise<WriteStart> {
+  const domain = ctx.session.transactionDomain;
+  const snapshot =
+    snapshotCache.get(ctx.dynamodb)?.get(domain) ?? (await readSnapshot(ctx));
+  if (snapshot === undefined) {
+    throw new SQLError({ err: 'table_not_found', args: [table] });
+  }
+  const tx = Math.max(
+    txGuesses.get(ctx.dynamodb)?.get(domain) ?? 0,
+    snapshot.highest + 1
+  );
+  return { snapshot, tx };
+}
+
+export async function commitWithRetry(
+  ctx: MvccContext,
+  start: WriteStart,
+  messages: CommitMessages,
+  planner: CommitPlanner
+): Promise<boolean> {
+  const domain = ctx.session.transactionDomain;
+  const txUuid = randomUUID();
+  let { snapshot, tx } = start;
+
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    ctx.signal?.throwIfAborted();
+    const plan = await planner(snapshot, tx, attempt);
+    if (plan === undefined) {
+      return false;
+    }
+    snapshot = plan.snapshot;
+    const payload = `{"overflow":false,"changes":[${plan.changes.join(',')}]}`;
+    const highest = Math.max(snapshot.highest, tx);
+
+    try {
+      await ctx.dynamodb.transactionQL({
+        list: [
+          {
+            sql: `INSERT INTO ${escapeIdentifier(MVCC_TABLES.transaction)} VALUE {'tx_domain': ${escapeValue(domain)}, 'tx_id': ${tx}, 'tx_uuid': ${escapeValue(txUuid)}, 'last_alive': ${Math.floor(Date.now() / 1000)}, 'parent_tx_id': ${snapshot.head}, 'schema_id': ${snapshot.schemaId}, 'payload_zstd': ?}`,
+            bound: [{ B: zstdCompressSync(Buffer.from(payload)) }],
+          },
+          ...plan.rows.map(({ table, item }) => ({
+            sql: `INSERT INTO ${escapeIdentifier(table)} VALUE {${Object.keys(
+              item
+            )
+              .map((name) => `${escapeValue(name)}: ?`)
+              .join(', ')}}`,
+            bound: Object.values(item),
+          })),
+          {
+            sql: `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${snapshot.head}, highest_committed_tx_id = ${highest}, schema_id = ${snapshot.schemaId} WHERE tx_domain = ${escapeValue(domain)} AND head_tx_id = ${snapshot.head} AND highest_committed_tx_id = ${snapshot.highest} AND none_uncommitted_below_tx_id = ${snapshot.floor} AND schema_id = ${snapshot.schemaId} AND ${tx} >= none_uncommitted_below_tx_id`,
+          },
+        ],
+      });
+      rememberSnapshot(ctx, { ...snapshot, head: tx, highest });
+      rememberTxGuess(ctx, tx);
+      return true;
+    } catch (err) {
+      const codes = cancellationCodes(err);
+      const retryable =
+        isConditionFailed(err) ||
+        codes.includes('TransactionConflict') ||
+        codes.includes('DuplicateItem');
+      if (!retryable) {
+        const metadata =
+          err instanceof Object && '$metadata' in err
+            ? err.$metadata
+            : undefined;
+        const status =
+          metadata instanceof Object && 'httpStatusCode' in metadata
+            ? metadata.httpStatusCode
+            : undefined;
+        if (typeof status === 'number' && status >= 400 && status < 500) {
+          throw err;
+        }
+        const state = await readSnapshot(ctx);
+        if (state === undefined) {
+          throw new Error(
+            `mvcc ${MVCC_TABLES.state} has no row for ${domain}`,
+            { cause: err }
+          );
+        }
+        let cursor = state.head;
+        while (cursor > tx) {
+          ctx.signal?.throwIfAborted();
+          const [link] = await ctx.dynamodb.queryQL({
+            sql: `SELECT parent_tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${cursor}`,
+            consistent: true,
+            limit: 1,
+          });
+          if (link === undefined) {
+            throw new Error(messages.unresolved, { cause: err });
+          }
+          cursor = readAttr(link, MVCC_TABLES.transaction, 'parent_tx_id', 'N');
+        }
+        if (cursor !== tx) {
+          throw new Error(messages.unresolved, { cause: err });
+        }
+        rememberTxGuess(ctx, tx);
+        return true;
+      }
+      const reloaded = await readSnapshot(ctx);
+      if (reloaded === undefined) {
+        throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`, {
+          cause: err,
+        });
+      }
+      snapshot = reloaded;
+      const [latest] = await ctx.dynamodb.queryQL({
+        sql: `SELECT tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} ORDER BY tx_id DESC`,
+        consistent: true,
+        limit: 1,
+      });
+      const transactionHighest =
+        latest === undefined
+          ? 0
+          : readAttr(latest, MVCC_TABLES.transaction, 'tx_id', 'N');
+      tx = Math.max(transactionHighest, snapshot.highest) + 1;
+    }
+  }
+  throw new Error(messages.conflict);
+}
+
+export function assertItemLimit(
+  verb: 'delete' | 'insert',
+  count: number
+): void {
+  if (count > MAX_TRANSACTION_ITEMS) {
+    throw new Error(
+      `mvcc ${verb} needs ${count} transaction items; the limit is ${MAX_TRANSACTION_ITEMS}`
+    );
+  }
+}
+
+export async function findCurrentTable(
+  ctx: MvccContext,
+  snapshot: Snapshot,
+  attempt: number,
+  database: string,
+  name: string
+): Promise<{ snapshot: Snapshot; table: TableDef }> {
+  let current = snapshot;
+  let table = findTable(current.catalog, database, name);
+  if (table === undefined && attempt === 0) {
+    const reloaded = await readSnapshot(ctx);
+    if (reloaded === undefined) {
+      throw new SQLError({ err: 'table_not_found', args: [name] });
+    }
+    current = reloaded;
+    table = findTable(current.catalog, database, name);
+  }
+  if (table === undefined) {
+    throw new SQLError({ err: 'table_not_found', args: [name] });
+  }
+  return { snapshot: current, table };
+}
+
+export function declaredDataKey(
+  encoders: TableEncoders,
+  row: ItemRecord
+): DataKey {
+  const { key, columns: declared, encode } = encoders.primary;
+  if (encode === undefined) {
+    throw new Error(`mvcc ${key.name} has no primary encoder`);
+  }
+  const encoded = encode(declared.map((col) => encoderInput(col, row)));
+  const [single] = declared;
+  const direct =
+    declared.length === 1 &&
+    single !== undefined &&
+    key.name === single.dynamodb_name;
+  const attr = direct ? row[key.name] : keyAttr(key.type, encoded);
+  if (attr === undefined) {
+    throw new SQLError({ err: 'ER_DATA_OUT_OF_RANGE', args: [key.name] });
+  }
+  return { name: key.name, attr, encoded };
+}
+
+export function secondaryWrites(
+  table: TableDef,
+  snapshot: Snapshot,
+  encoders: TableEncoders,
+  row: ItemRecord,
+  tx: number,
+  dataKey: DataKey,
+  op: 'delete' | 'insert'
+): SecondaryWrites {
+  const declared = encoders.primary.columns;
+  const targets: ItemRecord =
+    declared.length === 0 ? { DB_ROW_ID: dataKey.attr } : {};
+  for (const col of declared) {
+    targets[col.dynamodb_name] = row[col.dynamodb_name] ?? { NULL: true };
+  }
+  if (declared.length > 0) {
+    targets[dataKey.name] = dataKey.attr;
+  }
+  const marker: ItemRecord = op === 'delete' ? { DELETED: { BOOL: true } } : {};
+  const changes: string[] = [];
+  const rows: { table: string; item: ItemRecord }[] = [];
+  const uniqueChecks: UniqueCheck[] = [];
+  let ordinal = 0;
+
+  for (const encoder of encoders.secondary) {
+    const { index, columns } = encoder;
+    const values = columns.map((col) => encoderInput(col, row));
+    const userAttrs: ItemRecord = {};
+    for (const col of columns) {
+      userAttrs[col.dynamodb_name] = row[col.dynamodb_name] ?? { NULL: true };
+    }
+    const common: ItemRecord = { ...userAttrs, ...targets };
+    const unique = index.unique && !values.some((value) => value === null);
+    const keyValue = values.map((value) => String(value)).join('-');
+    const indexTable = `_${index.dynamodb_table}`;
+
+    if (encoder.indexType === 'BTREE') {
+      const indexTxId = encoder.encode(values, tx, ordinal);
+      ordinal += 1;
+      changes.push(
+        changeJson(
+          op,
+          table,
+          index.dynamodb_table,
+          { INDEX_TX_ID: { B: indexTxId } },
+          op === 'insert' ? common : undefined
+        )
+      );
+      rows.push({
+        table: indexTable,
+        item: {
+          INDEX_PARTITION: { S: 'ALL' },
+          INDEX_TX_ID: { B: indexTxId },
+          TX_ID: { N: String(tx) },
+          ...marker,
+          ...common,
+        },
+      });
+      if (unique) {
+        uniqueChecks.push({
+          keyName: index.index_name,
+          keyValue,
+          sql: `SELECT * FROM ${escapeIdentifier(indexTable)} WHERE INDEX_PARTITION = ? AND INDEX_TX_ID BETWEEN ? AND ? ORDER BY INDEX_TX_ID DESC`,
+          bound: [
+            { S: 'ALL' },
+            { B: encoder.encode(values, 0, 0) },
+            { B: encoder.encode(values, MAX_TX_ID, MAX_CHANGE_ORDINAL) },
+          ],
+        });
+      }
+      continue;
+    }
+
+    const partition = encoder.key;
+    const partitionAttr = keyAttr(
+      partition.type,
+      encoder.nullable
+        ? encoder.encode(values, dataKey.encoded)
+        : encoder.encode(values)
+    );
+    if (isEmptyKey(partitionAttr)) {
+      continue;
+    }
+    changes.push(
+      changeJson(
+        op,
+        table,
+        index.dynamodb_table,
+        { [partition.name]: partitionAttr },
+        op === 'insert' ? common : undefined
+      )
+    );
+    rows.push({
+      table: indexTable,
+      item: {
+        [partition.name]: partitionAttr,
+        TX_ID: { N: String(tx) },
+        ...marker,
+        ...common,
+      },
+    });
+    if (unique) {
+      uniqueChecks.push({
+        keyName: index.index_name,
+        keyValue,
+        sql: `SELECT * FROM ${escapeIdentifier(indexTable)} WHERE ${escapeIdentifier(partition.name)} = ? AND TX_ID <= ${snapshot.highest} ORDER BY TX_ID DESC`,
+        bound: [partitionAttr],
+      });
+    }
+  }
+  return { changes, rows, uniqueChecks };
+}
+
+export function changeJson(
+  kind: 'delete' | 'insert',
+  table: TableDef,
+  dynamodbTable: string,
+  pk: ItemRecord,
+  values?: ItemRecord
+): string {
+  const valuesPart =
+    values === undefined ? '' : `,"values":${payloadJson(values)}`;
+  return `{"kind":"${kind}","table_uuid":${JSON.stringify(table.table_uuid)},"dynamodb_table":${JSON.stringify(dynamodbTable)},"pk":${payloadJson(pk)}${valuesPart}}`;
+}
+
+function keyAttr(type: 'B' | 'N' | 'S', value: EncodedKey): AttributeValue {
+  if (type === 'B') {
+    return { B: Buffer.from(value as Buffer) };
+  }
+  if (type === 'S') {
+    return { S: String(value) };
+  }
+  return { N: String(value) };
+}
+
+export function isEmptyKey(attr: AttributeValue): boolean {
+  return attr.S === '' || (attr.B !== undefined && attr.B.length === 0);
+}
+
+function encoderInput(col: ColumnDef, row: ItemRecord): EncoderInput {
+  const attr = row[col.dynamodb_name];
+  if (attr === undefined || attr.NULL === true) {
+    return null;
+  }
+  if (attr.S !== undefined) {
+    return attr.S;
+  }
+  if (attr.B !== undefined) {
+    if (col.mysql_type === 'DOUBLE' || col.mysql_type === 'FLOAT') {
+      return doubleFromOrderedBytes(attr.B);
+    }
+    if (col.mysql_type === 'DECIMAL') {
+      return decodeDecimalCoefficient(attr.B);
+    }
+    return Buffer.from(attr.B);
+  }
+  const text = attr.N;
+  if (text === undefined) {
+    throw new Error(`mvcc ${col.column_name} has no stored value`);
+  }
+  switch (col.mysql_type) {
+    case 'BIGINT':
+    case 'DATETIME':
+    case 'TIMESTAMP':
+      return BigInt(text);
+    case 'BIT':
+      return (col.length ?? 1) <= 53 ? Number(text) : BigInt(text);
+    default:
+      return Number(text);
+  }
+}
