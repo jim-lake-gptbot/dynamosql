@@ -3900,10 +3900,23 @@ set_item_qualifier
   / '' { return { table: null } }
 
 insert_value_clause
-  = value_clause
+  = KW_VALUES __ l:insert_value_list { return { type: 'values', values: l } }
+  / KW_VALUE __ l:insert_value_list { return { type: 'values', values: l } }
   / u:set_op_stmt {
       return u.ast
   }
+
+// INSERT and REPLACE accept an empty row `()`. Standalone VALUES does not.
+insert_value_list
+  = head:insert_value_item tail:(__ COMMA __ insert_value_item)* {
+      return createList(head, tail);
+    }
+
+insert_value_item
+  = value_item
+  / r:'ROW'i? __ LPAREN __ RPAREN {
+      return { type: 'expr_list', value: [], prefix: r && r.toLowerCase() };
+    }
 
 insert_partition
   = KW_PARTITION __ LPAREN __ head:ident_name tail:(__ COMMA __ ident_name)* __ RPAREN {
@@ -3917,7 +3930,7 @@ replace_stmt
   = KW_REPLACE __ pr:replace_priority? __ it:KW_INTO? __
     t:table_name __
     p:insert_partition? __
-    body:(LPAREN __ c:column_list __ RPAREN __ v:insert_value_clause { return { c, v } }
+    body:(LPAREN __ c:(column_list / '' { return [] }) __ RPAREN __ v:insert_value_clause { return { c, v } }
       / v:insert_value_clause { return { c: null, v } }
       / KW_SET __ l:set_list { return { c: null, v: null, set: l } }) {
       if (t) {
@@ -3936,6 +3949,7 @@ replace_stmt
           })
         }
         c.forEach(col => columnList.add(`insert::${table}::${col}`))
+        if (c.length === 0) columnList.add(`insert::${table}::(.*)`)
       } else if (t) {
         columnList.add(`insert::${t.table}::(.*)`)
       }
@@ -3969,7 +3983,7 @@ replace_insert_stmt
     ig:KW_IGNORE?  __
     it:KW_INTO? __
     t:table_name  __
-    p:insert_partition? __ LPAREN __ c:column_list  __ RPAREN __
+    p:insert_partition? __ LPAREN __ c:(column_list / '' { return [] })  __ RPAREN __
     v:insert_value_clause __
     odp:on_duplicate_update_stmt? {
       if (t) {
@@ -3986,6 +4000,7 @@ replace_insert_stmt
           })
         }
         c.forEach(c => columnList.add(`insert::${table}::${c}`));
+        if (c.length === 0) columnList.add(`insert::${table}::(.*)`);
       }
       const prefix = [...pr, ig && ig[0].toLowerCase(), it && it[0].toLowerCase()].filter(v => v).join(' ')
       return {
@@ -4725,7 +4740,7 @@ KW_SUM_MAX_MIN_AVG
   = KW_SUM / KW_MAX / KW_MIN / KW_AVG
 
 on_update_current_timestamp
-  = KW_ON __ KW_UPDATE __ kw:KW_CURRENT_TIMESTAMP __ l:(LPAREN __ expr_list? __ RPAREN)? {
+  = KW_ON __ KW_UPDATE __ kw:(KW_CURRENT_TIMESTAMP / KW_LOCALTIMESTAMP / KW_LOCALTIME) __ l:(LPAREN __ expr_list? __ RPAREN)? {
     const parentheses = l ? true : false
     const expr = l ? l[2] : null
     return {
@@ -4735,11 +4750,12 @@ on_update_current_timestamp
       expr,
     }
   }
-  / KW_ON __ KW_UPDATE __ kw:'NOW'i __ LPAREN __ RPAREN {
+  / KW_ON __ KW_UPDATE __ kw:'NOW'i __ LPAREN __ expr:expr_list? __ RPAREN {
     return {
       type: 'on update',
       keyword: kw,
       parentheses: true,
+      expr,
     }
   }
 

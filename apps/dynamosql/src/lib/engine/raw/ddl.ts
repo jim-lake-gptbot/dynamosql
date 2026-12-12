@@ -79,7 +79,7 @@ export async function getTableInfo(
 ): Promise<TableInfo> {
   const { dynamodb, table } = params;
   try {
-    const data = await dynamodb.getTable(table);
+    const data = await dynamodb.getTableCached(table);
     if (!data.Table?.AttributeDefinitions || !data.Table.KeySchema) {
       throw new Error('bad_data');
     }

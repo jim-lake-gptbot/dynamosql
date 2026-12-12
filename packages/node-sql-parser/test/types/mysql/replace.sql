@@ -17,3 +17,4 @@ REPLACE INTO t (x, y) VALUES (-.5, .25);
 REPLACE LOW_PRIORITY INTO mydb.users (id) VALUES (1);
 REPLACE DELAYED mydb.users SET id = 1;
 REPLACE INTO mydb.users PARTITION (p0) VALUES (1);
+REPLACE INTO users () VALUES ();

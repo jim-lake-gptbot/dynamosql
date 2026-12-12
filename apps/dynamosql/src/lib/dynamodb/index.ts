@@ -3,6 +3,8 @@ import type {
   DynamoDBConstructorParams,
   DescribeTableCommandOutput,
   CreateTableParams,
+  CreateIndexParams,
+  DeleteIndexParams,
 } from '@/tools/dynamodb';
 
 const TABLE_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -66,6 +68,22 @@ export class DynamoDBWithCache extends DynamoDB {
     } finally {
       this._tableCache.delete(params.table);
       this._tableListCache = undefined;
+    }
+  }
+  override async createIndex(params: CreateIndexParams): Promise<void> {
+    this._tableCache.delete(params.table);
+    try {
+      await super.createIndex(params);
+    } finally {
+      this._tableCache.delete(params.table);
+    }
+  }
+  override async deleteIndex(params: DeleteIndexParams): Promise<void> {
+    this._tableCache.delete(params.table);
+    try {
+      await super.deleteIndex(params);
+    } finally {
+      this._tableCache.delete(params.table);
     }
   }
   override async deleteTable(table: string): Promise<void> {
