@@ -23,8 +23,8 @@ Source: MySQL 8.4 Reference Manual, chapter 15 (SQL statements), chapter 11 (lan
 | `HIGH_PRIORITY` modifier                                  |    ❌     |                           |
 | `STRAIGHT_JOIN` modifier                                  |    ❌     |                           |
 | `SQL_SMALL_RESULT`, `SQL_BIG_RESULT`, `SQL_BUFFER_RESULT` |    ❌     |                           |
-| `SQL_NO_CACHE` (deprecated, no effect)                    |    ❌     |                           |
-| `SQL_CALC_FOUND_ROWS` (deprecated)                        |    ❌     |                           |
+| `SQL_NO_CACHE` (deprecated, no effect)                    |    ❌     | Deprecated.               |
+| `SQL_CALC_FOUND_ROWS` (deprecated)                        |    ❌     | Deprecated.               |
 | Several modifiers in one `SELECT`                         |    ❌     |                           |
 | Optimizer hints `SELECT /*+ ... */`                       |    ❌     |                           |
 | `EXPLAIN SELECT`                                          |    ❌     | See DESCRIBE and EXPLAIN. |
@@ -303,7 +303,7 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 | `INSERT ... SELECT` with a column list                                |    ✅     |                |
 | `INSERT IGNORE`                                                       |    ✅     |                |
 | `INSERT LOW_PRIORITY`, `INSERT HIGH_PRIORITY`                         |    ❌     |                |
-| `INSERT DELAYED` (accepted and ignored in 8.4)                        |    ❌     |                |
+| `INSERT DELAYED` (accepted and ignored in 8.4)                        |    ❌     | Deprecated.    |
 | `INSERT ... PARTITION (p1, ...)`                                      |    ❌     |                |
 | `INSERT ... ON DUPLICATE KEY UPDATE`                                  |    ✅     |                |
 | `ON DUPLICATE KEY UPDATE` with `INSERT ... SET`                       |    ✅     |                |
@@ -322,7 +322,7 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 | `REPLACE ... SELECT`                                   |    ✅     |       |
 | `REPLACE ... TABLE tbl_name`                           |    ❌     |       |
 | `REPLACE ... VALUES ROW(...)`                          |    ✅     |       |
-| `REPLACE LOW_PRIORITY`, `REPLACE DELAYED` (deprecated) |    ❌     |       |
+| `REPLACE LOW_PRIORITY`, `REPLACE DELAYED` (deprecated) |    ❌     | Deprecated. |
 | `REPLACE ... PARTITION (p1, ...)`                      |    ❌     |       |
 
 ## DELETE
@@ -444,7 +444,7 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 | `TINYTEXT`, `TEXT[(M)]`, `MEDIUMTEXT`, `LONGTEXT`, `LONG [VARCHAR]`                                                  |    ✅     |                                                  |
 | `ENUM('v', ...)`, `SET('v', ...)`                                                                                    |    ✅     | Memory engine.                                   |
 | `GEOMETRY`, `POINT`, `LINESTRING`, `POLYGON`, `MULTIPOINT`, `MULTILINESTRING`, `MULTIPOLYGON`, `GEOMETRYCOLLECTION`  |    ❌     |                                                  |
-| Deprecated column attributes `BINARY`, `ASCII`, `UNICODE`                                                            |    ❌     |                                                  |
+| Deprecated column attributes `BINARY`, `ASCII`, `UNICODE`                                                            |    ❌     | Deprecated.                                      |
 
 ### CREATE INDEX
 
@@ -504,7 +504,7 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 | `CREATE EVENT name ON SCHEDULE AT timestamp [+ INTERVAL n unit]`          |    ❌     |       |
 | `CREATE EVENT name ON SCHEDULE EVERY n unit [STARTS ...] [ENDS ...]`      |    ❌     |       |
 | `ON COMPLETION [NOT] PRESERVE`                                            |    ❌     |       |
-| `ENABLE`, `DISABLE`, `DISABLE ON REPLICA` (`DISABLE ON SLAVE` deprecated) |    ❌     |       |
+| `ENABLE`, `DISABLE`, `DISABLE ON REPLICA` (`DISABLE ON SLAVE` deprecated) |    ❌     | Deprecated. |
 | `COMMENT 'string'` on an event                                            |    ❌     |       |
 | `DO event_body`                                                           |    ❌     |       |
 | `IF NOT EXISTS` and `DEFINER = user` on an event                          |    ❌     |       |
@@ -668,18 +668,18 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 | `SHOW OPEN TABLES [{FROM \| IN} db] [LIKE \| WHERE]`                                                                                            |    ❌     |                                                                                                                         |
 | `SHOW PLUGINS`                                                                                                                                  |    ❌     |                                                                                                                         |
 | `SHOW PRIVILEGES`                                                                                                                               |    ❌     |                                                                                                                         |
-| `SHOW [FULL] PROCESSLIST`                                                                                                                       |    ❌     |                                                                                                                         |
-| `SHOW PROFILE [types] [FOR QUERY n] [LIMIT ...]`, `SHOW PROFILES` (deprecated)                                                                  |    ❌     |                                                                                                                         |
+| `SHOW [FULL] PROCESSLIST`                                                                                                                       |    ❌     | Deprecated.                                                                                                             |
+| `SHOW PROFILE [types] [FOR QUERY n] [LIMIT ...]`, `SHOW PROFILES` (deprecated)                                                                  |    ❌     | Deprecated.                                                                                                             |
 | `SHOW TABLE STATUS [{FROM \| IN} db] [LIKE \| WHERE]`                                                                                           |    ❌     |                                                                                                                         |
 | `SHOW TRIGGERS [{FROM \| IN} db] [LIKE \| WHERE]`                                                                                               |    ❌     |                                                                                                                         |
 | `SHOW {CHARACTER SET \| CHARSET} [LIKE 'p' \| WHERE expr]`                                                                                      |    ✅     | Lists the character sets in `information_schema.CHARACTER_SETS`.                                                        |
 | `SHOW COLLATION [LIKE \| WHERE]`                                                                                                                |    ✅     | Lists the collations DynamoSQL implements.                                                                              |
 | `SHOW BINARY LOG STATUS`                                                                                                                        |    ✅     | (returns ER_NO_BINARY_LOGGING, 1381)                                                                                    |
-| `SHOW BINARY LOGS`, `SHOW MASTER LOGS`                                                                                                          |    ✅     | (returns ER_NO_BINARY_LOGGING, 1381)                                                                                    |
+| `SHOW BINARY LOGS`                                                                                                                              |    ✅     | (returns ER_NO_BINARY_LOGGING, 1381)                                                                                    |
 | `SHOW BINLOG EVENTS [IN 'log'] [FROM pos] [LIMIT ...]`                                                                                          |    ❌     |                                                                                                                         |
 | `SHOW RELAYLOG EVENTS [IN 'log'] [FROM pos] [LIMIT ...] [FOR CHANNEL c]`                                                                        |    ❌     |                                                                                                                         |
 | `SHOW REPLICA STATUS` (no FOR CHANNEL)                                                                                                          |    ✅     | (empty result, 60 columns)                                                                                              |
-| `SHOW REPLICAS`, `SHOW SLAVE HOSTS` (deprecated name)                                                                                           |    ❌     |                                                                                                                         |
+| `SHOW REPLICAS`                                                                                                                                 |    ❌     |                                                                                                                         |
 | `SHOW OPEN TABLES`, `SHOW PRIVILEGES`                                                                                                           |    ❌     |                                                                                                                         |
 | `LIKE 'pattern'` and `WHERE expr` clauses on any SHOW                                                                                           |    ❌     |                                                                                                                         |
 
@@ -953,7 +953,7 @@ Operator semantics and function behavior are in `FUNCTIONS.md`. The rows below c
 | Comparison `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `<=>` |    ✅     |                                                 |
 | Assignment `:=` (outside `SET`)                         |    ✅     |                                                 |
 | `                                                       |           | `as string concatenation under`PIPES_AS_CONCAT` | ❌  |     |
-| `BINARY expr` prefix (cast to binary string)            |    ❌     |                                                 |
+| `BINARY expr` prefix (cast to binary string)            |    ❌     | Deprecated.                                     |
 | JSON path operators `column -> path`, `column ->> path` |    ✅     |                                                 |
 
 ### Predicates and special constructs
