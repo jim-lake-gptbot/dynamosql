@@ -54,6 +54,7 @@ const MIN_YEAR = 1901;
 const MAX_YEAR = 2155;
 const SCHEMA_CHANGED_MESSAGE =
   'mvcc table definition changed during the read; retry the statement';
+const MAX_READ_ATTEMPTS = 10;
 
 export async function getRowList(
   params: RowListParams
@@ -172,7 +173,7 @@ function sameSnapshot(a: Snapshot, b: Snapshot): boolean {
   );
 }
 
-function keyText(attr: AttributeValue | undefined): string {
+export function keyText(attr: AttributeValue | undefined): string {
   if (attr === undefined) {
     throw new Error('mvcc version is missing its row key');
   }
@@ -328,10 +329,25 @@ async function* rowBatches(
     equalities
   );
   speculative.catch(() => undefined);
-  const current = await fresh;
-  const read = sameSnapshot(current, launch)
+  let current = await fresh;
+  let read = sameSnapshot(current, launch)
     ? await speculative
     : await planRead(ctx, from, launchDef.table_uuid, current, equalities);
+  for (let attempt = 1; read.plan.kind === 'rows'; attempt++) {
+    const after = await readSnapshot(ctx);
+    if (after === undefined) {
+      throw new SQLError({ err: 'table_not_found', args: [from.table] });
+    }
+    if (sameSnapshot(after, current)) {
+      break;
+    }
+    if (attempt >= MAX_READ_ATTEMPTS) {
+      throw new Error(SCHEMA_CHANGED_MESSAGE);
+    }
+    ctx.signal?.throwIfAborted();
+    current = after;
+    read = await planRead(ctx, from, launchDef.table_uuid, current, equalities);
+  }
   const { def, plan } = read;
   if (
     def !== launchDef &&
@@ -395,6 +411,10 @@ async function* rowBatches(
   await closeGroup();
   if (batch.length > 0) {
     yield batch;
+  }
+  const after = await readSnapshot(ctx);
+  if (after === undefined || after.floor !== current.floor) {
+    throw new Error(SCHEMA_CHANGED_MESSAGE);
   }
 }
 

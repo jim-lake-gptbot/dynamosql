@@ -1,6 +1,6 @@
 import { SQLError } from '../../../error';
 
-import type { ChangedResult, AffectedResult } from '../index';
+import type { ChangedResult, AffectedResult, OptimizeMessage } from '../index';
 
 export * from './ddl';
 export * from './select';
@@ -62,6 +62,12 @@ export async function multipleUpdate(): Promise<ChangedResult> {
   });
 }
 export async function insertRowList(): Promise<AffectedResult> {
+  throw new SQLError({
+    code: 'ER_DBACCESS_DENIED_ERROR',
+    args: ['user', 'information_schema'],
+  });
+}
+export async function optimizeTable(): Promise<OptimizeMessage[]> {
   throw new SQLError({
     code: 'ER_DBACCESS_DENIED_ERROR',
     args: ['user', 'information_schema'],

@@ -87,6 +87,15 @@ describe('Temp', function () {
     path.join(__dirname, 'memory_default_expr_error.sql'),
     { checkChanged: true, allowedErrors: 'SAME_CODE' }
   );
+  runTests('memory_optimize.sql', path.join(__dirname, 'memory_optimize.sql'), {
+    checkChanged: true,
+    verify_field_types: true,
+  });
+  runTests(
+    'memory_optimize_error.sql',
+    path.join(__dirname, 'memory_optimize_error.sql'),
+    { allowedErrors: 'SAME_CODE', checkChanged: true }
+  );
   runTests(
     'memory_field_types.sql',
     path.join(__dirname, 'memory_field_types.sql'),

@@ -278,6 +278,18 @@ export interface InsertParams {
   single_row?: boolean;
 }
 
+export interface OptimizeTableParams {
+  dynamodb: DynamoDBClient;
+  session: Session;
+  database: string;
+  table: string;
+  signal: AbortSignal;
+}
+export interface OptimizeMessage {
+  msgType: string;
+  msgText: string;
+}
+
 export interface Engine {
   commit(params: CommitParams): Promise<void>;
   rollback(params: CommitParams): Promise<void>;
@@ -294,6 +306,7 @@ export interface Engine {
   singleUpdate(params: UpdateParams): Promise<ChangedResult>;
   multipleUpdate(params: MultiUpdateParams): Promise<ChangedResult>;
   insertRowList(params: InsertParams): Promise<AffectedResult>;
+  optimizeTable(params: OptimizeTableParams): Promise<OptimizeMessage[]>;
 }
 
 const NullEngine: Engine = {
@@ -340,6 +353,9 @@ const NullEngine: Engine = {
     throw new Error('unsupported');
   },
   insertRowList: async () => {
+    throw new Error('unsupported');
+  },
+  optimizeTable: async () => {
     throw new Error('unsupported');
   },
 };
@@ -405,6 +421,9 @@ export function getDatabaseError(database: string): Engine {
     insertRowList: async () => {
       throw error;
     },
+    optimizeTable: async () => {
+      throw error;
+    },
   };
 }
 
@@ -454,6 +473,9 @@ export function getTableError(table: string): Engine {
       throw error;
     },
     insertRowList: async () => {
+      throw error;
+    },
+    optimizeTable: async () => {
       throw error;
     },
   };

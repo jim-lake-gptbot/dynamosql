@@ -1,9 +1,15 @@
+import { SQLError } from '../../../error';
+
+import { findTable } from './catalog';
 import * as ddl from './ddl';
 import * as delete_ from './delete';
 import * as insert from './insert';
 import * as select from './select';
-import { bootstrap } from './storage';
+import { bootstrap, readSnapshot } from './storage';
+import { vacuum } from './vacuum';
 
+import type { Session } from '../../../session';
+import type { DynamoDBClient } from '../../handler_types';
 import type {
   AddColumnParams,
   AffectedResult,
@@ -91,4 +97,22 @@ export async function insertRowList(
   params: InsertParams
 ): Promise<AffectedResult> {
   return insert.insertRowList(params);
+}
+
+export async function optimizeTable(params: {
+  dynamodb: DynamoDBClient;
+  session: Session;
+  database: string;
+  table: string;
+  signal?: AbortSignal;
+}): Promise<{ msgType: string; msgText: string }[]> {
+  const snapshot = await readSnapshot(params);
+  if (
+    snapshot === undefined ||
+    findTable(snapshot.catalog, params.database, params.table) === undefined
+  ) {
+    throw new SQLError({ err: 'table_not_found', args: [params.table] });
+  }
+  await vacuum(params);
+  return [{ msgType: 'status', msgText: 'OK' }];
 }

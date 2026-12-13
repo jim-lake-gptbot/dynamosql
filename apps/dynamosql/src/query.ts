@@ -16,6 +16,7 @@ import { likeToRegExp } from './lib/helpers/like_helper';
 import { typeCast } from './lib/helpers/type_cast_helper';
 import { toUserVariable } from './lib/helpers/user_variable';
 import * as InsertHandler from './lib/insert_handler';
+import * as OptimizeHandler from './lib/optimize_handler';
 import * as SelectHandler from './lib/select_handler';
 import * as SetHandler from './lib/set_handler';
 import * as ShowHandler from './lib/show_handler';
@@ -256,6 +257,13 @@ export class Query extends EventEmitter {
           result: await InsertHandler.query({ ...params, ast }),
           columns: undefined,
         };
+      case 'optimize': {
+        const { rows, columns } = await OptimizeHandler.query({
+          ...params,
+          ast,
+        });
+        return { result: rows, columns };
+      }
       case 'show': {
         const { rows, columns } = await ShowHandler.query({ ...params, ast });
         return { result: rows, columns };

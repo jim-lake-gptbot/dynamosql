@@ -631,7 +631,7 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 | `ANALYZE TABLE t UPDATE HISTOGRAM ON col [, col] ... [WITH n BUCKETS] [AUTO \| MANUAL] UPDATE` |    ❌     |                                    |
 | `ANALYZE TABLE t UPDATE HISTOGRAM ON col USING DATA 'json'`                                    |    ❌     |                                    |
 | `ANALYZE TABLE t DROP HISTOGRAM ON col [, col] ...`                                            |    ❌     |                                    |
-| `OPTIMIZE [NO_WRITE_TO_BINLOG \| LOCAL] TABLE t [, t] ...`                                     |    ❌     |                                    |
+| `OPTIMIZE [NO_WRITE_TO_BINLOG \| LOCAL] TABLE t [, t] ...`                                     |    ✅     |                                    |
 | `CHECK TABLE t [, t] ... [FOR UPGRADE \| QUICK \| FAST \| MEDIUM \| EXTENDED \| CHANGED]`      |    ❌     |                                    |
 | `REPAIR [NO_WRITE_TO_BINLOG \| LOCAL] TABLE t [, t] ... [QUICK] [EXTENDED] [USE_FRM]`          |    ❌     |                                    |
 | `CHECKSUM TABLE t [, t] ... [QUICK \| EXTENDED]`                                               |    ❌     |                                    |

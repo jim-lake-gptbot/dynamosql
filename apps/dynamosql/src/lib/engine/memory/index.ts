@@ -1,6 +1,10 @@
 import * as Storage from './storage';
 
-import type { CommitParams } from '../index';
+import type {
+  CommitParams,
+  OptimizeMessage,
+  OptimizeTableParams,
+} from '../index';
 
 export * from './ddl';
 export * from './delete';
@@ -18,3 +22,16 @@ export async function commit(params: CommitParams): Promise<void> {
   }
 }
 export async function rollback(_params: CommitParams): Promise<void> {}
+
+export async function optimizeTable(
+  _params: OptimizeTableParams
+): Promise<OptimizeMessage[]> {
+  return [
+    {
+      msgType: 'note',
+      msgText:
+        'Table does not support optimize, doing recreate + analyze instead',
+    },
+    { msgType: 'status', msgText: 'OK' },
+  ];
+}
