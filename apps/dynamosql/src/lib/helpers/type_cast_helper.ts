@@ -41,8 +41,14 @@ export function typeCast(
       case Types.DOUBLE:
       case Types.INT24:
       case Types.YEAR:
-      case Types.BIT:
         return _toNumber(value);
+      case Types.BIT: {
+        const bytes = Math.ceil(column.length / 8);
+        const hex = BigInt(String(value))
+          .toString(16)
+          .padStart(bytes * 2, '0');
+        return Buffer.from(hex.slice(hex.length - bytes * 2), 'hex');
+      }
       case Types.LONGLONG:
         switch (options?.bigNumType ?? 'number') {
           case 'bigint':

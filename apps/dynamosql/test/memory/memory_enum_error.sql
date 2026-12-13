@@ -1,0 +1,13 @@
+CREATE DATABASE IF NOT EXISTS mem_enum_err_db;
+USE mem_enum_err_db;
+CREATE TEMPORARY TABLE pe_err (id INT PRIMARY KEY, e ENUM('b','A','c') NOT NULL);
+INSERT INTO pe_err (id, e) VALUES (1, 'a,b');
+INSERT INTO pe_err (id, e) VALUES (2, ' b');
+INSERT INTO pe_err (id, e) VALUES (3, '');
+INSERT INTO pe_err (id, e) VALUES (4, 0);
+INSERT INTO pe_err (id, e) VALUES (5, 4);
+INSERT INTO pe_err (id, e) VALUES (6, '2.5');
+INSERT INTO pe_err (id, e) VALUES (7, '1e0');
+SET SESSION sql_mode = 'STRICT_TRANS_TABLES,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,TRADITIONAL,NO_ENGINE_SUBSTITUTION';
+USE _dynamodb;
+DROP DATABASE mem_enum_err_db;

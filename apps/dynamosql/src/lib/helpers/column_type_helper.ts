@@ -97,6 +97,8 @@ export function convertType(
         charsetNr = COLLATIONS.UTF8MB4_GENERAL_CI;
         break;
       case 'CHAR':
+      case 'ENUM':
+      case 'SET':
         type = Types.STRING;
         charsetNr = COLLATIONS.UTF8MB4_GENERAL_CI;
         break;
@@ -124,9 +126,14 @@ export function convertType(
       case 'NULL':
         type = Types.NULL;
         break;
+      case 'BOOL':
       case 'BOOLEAN':
         type = Types.TINY;
         length = 1;
+        break;
+      case 'BIT':
+        type = Types.BIT;
+        flags |= FIELD_FLAGS.UNSIGNED;
         break;
       case 'TINYTEXT':
         type = Types.BLOB;
@@ -235,4 +242,15 @@ export function convertType(
     zerofill: false,
     protocol41: true,
   };
+}
+
+export function unsignedSuffix(def: {
+  mysqlType: string;
+  unsigned?: boolean;
+}): string {
+  return def.unsigned && def.mysqlType !== 'YEAR' ? ' unsigned' : '';
+}
+
+export function memberColumnType(typeName: string, members: string[]): string {
+  return `${typeName}(${members.map((member) => `'${member}'`).join(',')})`;
 }

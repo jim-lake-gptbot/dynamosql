@@ -1,16 +1,21 @@
+import { INTEGER_DEFINITION_TYPES } from '../constants/mysql_type';
 import { SQLError } from '../error';
 
+import { cellConvert } from './engine/helpers/cell_convert';
 import { makeCollation } from './helpers/collation';
 import { normalizeFloat, precisionFields } from './helpers/column_type_helper';
+import { evaluateCell } from './helpers/run_value';
 import { isUniqueConstraint, uniqueIndexName } from './helpers/unique_index';
 import * as SchemaManager from './schema_manager';
 import * as TransactionManager from './transaction_manager';
 
 import type { Engine, ColumnDefParam, IndexParams, KeyDef } from './engine';
-import type { HandlerParams } from './handler_types';
+import type { AffectedResult, HandlerParams } from './handler_types';
 import type { Alter, ColumnRef } from 'node-sql-parser/build/mysql';
 
-export async function query(params: HandlerParams<Alter>): Promise<void> {
+export async function query(
+  params: HandlerParams<Alter>
+): Promise<AffectedResult | undefined> {
   const { ast, dynamodb, session, signal } = params;
   const firstTable = ast.table[0];
   const dbRaw = firstTable && 'db' in firstTable ? firstTable.db : null;
@@ -27,14 +32,14 @@ export async function query(params: HandlerParams<Alter>): Promise<void> {
 
   if (database) {
     const opts = { dynamodb, ast, engine, session, signal, database };
-    await TransactionManager.run(_runAlterTable, opts);
+    return TransactionManager.run(_runAlterTable, opts);
   } else {
     throw new SQLError('no_current_database');
   }
 }
 async function _runAlterTable(
   params: HandlerParams<Alter> & { engine: Engine; database: string }
-): Promise<void> {
+): Promise<AffectedResult | undefined> {
   const { ast, dynamodb, database, engine, session, signal } = params;
   const firstTable = ast.table[0];
   const table =
@@ -43,6 +48,7 @@ async function _runAlterTable(
   if (!table) {
     throw new SQLError('bad_table_name');
   }
+  let affectedRows: number | undefined;
 
   const info = await engine.getTableInfo({
     dynamodb,
@@ -56,25 +62,78 @@ async function _runAlterTable(
 
   // Process column additions
   for (const def of ast.expr) {
-    if (def.resource === 'column' && 'action' in def && def.action === 'add') {
-      const addDef = def;
-      addDef.definition = normalizeFloat(addDef.definition);
-      const column_name = addDef.column.column;
-      const mysqlType = addDef.definition.dataType;
-      const column = {
-        name: column_name,
+    if (def.resource !== 'column' || !('action' in def)) {
+      continue;
+    }
+    if (def.action === 'add') {
+      const definition = normalizeFloat(def.definition);
+      const mysqlType = definition.dataType;
+      const column: ColumnDefParam = {
+        name: def.column.column,
         mysqlType,
-        length: def.definition.length ?? null,
-        ...precisionFields(mysqlType, def.definition),
+        length: INTEGER_DEFINITION_TYPES.has(mysqlType.toUpperCase())
+          ? null
+          : (definition.length ?? null),
+        ...precisionFields(mysqlType, definition),
+        unsigned: definition.suffix?.includes('UNSIGNED') ?? undefined,
+        members:
+          mysqlType === 'ENUM' || mysqlType === 'SET'
+            ? (
+                definition.expr as unknown as { value: { value: string }[] }
+              ).value.map((member) => member.value.replace(/ +$/, ''))
+            : undefined,
         collation: makeCollation(def, info.collation),
         nullable: def.nullable?.value !== 'not null',
+        comment:
+          typeof def.comment?.value === 'string'
+            ? def.comment.value
+            : def.comment?.value.value,
       };
+      if (def.default_val?.value) {
+        const source = await evaluateCell(def.default_val.value, {
+          session,
+          signal,
+        });
+        column.default = cellConvert(
+          source,
+          {
+            ...column,
+            length: column.length ?? undefined,
+            precision: column.precision ?? undefined,
+            scale: column.scale ?? undefined,
+            fsp: column.fsp ?? undefined,
+            collation: column.collation ?? undefined,
+          },
+          {
+            strict: true,
+            singleRow: true,
+            ignore: false,
+            timeZone: session.timeZone,
+          }
+        );
+      }
       column_list.push(column);
-      const opts = { dynamodb, session, table, column, signal };
-      await engine.addColumn(opts);
+      const suffix = def.suffix;
+      const position =
+        suffix?.keyword.toUpperCase() === 'FIRST'
+          ? { first: true }
+          : suffix && 'expr' in suffix
+            ? { after: String(suffix.expr.column) }
+            : {};
+      const added = await engine.addColumn({
+        dynamodb,
+        session,
+        database,
+        table,
+        column,
+        position,
+        signal,
+      });
+      if (added) {
+        affectedRows = added.affectedRows;
+      }
     }
   }
-
   const known_list = [...info.column_list, ...column_list];
   for (const def of ast.expr) {
     if (
@@ -146,6 +205,7 @@ async function _runAlterTable(
       }
     }
   }
+  return affectedRows === undefined ? undefined : { affectedRows };
 }
 
 function _keyList(

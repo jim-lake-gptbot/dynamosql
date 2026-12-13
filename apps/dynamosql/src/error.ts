@@ -84,6 +84,27 @@ const ERROR_MAP: Record<string, ErrorMapEntry> = {
     code: 'ER_TOO_LONG_KEY',
     sqlMessage: errStr`Specified key was too long; max key length is ${0} bytes`,
   },
+  ER_WRONG_FIELD_SPEC: {
+    code: 'ER_WRONG_FIELD_SPEC',
+    sqlMessage: errStr`Incorrect column specifier for column '${0}'`,
+  },
+  ER_WRONG_AUTO_KEY: {
+    code: 'ER_WRONG_AUTO_KEY',
+    sqlMessage:
+      'Incorrect table definition; there can be only one auto column and it must be defined as a key',
+  },
+  ER_AUTOINC_READ_FAILED: {
+    code: 'ER_AUTOINC_READ_FAILED',
+    sqlMessage: 'Failed to read auto-increment value from storage engine',
+  },
+  ER_TOO_BIG_FIELDLENGTH: {
+    code: 'ER_TOO_BIG_FIELDLENGTH',
+    sqlMessage: errStr`Column length too big for column '${0}' (max = ${1}); use BLOB or TEXT instead`,
+  },
+  ER_INVALID_YEAR_COLUMN_LENGTH: {
+    code: 'ER_INVALID_YEAR_COLUMN_LENGTH',
+    sqlMessage: 'Invalid year column length. Only YEAR or YEAR(4) is supported',
+  },
   ER_BLOB_KEY_WITHOUT_LENGTH: {
     code: 'ER_BLOB_KEY_WITHOUT_LENGTH',
     sqlMessage: errStr`BLOB/TEXT column '${0}' used in key specification without a key length`,

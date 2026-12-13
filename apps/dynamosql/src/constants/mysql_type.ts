@@ -24,6 +24,7 @@ export const FAMILY_BY_MYSQL_TYPE: DeepReadonly<Record<string, Family>> = {
   INT: 'int',
   INTEGER: 'int',
   BIGINT: 'bigint',
+  BIT: 'bigint',
   YEAR: 'year',
   BOOL: 'bool',
   BOOLEAN: 'bool',
@@ -107,6 +108,15 @@ export const INTEGER_COLUMN_LENGTH: DeepReadonly<
   BIGINT: 20,
   YEAR: 4,
 };
+
+export const INTEGER_DEFINITION_TYPES: ReadonlySet<string> = new Set([
+  'TINYINT',
+  'SMALLINT',
+  'MEDIUMINT',
+  'INT',
+  'INTEGER',
+  'BIGINT',
+]);
 
 export const MAX_LONGBLOB_BYTES = 4294967295;
 export const MAX_JSON_BYTES = 4294967292;

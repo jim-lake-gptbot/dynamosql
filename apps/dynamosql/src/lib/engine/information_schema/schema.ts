@@ -230,12 +230,12 @@ export const COLUMNS_INFO = {
     {
       name: 'NUMERIC_PRECISION',
       name_lc: 'numeric_precision',
-      mysqlType: 'INT' as const,
+      mysqlType: 'BIGINT' as const,
     },
     {
       name: 'NUMERIC_SCALE',
       name_lc: 'numeric_scale',
-      mysqlType: 'INT' as const,
+      mysqlType: 'BIGINT' as const,
     },
     {
       name: 'DATETIME_PRECISION',

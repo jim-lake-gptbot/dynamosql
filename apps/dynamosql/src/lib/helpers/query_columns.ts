@@ -41,7 +41,6 @@ export interface QueryColumn {
     scale?: number | undefined;
     fsp?: number | undefined;
     unsigned?: boolean | undefined;
-    zerofill?: boolean | undefined;
     hasNoDefault?: boolean | undefined;
     collation?: COLLATIONS | undefined;
     nullable?: boolean | undefined;
@@ -266,7 +265,6 @@ function _makeResultColumn(column: QueryColumnInfo): QueryColumn['result'] {
     scale: column.scale,
     fsp: column.fsp,
     unsigned: column.unsigned,
-    zerofill: column.zerofill,
     hasNoDefault: column.hasNoDefault ?? column.default === undefined,
     collation: column.collation,
     nullable: column.nullable,

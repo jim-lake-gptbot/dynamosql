@@ -97,7 +97,7 @@ function plus(expr: Binary, state: CompileState): GetValueResult {
       const addTemporal = add;
       add = (a, b) => convertString({ value: addTemporal(a, b), timeZone });
     }
-  } else if (info.type === 'BIGINT') {
+  } else if (info.type === 'BIGINT' || info.unsigned === true) {
     const min = info.unsigned ? 0n : INT64_MIN;
     const max = info.unsigned ? UINT64_MAX : INT64_MAX;
     convertLeft = convertBigInt;
@@ -218,7 +218,7 @@ function minus(expr: Binary, state: CompileState): GetValueResult {
     }
   } else if (['DATE', 'DATETIME', 'TIMESTAMP', 'TIME'].includes(info.type)) {
     throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
-  } else if (info.type === 'BIGINT') {
+  } else if (info.type === 'BIGINT' || info.unsigned === true) {
     const min = info.unsigned ? 0n : INT64_MIN;
     const max = info.unsigned ? UINT64_MAX : INT64_MAX;
     convertLeft = convertBigInt;

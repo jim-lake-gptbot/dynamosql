@@ -6,7 +6,7 @@ INSERT INTO conv_dbl (id, f, r, x) VALUES (2, '1.5e3', '-2.5', '0.5');
 INSERT INTO conv_dbl (id, f, r, x) VALUES (3, '  4.25  ', 7, '1e-3');
 INSERT INTO conv_dbl (id, f, r, x) VALUES (4, 0, 0, 0);
 INSERT INTO conv_dbl (id, f, r, x) VALUES (5, NULL, NULL, NULL);
-SELECT id, f, r, x FROM conv_dbl ORDER BY id;
+SELECT id, f, r, x * 1 AS x_val, x = 0.001 AS x_is_001 FROM conv_dbl ORDER BY id;
 SELECT id, f * 2, r + 1 FROM conv_dbl WHERE id <= 4 ORDER BY id;
 USE _dynamodb;
 DROP DATABASE mem_conv_dbl_db;

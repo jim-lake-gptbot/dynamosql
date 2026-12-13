@@ -1,5 +1,6 @@
 import {
   FAMILY_BY_MYSQL_TYPE,
+  INTEGER_FAMILIES,
   NUMERIC_FAMILIES,
   TEMPORAL_FAMILIES,
 } from '../../../constants/mysql_type';
@@ -10,6 +11,7 @@ import { jsonCompare } from '../../helpers/json_compare';
 import { TEXT_FAMILIES } from '../../helpers/json_helper';
 import { likeToRegExp } from '../../helpers/like_helper';
 import {
+  convertBigInt,
   convertBooleanValue,
   convertDateTimeOrDate,
   numericConverter,
@@ -44,6 +46,8 @@ type Apply = (left: MysqlValue, right: MysqlValue) => MysqlValue;
 const COMPARE_FAMILY_BY_TYPE: Record<string, Family> = {
   ...FAMILY_BY_MYSQL_TYPE,
   FLOAT: 'double',
+  ENUM: 'varchar',
+  SET: 'varchar',
 };
 
 function familyOf(expr: ExprArgument, state: CompileState): Family | 'null' {
@@ -155,6 +159,16 @@ export function chooseCompare(
       ? toBoolean
       : _jsonNode;
     return (a, b) => jsonCompare(toLeft(a), toRight(b));
+  }
+  if (INTEGER_FAMILIES.has(leftFamily) && INTEGER_FAMILIES.has(rightFamily)) {
+    return (a, b) => {
+      const left = convertBigInt(a);
+      const right = convertBigInt(b);
+      if (left === null || right === null) {
+        return null;
+      }
+      return left === right ? 0 : left < right ? -1 : 1;
+    };
   }
   if (NUMERIC_FAMILIES.has(leftFamily) || NUMERIC_FAMILIES.has(rightFamily)) {
     const convertArg = numericConverter(isStrictWrite(state), 'DOUBLE');

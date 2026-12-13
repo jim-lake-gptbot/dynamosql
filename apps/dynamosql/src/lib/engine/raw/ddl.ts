@@ -186,7 +186,9 @@ export async function dropTable(params: DropTableParams): Promise<void> {
   }
 }
 
-export async function addColumn(_params: AddColumnParams): Promise<void> {}
+export async function addColumn(_params: AddColumnParams): Promise<undefined> {
+  return undefined;
+}
 
 export async function createIndex(
   params: IndexParams

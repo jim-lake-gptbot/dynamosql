@@ -483,7 +483,6 @@ function _deriveSpecs(
         scale: result.scale,
         fsp: result.fsp,
         unsigned: result.unsigned,
-        zerofill: result.zerofill,
         collation: result.collation,
         nullable: result.nullable,
         hasNoDefault: isInnerColumnRef && result.hasNoDefault === true,

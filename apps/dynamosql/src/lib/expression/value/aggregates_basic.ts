@@ -33,6 +33,8 @@ type Family = (typeof FAMILY_BY_MYSQL_TYPE)[string];
 const MINMAX_FAMILY_BY_TYPE: Record<string, Family> = {
   ...FAMILY_BY_MYSQL_TYPE,
   FLOAT: 'double',
+  ENUM: 'varchar',
+  SET: 'varchar',
 };
 
 export function createDistinctKey(
@@ -242,7 +244,7 @@ export function minMaxComparison(
       const cmp = a.getTime() + a.getFraction() - b.getTime() - b.getFraction();
       return pickGreater ? cmp > 0 : cmp < 0;
     };
-  } else if (info.type === 'BIGINT') {
+  } else if (info.type === 'BIGINT' || info.type === 'BIT') {
     convert = (value) => convertBigInt(value);
     better = (candidate, best) =>
       pickGreater

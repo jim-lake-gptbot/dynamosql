@@ -15,6 +15,8 @@ export interface SortKey {
   type: FieldInfo | string | undefined;
   collation: COLLATIONS;
   descending: boolean;
+  members?: string[];
+  memberType?: string;
 }
 export interface SortParams {
   iter: AsyncIterable<SourceRow[]>;
@@ -38,9 +40,11 @@ export async function* sort(
   }
   rows.sort((a, b) => {
     for (const key of keys) {
+      const valueA = _sortValue(key, key.value(a));
+      const valueB = _sortValue(key, key.value(b));
       const result = key.descending
-        ? _asc(key.value(b), key.value(a), key.type, key.collation)
-        : _asc(key.value(a), key.value(b), key.type, key.collation);
+        ? _asc(valueB, valueA, key.type, key.collation)
+        : _asc(valueA, valueB, key.type, key.collation);
       if (result !== 0) {
         return result;
       }
@@ -48,6 +52,20 @@ export async function* sort(
     return 0;
   });
   yield rows;
+}
+
+function _sortValue(key: SortKey, value: unknown): unknown {
+  const { members, memberType } = key;
+  if (members === undefined || value === null) {
+    return value;
+  }
+  if (memberType === 'SET') {
+    return String(value)
+      .split(',')
+      .filter((part) => part !== '')
+      .reduce((bits, part) => bits + 2 ** members.indexOf(part), 0);
+  }
+  return members.indexOf(String(value)) + 1;
 }
 
 function _isSatisfiedBy(orderby: OrderBy[], iterOrder: OrderBySpec): boolean {
@@ -88,6 +106,16 @@ function _asc(
       return 1;
     } else {
       return -1;
+    }
+  } else if (
+    (typeof a === 'bigint' || Number.isInteger(a)) &&
+    (typeof b === 'bigint' || Number.isInteger(b))
+  ) {
+    const delta = BigInt(a as number | bigint) - BigInt(b as number | bigint);
+    if (delta > 0n) {
+      return 1;
+    } else {
+      return delta < 0n ? -1 : 0;
     }
   } else if (a instanceof SQLJson && b instanceof SQLJson) {
     return jsonCompare(a.node, b.node);

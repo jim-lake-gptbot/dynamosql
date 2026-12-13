@@ -43,6 +43,10 @@ export function storeCell(
   if (flags.strict && !flags.ignore) {
     throw new SQLError({ err: 'ER_TRUNCATED_WRONG_VALUE' });
   }
+  const fsp = column.fsp ?? 0;
+  if (fsp > 0 && column.mysqlType !== 'DATE') {
+    return `${zero_value}.${'0'.repeat(fsp)}`;
+  }
   return zero_value;
 }
 
@@ -76,6 +80,7 @@ export interface TableData extends TableState {
   comment: string;
   column_list: MemoryColumnDef[];
   primary_key: PrimaryKey;
+  nextAutoIncrement: number | bigint;
 }
 export interface TxData {
   database: string;

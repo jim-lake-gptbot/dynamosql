@@ -134,6 +134,30 @@ export function numericOperandValue(
 ): SyncGetValueResult {
   if (!isBinaryLiteral(expr)) {
     const operand = getValue(expr, state);
+    const { members, type: memberType } = getExprMysqlType(expr, state);
+    if (members !== undefined) {
+      const memberList: string[] = members;
+      function toIndex(value: MysqlValue): MysqlValue {
+        if (value === null) {
+          return null;
+        }
+        if (memberType === 'SET') {
+          return String(value)
+            .split(',')
+            .filter((part) => part !== '')
+            .reduce((bits, part) => bits + 2 ** memberList.indexOf(part), 0);
+        }
+        return memberList.indexOf(String(value)) + 1;
+      }
+      if (operand.kind === 'static') {
+        return { kind: 'static', value: toIndex(operand.value) };
+      }
+      const { func } = operand;
+      return {
+        kind: 'row',
+        func: (runState, row) => toIndex(func(runState, row)),
+      };
+    }
     if (typeName === 'DECIMAL') {
       const type = (expr as { type?: string }).type;
       const operandKind =

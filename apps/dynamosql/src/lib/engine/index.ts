@@ -47,8 +47,8 @@ export interface ColumnDef {
   scale?: number;
   fsp?: number;
   unsigned?: boolean;
-  zerofill?: boolean;
   hasNoDefault?: boolean;
+  members?: string[];
   collation?: COLLATIONS;
   nullable?: boolean;
   default?: MysqlValue;
@@ -56,6 +56,7 @@ export interface ColumnDef {
   defaultExpr?: ExpressionValue;
   defaultNow?: boolean;
   onUpdateNow?: boolean;
+  autoIncrement?: boolean;
   comment?: string;
 }
 export interface ColumnDefParam {
@@ -66,9 +67,10 @@ export interface ColumnDefParam {
   scale: number | null;
   fsp: number | null;
   unsigned?: boolean;
-  zerofill?: boolean;
+  members?: string[];
   collation: COLLATIONS | null;
   nullable?: boolean;
+  autoIncrement?: boolean;
   default?: MysqlValue;
   defaultExpr?: ExpressionValue;
   defaultNow?: boolean;
@@ -86,6 +88,7 @@ export interface TableInfo {
   table: string;
   collation: COLLATIONS | null;
   comment?: string;
+  autoIncrement?: bigint;
   primary_key: readonly string[];
   primaryType: IndexType;
   column_list: readonly ColumnDef[];
@@ -175,6 +178,7 @@ export interface CreateTableParams {
   is_temp?: boolean;
   signal?: AbortSignal;
   comment?: string;
+  autoIncrementStart?: bigint;
 }
 export interface UniqueDefParam {
   name: string;
@@ -211,11 +215,18 @@ export interface DeleteIndexParams {
   index_name: string;
   signal?: AbortSignal;
 }
+export interface AddColumnPosition {
+  first?: boolean;
+  after?: string;
+}
 export interface AddColumnParams {
   dynamodb: DynamoDBClient;
+  session: Session;
+  database: string;
   table: string;
   column: ColumnDefParam;
-  signal?: AbortSignal;
+  position: AddColumnPosition;
+  signal: AbortSignal;
 }
 export interface DeleteChange {
   database: string;
@@ -298,7 +309,7 @@ export interface Engine {
   dropTable(params: DropTableParams): Promise<void>;
   createIndex(params: IndexParams): Promise<AffectedResult>;
   deleteIndex(params: DeleteIndexParams): Promise<AffectedResult>;
-  addColumn(params: AddColumnParams): Promise<void>;
+  addColumn(params: AddColumnParams): Promise<AffectedResult | undefined>;
   getTableInfo(params: TableInfoParams): Promise<TableInfo>;
   getRowList(params: RowListParams): Promise<RowListResult>;
   singleDelete(params: DeleteParams): Promise<AffectedResult>;

@@ -131,6 +131,9 @@ export function nowText(column: ColumnDef): string {
 
 export function columnExtraParts(column: ColumnDef): string[] {
   const parts: string[] = [];
+  if (column.autoIncrement) {
+    parts.push('auto_increment');
+  }
   if (column.defaultExpr !== undefined || column.defaultNow) {
     parts.push('DEFAULT_GENERATED');
   }

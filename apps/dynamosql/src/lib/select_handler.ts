@@ -650,6 +650,8 @@ async function _evaluateReturn(
       position,
       result: position === null ? compileAsync(expr, blockState) : null,
       type: info.type === 'DECIMAL' ? 'number' : undefined,
+      members: info.members,
+      memberType: info.type,
       collation:
         column?.result.collation ??
         getExprCollation(column?.expr ?? expr, state),
@@ -750,6 +752,8 @@ async function _evaluateReturn(
         type: key.type,
         collation: key.collation,
         descending: key.descending,
+        members: key.members,
+        memberType: key.memberType,
       })),
       iterOrder,
     });

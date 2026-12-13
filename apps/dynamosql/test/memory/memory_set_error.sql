@@ -1,0 +1,11 @@
+CREATE DATABASE IF NOT EXISTS mem_set_err_db;
+USE mem_set_err_db;
+CREATE TEMPORARY TABLE pe_err (id INT PRIMARY KEY, s SET('a','b','c') NOT NULL);
+INSERT INTO pe_err (id, s) VALUES (1, ' c');
+INSERT INTO pe_err (id, s) VALUES (2, 'a,q');
+INSERT INTO pe_err (id, s) VALUES (3, 'b,,c');
+INSERT INTO pe_err (id, s) VALUES (4, 8);
+INSERT INTO pe_err (id, s) VALUES (5, 'a,b,c,z');
+SET SESSION sql_mode = 'STRICT_TRANS_TABLES,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,TRADITIONAL,NO_ENGINE_SUBSTITUTION';
+USE _dynamodb;
+DROP DATABASE mem_set_err_db;

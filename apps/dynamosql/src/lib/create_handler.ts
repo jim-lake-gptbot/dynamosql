@@ -1,7 +1,11 @@
 import { logger } from '@dynamosql/shared';
 
 import { COLLATIONS } from '../constants/mysql';
-import { MAX_DECIMAL_SCALE } from '../constants/mysql_type';
+import {
+  INTEGER_DEFINITION_TYPES,
+  MAX_DECIMAL_PRECISION,
+  MAX_DECIMAL_SCALE,
+} from '../constants/mysql_type';
 import { SQLError } from '../error';
 
 import { NON_STRING_TYPES, cellConvert } from './engine/helpers/cell_convert';
@@ -47,6 +51,7 @@ import type {
   ExpressionValue,
   ExprList,
   Function as FunctionExpr,
+  MysqlType as ParserMysqlType,
 } from 'node-sql-parser/build/mysql';
 
 type CreateIndex = Create & {
@@ -80,6 +85,17 @@ function _indexType(
   return type === 'btree' || type === 'hash' ? type : null;
 }
 
+const BLOB_TYPES = new Set<string>([
+  'TINYTEXT',
+  'TEXT',
+  'MEDIUMTEXT',
+  'LONGTEXT',
+  'TINYBLOB',
+  'BLOB',
+  'MEDIUMBLOB',
+  'LONGBLOB',
+]);
+
 const TEXT_LENGTHS: Record<string, number> = {
   TINYTEXT: 1020,
   TEXT: 262140,
@@ -91,6 +107,24 @@ const TEXT_LENGTHS: Record<string, number> = {
   LONGBLOB: 4294967295,
 };
 
+const MEMORY_TYPE_ALIASES: Record<string, ParserMysqlType> = {
+  CHARACTER: 'CHAR',
+  NCHAR: 'CHAR',
+  'NATIONAL CHAR': 'CHAR',
+  'CHARACTER VARYING': 'VARCHAR',
+  NVARCHAR: 'VARCHAR',
+  'NATIONAL VARCHAR': 'VARCHAR',
+  INTEGER: 'INT',
+  BOOL: 'BOOLEAN',
+  DEC: 'DECIMAL',
+  NUMERIC: 'DECIMAL',
+  FIXED: 'DECIMAL',
+  REAL: 'DOUBLE',
+  'DOUBLE PRECISION': 'DOUBLE',
+  LONG: 'MEDIUMTEXT',
+  'LONG VARCHAR': 'MEDIUMTEXT',
+};
+
 const MAX_COMPUTED_VARCHAR_CHARS = 512;
 const MAX_TEXT_CHARS = 16383;
 
@@ -100,6 +134,17 @@ const NOW_KEYWORDS = new Set([
   'LOCALTIME',
   'LOCALTIMESTAMP',
 ]);
+const AUTO_INCREMENT_TYPES = new Set([
+  'TINYINT',
+  'BOOL',
+  'BOOLEAN',
+  'SMALLINT',
+  'MEDIUMINT',
+  'INT',
+  'INTEGER',
+  'BIGINT',
+]);
+
 const NO_DEFAULT_TYPES = new Set([
   'TINYTEXT',
   'TEXT',
@@ -266,6 +311,7 @@ async function _createTable(
   let charset: CHARSETS | undefined = undefined;
   let collation: COLLATIONS | undefined = undefined;
   let comment: string | undefined = undefined;
+  let auto_increment_start: bigint | undefined = undefined;
   for (const opt of ast.table_options ?? []) {
     switch (opt.keyword) {
       case 'engine':
@@ -284,6 +330,9 @@ async function _createTable(
       case 'default character set':
         charset = getCharset(opt.value.value);
         break;
+      case 'auto_increment':
+        auto_increment_start = BigInt(opt.value);
+        break;
     }
   }
   if (charset && collation === undefined) {
@@ -292,6 +341,7 @@ async function _createTable(
   collation ??= db_info.collation;
 
   const is_temp = ast.temporary !== null;
+  const is_memory = is_temp || table_engine?.toLowerCase() === 'memory';
   const duplicate_mode = ast.ignore_replace ?? undefined;
   const column_list: ColumnDefParam[] = [];
   const autoIncrementNames = new Set<string>();
@@ -299,9 +349,87 @@ async function _createTable(
   const unique_list: UniqueDefParam[] = [];
   const index_list: UniqueDefParam[] = [];
   let primaryType: 'btree' | 'hash' | null = null;
+  const unprefixedKeyNames = new Set<string>();
 
   for (const def of ast.create_definitions ?? []) {
     if (def.resource === 'column') {
+      if (is_memory) {
+        const alias =
+          MEMORY_TYPE_ALIASES[def.definition.dataType.toUpperCase()];
+        if (alias) {
+          def.definition.dataType = alias;
+        }
+        if (def.definition.dataType.toUpperCase() === 'SERIAL') {
+          def.definition.dataType = 'BIGINT';
+          def.definition.suffix = ['UNSIGNED'];
+          def.nullable = { type: 'not null', value: 'not null' };
+          def.auto_increment = 'auto_increment';
+          def.unique = 'unique';
+        }
+        const dataType = def.definition.dataType.toUpperCase();
+        const length = def.definition.length;
+        const name = def.column.column;
+        if (
+          def.auto_increment === 'auto_increment' &&
+          !AUTO_INCREMENT_TYPES.has(dataType)
+        ) {
+          throw new SQLError({ err: 'ER_WRONG_FIELD_SPEC', args: [name] });
+        }
+        if (
+          dataType === 'DECIMAL' &&
+          length != null &&
+          length > MAX_DECIMAL_PRECISION
+        ) {
+          throw new SQLError({
+            err: 'ER_TOO_BIG_PRECISION_DECIMAL',
+            args: [length, name, MAX_DECIMAL_PRECISION],
+          });
+        }
+        if (
+          dataType === 'DECIMAL' &&
+          length != null &&
+          (def.definition.scale ?? 0) > length
+        ) {
+          throw new SQLError({ err: 'ER_M_BIGGER_THAN_D', args: [name] });
+        }
+        if (dataType === 'FLOAT' && length != null && length > 53) {
+          throw new SQLError({ err: 'ER_WRONG_FIELD_SPEC', args: [name] });
+        }
+        if (
+          (dataType === 'TIME' ||
+            dataType === 'DATETIME' ||
+            dataType === 'TIMESTAMP') &&
+          length != null &&
+          length > 6
+        ) {
+          throw new SQLError({ err: 'ER_TOO_BIG_PRECISION' });
+        }
+        if (dataType === 'YEAR' && length != null && length !== 4) {
+          throw new SQLError({ err: 'ER_INVALID_YEAR_COLUMN_LENGTH' });
+        }
+        if (dataType === 'CHAR' && length != null && length > 255) {
+          throw new SQLError({
+            err: 'ER_TOO_BIG_FIELDLENGTH',
+            args: [name, 255],
+          });
+        }
+        if (
+          dataType === 'VARCHAR' &&
+          length != null &&
+          length > MAX_TEXT_CHARS
+        ) {
+          throw new SQLError({
+            err: 'ER_TOO_BIG_FIELDLENGTH',
+            args: [name, MAX_TEXT_CHARS],
+          });
+        }
+        if (dataType === 'BIT' && length != null && length > 64) {
+          throw new SQLError({
+            err: 'ER_TOO_BIG_DISPLAYWIDTH',
+            args: [name, 64],
+          });
+        }
+      }
       def.definition = normalizeFloat(def.definition);
       const suffixWords = Array.isArray(def.definition.suffix)
         ? def.definition.suffix.map((word) => String(word).toUpperCase())
@@ -310,19 +438,26 @@ async function _createTable(
         name: def.column.column,
         mysqlType: def.definition.dataType,
         length:
-          def.definition.length ??
+          (INTEGER_DEFINITION_TYPES.has(def.definition.dataType.toUpperCase())
+            ? undefined
+            : def.definition.length) ??
           TEXT_LENGTHS[def.definition.dataType] ??
           (def.definition.suffix?.includes('UNSIGNED')
             ? (UNSIGNED_LENGTHS[def.definition.dataType] ?? null)
             : null),
         ...precisionFields(def.definition.dataType, def.definition),
-        unsigned:
-          suffixWords.includes('UNSIGNED') || suffixWords.includes('ZEROFILL')
-            ? true
+        unsigned: suffixWords.includes('UNSIGNED') || undefined,
+        members:
+          (def.definition.dataType === 'ENUM' ||
+            def.definition.dataType === 'SET') &&
+          def.definition.expr
+            ? (
+                def.definition.expr as unknown as { value: { value: string }[] }
+              ).value.map((member) => member.value.replace(/ +$/, ''))
             : undefined,
-        zerofill: suffixWords.includes('ZEROFILL') || undefined,
         collation: makeCollation(def, collation),
         nullable: def.nullable?.value !== 'not null',
+        autoIncrement: def.auto_increment === 'auto_increment' || undefined,
         comment:
           typeof def.comment?.value === 'string'
             ? def.comment.value
@@ -439,6 +574,9 @@ async function _createTable(
           throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
         }
         primary_key.push(String(sub.column));
+        if (!sub.suffix) {
+          unprefixedKeyNames.add(String(sub.column).toLowerCase());
+        }
       }
       primaryType = _indexType(def.index_options);
     } else if (
@@ -448,6 +586,13 @@ async function _createTable(
       const columns = def.definition.map((sub) =>
         String((sub as ColumnRef).column)
       );
+      for (const sub of def.definition) {
+        if (!(sub as ColumnRef).suffix) {
+          unprefixedKeyNames.add(
+            String((sub as ColumnRef).column).toLowerCase()
+          );
+        }
+      }
       const name = uniqueIndexName(
         ('index' in def ? def.index : null) ?? def.constraint,
         columns,
@@ -467,6 +612,9 @@ async function _createTable(
       const columns = def.definition.map((sub) => {
         if (!('column' in sub)) {
           throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
+        }
+        if (!sub.suffix) {
+          unprefixedKeyNames.add(String(sub.column).toLowerCase());
         }
         return String(sub.column);
       });
@@ -602,7 +750,6 @@ async function _createTable(
         precision,
         scale,
         unsigned: info ? info.unsigned : result.unsigned,
-        zerofill: source?.zerofill,
         fsp:
           (mysqlType === 'DATETIME' ||
             mysqlType === 'TIMESTAMP' ||
@@ -713,6 +860,20 @@ async function _createTable(
     });
   }
 
+  if (is_memory) {
+    const blob_key = column_list.find(
+      (col) =>
+        BLOB_TYPES.has(col.mysqlType) &&
+        unprefixedKeyNames.has(col.name.toLowerCase())
+    );
+    if (blob_key) {
+      throw new SQLError({
+        err: 'ER_BLOB_KEY_WITHOUT_LENGTH',
+        args: [blob_key.name],
+      });
+    }
+  }
+
   for (const name of primary_key) {
     const key_column = column_list.find((col) => col.name === name);
     if (key_column) {
@@ -720,6 +881,27 @@ async function _createTable(
     }
     if (key_column?.mysqlType === 'JSON') {
       throw new SQLError({ err: 'ER_JSON_USED_AS_KEY', args: [name] });
+    }
+  }
+
+  if (is_memory) {
+    if (autoIncrementNames.size > 1) {
+      throw new SQLError({ err: 'ER_WRONG_AUTO_KEY' });
+    }
+    const keyStarts = new Set<string>();
+    if (primary_key.length > 0) {
+      keyStarts.add(String(primary_key[0]).toLowerCase());
+    }
+    for (const key of [...unique_list, ...index_list]) {
+      const first = key.key_list[0];
+      if (first) {
+        keyStarts.add(first.name.toLowerCase());
+      }
+    }
+    for (const name of autoIncrementNames) {
+      if (!keyStarts.has(name)) {
+        throw new SQLError({ err: 'ER_WRONG_AUTO_KEY' });
+      }
     }
   }
 
@@ -739,6 +921,7 @@ async function _createTable(
       table_engine,
       signal,
       comment,
+      autoIncrementStart: auto_increment_start,
     };
     await SchemaManager.createTable(opts);
   } catch (err) {

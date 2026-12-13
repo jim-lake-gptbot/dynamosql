@@ -88,11 +88,24 @@ function findInSetHandler(
 ): GetValueResult {
   assertArgCount(expr, 2);
   const collation = getExprCollation(expr.args.value, state);
+  const { members, type } = getExprMysqlType(expr.args.value[1], state);
   return compileOperands(expr, state, ([search, list]) => {
     if (search === null || list === null) {
       return null;
     }
     const needle = String(search);
+    if (type === 'SET' && members !== undefined) {
+      const memberIndex = members.findIndex(
+        (member) => stringCompare(needle, member, collation) === 0
+      );
+      const bits = String(list)
+        .split(',')
+        .filter((part) => part !== '')
+        .reduce((set, part) => set + 2 ** members.indexOf(part), 0);
+      return memberIndex >= 0 && Math.floor(bits / 2 ** memberIndex) % 2 === 1
+        ? memberIndex + 1
+        : 0;
+    }
     const index = String(list)
       .split(',')
       .findIndex((item) => stringCompare(needle, item, collation) === 0);

@@ -427,4 +427,121 @@ describe('Temp', function () {
       verify_field_types: true,
     });
   }
+  runTests(
+    'memory_store_convert.sql',
+    path.join(__dirname, 'memory_store_convert.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_store_convert_nonstrict.sql',
+    path.join(__dirname, 'memory_store_convert_nonstrict.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_store_convert_error.sql',
+    path.join(__dirname, 'memory_store_convert_error.sql'),
+    { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
+  );
+  runTests('memory_enum.sql', path.join(__dirname, 'memory_enum.sql'), {
+    checkChanged: true,
+    verify_field_types: true,
+  });
+  runTests(
+    'memory_enum_error.sql',
+    path.join(__dirname, 'memory_enum_error.sql'),
+    { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
+  );
+  runTests('memory_set.sql', path.join(__dirname, 'memory_set.sql'), {
+    checkChanged: true,
+    verify_field_types: true,
+  });
+  runTests(
+    'memory_set_error.sql',
+    path.join(__dirname, 'memory_set_error.sql'),
+    { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
+  );
+  runTests('memory_enum_key.sql', path.join(__dirname, 'memory_enum_key.sql'), {
+    checkChanged: true,
+    verify_field_types: true,
+  });
+  runTests(
+    'memory_enum_key_error.sql',
+    path.join(__dirname, 'memory_enum_key_error.sql'),
+    { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
+  );
+  runTests('memory_set_key.sql', path.join(__dirname, 'memory_set_key.sql'), {
+    checkChanged: true,
+    verify_field_types: true,
+  });
+  runTests(
+    'memory_set_key_error.sql',
+    path.join(__dirname, 'memory_set_key_error.sql'),
+    { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
+  );
+  runTests('memory_alias.sql', path.join(__dirname, 'memory_alias.sql'), {
+    checkChanged: true,
+    verify_field_types: true,
+  });
+  runTests(
+    'memory_create_valid.sql',
+    path.join(__dirname, 'memory_create_valid.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_create_validation_error.sql',
+    path.join(__dirname, 'memory_create_validation_error.sql'),
+    { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
+  );
+  runTests('memory_bit.sql', path.join(__dirname, 'memory_bit.sql'), {
+    checkChanged: true,
+    verify_field_types: true,
+  });
+  runTests(
+    'memory_unsigned_order.sql',
+    path.join(__dirname, 'memory_unsigned_order.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests('memory_bool_int.sql', path.join(__dirname, 'memory_bool_int.sql'), {
+    checkChanged: true,
+    verify_field_types: true,
+  });
+  runTests(
+    'memory_bit_error.sql',
+    path.join(__dirname, 'memory_bit_error.sql'),
+    { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_columns_types.sql',
+    path.join(__dirname, 'memory_columns_types.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_show_types.sql',
+    path.join(__dirname, 'memory_show_types.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests('memory_lob_json.sql', path.join(__dirname, 'memory_lob_json.sql'), {
+    checkChanged: true,
+    verify_field_types: true,
+  });
+  runTests(
+    'memory_auto_increment.sql',
+    path.join(__dirname, 'memory_auto_increment.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_auto_increment_error.sql',
+    path.join(__dirname, 'memory_auto_increment_error.sql'),
+    { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_alter_column.sql',
+    path.join(__dirname, 'memory_alter_column.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_alter_column_error.sql',
+    path.join(__dirname, 'memory_alter_column_error.sql'),
+    { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
+  );
 });

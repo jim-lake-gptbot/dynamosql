@@ -1,10 +1,14 @@
+import { COLLATIONS } from '../../../constants/mysql';
 import { SQLError } from '../../../error';
+import { foldString } from '../../helpers/collation';
 import {
   convertDate,
   convertDateTime,
   convertTime,
 } from '../../helpers/sql_conversion';
+import { SQLDateTime } from '../../types/sql_datetime';
 import { SQLJson } from '../../types/sql_json';
+import { SQLTime } from '../../types/sql_time';
 
 import type { MysqlType } from '../../types/value_type';
 import type { CellValue, ColumnDef } from '../index';
@@ -36,6 +40,10 @@ const INT_RANGE = {
 const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
 const OVERFLOW_DIGITS = 80;
 const OVERFLOW = 10n ** BigInt(OVERFLOW_DIGITS);
+const FLOAT_MAX = 3.4028234663852886e38;
+const TIMESTAMP_MIN_SECONDS = 1;
+const TIMESTAMP_MAX_SECONDS = 2147483647;
+const DATETIME_MAX_SECONDS = 253402300799;
 export const NON_STRING_TYPES = new Set<MysqlType>([
   'TINYINT',
   'BOOL',
@@ -127,25 +135,59 @@ export function cellConvert(
     case 'DATETIME':
     case 'TIMESTAMP': {
       const fsp = column.fsp ?? 0;
-      return convertDateTime({
+      const dateTime = convertDateTime({
         value,
         decimals: fsp,
         timeZone: flags.timeZone,
       });
+      if (dateTime === null || !(dateTime instanceof SQLDateTime)) {
+        return dateTime;
+      }
+      const seconds = dateTime.getTime();
+      const inRange =
+        mysqlType === 'TIMESTAMP'
+          ? seconds >= TIMESTAMP_MIN_SECONDS && seconds <= TIMESTAMP_MAX_SECONDS
+          : seconds <= DATETIME_MAX_SECONDS;
+      if (inRange) {
+        return dateTime;
+      }
+      if (!strict) {
+        return null;
+      }
+      throw new SQLError({
+        code:
+          mysqlType === 'TIMESTAMP'
+            ? 'ER_TRUNCATED_WRONG_VALUE'
+            : 'ER_DATETIME_FUNCTION_OVERFLOW',
+      });
     }
     case 'TIME': {
       const fsp = column.fsp ?? 0;
-      return convertTime({
+      const time = convertTime({
         value,
         decimals: fsp,
         timeZone: flags.timeZone,
         strict,
       });
+      if (time === null && typeof value === 'string') {
+        if (strict) {
+          throw new SQLError({ err: 'ER_TRUNCATED_WRONG_VALUE' });
+        }
+        return new SQLTime({ time: 0, decimals: fsp });
+      }
+      return time;
     }
     case 'DECIMAL':
     case 'NUMERIC': {
       const precision = column.precision ?? 10;
       const scale = column.scale ?? 0;
+      const signedParts = column.unsigned ? _numericParts(String(value)) : null;
+      if (signedParts?.negative && signedParts.digits !== '') {
+        if (strict) {
+          throw new SQLError({ err: 'ER_WARN_DATA_OUT_OF_RANGE' });
+        }
+        return 0;
+      }
       if (
         typeof value === 'number' &&
         Math.abs(value) < 10 ** (precision - scale)
@@ -176,37 +218,49 @@ export function cellConvert(
     case 'DOUBLE':
     case 'FLOAT':
     case 'REAL': {
+      let double: number;
       if (typeof value === 'number') {
-        return value;
-      }
-      const jsonText =
-        value instanceof SQLJson && typeof value.node === 'string'
-          ? value.node
-          : undefined;
-      const parts = _numericParts(jsonText ?? String(value));
-      const truncatedErr =
-        jsonText === undefined
-          ? 'WARN_DATA_TRUNCATED'
-          : 'ER_INVALID_JSON_VALUE_FOR_CAST';
-      if (!parts) {
-        if (strict) {
+        double = value;
+      } else {
+        const jsonText =
+          value instanceof SQLJson && typeof value.node === 'string'
+            ? value.node
+            : undefined;
+        const parts = _numericParts(jsonText ?? String(value));
+        const truncatedErr =
+          jsonText === undefined
+            ? 'WARN_DATA_TRUNCATED'
+            : 'ER_INVALID_JSON_VALUE_FOR_CAST';
+        if (!parts) {
+          if (strict) {
+            throw new SQLError({ err: truncatedErr });
+          }
+          return column.nullable ? null : 0;
+        }
+        if (!parts.complete && strict) {
           throw new SQLError({ err: truncatedErr });
         }
-        return column.nullable ? null : 0;
+        const { negative, digits, exponent } = parts;
+        const text = `${negative ? '-' : ''}${digits || '0'}e${exponent}`;
+        double = Number(text);
+        if (!Number.isFinite(double)) {
+          double = negative ? -Number.MAX_VALUE : Number.MAX_VALUE;
+          if (strict) {
+            throw new SQLError({ err: 'ER_WARN_DATA_OUT_OF_RANGE' });
+          }
+        }
       }
-      if (!parts.complete && strict) {
-        throw new SQLError({ err: truncatedErr });
-      }
-      const { negative, digits, exponent } = parts;
-      const text = `${negative ? '-' : ''}${digits || '0'}e${exponent}`;
-      const double = Number(text);
-      if (Number.isFinite(double)) {
+      if (mysqlType !== 'FLOAT') {
         return double;
+      }
+      const single = Math.fround(double);
+      if (Number.isFinite(single)) {
+        return single;
       }
       if (strict) {
         throw new SQLError({ err: 'ER_WARN_DATA_OUT_OF_RANGE' });
       }
-      return negative ? -Number.MAX_VALUE : Number.MAX_VALUE;
+      return double < 0 ? -FLOAT_MAX : FLOAT_MAX;
     }
     case 'JSON': {
       if (value instanceof SQLJson) {
@@ -222,9 +276,133 @@ export function cellConvert(
         throw new SQLError({ err: 'ER_INVALID_JSON_TEXT' });
       }
     }
-    case 'YEAR':
+    case 'YEAR': {
+      if (!_numericParts(String(value))) {
+        if (strict) {
+          throw new SQLError({ err: 'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD' });
+        }
+        return 0;
+      }
+      const year = _scaledInteger(value, 0, strict, 'WARN_DATA_TRUNCATED');
+      const isTwoDigit =
+        year >= 0n && year < 100n && (year > 0n || typeof value === 'string');
+      if (isTwoDigit) {
+        return Number(year) + (year < 70n ? 2000 : 1900);
+      }
+      if (year === 0n || (year >= 1901n && year <= 2155n)) {
+        return Number(year);
+      }
+      if (strict) {
+        throw new SQLError({ err: 'ER_WARN_DATA_OUT_OF_RANGE' });
+      }
+      return 0;
+    }
+    case 'BIT': {
+      const bitCount = typeof column.length === 'number' ? column.length : 1;
+      const bits = Buffer.isBuffer(value)
+        ? BigInt(`0x${value.toString('hex') || '0'}`)
+        : _scaledInteger(value, 0, strict, 'WARN_DATA_TRUNCATED');
+      const maxBits = 2n ** BigInt(bitCount) - 1n;
+      if (bits >= 0n && bits <= maxBits) {
+        return bits <= MAX_SAFE_BIG ? Number(bits) : bits;
+      }
+      if (strict) {
+        throw new SQLError({ err: 'ER_DATA_TOO_LONG' });
+      }
+      const truncated = BigInt.asUintN(bitCount, bits);
+      return truncated <= MAX_SAFE_BIG ? Number(truncated) : truncated;
+    }
+    case 'ENUM': {
+      const members = column.members ?? [];
+      const collation = column.collation ?? COLLATIONS.UTF8MB4_0900_AI_CI;
+      const text = (
+        Buffer.isBuffer(value) ? value.toString('utf8') : String(value)
+      ).replace(/ +$/, '');
+      const folded = foldString(text, collation);
+      const match = members.find(
+        (member) => foldString(member, collation) === folded
+      );
+      if (match !== undefined) {
+        return match;
+      }
+      let position: number | null = null;
+      if (typeof value === 'number') {
+        position = Math.trunc(value);
+      } else if (typeof value === 'bigint') {
+        position = Number(value);
+      } else if (typeof value === 'string' && /^\s*\d+\s*$/.test(value)) {
+        position = Number(value);
+      }
+      const byPosition = position === null ? undefined : members[position - 1];
+      if (byPosition !== undefined) {
+        return byPosition;
+      }
+      if (strict) {
+        throw new SQLError({ err: 'WARN_DATA_TRUNCATED' });
+      }
+      return '';
+    }
+    case 'SET': {
+      const members = column.members ?? [];
+      const collation = column.collation ?? COLLATIONS.UTF8MB4_0900_AI_CI;
+      const picked = new Set<number>();
+      let bitmask: number | null = null;
+      if (typeof value === 'number') {
+        bitmask = Math.trunc(value);
+      } else if (typeof value === 'bigint') {
+        bitmask = Number(value);
+      } else if (typeof value === 'string' && /^\s*\d+\s*$/.test(value)) {
+        bitmask = Number(value);
+      }
+      if (bitmask !== null) {
+        if (bitmask < 0 || bitmask >= 2 ** members.length) {
+          if (strict) {
+            throw new SQLError({ err: 'WARN_DATA_TRUNCATED' });
+          }
+          return '';
+        }
+        members.forEach((_member, index) => {
+          if (Math.floor(bitmask / 2 ** index) % 2 === 1) {
+            picked.add(index);
+          }
+        });
+      } else {
+        const text = (
+          Buffer.isBuffer(value) ? value.toString('utf8') : String(value)
+        ).replace(/ +$/, '');
+        const parts = text === '' ? [] : text.split(',');
+        for (const part of parts) {
+          const folded = foldString(part.replace(/ +$/, ''), collation);
+          const index = members.findIndex(
+            (member) => foldString(member, collation) === folded
+          );
+          if (index < 0) {
+            if (strict) {
+              throw new SQLError({ err: 'WARN_DATA_TRUNCATED' });
+            }
+            return '';
+          }
+          picked.add(index);
+        }
+      }
+      return members.filter((_member, index) => picked.has(index)).join(',');
+    }
     case 'NULL':
       return value;
+    case 'BINARY': {
+      const { length } = column;
+      if (typeof length !== 'number') {
+        return value;
+      }
+      const bytes = Buffer.isBuffer(value) ? value : Buffer.from(String(value));
+      if (bytes.length > length) {
+        if (strict && bytes.subarray(length).some((byte) => byte !== 0)) {
+          throw new SQLError({ err: 'ER_DATA_TOO_LONG' });
+        }
+        return bytes.subarray(0, length);
+      }
+      return Buffer.concat([bytes, Buffer.alloc(length - bytes.length)]);
+    }
     default: {
       const { length } = column;
       if (typeof length !== 'number') {

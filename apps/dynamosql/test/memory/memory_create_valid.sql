@@ -1,0 +1,16 @@
+CREATE DATABASE IF NOT EXISTS mem_create_ok_db;
+USE mem_create_ok_db;
+SET SESSION sql_mode = 'STRICT_TRANS_TABLES,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,TRADITIONAL,NO_ENGINE_SUBSTITUTION';
+CREATE TEMPORARY TABLE cv_ok_dec (d DECIMAL(65,30), e DECIMAL(10,10), f FLOAT(53), g YEAR(4), j BIT(64), k TIME(6), m TIMESTAMP(6), n DATETIME(6));
+INSERT INTO cv_ok_dec (d, e, f, g, j, k, m, n) VALUES (1.5, 0.5, 2.5, 2026, 7, '01:02:03.5', '2026-01-02 03:04:05.6', '2026-01-02 03:04:05.6');
+SELECT d, e, f, g, j, k, m, n FROM cv_ok_dec;
+CREATE TEMPORARY TABLE cv_ok_chars (h CHAR(255), i VARCHAR(4000));
+INSERT INTO cv_ok_chars (h, i) VALUES ('abc', 'def');
+SELECT h, i FROM cv_ok_chars;
+CREATE TEMPORARY TABLE cv_ok_blob_key (id INT PRIMARY KEY, b BLOB, KEY k (b(10)));
+CREATE TEMPORARY TABLE cv_ok_text_pk (a TEXT, PRIMARY KEY (a(10)));
+CREATE TEMPORARY TABLE cv_ok_text (id INT PRIMARY KEY, b TEXT);
+INSERT INTO cv_ok_text (id, b) VALUES (1, 'text value');
+SELECT id, b FROM cv_ok_text;
+USE _dynamodb;
+DROP DATABASE mem_create_ok_db;

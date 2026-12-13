@@ -14,6 +14,7 @@ import {
   USER_PRIVILEGES_INFO,
 } from '../../../constants/information_schema';
 import { SQLError } from '../../../error';
+import { getEngineByName } from '../../engine';
 import {
   COLLATION_CHARSET_MAP,
   CHARSET_BYTE_MAP,
@@ -24,6 +25,10 @@ import {
   columnDefaultText,
   columnExtraParts,
 } from '../../helpers/column_default';
+import {
+  memberColumnType,
+  unsignedSuffix,
+} from '../../helpers/column_type_helper';
 import {
   getEngine,
   getDatabaseList,
@@ -156,9 +161,18 @@ async function _getFromTable(
             table,
             session,
           });
+          const isMemory = engine === getEngineByName('memory');
           results.push(
             ...data.column_list.map((column, i) =>
-              _columnToColumns(database, table, i, column, data, session)
+              _columnToColumns(
+                database,
+                table,
+                i,
+                column,
+                data,
+                session,
+                isMemory
+              )
             )
           );
         }
@@ -174,14 +188,13 @@ async function _tableToTable(
   params: RowListParams
 ): Promise<Row> {
   const { dynamodb, session } = params;
-  const table_comment =
+  const tableInfo =
     database.toLowerCase() === '_dynamodb'
       ? undefined
-      : (
-          await (
-            await getEngine({ dynamodb, session, database, table })
-          ).getTableInfo({ dynamodb, database, table, session })
-        ).comment;
+      : await (
+          await getEngine({ dynamodb, session, database, table })
+        ).getTableInfo({ dynamodb, database, table, session });
+  const table_comment = tableInfo?.comment;
   return {
     table_catalog: 'def',
     table_schema: database,
@@ -196,7 +209,7 @@ async function _tableToTable(
     max_data_length: 0n,
     index_length: 0n,
     data_free: 0n,
-    auto_increment: null,
+    auto_increment: tableInfo?.autoIncrement ?? null,
     create_time: new SQLDateTime({ time: Date.now() / 1000 }),
     update_time: null,
     check_time: null,
@@ -206,13 +219,29 @@ async function _tableToTable(
     table_comment: table_comment ?? '',
   };
 }
+const INTEGER_PRECISION: Partial<Record<string, number>> = {
+  TINYINT: 3,
+  SMALLINT: 5,
+  MEDIUMINT: 7,
+  INT: 10,
+  BIGINT: 19,
+};
+const UNSIGNED_INTEGER_PRECISION: Partial<Record<string, number>> = {
+  TINYINT: 3,
+  SMALLINT: 5,
+  MEDIUMINT: 7,
+  INT: 10,
+  BIGINT: 20,
+};
+
 function _columnToColumns(
   database: string,
   table: string,
   index: number,
   column: ColumnDef,
   info: TableInfo,
-  session: Session
+  session: Session,
+  isMemory: boolean
 ): Row {
   const name_lc = column.name.toLowerCase();
   const firstOf = info.indexList.filter(
@@ -237,16 +266,69 @@ function _columnToColumns(
   let numeric_precision: number | null = null;
   let numeric_scale: number | null = null;
   let datetime_precision: number | null = null;
+  let character_octet_length: number | null = null;
   let column_type = column.mysqlType.toLowerCase();
   switch (column.mysqlType) {
+    case 'ENUM':
+      column_type = memberColumnType('enum', column.members ?? []);
+      if (isMemory) {
+        character_maximum_length = Math.max(
+          0,
+          ...(column.members ?? []).map((member) => member.length)
+        );
+        character_octet_length = character_maximum_length * 4;
+      }
+      break;
+    case 'SET':
+      column_type = memberColumnType('set', column.members ?? []);
+      if (isMemory) {
+        character_maximum_length = (column.members ?? []).join(',').length;
+        character_octet_length = character_maximum_length * 4;
+      }
+      break;
     case 'INT':
       numeric_precision = 10;
+      if (isMemory) {
+        numeric_scale = 0;
+      }
       break;
+    case 'TINYINT':
+    case 'SMALLINT':
+    case 'MEDIUMINT':
     case 'BIGINT':
+      if (isMemory) {
+        numeric_precision =
+          (column.unsigned ? UNSIGNED_INTEGER_PRECISION : INTEGER_PRECISION)[
+            column.mysqlType
+          ] ?? null;
+        numeric_scale = 0;
+      }
+      break;
+    case 'FLOAT':
+    case 'DOUBLE':
+      if (isMemory) {
+        numeric_precision = column.mysqlType === 'FLOAT' ? 12 : 22;
+      }
+      break;
+    case 'BIT':
+      if (isMemory) {
+        numeric_precision = column.length ?? 1;
+        column_type = `bit(${numeric_precision})`;
+      }
+      break;
+    case 'BINARY':
+    case 'VARBINARY':
+      if (isMemory) {
+        character_maximum_length =
+          column.length ?? (column.mysqlType === 'BINARY' ? 1 : 0);
+        character_octet_length = character_maximum_length;
+        column_type += `(${character_maximum_length})`;
+      }
       break;
     case 'VARCHAR':
     case 'CHAR':
-      character_maximum_length = column.length ?? 255;
+      character_maximum_length =
+        column.length ?? (isMemory && column.mysqlType === 'CHAR' ? 1 : 255);
       charset_size = charset ? CHARSET_BYTE_MAP[charset] : 1;
       column_type += `(${character_maximum_length})`;
       break;
@@ -254,19 +336,20 @@ function _columnToColumns(
     case 'DATETIME':
     case 'TIME':
       datetime_precision = column.fsp ?? 0;
-      column_type += `(${datetime_precision})`;
-      break;
-    case 'DATE':
+      if (!isMemory || datetime_precision > 0) {
+        column_type += `(${datetime_precision})`;
+      }
       break;
     case 'DECIMAL':
-      numeric_precision = column.precision ?? 0;
+      numeric_precision = column.precision ?? (isMemory ? 10 : 0);
       numeric_scale = column.scale ?? 0;
       column_type += `(${numeric_precision},${numeric_scale})`;
       break;
-    case 'BOOLEAN':
-      break;
   }
-  const character_octet_length =
+  if (isMemory) {
+    column_type += unsignedSuffix(column);
+  }
+  character_octet_length ??=
     character_maximum_length && charset_size
       ? character_maximum_length * charset_size
       : null;

@@ -31,7 +31,7 @@ export async function deleteIndex(): Promise<AffectedResult> {
     args: ['user', 'information_schema'],
   });
 }
-export async function addColumn() {
+export async function addColumn(): Promise<never> {
   throw new SQLError({
     code: 'ER_DBACCESS_DENIED_ERROR',
     args: ['user', 'information_schema'],

@@ -42,6 +42,7 @@ export interface HandlerParams<T> {
 }
 export interface AffectedResult {
   affectedRows: number;
+  insertId?: bigint;
 }
 export interface ChangedResult extends AffectedResult {
   changedRows: number;

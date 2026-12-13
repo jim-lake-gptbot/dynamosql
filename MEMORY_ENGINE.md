@@ -1,5 +1,7 @@
 # Memory engine design gaps
 
+DynamoSQL uses the memory engine for every `TEMPORARY` table and every `ENGINE=MEMORY` table. Both kinds of table behave the same way. The memory engine follows MySQL's InnoDB behavior, not the MySQL MEMORY engine. It does not have the MySQL MEMORY engine's limits: TEXT, BLOB, and JSON columns are allowed, and statements are transactional. The sections below list the only places where it differs from InnoDB.
+
 ## Column named DB_ROW_ID
 
 A column named `DB_ROW_ID` is a design gap. InnoDB reserves that name for its internal row id, and MySQL rejects it with `ER_WRONG_COLUMN_NAME` in `CREATE TABLE`. The memory engine also rejects it, in both `CREATE TEMPORARY TABLE` and `ENGINE=MEMORY` tables, so the behavior does not depend on the table type.

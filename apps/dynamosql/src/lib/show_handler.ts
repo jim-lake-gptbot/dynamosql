@@ -24,7 +24,11 @@ import {
   columnExtraParts,
   nowText,
 } from './helpers/column_default';
-import { convertType } from './helpers/column_type_helper';
+import {
+  convertType,
+  memberColumnType,
+  unsignedSuffix,
+} from './helpers/column_type_helper';
 import { likeToRegExp } from './helpers/like_helper';
 import { evaluateCell } from './helpers/run_value';
 import { convertTruthValue } from './helpers/sql_conversion';
@@ -35,6 +39,7 @@ import type { ColumnDef, IndexType, TableInfo, TableInfoMap } from './engine';
 import type { EvaluationState } from './expression';
 import type { HandlerParams } from './handler_types';
 import type { ColumnRefInfo } from './helpers/column_ref_helper';
+import type { MysqlType } from './types/value_type';
 import type {
   BaseFrom,
   ColumnRef,
@@ -341,6 +346,9 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
       }
       const isNullable = nullable.has(col.name);
       line += isNullable ? '' : ' NOT NULL';
+      if (col.autoIncrement) {
+        line += ' AUTO_INCREMENT';
+      }
       if (isNullable && col.mysqlType === 'TIMESTAMP') {
         line += ' NULL';
       }
@@ -354,7 +362,7 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
           .replaceAll('\\', '\\\\')
           .replaceAll("'", "''");
         line += ` DEFAULT '${escaped}'`;
-      } else if (isNullable) {
+      } else if (isNullable && !NO_DEFAULT_SHOW_TYPES.has(col.mysqlType)) {
         line += ' DEFAULT NULL';
       }
       if (col.onUpdateNow) {
@@ -385,13 +393,17 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
     const engine =
       database.toLowerCase() === '_dynamodb' && !temp ? 'RAW' : 'MEMORY';
     const body = lines.join(',\n');
+    const autoIncrementText =
+      info.autoIncrement === undefined
+        ? ''
+        : ` AUTO_INCREMENT=${info.autoIncrement}`;
     const commentText = info.comment
       ? ` COMMENT='${info.comment.replaceAll('\\', '\\\\').replaceAll("'", "''")}'`
       : '';
     const text = [
       `CREATE ${temp ? 'TEMPORARY ' : ''}TABLE \`${info.table}\` (`,
       body,
-      `) ENGINE=${engine} DEFAULT CHARSET=${charset} COLLATE=${collationName(collation)}${commentText}`,
+      `) ENGINE=${engine}${autoIncrementText} DEFAULT CHARSET=${charset} COLLATE=${collationName(collation)}${commentText}`,
     ].join('\n');
     const columns = [_stringColumn('Table'), _stringColumn('Create Table')];
     return { rows: [[info.table, text]], columns };
@@ -506,10 +518,19 @@ export async function showColumns(
   const selected = info.column_list.filter((col) =>
     options.matchesName(col.name)
   );
+  const hasPrimary = indexes.some((index) => index.name === 'PRIMARY');
+  const implicitKey = indexes.find(
+    (index) =>
+      !hasPrimary &&
+      index.unique &&
+      index.column_list.every((name) => !nullable.has(name))
+  );
   const rawRows = selected.map((col) => {
     let key = '';
     for (const index of indexes) {
       if (index.name === 'PRIMARY' && index.column_list.includes(col.name)) {
+        key = 'PRI';
+      } else if (index === implicitKey && index.column_list[0] === col.name) {
         key = 'PRI';
       } else if (index.column_list[0] === col.name && key !== 'PRI') {
         if (index.unique && index.column_list.length === 1) {
@@ -529,11 +550,13 @@ export async function showColumns(
       nullable.has(col.name) ? 'YES' : 'NO',
       key,
       columnDefaultText(col, session.timeZone),
-      temp
-        ? col.onUpdateNow
-          ? `on update ${nowText(col)}`
-          : 'NULL'
-        : columnExtraParts(col).join(' ')
+      col.autoIncrement
+        ? columnExtraParts(col).join(' ')
+        : temp
+          ? col.onUpdateNow
+            ? `on update ${nowText(col)}`
+            : 'NULL'
+          : columnExtraParts(col).join(' ')
     );
     if (full) {
       row.push('select,insert,update,references', col.comment ?? '');
@@ -732,37 +755,54 @@ async function _tableInfo(
   return { database, info };
 }
 
-function _columnType(col: ColumnDef): string {
-  const base = _baseColumnType(col);
-  const unsigned = col.unsigned && col.mysqlType !== 'YEAR' ? ' unsigned' : '';
-  const zerofill = col.zerofill ? ' zerofill' : '';
-  return `${base}${unsigned}${zerofill}`;
-}
+const NO_DEFAULT_SHOW_TYPES = new Set<MysqlType>([
+  'TINYTEXT',
+  'TEXT',
+  'MEDIUMTEXT',
+  'LONGTEXT',
+  'TINYBLOB',
+  'BLOB',
+  'MEDIUMBLOB',
+  'LONGBLOB',
+]);
 
-function _baseColumnType(col: ColumnDef): string {
+function _columnType(col: ColumnDef): string {
   const name = col.mysqlType.toLowerCase();
+  let base: string;
   switch (col.mysqlType) {
     case 'VARCHAR':
     case 'CHAR':
-      return `${name}(${col.length ?? 1})`;
+      base = `${name}(${col.length ?? 1})`;
+      break;
     case 'VARBINARY':
     case 'BINARY':
-      return `${name}(${col.length ?? 0})`;
+      base = `${name}(${col.length ?? 1})`;
+      break;
     case 'DECIMAL':
-      return `decimal(${col.precision ?? 10},${col.scale ?? 0})`;
+      base = `decimal(${col.precision ?? 10},${col.scale ?? 0})`;
+      break;
     case 'BOOLEAN':
-      return 'tinyint(1)';
-    case 'INT':
-      return col.zerofill && col.length ? `int(${col.length})` : name;
+      base = 'tinyint(1)';
+      break;
+    case 'BIT':
+      base = `bit(${col.length ?? 1})`;
+      break;
+    case 'ENUM':
+      base = memberColumnType('enum', col.members ?? []);
+      break;
+    case 'SET':
+      base = memberColumnType('set', col.members ?? []);
+      break;
     case 'TIME':
     case 'DATETIME':
     case 'TIMESTAMP':
-      return (col.fsp ?? col.length)
-        ? `${name}(${col.fsp ?? col.length})`
-        : name;
+      base =
+        (col.fsp ?? col.length) ? `${name}(${col.fsp ?? col.length})` : name;
+      break;
     default:
-      return name;
+      base = name;
   }
+  return `${base}${unsignedSuffix(col)}`;
 }
 
 function _showIndexList(info: TableInfo): ShowIndex[] {

@@ -117,6 +117,8 @@ const STRING_TYPES: ReadonlySet<MysqlType> = new Set<MysqlType>([
   'MEDIUMTEXT',
   'LONGTEXT',
   'JSON',
+  'ENUM',
+  'SET',
   'DATE',
   'DATETIME',
   'TIME',
@@ -137,6 +139,7 @@ export interface MysqlTypeInfo {
   precision?: number;
   scale?: number;
   unsigned?: boolean;
+  members?: string[];
   nullable?: boolean;
   isBoolean?: boolean;
   wireType?: MysqlType;
@@ -1102,7 +1105,8 @@ function _specMysqlType(
       column?.scale ??
       column?.fsp ??
       (column?.mysqlType === 'INT' ? 0 : undefined),
-    unsigned: column?.unsigned,
+    unsigned: column?.mysqlType === 'BIT' ? true : column?.unsigned,
+    members: column?.members,
     derivedNull: column?.mysqlType === 'NULL' || undefined,
   };
 }

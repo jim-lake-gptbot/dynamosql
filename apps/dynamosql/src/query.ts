@@ -210,12 +210,16 @@ export class Query extends EventEmitter {
 
     const type = ast.type;
     switch (type) {
-      case 'alter':
+      case 'alter': {
         if (ast.keyword !== 'table') {
           throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
         }
-        await AlterHandler.query({ ...params, ast });
-        return { result: DEFAULT_RESULT, columns: undefined };
+        const alterResult = await AlterHandler.query({ ...params, ast });
+        return {
+          result: Object.assign({}, DEFAULT_RESULT, alterResult),
+          columns: undefined,
+        };
+      }
       case 'create':
         return {
           result: await CreateHandler.query({ ...params, ast }),
@@ -254,7 +258,11 @@ export class Query extends EventEmitter {
       case 'insert':
       case 'replace':
         return {
-          result: await InsertHandler.query({ ...params, ast }),
+          result: await InsertHandler.query({ ...params, ast }).then((res) => ({
+            ...DEFAULT_RESULT,
+            affectedRows: res.affectedRows,
+            insertId: Number(res.insertId ?? 0n),
+          })),
           columns: undefined,
         };
       case 'optimize': {
