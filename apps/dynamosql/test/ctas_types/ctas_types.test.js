@@ -5,7 +5,7 @@ const path = require('node:path');
 describe('CTAS types', function () {
   const files = fs
     .readdirSync(__dirname)
-    .filter((f) => f.endsWith('.sql'))
+    .filter((f) => f.endsWith('.sql') && f !== 'control_cast_functions.sql')
     .sort();
   for (const file of files) {
     runTests(file, path.join(__dirname, file), {

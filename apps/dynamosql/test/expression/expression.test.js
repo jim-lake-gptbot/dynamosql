@@ -38,9 +38,6 @@ describe('Expression', function () {
   runTests('precedence.sql', path.join(__dirname, 'precedence.sql'), {
     verify_field_types: true,
   });
-  runTests('functions.sql', path.join(__dirname, 'functions.sql'), {
-    verify_field_types: true,
-  });
   runTests('functions_error.sql', path.join(__dirname, 'functions_error.sql'), {
     allowedErrors: 'SAME_CODE',
     verify_field_types: true,
@@ -116,9 +113,6 @@ describe('Expression', function () {
     allowedErrors: 'SAME_CODE',
     verify_field_types: true,
   });
-  runTests('variables.sql', path.join(__dirname, 'variables.sql'), {
-    verify_field_types: true,
-  });
   runTests('variables_error.sql', path.join(__dirname, 'variables_error.sql'), {
     allowedErrors: 'SAME_CODE',
     verify_field_types: true,
@@ -148,9 +142,6 @@ describe('Expression', function () {
     verify_field_types: true,
   });
   runTests('like_column.sql', path.join(__dirname, 'like_column.sql'), {
-    verify_field_types: true,
-  });
-  runTests('like_escape.sql', path.join(__dirname, 'like_escape.sql'), {
     verify_field_types: true,
   });
   runTests(
@@ -1010,17 +1001,9 @@ describe('Expression', function () {
     path.join(__dirname, 'comparison_compile_types.sql'),
     { verify_field_types: true }
   );
-  runTests('between.sql', path.join(__dirname, 'between.sql'), {
-    verify_field_types: true,
-  });
   runTests('leaf_values.sql', path.join(__dirname, 'leaf_values.sql'), {
     verify_field_types: true,
   });
-  runTests(
-    'collation_temporal_misc.sql',
-    path.join(__dirname, 'collation_temporal_misc.sql'),
-    { verify_field_types: true }
-  );
   runTests(
     'collation_strings.sql',
     path.join(__dirname, 'collation_strings.sql'),

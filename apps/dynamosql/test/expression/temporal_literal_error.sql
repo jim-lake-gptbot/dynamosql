@@ -1,5 +1,5 @@
-CREATE DATABASE IF NOT EXISTS temporal_literal;
-USE temporal_literal;
+CREATE DATABASE IF NOT EXISTS temporal_literal_err;
+USE temporal_literal_err;
 SELECT DATE '2025-01-01T00:00:00' AS x;
 SELECT DATE '2025-01-01 10:00:00' AS x;
 SELECT TIME 'abc' AS x;

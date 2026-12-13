@@ -1,5 +1,5 @@
-CREATE DATABASE IF NOT EXISTS function_statement_digest_text;
-USE function_statement_digest_text;
+CREATE DATABASE IF NOT EXISTS function_statement_digest_text_err;
+USE function_statement_digest_text_err;
 SELECT STATEMENT_DIGEST_TEXT('SELEC a FROM');
 SELECT STATEMENT_DIGEST_TEXT('SELECT 1; SELECT 2');
 SELECT STATEMENT_DIGEST_TEXT('');

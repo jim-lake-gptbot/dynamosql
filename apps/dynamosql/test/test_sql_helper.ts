@@ -53,6 +53,10 @@ process.on('unhandledRejection', (err) => {
   process.exit(1);
 });
 
+const SHARD_COUNT = parseInt(process.env.TEST_SHARD_COUNT ?? '1');
+const SHARD_INDEX = parseInt(process.env.TEST_SHARD_INDEX ?? '0');
+const g_shardLoads: number[] = new Array(SHARD_COUNT).fill(0);
+
 export function runTests(
   test_name: string,
   file_path: string,
@@ -78,6 +82,14 @@ export function runTests(
   const session_opts = sessionOptions(extra?.session);
 
   const sql_list = readSqlStatements(file_path);
+
+  if (SHARD_COUNT > 1) {
+    const shard = g_shardLoads.indexOf(Math.min(...g_shardLoads));
+    g_shardLoads[shard] = (g_shardLoads[shard] ?? 0) + sql_list.length;
+    if (shard !== SHARD_INDEX) {
+      return;
+    }
+  }
 
   let mysql_conn: mysql.Connection;
   let ddb_session: ReturnType<typeof createSession>;

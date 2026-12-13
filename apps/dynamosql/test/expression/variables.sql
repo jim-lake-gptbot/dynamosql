@@ -72,21 +72,22 @@ SET @@session.insert_id = 888;
 SELECT @@insert_id AS ins_id;
 
 -- Global variables
+SET @orig_tz = @@global.time_zone, @orig_coll = @@global.collation_connection, @orig_div = @@global.div_precision_increment, @orig_mode = @@global.sql_mode;
 SET @@global.time_zone = "+00:00";
 SELECT @@global.time_zone AS tz;
-SET @@global.time_zone = "SYSTEM";
+SET @@global.time_zone = @orig_tz;
 
 SET @@global.collation_connection = "utf8mb4_general_ci";
 SELECT @@global.collation_connection AS collation;
-SET @@global.collation_connection = "utf8mb4_0900_ai_ci";
+SET @@global.collation_connection = @orig_coll;
 
 SET @@global.div_precision_increment = 10;
 SELECT @@global.div_precision_increment AS div_prec;
-SET @@global.div_precision_increment = 4;
+SET @@global.div_precision_increment = @orig_div;
 
 SET @@global.sql_mode = "TRADITIONAL";
 SET @@global.sql_mode = "STRICT_TRANS_TABLES,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,TRADITIONAL,NO_ENGINE_SUBSTITUTION";
-SET @@global.sql_mode = "NO_ENGINE_SUBSTITUTION";
+SET @@global.sql_mode = @orig_mode;
 
 SELECT @@global.system_time_zone IS NOT NULL AS has_system_tz;
 

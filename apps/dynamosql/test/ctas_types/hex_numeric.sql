@@ -1,5 +1,5 @@
-CREATE DATABASE IF NOT EXISTS ctas_types_db;
-USE ctas_types_db;
+CREATE DATABASE IF NOT EXISTS ctas_types_hex_db;
+USE ctas_types_hex_db;
 SET @@session.div_precision_increment = 4;
 
 DROP TEMPORARY TABLE IF EXISTS t_hex_1;
@@ -12,4 +12,4 @@ CREATE TEMPORARY TABLE t_hex_2 AS SELECT ABS(0xFF) AS a, -0x41 AS b, -b'1010' AS
 SHOW COLUMNS FROM t_hex_2;
 DROP TEMPORARY TABLE t_hex_2;
 
-DROP DATABASE ctas_types_db;
+DROP DATABASE ctas_types_hex_db;

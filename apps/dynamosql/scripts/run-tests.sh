@@ -22,7 +22,7 @@ set -uo pipefail
 label=${1:?usage: scripts/run-tests.sh <label> [mocha args...]}
 shift
 
-outfile="/tmp/dynamosql-${label}-$(date +%Y%m%d-%H%M%S).txt"
+outfile="/tmp/dynamosql-${label}-$(date +%Y%m%d-%H%M%S)-$$.txt"
 
 export FORCE_COLOR=0
 export NO_COLOR=1

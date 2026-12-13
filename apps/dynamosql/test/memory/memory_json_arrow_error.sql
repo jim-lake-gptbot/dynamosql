@@ -1,5 +1,5 @@
-CREATE DATABASE IF NOT EXISTS mem_arrow_test;
-USE mem_arrow_test;
+CREATE DATABASE IF NOT EXISTS mem_arrow_err_test;
+USE mem_arrow_err_test;
 CREATE TEMPORARY TABLE arrow_doc (id INT PRIMARY KEY, doc JSON, txt VARCHAR(256));
 INSERT INTO arrow_doc (id, doc, txt) VALUES (1, '{"a":1}', '{"a":"x"}');
 INSERT INTO arrow_doc (id, doc, txt) VALUES (2, '{"a":null,"b":[1,"s"]}', NULL);

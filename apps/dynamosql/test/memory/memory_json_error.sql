@@ -1,5 +1,5 @@
-CREATE DATABASE IF NOT EXISTS mem_json_test;
-USE mem_json_test;
+CREATE DATABASE IF NOT EXISTS mem_json_err_test;
+USE mem_json_err_test;
 CREATE TEMPORARY TABLE json_temp (id INT PRIMARY KEY, doc JSON);
 CREATE TEMPORARY TABLE json_not_null (id INT PRIMARY KEY, doc JSON NOT NULL);
 CREATE TEMPORARY TABLE json_default_null (id INT PRIMARY KEY, doc JSON DEFAULT NULL);

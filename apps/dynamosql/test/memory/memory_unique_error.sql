@@ -1,5 +1,5 @@
-CREATE DATABASE IF NOT EXISTS mem_unique_db;
-USE mem_unique_db;
+CREATE DATABASE IF NOT EXISTS mem_unique_err_db;
+USE mem_unique_err_db;
 CREATE TEMPORARY TABLE ue_col (id INT PRIMARY KEY, c VARCHAR(10) UNIQUE);
 INSERT INTO ue_col VALUES (1, 'a');
 INSERT INTO ue_col VALUES (2, 'a');
