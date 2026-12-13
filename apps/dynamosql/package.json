@@ -50,7 +50,7 @@
     "@dynamosql/mvcc-index-encode": "*",
     "@dynamosql/lint": "*",
     "@types/chai": "^5.2.3",
-    "mysql2": "^3.24.6",
+    "mysql2": "^3.25.0",
     "node-sql-parser": "file:../../packages/node-sql-parser",
     "prettier": "^3.9.10",
     "sorted-btree": "2.1.0"

@@ -1,3 +1,5 @@
+import { SQLError } from '../error';
+
 import * as Engine from './engine';
 
 import type { Session } from '../session';
@@ -12,7 +14,11 @@ export async function query(
   const { dynamodb, session, ast } = params;
   const action = ast.expr.action.value.toLowerCase();
   if (action === 'begin' || action === 'start') {
-    startTransaction({ session, auto_commit: false });
+    await commit({ dynamodb, session });
+    const isReadOnly = Boolean(
+      ast.expr.modes?.some((mode) => mode.value.toLowerCase() === 'read only')
+    );
+    startTransaction({ session, auto_commit: false, read_only: isReadOnly });
   } else if (action === 'commit') {
     await commit({ dynamodb, session });
   } else if (action === 'rollback') {
@@ -23,9 +29,11 @@ export async function query(
 export class Transaction {
   _dataMap = new Map<string, unknown>();
   _isAutoCommit: boolean;
+  readOnly: boolean;
 
-  constructor(auto_commit: boolean) {
+  constructor(auto_commit: boolean, read_only: boolean) {
     this._isAutoCommit = Boolean(auto_commit);
+    this.readOnly = read_only;
   }
   public isAutoCommit(): boolean {
     return this._isAutoCommit;
@@ -56,7 +64,11 @@ export async function run<R, S extends HandlerParams<R>, T>(
   params: S
 ): Promise<T> {
   const { dynamodb, session } = params;
-  const transaction = startTransaction({ session, auto_commit: true });
+  const transaction = startTransaction({
+    session,
+    auto_commit: session.autocommit,
+    read_only: false,
+  });
   try {
     const result = await func({ ...params, transaction });
     if (transaction.isAutoCommit()) {
@@ -70,17 +82,33 @@ export async function run<R, S extends HandlerParams<R>, T>(
     throw err;
   }
 }
+export function openImplicit(session: Session): void {
+  if (!session.autocommit) {
+    startTransaction({ session, auto_commit: false, read_only: false });
+  }
+}
+export function assertNotReadOnly(session: Session): void {
+  if (session.getTransaction()?.readOnly) {
+    throw new SQLError('ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION');
+  }
+}
+export function assertWritable(session: Session, is_temp: boolean): void {
+  if (!is_temp) {
+    assertNotReadOnly(session);
+  }
+}
 export interface StartTransactionParams {
   session: Session;
   auto_commit: boolean;
+  read_only: boolean;
 }
 export function startTransaction(params: StartTransactionParams): Transaction {
-  const { session, auto_commit } = params;
+  const { session, auto_commit, read_only } = params;
   const existing = session.getTransaction();
   if (existing) {
     return existing;
   }
-  const tx = new Transaction(auto_commit);
+  const tx = new Transaction(auto_commit, read_only);
   session.setTransaction(tx);
   return tx;
 }

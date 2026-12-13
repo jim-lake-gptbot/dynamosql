@@ -9,6 +9,7 @@ import { compileAsync } from './expression/value';
 import { isDefaultValue } from './helpers/ast_helper';
 import { toUserVariable } from './helpers/user_variable';
 import * as SelectHandler from './select_handler';
+import * as TransactionManager from './transaction_manager';
 
 import type { COLLATIONS } from '../constants/mysql';
 import type { MysqlTypeInfo } from './expression/mysql_type';
@@ -39,13 +40,14 @@ export async function query(
   const { ast } = params;
   const expr = ast.expr;
   for (const e of expr) {
-    await _handleAssignment(e, params);
+    await _handleAssignment(e, params, ast.keyword);
   }
 }
 
 async function _handleAssignment(
   expr: SetAssign,
-  params: HandlerParams<SetStatement>
+  params: HandlerParams<SetStatement>,
+  keyword: string | null | undefined
 ): Promise<void> {
   const { session, signal } = params;
   const { left, right } = expr;
@@ -56,6 +58,13 @@ async function _handleAssignment(
     members.length > 0 && typeof firstMember === 'string'
       ? firstMember
       : left.name;
+  const isAutocommit = String(name).toLowerCase() === 'autocommit';
+  if (
+    isAutocommit &&
+    (keyword === 'GLOBAL' || keyword === 'PERSIST' || scope === 'global')
+  ) {
+    return;
+  }
   if (
     isDefaultValue(right) &&
     (prefix === '@@' || prefix === null) &&
@@ -102,8 +111,13 @@ async function _handleAssignment(
   } else if (prefix === '@@' || prefix === null) {
     if (scope === 'global') {
       GlobalSettings.setGlobalVariable(String(name), value);
-    } else if (scope === 'session' || !scope) {
+    } else if (scope === 'session' || scope === 'local' || !scope) {
+      const was_autocommit = session.autocommit;
       session.setSessionVariable(String(name), value);
+      const is_autocommit = session.autocommit;
+      if (isAutocommit && !was_autocommit && is_autocommit) {
+        await TransactionManager.commit({ dynamodb: params.dynamodb, session });
+      }
     }
   } else {
     logger.error('set_handler._handleAssignment: unsupported left:', left);

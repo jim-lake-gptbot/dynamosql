@@ -57,6 +57,13 @@ async function _runDelete(
     table,
     signal,
   });
+  TransactionManager.assertWritable(
+    session,
+    session.getTempTable(
+      (database ?? '').toLowerCase(),
+      table.toLowerCase()
+    ) !== undefined
+  );
 
   if (ast.from.length === 1) {
     try {

@@ -3,7 +3,6 @@ import { EventEmitter } from 'node:events';
 import { logger } from '@dynamosql/shared';
 import { Parser } from 'node-sql-parser/build/mysql';
 
-import { SERVER_STATUS } from './constants/mysql';
 import { SQLError } from './error';
 import * as AlterHandler from './lib/alter_handler';
 import * as CreateHandler from './lib/create_handler';
@@ -43,7 +42,7 @@ const DEFAULT_RESULT: ResultSetHeader = {
   affectedRows: 0,
   insertId: 0,
   info: '',
-  serverStatus: SERVER_STATUS.SERVER_STATUS_AUTOCOMMIT,
+  serverStatus: 0,
   warningStatus: 0,
   changedRows: 0,
 };
@@ -160,7 +159,9 @@ export class Query extends EventEmitter {
             }
           }
         } else if (!Array.isArray(result)) {
-          const single = Object.assign({}, DEFAULT_RESULT, result);
+          const single = Object.assign({}, DEFAULT_RESULT, result, {
+            serverStatus: this._session.serverStatus,
+          });
           this.emit('result', single);
           result_list.push(single);
         } else {
@@ -209,6 +210,20 @@ export class Query extends EventEmitter {
     };
 
     const type = ast.type;
+    const is_temp_table_ddl =
+      (type === 'create' || type === 'drop') &&
+      'temporary' in ast &&
+      ast.temporary !== null &&
+      ast.temporary !== undefined;
+    const is_implicit_commit_ddl =
+      type === 'alter' ||
+      ((type === 'create' || type === 'drop') && !is_temp_table_ddl);
+    if (is_implicit_commit_ddl && this._session.getTransaction()) {
+      await TransactionManager.commit({
+        dynamodb: this._session.dynamodb,
+        session: this._session,
+      });
+    }
     switch (type) {
       case 'alter': {
         if (ast.keyword !== 'table') {

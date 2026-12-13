@@ -65,6 +65,11 @@ async function _runUpdate(
     table,
     signal,
   });
+  TransactionManager.assertWritable(
+    session,
+    session.getTempTable(db?.toLowerCase() ?? '', table.toLowerCase()) !==
+      undefined
+  );
   if (ast.table.length === 1) {
     const opts = {
       dynamodb,

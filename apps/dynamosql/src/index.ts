@@ -37,6 +37,14 @@ export class Connection {
     this.threadId = session.threadId;
   }
 
+  get serverStatus(): number {
+    return this.session.serverStatus;
+  }
+
+  get connection(): { readonly serverStatus: number } {
+    return this;
+  }
+
   query(
     sql: string | QueryOptions,
     values?: unknown

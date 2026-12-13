@@ -3,6 +3,7 @@ import { logger } from '@dynamosql/shared';
 import { SQLError } from '../error';
 
 import * as SchemaManager from './schema_manager';
+import * as TransactionManager from './transaction_manager';
 
 import type { HandlerParams, AffectedResult } from './handler_types';
 import type { Drop } from 'node-sql-parser/build/mysql';
@@ -41,6 +42,10 @@ export async function query(
     }
 
     const is_temp = ast.temporary === 'temporary';
+    if (is_temp) {
+      TransactionManager.assertNotReadOnly(session);
+      TransactionManager.openImplicit(session);
+    }
     const opts = {
       dynamodb,
       session,

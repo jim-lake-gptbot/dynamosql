@@ -33,6 +33,7 @@ import { likeToRegExp } from './helpers/like_helper';
 import { evaluateCell } from './helpers/run_value';
 import { convertTruthValue } from './helpers/sql_conversion';
 import * as SchemaManager from './schema_manager';
+import * as TransactionManager from './transaction_manager';
 
 import type { FieldInfo } from '../types';
 import type { ColumnDef, IndexType, TableInfo, TableInfoMap } from './engine';
@@ -83,6 +84,7 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
     );
     return { rows, columns: [column] };
   } else if (ast.keyword === 'tables') {
+    TransactionManager.openImplicit(session);
     const fromDatabase = ast.from;
     if (
       fromDatabase &&
@@ -141,7 +143,8 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
         (useSession ? session.getSessionVariable(name) : undefined) ??
         GlobalSettings.getGlobalVariable(name);
       if (val !== undefined) {
-        rows.push([lower, String(val)]);
+        const text = name === 'AUTOCOMMIT' ? (val ? 'ON' : 'OFF') : String(val);
+        rows.push([lower, text]);
       }
     }
     const columns = [
@@ -322,7 +325,7 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
     ];
     return { rows: [[info.database, text]], columns };
   } else if (ast.keyword === 'create' && ast.suffix === 'table') {
-    const { database, info } = await _tableInfo(params, ast.table);
+    const { database, info } = await _tableInfo(params, ast.table, 'none');
     const temp = session.getTempTable(database, info.table) !== undefined;
     const collation = info.collation;
     if (
@@ -733,7 +736,8 @@ function _showField(
 
 async function _tableInfo(
   params: ShowContext,
-  target: { db: string | null; table: string }
+  target: { db: string | null; table: string },
+  implicit_transaction: SchemaManager.ImplicitTransaction = 'open_unless_temp'
 ): Promise<{ database: string; info: TableInfo }> {
   const { session, dynamodb } = params;
   const database = target.db ?? session.getCurrentDatabase();
@@ -745,6 +749,7 @@ async function _tableInfo(
     session,
     database,
     table: target.table,
+    implicit_transaction,
   });
   const info = await engine.getTableInfo({
     dynamodb,

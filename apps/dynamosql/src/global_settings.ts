@@ -47,6 +47,8 @@ class GlobalSettings {
       return undefined;
     }
     switch (name_uc) {
+      case 'AUTOCOMMIT':
+        return 1;
       case 'COLLATION_CONNECTION':
         return collationName(this.collationConnection);
       case 'DIV_PRECISION_INCREMENT':

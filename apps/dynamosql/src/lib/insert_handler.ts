@@ -76,6 +76,13 @@ export async function query(
     table,
     signal: params.signal,
   });
+  TransactionManager.assertWritable(
+    session,
+    session.getTempTable(
+      database.toLowerCase(),
+      (table ?? '').toLowerCase()
+    ) !== undefined
+  );
   const opts = { ...params, database, engine, duplicate_mode };
   return await TransactionManager.run(_runInsert, opts);
 }

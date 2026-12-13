@@ -3,6 +3,7 @@ import { hostname } from 'node:os';
 import { logger } from '@dynamosql/shared';
 import * as SqlString from 'sql-escaper';
 
+import { SERVER_STATUS } from './constants/mysql';
 import { SQLError } from './error';
 import GlobalSettings from './global_settings';
 import * as DynamoDB from './lib/dynamodb';
@@ -91,6 +92,7 @@ export class Session extends SQLMode implements PoolConnection {
   private _insertId = 0n;
   private _lastInsertId = 0n;
   private _rowCount = 0;
+  private _autocommit = true;
 
   public get collationConnection() {
     return this._collationConnection;
@@ -106,6 +108,27 @@ export class Session extends SQLMode implements PoolConnection {
   }
   public get lastInsertId() {
     return this._lastInsertId;
+  }
+  public get autocommit() {
+    return this._autocommit;
+  }
+  public get connection(): { readonly serverStatus: number } {
+    return this;
+  }
+
+  public get serverStatus(): number {
+    let status = 0;
+    if (this._autocommit) {
+      status |= SERVER_STATUS.SERVER_STATUS_AUTOCOMMIT;
+    }
+    const transaction = this._transaction;
+    if (transaction) {
+      status |= SERVER_STATUS.SERVER_STATUS_IN_TRANS;
+      if (transaction.readOnly) {
+        status |= SERVER_STATUS.SERVER_STATUS_IN_TRANS_READONLY;
+      }
+    }
+    return status;
   }
   public get rowCount() {
     return this._rowCount;
@@ -187,6 +210,8 @@ export class Session extends SQLMode implements PoolConnection {
   public getSessionVariable(name: string): MysqlValue | undefined {
     const name_uc = name.toUpperCase();
     switch (name_uc) {
+      case 'AUTOCOMMIT':
+        return this._autocommit ? 1 : 0;
       case 'COLLATION_CONNECTION':
         return collationName(this.collationConnection);
       case 'DIV_PRECISION_INCREMENT':
@@ -217,6 +242,37 @@ export class Session extends SQLMode implements PoolConnection {
   public setSessionVariable(name: string, value: unknown) {
     const name_uc = name.toUpperCase();
     switch (name_uc) {
+      case 'AUTOCOMMIT': {
+        const value_uc =
+          typeof value === 'string' ? value.toUpperCase() : value;
+        if (
+          value === true ||
+          value === 1 ||
+          value === 1n ||
+          value_uc === 'ON' ||
+          value_uc === 'TRUE'
+        ) {
+          this._autocommit = true;
+          return;
+        }
+        if (
+          value === false ||
+          value === 0 ||
+          value === 0n ||
+          value_uc === 'OFF' ||
+          value_uc === 'FALSE'
+        ) {
+          this._autocommit = false;
+          return;
+        }
+        if (typeof value === 'number' && !Number.isInteger(value)) {
+          throw new SQLError({ err: 'ER_WRONG_TYPE_FOR_VAR', args: [name] });
+        }
+        throw new SQLError({
+          err: 'ER_WRONG_VALUE_FOR_VAR',
+          args: [name, String(value)],
+        });
+      }
       case 'COLLATION_CONNECTION':
         this._collationConnection = getCollation(String(value));
         return;

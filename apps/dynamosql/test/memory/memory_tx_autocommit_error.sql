@@ -1,0 +1,20 @@
+DROP DATABASE IF EXISTS mem_tx_ace;
+CREATE DATABASE mem_tx_ace;
+USE mem_tx_ace;
+CREATE TEMPORARY TABLE te (id INT PRIMARY KEY, v INT);
+
+SET autocommit = 0;
+INSERT INTO te (id, v) VALUES (1, 10);
+INSERT INTO te (id, v) VALUES (2, 20), (1, 30);
+SELECT id, v FROM te ORDER BY id;
+COMMIT;
+SELECT id, v FROM te ORDER BY id;
+
+INSERT INTO te (id, v) VALUES (3, 30);
+INSERT INTO te (id, v) VALUES (3, 31);
+ROLLBACK;
+SELECT id, v FROM te ORDER BY id;
+
+SET autocommit = 1;
+DROP TEMPORARY TABLE IF EXISTS te;
+DROP DATABASE mem_tx_ace;

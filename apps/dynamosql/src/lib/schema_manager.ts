@@ -4,6 +4,7 @@ import { COLLATIONS } from '../constants/mysql';
 import { SQLError } from '../error';
 
 import * as Engine from './engine';
+import * as TransactionManager from './transaction_manager';
 
 import type { Session } from '../session';
 import type {
@@ -133,7 +134,10 @@ async function syncSchema(params: SyncParams): Promise<void> {
 interface GetEngineParams extends SyncParams {
   database: string | undefined;
   table: string | null | undefined;
+  implicit_transaction?: ImplicitTransaction;
 }
+
+export type ImplicitTransaction = 'open' | 'open_unless_temp' | 'none';
 
 export async function getEngine(params: GetEngineParams): Promise<EngineType> {
   const { dynamodb, session, database, table, signal } = params;
@@ -141,6 +145,10 @@ export async function getEngine(params: GetEngineParams): Promise<EngineType> {
   const table_lc = table?.toLowerCase();
   const temp_table =
     database_lc && table_lc && session.getTempTable(database_lc, table_lc);
+  const implicit = params.implicit_transaction ?? 'open';
+  if (implicit === 'open' || (implicit === 'open_unless_temp' && !temp_table)) {
+    TransactionManager.openImplicit(session);
+  }
   if (temp_table !== undefined) {
     return Engine.getEngineByName('memory');
   } else if (database_lc === '_dynamodb') {

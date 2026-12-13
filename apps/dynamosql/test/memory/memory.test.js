@@ -544,4 +544,33 @@ describe('Temp', function () {
     path.join(__dirname, 'memory_alter_column_error.sql'),
     { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
   );
+  for (const name of [
+    'memory_tx_implicit_commit.sql',
+    'memory_tx_implicit_commit_noop.sql',
+    'memory_tx_implicit_commit_temp.sql',
+    'memory_tx_readonly_mode.sql',
+    'memory_tx_readonly_ddl.sql',
+    'memory_tx_readonly.sql',
+    'memory_tx_autocommit.sql',
+    'memory_tx_autocommit_open.sql',
+    'memory_tx_autocommit_set.sql',
+    'memory_tx_autocommit_show.sql',
+  ]) {
+    runTests(name, path.join(__dirname, name), {
+      checkChanged: true,
+      verify_field_types: true,
+    });
+  }
+  for (const name of [
+    'memory_tx_implicit_commit_error.sql',
+    'memory_tx_autocommit_error.sql',
+    'memory_tx_autocommit_reject_error.sql',
+    'memory_tx_readonly_error.sql',
+  ]) {
+    runTests(name, path.join(__dirname, name), {
+      allowedErrors: 'SAME_CODE',
+      checkChanged: true,
+      verify_field_types: true,
+    });
+  }
 });

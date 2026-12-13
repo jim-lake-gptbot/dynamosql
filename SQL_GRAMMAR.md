@@ -720,7 +720,7 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 | `SET lc_messages = expr` with no scope keyword                                       |    ✅     |       |
 | `SET lc_messages = unknown_locale`                                                   |    ❌     |       |
 | `SET param_name = expr` and `SET local_var = expr` in stored programs                |    ❌     |       |
-| `SET autocommit = {0 \| 1}`                                                          |    ❌     |       |
+| `SET autocommit = {0 \| 1}`                                                          |    ✅     | DDL and `START TRANSACTION` implicitly commit an open transaction. |
 | `SET sql_log_bin = {OFF \| ON}`                                                      |    ❌     |       |
 | `SET {CHARACTER SET \| CHARSET} {'cs' \| DEFAULT}`                                   |    ❌     |       |
 | `SET NAMES {'cs' [COLLATE 'co'] \| DEFAULT}`                                         |    ❌     |       |
@@ -740,7 +740,7 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 | `BEGIN`                                                                 |    ✅     |                |
 | `BEGIN WORK`                                                            |    ✅     |                |
 | `START TRANSACTION`                                                     |    ✅     |                |
-| `START TRANSACTION READ ONLY`, `READ WRITE`                             |    ❌     |                |
+| `START TRANSACTION READ ONLY`, `READ WRITE`                             |    ✅     |                |
 | `START TRANSACTION WITH CONSISTENT SNAPSHOT`                            |    ❌     |                |
 | `COMMIT`                                                                |    ✅     |                |
 | `COMMIT [WORK] [AND [NO] CHAIN] [[NO] RELEASE]`                         |    ❌     |                |

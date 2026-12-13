@@ -341,6 +341,10 @@ async function _createTable(
   collation ??= db_info.collation;
 
   const is_temp = ast.temporary !== null;
+  if (is_temp) {
+    TransactionManager.assertNotReadOnly(session);
+    TransactionManager.openImplicit(session);
+  }
   const is_memory = is_temp || table_engine?.toLowerCase() === 'memory';
   const duplicate_mode = ast.ignore_replace ?? undefined;
   const column_list: ColumnDefParam[] = [];

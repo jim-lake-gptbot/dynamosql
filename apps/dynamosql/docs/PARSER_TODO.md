@@ -6,3 +6,4 @@ Mismatches between node-sql-parser (MySQL grammar) and MySQL 8.4. Each form was 
 - `BLOB(M)` such as `c BLOB(10)`: node-sql-parser rejects the `(` after `BLOB`. MySQL 8.4 accepts it and picks the smallest BLOB type that fits M.
 - `CHAR BYTE`: node-sql-parser rejects it. MySQL 8.4 accepts it as `BINARY`.
 - Deprecated column attributes `CHAR(2) BINARY`, `CHAR(2) ASCII`, `CHAR(2) UNICODE`: node-sql-parser rejects them. MySQL 8.4 accepts them.
+- `SET autocommit = on` (bare `ON`) and `SET autocommit = off` (bare `OFF`): node-sql-parser rejects bare `ON` (ER_PARSE_ERROR), and parses bare `OFF` as a column reference. MySQL 8.4 accepts both.

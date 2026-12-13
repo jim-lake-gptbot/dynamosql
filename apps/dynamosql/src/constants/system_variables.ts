@@ -1,6 +1,7 @@
 import type { MysqlType } from '../lib/types/value_type';
 
 export const SYSTEM_VARIABLE_TYPES = {
+  AUTOCOMMIT: 'BIGINT',
   COLLATION_CONNECTION: 'VARCHAR',
   DIV_PRECISION_INCREMENT: 'BIGINT',
   GROUP_CONCAT_MAX_LEN: 'BIGINT',

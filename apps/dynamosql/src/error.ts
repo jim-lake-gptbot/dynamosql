@@ -298,6 +298,10 @@ const ERROR_MAP: Record<string, ErrorMapEntry> = {
     code: 'ER_WRONG_VALUE_FOR_VAR',
     sqlMessage: errStr`Variable '${0}' can't be set to the value of '${1}'`,
   },
+  ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION: {
+    code: 'ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION',
+    sqlMessage: errStr`Cannot execute statement in a READ ONLY transaction`,
+  },
   ER_UNKNOWN_TIME_ZONE: {
     code: 'ER_UNKNOWN_TIME_ZONE',
     sqlMessage: errStr`Unkown or incorrect time zone: '${0}'`,
