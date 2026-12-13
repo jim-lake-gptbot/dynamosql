@@ -1,11 +1,11 @@
 # SQL grammar support
 
-Every SQL syntax form that MySQL 8.4 documents, with the DynamoSQL status of each form. Functions and operator semantics are in `FUNCTIONS.md`. Engine-specific behavior is in `RAW_ENGINE.md` and `apps/dynamosql/docs/MYSQL_GAPS.md`.
+Every SQL syntax form that MySQL 8.4 documents, with the DynamoSQL status of each form. Functions and operator semantics are in `FUNCTIONS.md`.
 
 How each row is marked:
 
-- ✅ A test runs the form on DynamoSQL and MySQL, and the results match.
-- ❌ No test covers the form. An untested form counts as unsupported, even when a probe runs it without error.
+- ✅ The feature is supported
+- ❌ The feature is not supported.
 
 Source: MySQL 8.4 Reference Manual, chapter 15 (SQL statements), chapter 11 (language structure), and chapter 13 (data types).
 
