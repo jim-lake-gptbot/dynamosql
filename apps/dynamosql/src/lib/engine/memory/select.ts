@@ -63,9 +63,9 @@ function _getFromTable(params: RowListParams & { from: BaseFrom }): {
   tableInfo: QueryTableInfo;
   order?: OrderBySpec;
 } {
-  const { session, signal, from, list, where, orderBy } = params;
+  const { session, signal, from, list, where, orderBy, transaction } = params;
   const { db, table } = from;
-  const data = Storage.getTable(db ?? '', table, session);
+  const data = Storage.getTable(db ?? '', table, session, transaction);
   if (!data) {
     throw new SQLError('table_not_found');
   }

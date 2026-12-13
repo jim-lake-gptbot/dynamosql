@@ -94,6 +94,7 @@ export async function insertRowList(
       list,
       is_ignore,
       single_row,
+      transaction,
     } = params;
     const { primary_key, column_list } = await getTableInfo({
       dynamodb,
@@ -141,6 +142,7 @@ export async function insertRowList(
       dynamodb,
       session,
       signal,
+      transaction,
       list: [from],
       where,
       requestSets: new Map<From, Set<string>>([[from, new Set<string>()]]),
@@ -210,6 +212,7 @@ export async function insertRowList(
       await multipleUpdate({
         dynamodb,
         session,
+        transaction,
         list: [{ database, table, key_list: [...primary_key], update_list }],
       });
     }
@@ -226,6 +229,7 @@ export async function insertRowList(
         list: insert_list,
         is_ignore,
         single_row,
+        transaction,
       });
     }
     return { affectedRows };

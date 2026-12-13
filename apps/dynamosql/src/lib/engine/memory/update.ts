@@ -16,14 +16,14 @@ export async function singleUpdate(
 export async function multipleUpdate(
   params: MultiUpdateParams
 ): Promise<ChangedResult> {
-  const { session, list, ignore } = params;
+  const { session, list, ignore, transaction } = params;
 
   let affectedRows = 0;
   let changedRows = 0;
 
   for (const changes of list) {
     const { database, table, update_list } = changes;
-    const data = Storage.getTable(database, table, session);
+    const data = Storage.getTable(database, table, session, transaction);
     if (!data) {
       throw new SQLError('table_not_found');
     }
@@ -86,7 +86,7 @@ export async function multipleUpdate(
       }
     }
 
-    Storage.txSaveData(database, table, session, state);
+    Storage.txSaveData(database, table, transaction, state);
   }
 
   return { affectedRows, changedRows };

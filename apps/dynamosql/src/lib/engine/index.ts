@@ -107,6 +107,7 @@ export interface RowListParams {
   dynamodb: DynamoDBClient;
   session: Session;
   signal: AbortSignal;
+  transaction: Transaction | null;
   list: FromJoin[];
   where?: Binary | Function | Unary | FulltextSearch | ColumnRef | null;
   requestSets: Map<From, Set<string>>;
@@ -238,6 +239,7 @@ export interface DeleteParams {
   dynamodb: DynamoDBClient;
   session: Session;
   signal: AbortSignal;
+  transaction: Transaction;
   from: BaseFrom;
   where: Binary | Function | Unary | FulltextSearch | null;
   columnRefMap: Map<ColumnRef, ColumnRefInfo>;
@@ -245,6 +247,7 @@ export interface DeleteParams {
 export interface MultiDeleteParams {
   dynamodb: DynamoDBClient;
   session: Session;
+  transaction: Transaction;
   list: DeleteChange[];
 }
 export interface SetClause {
@@ -265,6 +268,7 @@ export interface UpdateParams {
   dynamodb: DynamoDBClient;
   session: Session;
   signal: AbortSignal;
+  transaction: Transaction;
   set: SetList[];
   from: BaseFrom;
   where: Binary | Function | Unary | FulltextSearch | null;
@@ -273,6 +277,7 @@ export interface UpdateParams {
 export interface MultiUpdateParams {
   dynamodb: DynamoDBClient;
   session: Session;
+  transaction: Transaction;
   list: UpdateChange[];
   ignore?: boolean;
 }
@@ -282,6 +287,7 @@ export interface InsertParams {
   table: string;
   session: Session;
   signal: AbortSignal;
+  transaction: Transaction;
   list: CellRow[];
   duplicate_mode?: 'ignore' | 'replace' | 'update';
   on_duplicate_update?: SetList[];

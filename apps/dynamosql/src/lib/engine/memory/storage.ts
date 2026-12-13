@@ -12,6 +12,7 @@ import type {
 } from '../../helpers/hash_unique_index';
 import type { OrderedNullableKeyPart } from '../../helpers/ordered_nullable_index';
 import type { OrderedUniqueKey } from '../../helpers/ordered_unique_index';
+import type { Transaction } from '../../transaction_manager';
 import type { CellConvertFlags } from '../helpers/cell_convert';
 import type { CellValue, ColumnDef, CellRow } from '../index';
 
@@ -94,13 +95,15 @@ export const g_tableMap = new Map<string, TableData>();
 export function getTable(
   database: string,
   table: string,
-  session: Session
+  session: Session,
+  transaction: Transaction | null
 ): TableData | null {
   const data =
     session.getTempTable<TableData>(database, table) ??
     g_tableMap.get(`${database}.${table}`);
   if (data) {
-    const updates = txGetData(database, table, session)?.data;
+    const updates =
+      transaction?.getData<TxMap>('memory')?.[`${database}.${table}`]?.data;
     if (updates) {
       return Object.assign({}, data, updates);
     } else {
@@ -125,26 +128,14 @@ export function updateTableData(
 export function txSaveData(
   database: string,
   table: string,
-  session: Session,
+  transaction: Transaction | null,
   data: Partial<TableData>
 ): void {
-  const tx = session.getTransaction();
-  if (tx) {
-    const existing = tx.getData<TxMap>('memory') ?? {};
+  if (transaction) {
+    const existing = transaction.getData<TxMap>('memory') ?? {};
     existing[`${database}.${table}`] = { database, table, data };
-    tx.setData('memory', existing);
+    transaction.setData('memory', existing);
   }
-}
-export function txGetData(
-  database: string,
-  table: string,
-  session: Session
-): TxData | undefined {
-  const tx = session.getTransaction();
-  if (tx) {
-    return tx.getData<TxMap>('memory')?.[`${database}.${table}`];
-  }
-  return undefined;
 }
 export function saveTable(
   database: string,

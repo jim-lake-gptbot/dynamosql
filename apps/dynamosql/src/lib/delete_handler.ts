@@ -9,6 +9,7 @@ import * as TransactionManager from './transaction_manager';
 import type { EngineValue } from './engine';
 import type { HandlerParams, AffectedResult } from './handler_types';
 import type { RequestInfo } from './helpers/column_ref_helper';
+import type { TransactionFunctionParams } from './transaction_manager';
 import type { BaseFrom, Delete, From } from 'node-sql-parser/build/mysql';
 
 // The actual runtime structure has a 'from' property, but the types say it's From & { addition?: boolean }
@@ -41,9 +42,9 @@ export async function query(
 }
 
 async function _runDelete(
-  params: HandlerParams<Delete> & RequestInfo
+  params: TransactionFunctionParams<Delete, HandlerParams<Delete> & RequestInfo>
 ): Promise<AffectedResult> {
-  const { ast, session, signal, dynamodb, columnRefMap } = params;
+  const { ast, session, signal, dynamodb, columnRefMap, transaction } = params;
   const firstFrom = ast.from[0];
   if (!firstFrom || !isBaseFrom(firstFrom)) {
     throw new SQLError('Invalid from clause');
@@ -71,6 +72,7 @@ async function _runDelete(
         dynamodb,
         session,
         signal,
+        transaction,
         from: firstFrom,
         where: ast.where,
         columnRefMap,
@@ -89,9 +91,9 @@ async function _runDelete(
 }
 
 async function _multipleDelete(
-  params: HandlerParams<Delete> & RequestInfo
+  params: TransactionFunctionParams<Delete, HandlerParams<Delete> & RequestInfo>
 ): Promise<AffectedResult> {
-  const { dynamodb, session, signal, ast } = params;
+  const { dynamodb, session, signal, ast, transaction } = params;
   let affectedRows = 0;
 
   // Get rows to delete
@@ -128,7 +130,7 @@ async function _multipleDelete(
     );
     for (const group of groups) {
       const { engine, list } = group;
-      const opts = { dynamodb, session, list };
+      const opts = { dynamodb, session, transaction, list };
       const result = await engine.multipleDelete(opts);
       affectedRows += result.affectedRows;
     }

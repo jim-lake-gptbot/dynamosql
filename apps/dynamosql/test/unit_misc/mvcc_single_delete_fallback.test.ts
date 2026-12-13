@@ -4,6 +4,7 @@ import { Parser } from 'node-sql-parser/build/mysql';
 import * as DynamoSQL from '../../src/callbacks';
 import { NoSingleOperationError } from '../../src/error';
 import { singleDelete } from '../../src/lib/engine/mvcc/delete';
+import { Transaction } from '../../src/lib/transaction_manager';
 import { testNamespace } from '../test_namespace';
 
 import type { DeleteParams } from '../../src/lib/engine';
@@ -48,6 +49,7 @@ function deleteParams(session: Session, sql: string): DeleteParams {
     dynamodb: session.dynamodb,
     session,
     signal: new AbortController().signal,
+    transaction: new Transaction(false, false),
     from,
     where: ast.where as DeleteParams['where'],
     columnRefMap: new Map(),

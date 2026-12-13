@@ -15,13 +15,13 @@ export async function singleDelete(
 export async function multipleDelete(
   params: MultiDeleteParams
 ): Promise<AffectedResult> {
-  const { session, list } = params;
+  const { session, list, transaction } = params;
 
   let affectedRows = 0;
 
   for (const changes of list) {
     const { database, table, delete_list } = changes;
-    const data = Storage.getTable(database, table, session);
+    const data = Storage.getTable(database, table, session, transaction);
 
     if (!data) {
       throw new SQLError('table_not_found');
@@ -45,7 +45,7 @@ export async function multipleDelete(
       }
     }
 
-    Storage.txSaveData(database, table, session, state);
+    Storage.txSaveData(database, table, transaction, state);
   }
 
   return { affectedRows };

@@ -19,6 +19,7 @@ import type { CellRow, ColumnDef, Engine as EngineType, Row } from './engine';
 import type { CellConvertFlags } from './engine/helpers/cell_convert';
 import type { EvaluationState, SubqueryValues } from './expression';
 import type { HandlerParams, AffectedResult, SourceRow } from './handler_types';
+import type { TransactionFunctionParams } from './transaction_manager';
 import type {
   ColumnRef,
   From,
@@ -88,13 +89,24 @@ export async function query(
 }
 
 async function _runInsert(
-  params: HandlerParams<InsertReplaceExtended> & {
-    database: string;
-    engine: EngineType;
-    duplicate_mode: DuplicateMode;
-  }
+  params: TransactionFunctionParams<
+    InsertReplaceExtended,
+    HandlerParams<InsertReplaceExtended> & {
+      database: string;
+      engine: EngineType;
+      duplicate_mode: DuplicateMode;
+    }
+  >
 ): Promise<AffectedResult> {
-  const { ast, session, signal, engine, dynamodb, duplicate_mode } = params;
+  const {
+    ast,
+    session,
+    signal,
+    engine,
+    dynamodb,
+    duplicate_mode,
+    transaction,
+  } = params;
   const is_ignore = ast.prefix === 'ignore into';
   const is_single_row =
     !!ast.set ||
@@ -313,10 +325,11 @@ async function _runInsert(
     const opts = {
       dynamodb,
       session,
-      signal,
       database: params.database,
       table,
       list,
+      signal,
+      transaction,
       duplicate_mode: duplicate_mode ?? undefined,
       on_duplicate_update,
       is_ignore,

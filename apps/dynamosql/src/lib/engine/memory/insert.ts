@@ -23,8 +23,9 @@ export async function insertRowList(
     on_duplicate_update,
     is_ignore,
     single_row,
+    transaction,
   } = params;
-  const data = Storage.getTable(database, table, session);
+  const data = Storage.getTable(database, table, session, transaction);
 
   if (list.length === 0) {
     return { affectedRows: 0 };
@@ -204,7 +205,7 @@ export async function insertRowList(
     });
   }
 
-  Storage.txSaveData(database, table, session, state);
+  Storage.txSaveData(database, table, transaction, state);
   if (generatedId !== undefined) {
     session.setSessionVariable('LAST_INSERT_ID', generatedId);
   }

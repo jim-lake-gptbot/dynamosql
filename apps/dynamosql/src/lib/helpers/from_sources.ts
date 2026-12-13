@@ -147,6 +147,7 @@ export async function loadFromSources(
       session,
       signal,
       dynamodb,
+      transaction: session.getTransaction(),
       list: group.list.map((f) => f.item),
       where: ast.where,
       requestSets,

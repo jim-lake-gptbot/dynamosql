@@ -61,7 +61,12 @@ export async function getTableInfo(
   params: TableInfoParams
 ): Promise<TableInfo> {
   const { session, database, table } = params;
-  const data = Storage.getTable(database, table, session);
+  const data = Storage.getTable(
+    database,
+    table,
+    session,
+    session.getTransaction()
+  );
   if (data) {
     return {
       table,
@@ -208,7 +213,12 @@ export async function addColumn(
       args: [COLLATIONS[collation]],
     });
   }
-  const data = Storage.getTable(database, table, session);
+  const data = Storage.getTable(
+    database,
+    table,
+    session,
+    session.getTransaction()
+  );
   if (!data) {
     throw new SQLError({ err: 'table_not_found', args: [table] });
   }
@@ -255,7 +265,10 @@ export async function addColumn(
     const filled = filler ? await filler.fill(row, targets) : row;
     row_map.set(key, { ...filled, [name_lc]: filled[name_lc] ?? fillValue });
   }
-  Storage.txSaveData(database, table, session, { column_list, row_map });
+  Storage.txSaveData(database, table, session.getTransaction(), {
+    column_list,
+    row_map,
+  });
   return { affectedRows: row_map.size };
 }
 
@@ -263,7 +276,12 @@ export async function createIndex(
   params: IndexParams
 ): Promise<AffectedResult> {
   const { session, database, table, index_name, key_list, is_unique } = params;
-  const data = Storage.getTable(database, table, session);
+  const data = Storage.getTable(
+    database,
+    table,
+    session,
+    session.getTransaction()
+  );
   if (!data) {
     throw new SQLError({ err: 'table_not_found', args: [table] });
   }
@@ -316,7 +334,12 @@ export async function deleteIndex(
   params: DeleteIndexParams
 ): Promise<AffectedResult> {
   const { session, database, table, index_name } = params;
-  const data = Storage.getTable(database, table, session);
+  const data = Storage.getTable(
+    database,
+    table,
+    session,
+    session.getTransaction()
+  );
   if (!data) {
     throw new SQLError({ err: 'table_not_found', args: [table] });
   }

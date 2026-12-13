@@ -19,6 +19,7 @@ import type { CellRow, CellValue, UpdateChange, EngineValue } from './engine';
 import type { SubqueryValues } from './expression';
 import type { HandlerParams, ChangedResult } from './handler_types';
 import type { RequestInfo } from './helpers/column_ref_helper';
+import type { TransactionFunctionParams } from './transaction_manager';
 import type { From, BaseFrom, Update } from 'node-sql-parser/build/mysql';
 
 export interface SetListWithValue {
@@ -47,9 +48,9 @@ export async function query(
   });
 }
 async function _runUpdate(
-  params: HandlerParams<Update> & RequestInfo
+  params: TransactionFunctionParams<Update, HandlerParams<Update> & RequestInfo>
 ): Promise<ChangedResult> {
-  const { ast, session, signal, dynamodb, columnRefMap } = params;
+  const { ast, session, signal, dynamodb, columnRefMap, transaction } = params;
   if (!ast.table || !ast.table[0]) {
     throw new SQLError('no_current_database');
   }
@@ -75,6 +76,7 @@ async function _runUpdate(
       dynamodb,
       session,
       signal,
+      transaction,
       from: firstFrom,
       set: ast.set,
       where: ast.where,
@@ -93,9 +95,17 @@ async function _runUpdate(
   }
 }
 async function _multipleUpdate(
-  params: HandlerParams<Update> & RequestInfo
+  params: TransactionFunctionParams<Update, HandlerParams<Update> & RequestInfo>
 ): Promise<ChangedResult> {
-  const { dynamodb, session, signal, ast, columnRefMap, setListMap } = params;
+  const {
+    dynamodb,
+    session,
+    signal,
+    ast,
+    columnRefMap,
+    setListMap,
+    transaction,
+  } = params;
   const updateConvertFlags = {
     strict: session.strictMode,
     singleRow: false,
@@ -263,7 +273,13 @@ async function _multipleUpdate(
     );
     for (const group of groups) {
       const { engine, list } = group;
-      const opts = { dynamodb, session, list, ignore: Boolean(ast.ignore) };
+      const opts = {
+        dynamodb,
+        session,
+        transaction,
+        list,
+        ignore: Boolean(ast.ignore),
+      };
       const result = await engine.multipleUpdate(opts);
       affectedRows += result.affectedRows;
       changedRows += result.changedRows;

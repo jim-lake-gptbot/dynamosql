@@ -987,7 +987,8 @@ async function _createTable(
     };
     try {
       return await TransactionManager.run(
-        async () => await engine.insertRowList(insertOpts),
+        async ({ transaction }) =>
+          await engine.insertRowList({ ...insertOpts, transaction }),
         params
       );
     } catch (err) {
