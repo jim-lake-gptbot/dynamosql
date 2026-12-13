@@ -23,6 +23,7 @@ free_unit_specs=(
   test/unit_misc/mvcc_strict_reader.test.ts
   test/unit_misc/mvcc_values.test.ts
   test/unit_misc/optimize_memory.test.ts
+  test/unit_misc/server_status.test.ts
   test/unit_misc/user_functions.test.ts
   test/unit_misc/wait_for_table_signal.test.ts
 )
@@ -68,6 +69,16 @@ exclusive_specs=(
   test/unit_misc/show_variables.test.ts
   test/unit_misc/unit_query.test.ts
 )
+
+assigned=" ${free_unit_specs[*]} ${free_specs[*]} ${raw_specs[*]} ${mvcc_specs[*]} ${exclusive_specs[*]} "
+unassigned=()
+while IFS= read -r spec; do
+  [[ "$assigned" == *" $spec "* ]] || unassigned+=("$spec")
+done < <(find test -name '*.test.js' -o -name '*.test.ts' | grep -vx "$env_spec" | sort)
+if [ "${#unassigned[@]}" -gt 0 ]; then
+  echo "FAIL 0/0 (spec files not in any group in scripts/run-test-groups.sh: ${unassigned[*]})"
+  exit 1
+fi
 
 tmp=$(mktemp -d)
 pids=()
