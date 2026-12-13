@@ -2174,7 +2174,7 @@ set_stmt
   }
   / KW_SET __
   kw: (KW_GLOBAL / KW_SESSION / KW_LOCAL / KW_PERSIST / KW_PERSIST_ONLY)? __
-  a: assign_stmt_list {
+  a: set_stmt_assign_list {
     a.keyword = kw
     return {
       tableList: Array.from(tableList),
@@ -5249,7 +5249,8 @@ cast_target
   }
 
 cast_target_base
-  = cast_char_target
+  = cast_char_byte_target
+  / cast_char_target
   / cast_binary_target
   / cast_nchar_target
   / cast_sign_target
@@ -5273,6 +5274,13 @@ cast_charset_clause
   }
   / c:$('ASCII'i / 'UNICODE'i / 'BINARY'i) !ident_part {
     return [{ type: 'origin', value: c.toUpperCase() }]
+  }
+
+// MySQL specific: CHAR BYTE and CHAR(n) BYTE mean BINARY. A bare CHAR BYTE is binary(1).
+// CAST and CONVERT take any length here, e.g. CAST(x AS CHAR(256) BYTE).
+cast_char_byte_target
+  = KW_CHAR n:(__ cast_length)? __ 'BYTE'i !ident_part {
+    return { dataType: 'BINARY', length: n ? n[1] : 1, parentheses: true, suffix: [] }
   }
 
 cast_char_target
@@ -5544,6 +5552,39 @@ assign_stmt
     };
   }
 
+// Top-level SET only. MySQL accepts a bare ON or OFF as the whole value of a
+// system variable (`SET autocommit = on`), but rejects it for user variables
+// (`SET @x = on`) and inside expressions (`SET autocommit = on + 0`).
+set_stmt_assign_list
+  = head:set_stmt_assign tail:(__ COMMA __ set_stmt_assign)* {
+    return createList(head, tail);
+  }
+
+set_stmt_assign
+  = va:set_stmt_sys_var __ s:(KW_ASSIGN / KW_ASSIGIN_EQUAL) __ e:set_stmt_sys_value {
+    return {
+      type: 'assign',
+      left: va,
+      symbol: s,
+      right: e
+    };
+  }
+  / assign_stmt
+
+set_stmt_sys_var
+  = p:KW_VAR__PRE_AT_AT d:without_prefix_var_decl {
+    return { type: 'var', ...d, prefix: p };
+  }
+  / without_prefix_var_decl
+
+set_stmt_sys_value
+  = KW_ON &set_stmt_value_end { return { type: 'bool', value: true }; }
+  / KW_OFF &set_stmt_value_end { return { type: 'bool', value: false }; }
+  / expr
+
+set_stmt_value_end
+  = __ (COMMA / SEMICOLON / KW_GO / !.)
+
 select_assign_stmt
   = va:(var_decl / without_prefix_var_decl) __ s:KW_ASSIGN __ e:expr {
     return {
@@ -5764,6 +5805,7 @@ data_type
   / mysql_float8_type
   / mysql_fixed_type
   / mysql_character_n_type
+  / mysql_char_byte_type
   / character_string_type
   / valid_numeric_type
   / mysql_year_suffix_type
@@ -5773,8 +5815,31 @@ data_type
   / enum_type
   / boolean_type
   / binary_type
+  / mysql_blob_length_type
   / blob_type
   / geometry_type
+
+// MySQL specific: a column CHAR BYTE or CHAR(n) BYTE is a BINARY column, and a bare CHAR BYTE is binary(1).
+// MySQL rejects n above 255 for a column (error 1074). Lengths 0 to 255 pass.
+mysql_char_byte_type
+  = KW_CHAR __ p:(LPAREN __ l:[0-9]+ __ RPAREN __ { return parseInt(l.join(''), 10) })? 'BYTE'i !ident_part &{ return p === null || p <= 255 } {
+    return { dataType: 'BINARY', length: p === null ? 1 : p, parentheses: true, suffix: [] }
+  }
+
+// MySQL specific: BLOB(M) picks the smallest BLOB type that holds M bytes, as MySQL does:
+// up to 255 TINYBLOB, up to 65535 BLOB, up to 16777215 MEDIUMBLOB, up to 4294967295 LONGBLOB.
+// A decimal length (BLOB(1.5), BLOB(1.), BLOB(.5)) is accepted and truncated to its integer part,
+// as MySQL 8.4 does without a warning. The result is the same dataType the explicit keyword
+// produces. Integer parts above 4294967295 are rejected, as are negative, exponent and hex forms.
+mysql_blob_length_type
+  = 'BLOB'i !ident_part __ LPAREN __ l:$([0-9]+ ('.' [0-9]*)? / '.' [0-9]+) __ RPAREN &{ return parseInt(l.split('.')[0] || '0', 10) <= 4294967295 } {
+    const m = parseInt(l.split('.')[0] || '0', 10)
+    let dataType = 'LONGBLOB'
+    if (m <= 255) dataType = 'TINYBLOB'
+    else if (m <= 65535) dataType = 'BLOB'
+    else if (m <= 16777215) dataType = 'MEDIUMBLOB'
+    return { dataType }
+  }
 
 // MySQL specific: DOUBLE, DOUBLE PRECISION and REAL take either no precision or a
 // precision with a scale (DOUBLE(10,2)). DOUBLE(20) and DOUBLE(20) UNSIGNED are rejected.
