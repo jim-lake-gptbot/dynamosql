@@ -3,6 +3,7 @@ import { setTimeout } from 'node:timers/promises';
 import {
   DynamoDBClient,
   BatchExecuteStatementCommand,
+  BatchWriteItemCommand,
   ExecuteStatementCommand,
   ExecuteTransactionCommand,
   TransactWriteItemsCommand,
@@ -38,6 +39,7 @@ import type {
   DynamoDBClientConfig,
   DescribeTableCommandOutput,
   KeySchemaElement,
+  WriteRequest,
 } from '@aws-sdk/client-dynamodb';
 import type { AwsCredentialIdentity } from '@aws-sdk/types';
 
@@ -50,6 +52,15 @@ export type { KeyValue, ItemRecord, NativeType } from './dynamodb_helper';
 const QUERY_LIMIT = 5;
 const BATCH_LIMIT = 100;
 const TABLE_POLL_MS = 250;
+const BATCH_WRITE_MAX_KEYS = 25;
+const RETRY_BASE_MS = 50;
+const RETRY_CAP_MS = 2000;
+const RETRY_MAX_ATTEMPTS = 10;
+const THROTTLE_ERRORS: ReadonlySet<string> = new Set([
+  'ProvisionedThroughputExceededException',
+  'ThrottlingException',
+  'RequestLimitExceeded',
+]);
 
 interface ErrorEntry {
   err: unknown;
@@ -291,6 +302,55 @@ export class DynamoDB {
       }
       return this.transactionQL(sql_list);
     });
+  }
+  async batchDeleteKeys(params: {
+    table: string;
+    keys: ItemRecord[];
+    signal?: AbortSignal;
+  }): Promise<void> {
+    const { keys, signal } = params;
+    if (keys.length > BATCH_WRITE_MAX_KEYS) {
+      throw new RangeError(
+        `batchDeleteKeys accepts at most ${BATCH_WRITE_MAX_KEYS} keys`
+      );
+    }
+    if (keys.length === 0) {
+      return;
+    }
+    const table = `${this.namespace}${params.table}`;
+    let requests: WriteRequest[] = keys.map((key) => ({
+      DeleteRequest: { Key: key },
+    }));
+    for (let attempt = 1; ; attempt++) {
+      signal?.throwIfAborted();
+      let pending: WriteRequest[];
+      try {
+        const result = await this.client.send(
+          new BatchWriteItemCommand({ RequestItems: { [table]: requests } })
+        );
+        pending = result.UnprocessedItems?.[table] ?? [];
+      } catch (err) {
+        const throttled = err instanceof Error && THROTTLE_ERRORS.has(err.name);
+        if (!throttled || attempt >= RETRY_MAX_ATTEMPTS) {
+          throw safeConvertError(err);
+        }
+        pending = requests;
+      }
+      if (pending.length === 0) {
+        return;
+      }
+      if (attempt >= RETRY_MAX_ATTEMPTS) {
+        throw new Error(
+          `batchDeleteKeys: ${pending.length} keys unprocessed after ${attempt} attempts`
+        );
+      }
+      requests = pending;
+      await setTimeout(
+        Math.min(RETRY_BASE_MS * 2 ** attempt, RETRY_CAP_MS),
+        undefined,
+        { signal }
+      );
+    }
   }
   async updateItems(params: UpdateItemsParams): Promise<ItemRecord[]> {
     const { table, key_list, list } = params;

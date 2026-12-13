@@ -1,4 +1,3 @@
-import { setTimeout as sleepMs } from 'node:timers/promises';
 import { zstdDecompressSync } from 'node:zlib';
 
 import { escapeIdentifier, escapeValue } from '../../../tools/dynamodb_helper';
@@ -13,45 +12,21 @@ import {
   tableEncoders,
 } from './storage';
 
-import type { TransactionQLParams } from '../../../tools/dynamodb';
 import type { ItemRecord } from '../../../tools/dynamodb_helper';
 import type { DynamoDBClient } from '../../handler_types';
 import type { MvccContext } from './storage';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 
-type Statement = Exclude<TransactionQLParams['list'][number], string>;
-
 const STALE_SECONDS = 600;
 const PAGE_SIZE = 500;
-const WINDOW_TXS = 100;
-const QUERY_CONCURRENCY = 16;
-const DELETE_BATCH = 100;
+const VACUUM_CONCURRENCY = 64;
+const DELETE_KEYS_PER_REQUEST = 25;
 const FENCE_BATCH = 99;
-const MAX_DELETE_ATTEMPTS = 10;
 const MAX_RUN_ATTEMPTS = 10;
 const BTREE_SUFFIX_BYTES = 12;
 const MAX_ORDINAL = 0xffffffff;
-const RETRYABLE_DELETE_ERRORS: ReadonlySet<string> = new Set([
-  'TransactionCanceledException',
-  'ProvisionedThroughputExceededException',
-  'ThrottlingException',
-  'RequestLimitExceeded',
-]);
 
 const runs = new WeakMap<DynamoDBClient, Map<string, Promise<void>>>();
-
-interface TxRow {
-  parent: number;
-  lastAlive: number;
-  invalidated: boolean;
-}
-
-interface RawChange {
-  kind: string;
-  dynamodb_table: string;
-  pk?: Record<string, unknown>;
-  values?: Record<string, unknown>;
-}
 
 interface Change {
   txId: number;
@@ -60,6 +35,13 @@ interface Change {
   dynamodbTable: string;
   pk: ItemRecord;
   values: ItemRecord | undefined;
+}
+
+interface TxRow {
+  parent: number;
+  lastAlive: number;
+  invalidated: boolean;
+  changes: Change[];
 }
 
 interface Target {
@@ -93,6 +75,11 @@ interface Bucket {
   scope: Scope;
   unique: boolean;
   texts: Set<string>;
+}
+
+interface PhysicalKey {
+  table: string;
+  key: ItemRecord;
 }
 
 export function vacuum(ctx: MvccContext): Promise<void> {
@@ -134,78 +121,134 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
     const { head, highest, floor } = snapshot;
     const now = Math.floor(Date.now() / 1000);
 
-    const leases: { key: string; expires: number; head: number }[] = [];
-    for await (const page of ctx.dynamodb.queryQLIter({
-      sql: `SELECT * FROM ${leaseTable} WHERE tx_domain = ${dom}`,
-      consistent: true,
-      pageSize: PAGE_SIZE,
-      signal: ctx.signal,
-    })) {
-      for (const item of page) {
-        leases.push({
-          key: readAttr(item, leaseName, 'lease_key', 'S'),
-          expires: readAttr(item, leaseName, 'expires_at', 'N'),
-          head: readAttr(item, leaseName, 'head_tx_id', 'N'),
-        });
-      }
-    }
-
-    const liveHeads: number[] = [];
-    for (const lease of leases) {
-      const keyCond = `tx_domain = ${dom} AND lease_key = ${escapeValue(lease.key)}`;
-      let expires = lease.expires;
-      let live = expires > now;
-      while (!live) {
-        ctx.signal?.throwIfAborted();
-        try {
-          await ctx.dynamodb.transactionQL({
-            list: [
-              {
-                sql: `DELETE FROM ${leaseTable} WHERE ${keyCond} AND expires_at = ${expires}`,
-              },
-            ],
-          });
-          break;
-        } catch (err) {
-          if (!isConditionFailed(err)) {
-            throw err;
+    const [liveHeads, txs] = await Promise.all([
+      (async () => {
+        const leases: { key: string; expires: number; head: number }[] = [];
+        for await (const page of ctx.dynamodb.queryQLIter({
+          sql: `SELECT * FROM ${leaseTable} WHERE tx_domain = ${dom}`,
+          consistent: true,
+          pageSize: PAGE_SIZE,
+          signal: ctx.signal,
+        })) {
+          for (const item of page) {
+            leases.push({
+              key: readAttr(item, leaseName, 'lease_key', 'S'),
+              expires: readAttr(item, leaseName, 'expires_at', 'N'),
+              head: readAttr(item, leaseName, 'head_tx_id', 'N'),
+            });
           }
         }
-        const [reread] = await ctx.dynamodb.queryQL({
-          sql: `SELECT * FROM ${leaseTable} WHERE ${keyCond}`,
-          consistent: true,
-          limit: 1,
-          signal: ctx.signal,
-        });
-        if (reread === undefined) {
-          break;
+        const heads = await parallelLimit(
+          leases,
+          VACUUM_CONCURRENCY,
+          async (lease) => {
+            const keyCond = `tx_domain = ${dom} AND lease_key = ${escapeValue(lease.key)}`;
+            let expires = lease.expires;
+            let live = expires > now;
+            while (!live) {
+              ctx.signal?.throwIfAborted();
+              try {
+                await ctx.dynamodb.transactionQL({
+                  list: [
+                    {
+                      sql: `DELETE FROM ${leaseTable} WHERE ${keyCond} AND expires_at = ${expires}`,
+                    },
+                  ],
+                });
+                break;
+              } catch (err) {
+                if (!isConditionFailed(err)) {
+                  throw err;
+                }
+              }
+              const [reread] = await ctx.dynamodb.queryQL({
+                sql: `SELECT * FROM ${leaseTable} WHERE ${keyCond}`,
+                consistent: true,
+                limit: 1,
+                signal: ctx.signal,
+              });
+              if (reread === undefined) {
+                break;
+              }
+              expires = readAttr(reread, leaseName, 'expires_at', 'N');
+              live = expires > now;
+            }
+            return live ? lease.head : undefined;
+          }
+        );
+        return heads.filter((leaseHead) => leaseHead !== undefined);
+      })(),
+      (async () => {
+        const rows = new Map<number, TxRow>();
+        if (floor >= highest) {
+          return rows;
         }
-        expires = readAttr(reread, leaseName, 'expires_at', 'N');
-        live = expires > now;
-      }
-      if (live) {
-        liveHeads.push(lease.head);
-      }
-    }
+        const overflowing: { txId: number; changes: Change[] }[] = [];
+        for await (const page of ctx.dynamodb.queryQLIter({
+          sql: `SELECT tx_id, parent_tx_id, last_alive, invalidated, payload_zstd FROM ${txTable} WHERE tx_domain = ${dom} AND tx_id BETWEEN ${floor} AND ${highest}`,
+          consistent: true,
+          pageSize: PAGE_SIZE,
+          signal: ctx.signal,
+        })) {
+          for (const row of page) {
+            const txId = readAttr(row, MVCC_TABLES.transaction, 'tx_id', 'N');
+            const tx: TxRow = {
+              parent: readAttr(
+                row,
+                MVCC_TABLES.transaction,
+                'parent_tx_id',
+                'N'
+              ),
+              lastAlive: readAttr(
+                row,
+                MVCC_TABLES.transaction,
+                'last_alive',
+                'N'
+              ),
+              invalidated: row.invalidated?.BOOL === true,
+              changes: [],
+            };
+            const bytes = row.payload_zstd?.B;
+            if (bytes !== undefined) {
+              const decoded = decodePayload(txId, bytes);
+              tx.changes = decoded.changes;
+              if (decoded.overflow) {
+                overflowing.push({ txId, changes: tx.changes });
+              }
+            }
+            rows.set(txId, tx);
+          }
+        }
+        await parallelLimit(
+          overflowing,
+          VACUUM_CONCURRENCY,
+          async ({ txId, changes }) => {
+            for await (const page of ctx.dynamodb.queryQLIter({
+              sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.spill)} WHERE tx_id = ${txId}`,
+              consistent: true,
+              pageSize: PAGE_SIZE,
+              signal: ctx.signal,
+            })) {
+              for (const item of page) {
+                const bytes = readAttr(
+                  item,
+                  MVCC_TABLES.spill,
+                  'payload_zstd',
+                  'B'
+                );
+                for (const change of decodePayload(txId, bytes).changes) {
+                  changes.push(change);
+                }
+              }
+            }
+          }
+        );
+        return rows;
+      })(),
+    ]);
 
     if (floor >= highest) {
       return;
-    }
-
-    const txs = new Map<number, TxRow>();
-    for await (const page of ctx.dynamodb.queryQLIter({
-      sql: `SELECT tx_id, parent_tx_id, last_alive, invalidated FROM ${txTable} WHERE tx_domain = ${dom} AND tx_id BETWEEN ${floor} AND ${highest}`,
-      consistent: true,
-      pageSize: PAGE_SIZE,
-      signal: ctx.signal,
-    })) {
-      for (const row of page) {
-        txs.set(readAttr(row, MVCC_TABLES.transaction, 'tx_id', 'N'), {
-          parent: readAttr(row, MVCC_TABLES.transaction, 'parent_tx_id', 'N'),
-          lastAlive: readAttr(row, MVCC_TABLES.transaction, 'last_alive', 'N'),
-          invalidated: row.invalidated?.BOOL === true,
-        });
-      }
     }
 
     const chain = new Set<number>([head]);
@@ -290,48 +333,6 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
     }
     const obsolete = new Set<string>();
 
-    const fencedIds = [...txs]
-      .filter(([id, row]) => id < cutoff && row.invalidated)
-      .map(([id]) => id);
-    await parallelLimit(fencedIds, QUERY_CONCURRENCY, async (id) => {
-      const manifests = await readManifests(ctx, domain, id, id, () => true);
-      const deletes = new Map<string, Statement>();
-      for (const changes of manifests.values()) {
-        for (const change of changes) {
-          if (change.kind !== 'row') {
-            if (
-              change.kind === 'create_table' &&
-              !inUse.has(change.dynamodbTable)
-            ) {
-              obsolete.add(change.dynamodbTable);
-            }
-            continue;
-          }
-          const indexTxId = change.pk.INDEX_TX_ID;
-          const key: ItemRecord =
-            indexTxId === undefined
-              ? { ...change.pk, TX_ID: { N: String(change.txId) } }
-              : { INDEX_PARTITION: { S: 'ALL' }, INDEX_TX_ID: indexTxId };
-          stage(deletes, `_${change.dynamodbTable}`, key);
-        }
-      }
-      await deleteStatements(ctx, [...deletes.values()]);
-    });
-
-    try {
-      await ctx.dynamodb.transactionQL({
-        list: [
-          {
-            sql: `UPDATE ${stateTable} SET none_uncommitted_below_tx_id = ${cutoff} WHERE tx_domain = ${dom} AND none_uncommitted_below_tx_id < ${cutoff}`,
-          },
-        ],
-      });
-    } catch (err) {
-      if (!isConditionFailed(err)) {
-        throw err;
-      }
-    }
-
     const targets = new Map<string, Target>();
     for (const def of snapshot.catalog.databases.flatMap((db) => db.tables)) {
       const encoders = tableEncoders.get(def);
@@ -366,176 +367,221 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
       }
     }
 
-    for (let ws = floor; ws < cutoff; ws += WINDOW_TXS) {
-      ctx.signal?.throwIfAborted();
-      const we = Math.min(ws + WINDOW_TXS, cutoff);
-      const manifests = await readManifests(ctx, domain, ws, we - 1, (id) => {
-        return chain.has(id);
-      });
-      const groups = new Map<string, Group>();
-      for (const changes of manifests.values()) {
-        for (const change of changes) {
-          if (change.kind !== 'row') {
-            if (
-              change.kind === 'retire_table' &&
-              !inUse.has(change.dynamodbTable)
-            ) {
-              obsolete.add(change.dynamodbTable);
-            }
-            continue;
-          }
-          const target = targets.get(change.dynamodbTable);
-          if (target === undefined) {
-            continue;
-          }
-          const scope = scopeOf(target, change.pk);
-          if (scope === undefined) {
-            continue;
-          }
-          const nullable = target.columns.some(
-            (name) => change.values?.[name]?.NULL === true
-          );
-          const unique = target.unique && !nullable;
-          const texts = unique
-            ? undefined
-            : textsOf(target.targets, change.values);
-          if (!unique && texts === undefined) {
-            continue;
-          }
-          const identity = JSON.stringify([
-            target.table,
-            scopeText(scope),
-            texts ?? null,
-          ]);
-          const entry: Entry = {
-            txId: change.txId,
-            deleted: change.deleted,
-            key: keyOf(target, {
-              ...change.pk,
-              TX_ID: { N: String(change.txId) },
-              INDEX_PARTITION: { S: 'ALL' },
-            }),
-          };
-          let group = groups.get(identity);
-          if (group === undefined) {
-            group = { target, scope, texts, entries: [] };
-            groups.set(identity, group);
-          }
-          group.entries.push(entry);
-        }
+    const fencedKeys = new Map<string, PhysicalKey>();
+    for (const [id, row] of txs) {
+      if (id >= cutoff || !row.invalidated) {
+        continue;
       }
+      for (const change of row.changes) {
+        if (change.kind !== 'row') {
+          if (
+            change.kind === 'create_table' &&
+            !inUse.has(change.dynamodbTable)
+          ) {
+            obsolete.add(change.dynamodbTable);
+          }
+          continue;
+        }
+        if (!inUse.has(change.dynamodbTable)) {
+          continue;
+        }
+        const indexTxId = change.pk.INDEX_TX_ID;
+        const key: ItemRecord =
+          indexTxId === undefined
+            ? { ...change.pk, TX_ID: { N: String(change.txId) } }
+            : { INDEX_PARTITION: { S: 'ALL' }, INDEX_TX_ID: indexTxId };
+        stage(fencedKeys, `_${change.dynamodbTable}`, key);
+      }
+    }
 
-      const older = new Map<string, Statement>();
-      const survivors = new Map<string, Statement>();
-      const buckets = new Map<string, Bucket>();
-      for (const group of groups.values()) {
-        let newest = 0;
-        for (const entry of group.entries) {
-          newest = Math.max(newest, entry.txId);
-        }
-        const top = group.entries.filter((entry) => entry.txId === newest);
-        for (const entry of group.entries) {
-          if (entry.txId < newest) {
-            stage(older, group.target.table, entry.key);
+    const groups = new Map<string, Group>();
+    for (const [id, row] of txs) {
+      if (id > cutoff || !chain.has(id)) {
+        continue;
+      }
+      for (const change of row.changes) {
+        if (change.kind !== 'row') {
+          if (
+            change.kind === 'retire_table' &&
+            !inUse.has(change.dynamodbTable)
+          ) {
+            obsolete.add(change.dynamodbTable);
           }
+          continue;
         }
-        if (top.every((entry) => entry.deleted)) {
-          for (const entry of top) {
-            stage(survivors, group.target.table, entry.key);
-          }
+        if (id === cutoff) {
+          continue;
         }
-        const unique = group.texts === undefined;
-        const bucketId = JSON.stringify([
-          group.target.table,
-          scopeText(group.scope),
-          unique,
+        const target = targets.get(change.dynamodbTable);
+        if (target === undefined || !inUse.has(change.dynamodbTable)) {
+          continue;
+        }
+        const scope = scopeOf(target, change.pk);
+        if (scope === undefined) {
+          continue;
+        }
+        const nullable = target.columns.some(
+          (name) => change.values?.[name]?.NULL === true
+        );
+        const unique = target.unique && !nullable;
+        const texts = unique
+          ? undefined
+          : textsOf(target.targets, change.values);
+        if (!unique && texts === undefined) {
+          continue;
+        }
+        const identity = JSON.stringify([
+          target.table,
+          scopeText(scope),
+          texts ?? null,
         ]);
-        let bucket = buckets.get(bucketId);
-        if (bucket === undefined) {
-          bucket = {
-            target: group.target,
-            scope: group.scope,
-            unique,
-            texts: new Set(),
-          };
-          buckets.set(bucketId, bucket);
+        const entry: Entry = {
+          txId: change.txId,
+          deleted: change.deleted,
+          key: keyOf(target, {
+            ...change.pk,
+            TX_ID: { N: String(change.txId) },
+            INDEX_PARTITION: { S: 'ALL' },
+          }),
+        };
+        let group = groups.get(identity);
+        if (group === undefined) {
+          group = { target, scope, texts, entries: [] };
+          groups.set(identity, group);
         }
-        if (group.texts !== undefined) {
-          bucket.texts.add(JSON.stringify(group.texts));
+        group.entries.push(entry);
+      }
+    }
+
+    const doomed = new Map<string, PhysicalKey>();
+    const survivors = new Map<string, PhysicalKey>();
+    const buckets = new Map<string, Bucket>();
+    for (const group of groups.values()) {
+      let newest = 0;
+      for (const entry of group.entries) {
+        newest = Math.max(newest, entry.txId);
+      }
+      const top = group.entries.filter((entry) => entry.txId === newest);
+      for (const entry of group.entries) {
+        if (entry.txId < newest) {
+          stage(doomed, group.target.table, entry.key);
         }
       }
+      if (top.every((entry) => entry.deleted)) {
+        for (const entry of top) {
+          stage(survivors, group.target.table, entry.key);
+        }
+      }
+      const unique = group.texts === undefined;
+      const bucketId = JSON.stringify([
+        group.target.table,
+        scopeText(group.scope),
+        unique,
+      ]);
+      let bucket = buckets.get(bucketId);
+      if (bucket === undefined) {
+        bucket = {
+          target: group.target,
+          scope: group.scope,
+          unique,
+          texts: new Set(),
+        };
+        buckets.set(bucketId, bucket);
+      }
+      if (group.texts !== undefined) {
+        bucket.texts.add(JSON.stringify(group.texts));
+      }
+    }
 
-      await parallelLimit(
-        [...buckets.values()],
-        QUERY_CONCURRENCY,
-        async ({ target, scope, unique, texts: allowed }) => {
-          const scopeKey = scopeText(scope);
-          const sql =
-            target.family === 'partition'
-              ? `SELECT * FROM ${escapeIdentifier(target.table)} WHERE ${escapeIdentifier(target.partName)} = ? AND TX_ID < ${ws}`
-              : `SELECT * FROM ${escapeIdentifier(target.table)} WHERE INDEX_PARTITION = ? AND INDEX_TX_ID BETWEEN ? AND ?`;
-          const bound: AttributeValue[] =
-            scope.kind === 'partition'
-              ? [scope.attr]
-              : [
-                  { S: 'ALL' },
-                  { B: Buffer.concat([scope.bytes, ordinalSuffix(0, 0)]) },
-                  {
-                    B: Buffer.concat([
-                      scope.bytes,
-                      ordinalSuffix(Math.max(ws - 1, 0), MAX_ORDINAL),
-                    ]),
-                  },
-                ];
-          const pages = ctx.dynamodb.queryQLIter({
+    await Promise.all([
+      deleteKeys(ctx, fencedKeys),
+      parallelLimit([...obsolete], VACUUM_CONCURRENCY, async (name) => {
+        ctx.signal?.throwIfAborted();
+        try {
+          await ctx.dynamodb.deleteTable(`_${name}`);
+        } catch (err) {
+          if (!isMissingTable(err)) {
+            throw err;
+          }
+        }
+      }),
+    ]);
+
+    try {
+      await ctx.dynamodb.transactionQL({
+        list: [
+          {
+            sql: `UPDATE ${stateTable} SET none_uncommitted_below_tx_id = ${cutoff} WHERE tx_domain = ${dom} AND none_uncommitted_below_tx_id < ${cutoff}`,
+          },
+        ],
+      });
+    } catch (err) {
+      if (!isConditionFailed(err)) {
+        throw err;
+      }
+    }
+
+    await parallelLimit(
+      [...buckets.values()],
+      VACUUM_CONCURRENCY,
+      async ({ target, scope, unique, texts: allowed }) => {
+        if (floor === 0) {
+          return;
+        }
+        const scopeKey = scopeText(scope);
+        const sql =
+          target.family === 'partition'
+            ? `SELECT * FROM ${escapeIdentifier(target.table)} WHERE ${escapeIdentifier(target.partName)} = ? AND TX_ID < ${floor}`
+            : `SELECT * FROM ${escapeIdentifier(target.table)} WHERE INDEX_PARTITION = ? AND INDEX_TX_ID BETWEEN ? AND ?`;
+        const bound: AttributeValue[] =
+          scope.kind === 'partition'
+            ? [scope.attr]
+            : [
+                { S: 'ALL' },
+                { B: Buffer.concat([scope.bytes, ordinalSuffix(0, 0)]) },
+                {
+                  B: Buffer.concat([
+                    scope.bytes,
+                    ordinalSuffix(floor - 1, MAX_ORDINAL),
+                  ]),
+                },
+              ];
+        try {
+          for await (const page of ctx.dynamodb.queryQLIter({
             sql,
             bound,
             consistent: true,
             pageSize: PAGE_SIZE,
             signal: ctx.signal,
-          });
-          try {
-            for await (const page of pages) {
-              for (const item of page) {
-                const itemScope = scopeOf(target, item);
-                if (
-                  itemScope === undefined ||
-                  scopeText(itemScope) !== scopeKey
-                ) {
-                  continue;
-                }
-                const itemTexts = textsOf(target.targets, item);
-                if (
-                  !unique &&
-                  (itemTexts === undefined ||
-                    !allowed.has(JSON.stringify(itemTexts)))
-                ) {
-                  continue;
-                }
-                stage(older, target.table, keyOf(target, item));
+          })) {
+            for (const item of page) {
+              const itemScope = scopeOf(target, item);
+              if (
+                itemScope === undefined ||
+                scopeText(itemScope) !== scopeKey
+              ) {
+                continue;
               }
-            }
-          } catch (err) {
-            if (!isMissingTable(err)) {
-              throw err;
+              const itemTexts = textsOf(target.targets, item);
+              if (
+                !unique &&
+                (itemTexts === undefined ||
+                  !allowed.has(JSON.stringify(itemTexts)))
+              ) {
+                continue;
+              }
+              stage(doomed, target.table, keyOf(target, item));
             }
           }
-        }
-      );
-
-      await deleteStatements(ctx, [...older.values()]);
-      await deleteStatements(ctx, [...survivors.values()]);
-    }
-    await parallelLimit([...obsolete], QUERY_CONCURRENCY, async (name) => {
-      ctx.signal?.throwIfAborted();
-      try {
-        await ctx.dynamodb.deleteTable(`_${name}`);
-      } catch (err) {
-        if (!isMissingTable(err)) {
-          throw err;
+        } catch (err) {
+          if (!isMissingTable(err)) {
+            throw err;
+          }
         }
       }
-    });
+    );
+    await deleteKeys(ctx, doomed);
+    await deleteKeys(ctx, survivors);
     return;
   }
 }
@@ -567,9 +613,30 @@ function scopeOf(target: Target, record: ItemRecord): Scope | undefined {
   };
 }
 
+function identityText(attr: AttributeValue): string {
+  const match =
+    attr.N === undefined
+      ? null
+      : /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(attr.N);
+  if (match === null) {
+    return keyText(attr);
+  }
+  const [, sign = '', whole = '', fraction = '', exponent = '0'] = match;
+  let digits = `${whole}${fraction}`.replace(/^0+/, '');
+  let scale = Number(exponent) - fraction.length;
+  if (digits === '') {
+    return 'N0';
+  }
+  while (digits.endsWith('0')) {
+    digits = digits.slice(0, -1);
+    scale += 1;
+  }
+  return `N${sign === '-' ? '-' : ''}${digits}e${scale}`;
+}
+
 function scopeText(scope: Scope): string {
   return scope.kind === 'partition'
-    ? keyText(scope.attr)
+    ? identityText(scope.attr)
     : keyText({ B: scope.bytes });
 }
 
@@ -586,7 +653,7 @@ function textsOf(
     if (attr === undefined) {
       return undefined;
     }
-    texts.push(keyText(attr));
+    texts.push(identityText(attr));
   }
   return texts;
 }
@@ -608,21 +675,15 @@ function keyOf(target: Target, record: ItemRecord): ItemRecord {
 }
 
 function stage(
-  statements: Map<string, Statement>,
+  keys: Map<string, PhysicalKey>,
   table: string,
   key: ItemRecord
 ): void {
-  const entries = Object.entries(key);
   const id = JSON.stringify([
     table,
-    entries.map(([name, attr]) => [name, keyText(attr)]),
+    Object.entries(key).map(([name, attr]) => [name, identityText(attr)]),
   ]);
-  statements.set(id, {
-    sql: `DELETE FROM ${escapeIdentifier(table)} WHERE ${entries
-      .map(([name]) => `${escapeIdentifier(name)} = ?`)
-      .join(' AND ')}`,
-    bound: entries.map(([, attr]) => attr),
-  });
+  keys.set(id, { table, key });
 }
 
 function ordinalSuffix(txId: number, ordinal: number): Buffer {
@@ -632,38 +693,19 @@ function ordinalSuffix(txId: number, ordinal: number): Buffer {
   return suffix;
 }
 
-function decodeAttr(value: unknown): AttributeValue {
-  if (value === null) {
-    return { NULL: true };
-  }
-  if (typeof value === 'string') {
-    return { S: value };
-  }
-  if (typeof value === 'boolean') {
-    return { BOOL: value };
-  }
-  if (typeof value === 'object' && 'N' in value) {
-    return { N: String(value.N) };
-  }
-  if (typeof value === 'object' && 'base64' in value) {
-    return { B: Buffer.from(String(value.base64), 'base64') };
-  }
-  throw new Error('mvcc payload has an unsupported attribute value');
-}
-
-function decodeRecord(record: Record<string, unknown>): ItemRecord {
-  const item: ItemRecord = {};
-  for (const [name, value] of Object.entries(record)) {
-    item[name] = decodeAttr(value);
-  }
-  return item;
-}
-
 function decodePayload(
   txId: number,
   bytes: Uint8Array
 ): { overflow: boolean; changes: Change[] } {
-  const parsed: { overflow?: boolean; changes?: RawChange[] } = JSON.parse(
+  const parsed: {
+    overflow?: boolean;
+    changes?: {
+      kind: string;
+      dynamodb_table: string;
+      pk?: Record<string, unknown>;
+      values?: Record<string, unknown>;
+    }[];
+  } = JSON.parse(
     zstdDecompressSync(bytes).toString('utf8'),
     (_key: string, value: unknown, context?: { source?: string }) => {
       return typeof value === 'number' && context?.source !== undefined
@@ -688,111 +730,60 @@ function decodePayload(
   return { overflow: parsed.overflow === true, changes };
 }
 
-async function readManifests(
-  ctx: MvccContext,
-  domain: string,
-  lo: number,
-  hi: number,
-  wanted: (txId: number) => boolean
-): Promise<Map<number, Change[]>> {
-  const payloads: { txId: number; bytes: Uint8Array }[] = [];
-  for await (const page of ctx.dynamodb.queryQLIter({
-    sql: `SELECT tx_id, payload_zstd FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id BETWEEN ${lo} AND ${hi}`,
-    consistent: true,
-    pageSize: PAGE_SIZE,
-    signal: ctx.signal,
-  })) {
-    for (const row of page) {
-      const txId = readAttr(row, MVCC_TABLES.transaction, 'tx_id', 'N');
-      const bytes = row.payload_zstd?.B;
-      if (bytes !== undefined && wanted(txId)) {
-        payloads.push({ txId, bytes });
-      }
+function decodeRecord(record: Record<string, unknown>): ItemRecord {
+  const item: ItemRecord = {};
+  for (const [name, value] of Object.entries(record)) {
+    if (value === null) {
+      item[name] = { NULL: true };
+    } else if (typeof value === 'string') {
+      item[name] = { S: value };
+    } else if (typeof value === 'boolean') {
+      item[name] = { BOOL: value };
+    } else if (typeof value === 'object' && 'N' in value) {
+      item[name] = { N: String(value.N) };
+    } else if (typeof value === 'object' && 'base64' in value) {
+      item[name] = { B: Buffer.from(String(value.base64), 'base64') };
+    } else {
+      throw new Error('mvcc payload has an unsupported attribute value');
     }
   }
-
-  const manifests = new Map<number, Change[]>();
-  for (const { txId, bytes } of payloads) {
-    ctx.signal?.throwIfAborted();
-    const { overflow, changes } = decodePayload(txId, bytes);
-    if (overflow) {
-      for await (const page of ctx.dynamodb.queryQLIter({
-        sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.spill)} WHERE tx_id = ${txId}`,
-        consistent: true,
-        pageSize: PAGE_SIZE,
-        signal: ctx.signal,
-      })) {
-        for (const item of page) {
-          const spill = readAttr(item, MVCC_TABLES.spill, 'payload_zstd', 'B');
-          for (const change of decodePayload(txId, spill).changes) {
-            changes.push(change);
-          }
-        }
-      }
-    }
-    manifests.set(txId, changes);
-  }
-  return manifests;
-}
-
-async function transactWithRetry(
-  ctx: MvccContext,
-  list: Statement[]
-): Promise<void> {
-  for (let attempt = 1; ; attempt++) {
-    ctx.signal?.throwIfAborted();
-    try {
-      await ctx.dynamodb.transactionQL({ list });
-      return;
-    } catch (err) {
-      const retryable =
-        err instanceof Error &&
-        RETRYABLE_DELETE_ERRORS.has(err.name) &&
-        !isMissingTable(err);
-      if (!retryable || attempt >= MAX_DELETE_ATTEMPTS) {
-        throw err;
-      }
-      await sleepMs(Math.min(2 ** attempt * 50, 2000), undefined, {
-        signal: ctx.signal,
-      });
-    }
-  }
+  return item;
 }
 
 function isMissingTable(err: unknown): boolean {
-  if (!(err instanceof Error)) {
-    return false;
-  }
-  const reasons = (err as { CancellationReasons?: { Code?: string }[] })
-    .CancellationReasons;
-  return (
-    err.message === 'resource_not_found' ||
-    (err.name === 'TransactionCanceledException' &&
-      reasons?.some((reason) => reason.Code === 'ResourceNotFound') === true)
-  );
+  return err instanceof Error && err.message === 'resource_not_found';
 }
 
-async function deleteStatements(
+async function deleteKeys(
   ctx: MvccContext,
-  statements: Statement[]
+  keys: Map<string, PhysicalKey>
 ): Promise<void> {
-  for (let start = 0; start < statements.length; start += DELETE_BATCH) {
-    const list = statements.slice(start, start + DELETE_BATCH);
+  const byTable = new Map<string, ItemRecord[]>();
+  for (const { table, key } of keys.values()) {
+    const list = byTable.get(table) ?? [];
+    list.push(key);
+    byTable.set(table, list);
+  }
+  const chunks: { table: string; keys: ItemRecord[] }[] = [];
+  for (const [table, list] of byTable) {
+    for (let start = 0; start < list.length; start += DELETE_KEYS_PER_REQUEST) {
+      chunks.push({
+        table,
+        keys: list.slice(start, start + DELETE_KEYS_PER_REQUEST),
+      });
+    }
+  }
+  await parallelLimit(chunks, VACUUM_CONCURRENCY, async (chunk) => {
     try {
-      await transactWithRetry(ctx, list);
+      await ctx.dynamodb.batchDeleteKeys({
+        table: chunk.table,
+        keys: chunk.keys,
+        signal: ctx.signal,
+      });
     } catch (err) {
       if (!isMissingTable(err)) {
         throw err;
       }
-      for (const statement of list) {
-        try {
-          await transactWithRetry(ctx, [statement]);
-        } catch (single) {
-          if (!isMissingTable(single)) {
-            throw single;
-          }
-        }
-      }
     }
-  }
+  });
 }

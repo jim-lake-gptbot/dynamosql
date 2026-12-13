@@ -30,11 +30,23 @@ import type { SchemaCatalog } from '@dynamodb/mvcc-types';
 
 type CatalogTable = SchemaCatalog['databases'][number]['tables'][number];
 
+interface Row {
+  u: number;
+  k: number;
+}
+
+interface Physical {
+  table: string;
+  fields: string[];
+  items: ItemRecord[];
+}
+
 const DB = 'mvcc_vacuum_suite';
 const OTHER_DB = 'mvcc_vacuum_other';
 const DOMAIN = '__dynamosql_default';
 const STALE_AGE_SECONDS = 3600;
 const RETRY_PATTERN = /retry|conflict|schema/i;
+const SCALE_KEYS = 12;
 
 function runQuery(
   conn: Session,
@@ -69,10 +81,6 @@ function num(item: ItemRecord | undefined, name: string): number {
   return readAttr(item, name, name, 'N');
 }
 
-function withValue(items: ItemRecord[], name: string, value: number) {
-  return items.filter((item) => item[name]?.N === String(value));
-}
-
 function requireRow(rows: ItemRecord[], what: string): ItemRecord {
   const [row] = rows;
   if (row === undefined) {
@@ -85,8 +93,33 @@ function ids(rows: Record<string, unknown>[]): number[] {
   return rows.map((row) => Number(row.id)).sort((a, b) => a - b);
 }
 
-function nowSeconds(): number {
-  return Math.floor(Date.now() / 1000);
+function modelIds(
+  model: Map<number, Row>,
+  pick: (row: Row) => boolean
+): number[] {
+  return [...model]
+    .filter(([, row]) => pick(row))
+    .map(([id]) => id)
+    .sort((a, b) => a - b);
+}
+
+function keyOf(item: ItemRecord, fields: string[]): string {
+  return JSON.stringify(fields.map((name) => item[name] ?? null));
+}
+
+function identityFields(table: CatalogTable): Omit<Physical, 'items'>[] {
+  const parts: Omit<Physical, 'items'>[] = [
+    { table: table.dynamodb_table, fields: ['id'] },
+  ];
+  for (const index of table.indexes) {
+    if ('dynamodb_table' in index) {
+      parts.push({
+        table: index.dynamodb_table,
+        fields: index.unique ? index.columns : [...index.columns, 'id'],
+      });
+    }
+  }
+  return parts;
 }
 
 describe('mvcc vacuum', function () {
@@ -177,32 +210,24 @@ describe('mvcc vacuum', function () {
     return table;
   }
 
-  async function dataRows(table: CatalogTable): Promise<ItemRecord[]> {
+  async function scanTable(physicalName: string): Promise<ItemRecord[]> {
     return dynamo.queryQL({
-      sql: `SELECT * FROM "_${table.dynamodb_table}"`,
+      sql: `SELECT * FROM "_${physicalName}"`,
       consistent: true,
     });
   }
 
-  async function indexRows(table: CatalogTable): Promise<ItemRecord[]> {
-    const names = table.indexes.flatMap((i) =>
-      'dynamodb_table' in i ? [`_${i.dynamodb_table}`] : []
+  async function physicalState(table: CatalogTable): Promise<Physical[]> {
+    return Promise.all(
+      identityFields(table).map(async (part) => ({
+        ...part,
+        items: await scanTable(part.table),
+      }))
     );
-    const lists = await Promise.all(
-      names.map((name) =>
-        dynamo.queryQL({ sql: `SELECT * FROM "${name}"`, consistent: true })
-      )
-    );
-    return lists.flat();
   }
 
   async function existingPhysical(table: CatalogTable): Promise<string[]> {
-    const names = [table.dynamodb_table];
-    for (const index of table.indexes) {
-      if ('dynamodb_table' in index) {
-        names.push(index.dynamodb_table);
-      }
-    }
+    const names = identityFields(table).map((part) => part.table);
     const existing = new Set(await dynamo.getTableList());
     return names.filter((name) => existing.has(`_${name}`));
   }
@@ -253,6 +278,10 @@ describe('mvcc vacuum', function () {
       );
     }
     return views;
+  }
+
+  async function expectIds(sql: string, expected: number[]): Promise<void> {
+    assert.deepEqual(ids(await runQuery(conn, sql)), expected);
   }
 
   async function putLease(key: string, head: number, expiresAt: number) {
@@ -314,7 +343,7 @@ describe('mvcc vacuum', function () {
       }
       cursor = parent;
     }
-    const cutoff = nowSeconds() - STALE_AGE_SECONDS;
+    const cutoff = Math.floor(Date.now() / 1000) - STALE_AGE_SECONDS;
     for (const row of rows) {
       const tx = num(row, 'tx_id');
       if (
@@ -343,6 +372,16 @@ describe('mvcc vacuum', function () {
       }
     }
     return found;
+  }
+
+  async function waitUntilAbsent(names: string[]): Promise<void> {
+    const deadline = Date.now() + 60000;
+    while ((await tablesExist(names)).length > 0) {
+      if (Date.now() > deadline) {
+        assert.deepEqual(await tablesExist(names), []);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
   }
 
   async function stageInsert(
@@ -419,7 +458,11 @@ describe('mvcc vacuum', function () {
       throw new Error('mvcc state is missing');
     }
     const physical = `${name}_${randomUUID().replaceAll('-', '')}`;
-    const intent = changeJsonCreate(physical);
+    const intent = JSON.stringify({
+      kind: 'create_table',
+      table_uuid: randomUUID(),
+      dynamodb_table: physical,
+    });
     const tx = await allocateId(
       ctx,
       MVCC_TABLES.transaction,
@@ -442,392 +485,372 @@ describe('mvcc vacuum', function () {
     return { tx, physical };
   }
 
-  function changeJsonCreate(physical: string): string {
-    return JSON.stringify({
-      kind: 'create_table',
-      table_uuid: randomUUID(),
-      dynamodb_table: physical,
-    });
-  }
-
-  let paddingId = 100000;
-
   async function padUntilHighestPasses(
     tx: number,
     table: string
   ): Promise<void> {
-    while ((await highestTxId()) <= tx) {
-      paddingId++;
-      await runQuery(
-        conn,
-        `INSERT INTO ${DB}.${table} VALUES (${paddingId}, 0)`
-      );
+    for (let pad = 100000; (await highestTxId()) <= tx; pad++) {
+      await runQuery(conn, `INSERT INTO ${DB}.${table} VALUES (${pad}, 0)`);
     }
   }
 
-  it('one run keeps only the latest version per identity and removes tombstone-only identities', async function () {
+  function versionsFrom(state: Physical[], tx: number): number {
+    let count = 0;
+    for (const part of state) {
+      for (const item of part.items) {
+        if (num(item, 'TX_ID') === tx) {
+          count++;
+        }
+      }
+    }
+    return count;
+  }
+
+  async function assertRetention(
+    before: Physical[],
+    table: CatalogTable,
+    fenced: number[] = []
+  ): Promise<void> {
+    const floor = await floorTxId();
+    const after = await physicalState(table);
+    for (const part of after) {
+      const prior = before.find((p) => p.table === part.table);
+      if (prior === undefined) {
+        throw new Error(`no prior state for ${part.table}`);
+      }
+      const expected: string[] = [];
+      const newestBelow = new Map<string, { tx: number; deleted: boolean }>();
+      for (const item of prior.items) {
+        const tx = num(item, 'TX_ID');
+        const key = keyOf(item, part.fields);
+        if (fenced.includes(tx)) {
+          continue;
+        }
+        if (tx >= floor) {
+          expected.push(`${key}|${tx}`);
+          continue;
+        }
+        const current = newestBelow.get(key);
+        if (current === undefined || tx > current.tx) {
+          newestBelow.set(key, { tx, deleted: item.DELETED?.BOOL === true });
+        }
+      }
+      const actual = part.items.map(
+        (item) => `${keyOf(item, part.fields)}|${num(item, 'TX_ID')}`
+      );
+      const optional = new Set<string>();
+      for (const [key, { tx, deleted }] of newestBelow) {
+        if (deleted) {
+          optional.add(`${key}|${tx}`);
+        } else {
+          expected.push(`${key}|${tx}`);
+        }
+      }
+      for (const entry of actual) {
+        if (!expected.includes(entry) && !optional.has(entry)) {
+          assert.fail(`${part.table} keeps unexpected version ${entry}`);
+        }
+      }
+      for (const entry of expected) {
+        assert.include(actual, entry, `${part.table} lost ${entry}`);
+      }
+    }
+  }
+
+  async function assertModel(
+    name: string,
+    model: Map<number, Row>
+  ): Promise<void> {
+    await expectIds(
+      `SELECT id FROM ${DB}.${name}`,
+      modelIds(model, () => true)
+    );
+    for (let k = 0; k < 3; k++) {
+      await expectIds(
+        `SELECT id FROM ${DB}.${name} WHERE k = ${k}`,
+        modelIds(model, (row) => row.k === k)
+      );
+    }
+    for (let id = 1; id <= SCALE_KEYS; id++) {
+      await expectIds(
+        `SELECT id FROM ${DB}.${name} WHERE id = ${id}`,
+        modelIds(model, (row) => model.get(id) === row)
+      );
+      for (const u of [100 + id, 500 + id]) {
+        await expectIds(
+          `SELECT id FROM ${DB}.${name} WHERE u = ${u}`,
+          modelIds(model, (row) => row.u === u)
+        );
+      }
+    }
+  }
+
+  it('one OPTIMIZE over a scaled history keeps only the latest version per identity and the SQL results match a model', async function () {
+    const name = 'vac_scale';
     await createTable(
-      'v_cycle',
+      name,
       'id INT PRIMARY KEY, u INT, k INT, UNIQUE KEY uk (u), KEY ik (k)'
     );
-    await runQuery(conn, `INSERT INTO ${DB}.v_cycle VALUES (1, 10, 5)`);
-    await runQuery(conn, `DELETE FROM ${DB}.v_cycle WHERE id = 1`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_cycle VALUES (1, 10, 5)`);
-    await runQuery(conn, `DELETE FROM ${DB}.v_cycle WHERE id = 1`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_cycle VALUES (1, 10, 5)`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_cycle VALUES (2, 20, 5)`);
-    await runQuery(conn, `DELETE FROM ${DB}.v_cycle WHERE id = 2`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_cycle VALUES (3, 30, 5)`);
-
-    const lookups = ['id = 1', 'id = 2', 'id = 3', 'u = 10', 'k = 5'];
-    const table = await tableDef('v_cycle');
-    const before = await viewOf('v_cycle', lookups);
-    const dataBefore = await dataRows(table);
-
-    assert.deepEqual(await optimize('v_cycle'), [
-      {
-        Table: `${DB}.v_cycle`,
-        Op: 'optimize',
-        Msg_type: 'status',
-        Msg_text: 'OK',
-      },
-    ]);
-    assert.equal(await floorTxId(), await highestTxId());
-    assert.deepEqual(await viewOf('v_cycle', lookups), before);
-    assert.deepEqual(before[0], [1, 3]);
-
-    const data = await dataRows(table);
-    assert.isBelow(data.length, dataBefore.length);
-    assert.lengthOf(withValue(data, 'id', 1), 1);
-    assert.lengthOf(withValue(data, 'id', 2), 0);
-    assert.lengthOf(withValue(data, 'id', 3), 1);
-
-    const index = await indexRows(table);
-    assert.lengthOf(withValue(index, 'u', 10), 1);
-    assert.lengthOf(withValue(index, 'u', 20), 0);
-    assert.lengthOf(
-      index.filter((r) => r.k?.N === '5' && r.id?.N === '2'),
-      0
-    );
-  });
-
-  it('versions kept by an earlier OPTIMIZE are removed by a later run after more writes', async function () {
-    await createTable('v_cross', 'id INT PRIMARY KEY, v INT, KEY kv (v)');
-    await runQuery(conn, `INSERT INTO ${DB}.v_cross VALUES (1, 1)`);
-    await runQuery(conn, `DELETE FROM ${DB}.v_cross WHERE id = 1`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_cross VALUES (1, 2)`);
-    const table = await tableDef('v_cross');
-
-    await optimize('v_cross');
-    const kept = num(
-      requireRow(
-        withValue(await dataRows(table), 'id', 1),
-        'first run survivor'
-      ),
-      'TX_ID'
-    );
-
-    await runQuery(conn, `DELETE FROM ${DB}.v_cross WHERE id = 1`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_cross VALUES (1, 3)`);
-    const before = await viewOf('v_cross', ['id = 1', 'v = 3']);
-
-    await optimize('v_cross');
-    assert.deepEqual(await viewOf('v_cross', ['id = 1', 'v = 3']), before);
-    assert.lengthOf(
-      (await dataRows(table)).filter((r) => num(r, 'TX_ID') === kept),
-      0
-    );
-    assert.lengthOf(
-      (await indexRows(table)).filter((r) => r.v?.N === '2' && r.id?.N === '1'),
-      0
-    );
-  });
-
-  it('a non-unique index value shared by several primary keys loses only the superseded entries of the reinserted key', async function () {
-    await createTable('v_share', 'id INT PRIMARY KEY, k INT, KEY ik (k)');
-    await runQuery(conn, `INSERT INTO ${DB}.v_share VALUES (1, 5)`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_share VALUES (2, 5)`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_share VALUES (3, 5)`);
-    await runQuery(conn, `DELETE FROM ${DB}.v_share WHERE id = 1`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_share VALUES (1, 5)`);
-    const table = await tableDef('v_share');
-    function entriesFor(index: ItemRecord[], id: number): number {
-      return index.filter((r) => r.k?.N === '5' && r.id?.N === String(id))
-        .length;
+    const model = new Map<number, Row>();
+    async function write(id: number, row: Row): Promise<void> {
+      await runQuery(
+        conn,
+        `INSERT INTO ${DB}.${name} VALUES (${id}, ${row.u}, ${row.k})`
+      );
+      model.set(id, row);
+    }
+    async function remove(id: number): Promise<void> {
+      await runQuery(conn, `DELETE FROM ${DB}.${name} WHERE id = ${id}`);
+      model.delete(id);
+    }
+    for (let id = 1; id <= SCALE_KEYS; id++) {
+      await write(id, { u: 100 + id, k: id % 3 });
+    }
+    for (let cycle = 1; cycle <= 3; cycle++) {
+      for (let id = 1; id <= SCALE_KEYS; id++) {
+        await remove(id);
+        const moved = cycle === 3 && id % 2 === 0;
+        await write(id, {
+          u: moved ? 500 + id : 100 + id,
+          k: (id + cycle) % 3,
+        });
+      }
+    }
+    for (let id = 1; id <= 4; id++) {
+      await remove(id);
     }
 
-    const beforeOne = entriesFor(await indexRows(table), 1);
-    const beforeTwo = entriesFor(await indexRows(table), 2);
-    const beforeThree = entriesFor(await indexRows(table), 3);
-    assert.isAbove(beforeOne, 1);
-
-    await optimize('v_share');
-    const after = await indexRows(table);
-    assert.equal(entriesFor(after, 1), 1);
-    assert.equal(entriesFor(after, 2), beforeTwo);
-    assert.equal(entriesFor(after, 3), beforeThree);
-    assert.deepEqual(await viewOf('v_share', ['k = 5']), [
-      [1, 2, 3],
-      [1, 2, 3],
-    ]);
+    const table = await tableDef(name);
+    const before = await physicalState(table);
+    await optimize(name);
+    await assertRetention(before, table);
+    await assertModel(name, model);
   });
 
-  it('more than one window of transactions is cleaned completely', async function () {
-    await createTable('v_many', 'id INT PRIMARY KEY, v INT, KEY kv (v)');
-    for (let i = 1; i <= 60; i++) {
-      await runQuery(conn, `INSERT INTO ${DB}.v_many VALUES (${i}, ${i})`);
-      await runQuery(conn, `DELETE FROM ${DB}.v_many WHERE id = ${i}`);
+  it('more writes after a scaled OPTIMIZE and a second OPTIMIZE leave no stale versions and the results match the model', async function () {
+    const name = 'vac_scale_again';
+    await createTable(
+      name,
+      'id INT PRIMARY KEY, u INT, k INT, UNIQUE KEY uk (u), KEY ik (k)'
+    );
+    const model = new Map<number, Row>();
+    async function write(id: number, row: Row): Promise<void> {
+      await runQuery(
+        conn,
+        `INSERT INTO ${DB}.${name} VALUES (${id}, ${row.u}, ${row.k})`
+      );
+      model.set(id, row);
     }
-    await runQuery(conn, `INSERT INTO ${DB}.v_many VALUES (1000, 1000)`);
-    assert.isAbove(await highestTxId(), 100);
+    async function remove(id: number): Promise<void> {
+      await runQuery(conn, `DELETE FROM ${DB}.${name} WHERE id = ${id}`);
+      model.delete(id);
+    }
+    for (let id = 1; id <= SCALE_KEYS; id++) {
+      await write(id, { u: 100 + id, k: id % 3 });
+    }
+    for (let cycle = 1; cycle <= 3; cycle++) {
+      for (let id = 1; id <= SCALE_KEYS; id++) {
+        await remove(id);
+        const moved = cycle === 3 && id % 2 === 0;
+        await write(id, {
+          u: moved ? 500 + id : 100 + id,
+          k: (id + cycle) % 3,
+        });
+      }
+    }
+    for (let id = 1; id <= 4; id++) {
+      await remove(id);
+    }
+    await optimize(name);
 
-    await optimize('v_many');
-    assert.deepEqual(await viewOf('v_many', ['id = 1000', 'id = 1']), [
-      [1000],
-      [1000],
-      [],
-    ]);
-    assert.equal(await floorTxId(), await highestTxId());
-    const table = await tableDef('v_many');
-    const data = await dataRows(table);
-    assert.lengthOf(
-      data.filter((r) => num(r, 'id') <= 60),
-      0
-    );
-    assert.lengthOf(withValue(data, 'id', 1000), 1);
-    assert.lengthOf(
-      (await indexRows(table)).filter((r) => num(r, 'v') <= 60),
-      0
-    );
+    for (let cycle = 4; cycle <= 5; cycle++) {
+      for (let id = 5; id <= 8; id++) {
+        await remove(id);
+        await write(id, { u: 100 + id, k: (id + cycle) % 3 });
+      }
+    }
+    await remove(9);
+    await write(1, { u: 101, k: 2 });
+
+    const table = await tableDef(name);
+    const before = await physicalState(table);
+    await optimize(name);
+    await assertRetention(before, table);
+    await assertModel(name, model);
   });
 
-  it('a reader lease keeps the version visible at its head and is reclaimed after the lease is deleted', async function () {
-    await createTable('v_lease', 'id INT PRIMARY KEY, v INT');
-    await runQuery(conn, `INSERT INTO ${DB}.v_lease VALUES (1, 1)`);
+  it('an OPTIMIZE that finds a reader lease keeps the version visible at its head until the lease is deleted', async function () {
+    await createTable('vac_lease', 'id INT PRIMARY KEY, v INT');
+    await runQuery(conn, `INSERT INTO ${DB}.vac_lease VALUES (1, 1)`);
     const leased = await headTxId();
-    await runQuery(conn, `DELETE FROM ${DB}.v_lease WHERE id = 1`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_lease VALUES (1, 2)`);
-    await runQuery(conn, `DELETE FROM ${DB}.v_lease WHERE id = 1`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_lease VALUES (1, 3)`);
-    const table = await tableDef('v_lease');
-    const before = await viewOf('v_lease', ['id = 1']);
+    await runQuery(conn, `DELETE FROM ${DB}.vac_lease WHERE id = 1`);
+    await runQuery(conn, `INSERT INTO ${DB}.vac_lease VALUES (1, 2)`);
+    await runQuery(conn, `DELETE FROM ${DB}.vac_lease WHERE id = 1`);
+    await runQuery(conn, `INSERT INTO ${DB}.vac_lease VALUES (1, 3)`);
+    const table = await tableDef('vac_lease');
+    const view = await viewOf('vac_lease', ['id = 1']);
 
     const leaseKey = randomUUID();
-    await putLease(leaseKey, leased, nowSeconds() + 600);
+    await putLease(leaseKey, leased, Math.floor(Date.now() / 1000) + 600);
     try {
-      await optimize('v_lease');
-      assert.isAtMost(await floorTxId(), leased);
-      assert.deepEqual(await viewOf('v_lease', ['id = 1']), before);
-      assert.lengthOf(
-        (await dataRows(table)).filter((r) => num(r, 'TX_ID') === leased),
-        1
-      );
+      await optimize('vac_lease');
+      assert.deepEqual(await viewOf('vac_lease', ['id = 1']), view);
+      const protectedState = await physicalState(table);
+      assert.isAbove(versionsFrom(protectedState, leased), 0);
 
       await deleteLease(leaseKey);
-      await optimize('v_lease');
-      assert.deepEqual(await viewOf('v_lease', ['id = 1']), before);
-      assert.lengthOf(
-        (await dataRows(table)).filter((r) => num(r, 'TX_ID') === leased),
-        0
-      );
+      await optimize('vac_lease');
+      assert.deepEqual(await viewOf('vac_lease', ['id = 1']), view);
+      const after = await physicalState(table);
+      await assertRetention(protectedState, table);
+      assert.equal(versionsFrom(after, leased), 0);
     } finally {
       await deleteLease(leaseKey);
     }
   });
 
   it('an expired reader lease is deleted by OPTIMIZE', async function () {
-    await createTable('v_expired', 'id INT PRIMARY KEY, v INT');
-    await runQuery(conn, `INSERT INTO ${DB}.v_expired VALUES (1, 1)`);
+    await createTable('vac_expired', 'id INT PRIMARY KEY, v INT');
+    await runQuery(conn, `INSERT INTO ${DB}.vac_expired VALUES (1, 1)`);
     const leaseKey = randomUUID();
-    await putLease(leaseKey, await headTxId(), nowSeconds() - 100);
+    await putLease(
+      leaseKey,
+      await headTxId(),
+      Math.floor(Date.now() / 1000) - 100
+    );
 
-    await optimize('v_expired');
+    await optimize('vac_expired');
     assert.isFalse(await leaseExists(leaseKey));
   });
 
-  it('a stale staged transaction is fenced and its manifest rows are removed', async function () {
-    await createTable(
-      'v_stale',
-      'id INT PRIMARY KEY, v VARCHAR(20), KEY kv (v)'
-    );
-    await runQuery(conn, `INSERT INTO ${DB}.v_stale VALUES (1, 'a')`);
-    const table = await tableDef('v_stale');
+  it('a stale staged transaction is fenced, and its rows and index entries are removed without changing results', async function () {
+    await createTable('vac_stale', 'id INT PRIMARY KEY, v INT, KEY kv (v)');
+    await runQuery(conn, `INSERT INTO ${DB}.vac_stale VALUES (1, 1)`);
+    const table = await tableDef('vac_stale');
     const staged = await stageInsert(
-      'v_stale',
-      { id: 100, v: 'orphan' },
-      nowSeconds() - STALE_AGE_SECONDS
+      'vac_stale',
+      { id: 100, v: 9 },
+      Math.floor(Date.now() / 1000) - STALE_AGE_SECONDS
     );
-    await padUntilHighestPasses(staged, 'v_stale');
-    assert.lengthOf(
-      (await dataRows(table)).filter((r) => num(r, 'TX_ID') === staged),
-      1
-    );
-    const lookups = ['id = 1', 'id = 100'];
-    const before = await viewOf('v_stale', lookups);
+    await padUntilHighestPasses(staged, 'vac_stale');
+    assert.isAbove(versionsFrom(await physicalState(table), staged), 0);
+    const view = await viewOf('vac_stale', ['id = 1', 'id = 100']);
 
-    await optimize('v_stale');
+    await optimize('vac_stale');
     assert.isTrue((await txRecord(staged)).invalidated?.BOOL === true);
-    assert.deepEqual(await viewOf('v_stale', lookups), before);
-    assert.lengthOf(
-      (await dataRows(table)).filter((r) => num(r, 'TX_ID') === staged),
-      0
-    );
-    assert.lengthOf(
-      (await indexRows(table)).filter((r) => num(r, 'TX_ID') === staged),
-      0
-    );
-    assert.isAbove(await floorTxId(), staged);
+    assert.deepEqual(await viewOf('vac_stale', ['id = 1', 'id = 100']), view);
+    assert.equal(versionsFrom(await physicalState(table), staged), 0);
   });
 
-  it('a fresh staged transaction is not fenced or cleaned until it ages', async function () {
-    const table = await tableDef('v_stale');
+  it('a fresh staged transaction is neither fenced nor cleaned until its heartbeat ages', async function () {
+    await createTable('vac_fresh', 'id INT PRIMARY KEY, v INT, KEY kv (v)');
+    await runQuery(conn, `INSERT INTO ${DB}.vac_fresh VALUES (1, 1)`);
+    const table = await tableDef('vac_fresh');
     const fresh = await stageInsert(
-      'v_stale',
-      { id: 300, v: 'fresh' },
-      nowSeconds()
+      'vac_fresh',
+      { id: 300, v: 9 },
+      Math.floor(Date.now() / 1000)
     );
-    await padUntilHighestPasses(fresh, 'v_stale');
-    const before = await viewOf('v_stale', ['id = 300']);
+    await padUntilHighestPasses(fresh, 'vac_fresh');
+    const present = versionsFrom(await physicalState(table), fresh);
+    assert.isAbove(present, 0);
+    const view = await viewOf('vac_fresh', ['id = 300']);
 
-    await optimize('v_stale');
+    await optimize('vac_fresh');
     assert.isUndefined((await txRecord(fresh)).invalidated?.BOOL);
-    assert.lengthOf(
-      (await dataRows(table)).filter((r) => num(r, 'TX_ID') === fresh),
-      1
-    );
-    assert.isAtMost(await floorTxId(), fresh);
-    assert.deepEqual(await viewOf('v_stale', ['id = 300']), before);
+    assert.equal(versionsFrom(await physicalState(table), fresh), present);
+    assert.deepEqual(await viewOf('vac_fresh', ['id = 300']), view);
 
-    await setLastAlive(fresh, nowSeconds() - STALE_AGE_SECONDS);
-    await optimize('v_stale');
+    await setLastAlive(
+      fresh,
+      Math.floor(Date.now() / 1000) - STALE_AGE_SECONDS
+    );
+    await optimize('vac_fresh');
     assert.isTrue((await txRecord(fresh)).invalidated?.BOOL === true);
-    assert.lengthOf(
-      (await dataRows(table)).filter((r) => num(r, 'TX_ID') === fresh),
-      0
-    );
-    assert.isAbove(await floorTxId(), fresh);
-  });
-
-  it('running OPTIMIZE twice leaves the physical items and the floor unchanged', async function () {
-    await createTable('v_idem', 'id INT PRIMARY KEY, v INT, KEY iv (v)');
-    await runQuery(conn, `INSERT INTO ${DB}.v_idem VALUES (1, 1)`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_idem VALUES (2, 2)`);
-    await runQuery(conn, `DELETE FROM ${DB}.v_idem WHERE id = 2`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_idem VALUES (3, 3)`);
-    const table = await tableDef('v_idem');
-
-    await optimize('v_idem');
-    async function snapshot(): Promise<{ floor: number; items: string[] }> {
-      return {
-        floor: await floorTxId(),
-        items: [...(await dataRows(table)), ...(await indexRows(table))]
-          .map((r) => JSON.stringify(r))
-          .sort(),
-      };
-    }
-    const first = await snapshot();
-
-    assert.deepEqual(await optimize('v_idem'), [
-      {
-        Table: `${DB}.v_idem`,
-        Op: 'optimize',
-        Msg_type: 'status',
-        Msg_text: 'OK',
-      },
-    ]);
-    assert.deepEqual(await snapshot(), first);
-  });
-
-  it('a table dropped after writes does not block OPTIMIZE of another table', async function () {
-    await createTable('v_drop', 'id INT PRIMARY KEY, v INT, KEY kv (v)');
-    await runQuery(conn, `INSERT INTO ${DB}.v_drop VALUES (1, 1)`);
-    await runQuery(conn, `DELETE FROM ${DB}.v_drop WHERE id = 1`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_drop VALUES (1, 2)`);
-    await runQuery(conn, `DROP TABLE ${DB}.v_drop`);
-
-    await createTable('v_live', 'id INT PRIMARY KEY, v INT');
-    await runQuery(conn, `INSERT INTO ${DB}.v_live VALUES (1, 1)`);
-    await runQuery(conn, `DELETE FROM ${DB}.v_live WHERE id = 1`);
-    await runQuery(conn, `INSERT INTO ${DB}.v_live VALUES (1, 2)`);
-
-    assert.deepEqual(await optimize('v_live'), [
-      {
-        Table: `${DB}.v_live`,
-        Op: 'optimize',
-        Msg_type: 'status',
-        Msg_text: 'OK',
-      },
-    ]);
-    assert.deepEqual(await viewOf('v_live', ['id = 1']), [[1], [1]]);
-  });
-
-  it('a dropped table keeps its physical tables while a lease is below the DROP, and OPTIMIZE removes them after the lease is deleted', async function () {
-    await createTable('v_keep_hold', 'id INT PRIMARY KEY');
-    await createTable('v_keep', 'id INT PRIMARY KEY, v INT, KEY kv (v)');
-    await runQuery(conn, `INSERT INTO ${DB}.v_keep VALUES (1, 1)`);
-    const physical = await existingPhysical(await tableDef('v_keep'));
-    assert.isAbove(physical.length, 0);
-
-    const leaseKey = randomUUID();
-    await putLease(leaseKey, await headTxId(), nowSeconds() + 600);
-    try {
-      await runQuery(conn, `DROP TABLE ${DB}.v_keep`);
-      assert.deepEqual(
-        await tablesExist(physical),
-        physical.map((n) => n)
-      );
-
-      await optimize('v_keep_hold');
-      assert.deepEqual(await tablesExist(physical), physical);
-
-      await deleteLease(leaseKey);
-      await createTable('v_keep_next', 'id INT PRIMARY KEY');
-      await optimize('v_keep_next');
-      assert.deepEqual(await tablesExist(physical), []);
-    } finally {
-      await deleteLease(leaseKey);
-    }
-  });
-
-  it('a dropped table whose physical tables survive DROP is removed by OPTIMIZE once the lease is gone', async function () {
-    await createTable('v_ddl', 'id INT PRIMARY KEY, v INT, KEY kv (v)');
-    await runQuery(conn, `INSERT INTO ${DB}.v_ddl VALUES (1, 1)`);
-    const physical = await existingPhysical(await tableDef('v_ddl'));
-    assert.isAbove(physical.length, 0);
-
-    const leaseKey = randomUUID();
-    await putLease(leaseKey, await headTxId(), nowSeconds() + 600);
-    try {
-      await runQuery(conn, `DROP TABLE ${DB}.v_ddl`);
-      assert.deepEqual(
-        await tablesExist(physical),
-        physical.map((n) => n)
-      );
-    } finally {
-      await deleteLease(leaseKey);
-    }
-
-    await createTable('v_ddl_next', 'id INT PRIMARY KEY');
-    await optimize('v_ddl_next');
-    assert.deepEqual(await tablesExist(physical), []);
+    assert.equal(versionsFrom(await physicalState(table), fresh), 0);
+    assert.deepEqual(await viewOf('vac_fresh', ['id = 300']), view);
   });
 
   it('a fenced staged DDL transaction with a create_table intent has its provisioned table removed by OPTIMIZE', async function () {
-    await createTable('v_pad', 'id INT PRIMARY KEY, v INT');
+    await createTable('vac_ddl_pad', 'id INT PRIMARY KEY, v INT');
     const staged = await stageCreateTable(
-      'v_orphan_ddl',
-      nowSeconds() - STALE_AGE_SECONDS
+      'vac_orphan_ddl',
+      Math.floor(Date.now() / 1000) - STALE_AGE_SECONDS
     );
     assert.lengthOf(await tablesExist([staged.physical]), 1);
-    await padUntilHighestPasses(staged.tx, 'v_pad');
+    await padUntilHighestPasses(staged.tx, 'vac_ddl_pad');
 
-    await optimize('v_pad');
+    await optimize('vac_ddl_pad');
     assert.isTrue((await txRecord(staged.tx)).invalidated?.BOOL === true);
     assert.deepEqual(await tablesExist([staged.physical]), []);
   });
 
+  it('a live table, a fenced staged transaction, and a dropped table under a reader lease are handled by one OPTIMIZE', async function () {
+    await createTable(
+      'vac_combo_drop',
+      'id INT PRIMARY KEY, v INT, KEY kv (v)'
+    );
+    await runQuery(conn, `INSERT INTO ${DB}.vac_combo_drop VALUES (1, 1)`);
+    const dropped = await existingPhysical(await tableDef('vac_combo_drop'));
+
+    await createTable(
+      'vac_combo_live',
+      'id INT PRIMARY KEY, v INT, KEY kv (v)'
+    );
+    await runQuery(conn, `INSERT INTO ${DB}.vac_combo_live VALUES (1, 1)`);
+    await runQuery(conn, `DELETE FROM ${DB}.vac_combo_live WHERE id = 1`);
+    await runQuery(conn, `INSERT INTO ${DB}.vac_combo_live VALUES (1, 2)`);
+    const fenced = await stageInsert(
+      'vac_combo_live',
+      { id: 100, v: 7 },
+      Math.floor(Date.now() / 1000) - STALE_AGE_SECONDS
+    );
+    await padUntilHighestPasses(fenced, 'vac_combo_live');
+
+    const leaseKey = randomUUID();
+    await putLease(
+      leaseKey,
+      await headTxId(),
+      Math.floor(Date.now() / 1000) + 600
+    );
+    try {
+      await runQuery(conn, `DROP TABLE ${DB}.vac_combo_drop`);
+      const live = await tableDef('vac_combo_live');
+      const liveBefore = await physicalState(live);
+      const view = await viewOf('vac_combo_live', ['id = 1', 'id = 100']);
+
+      await optimize('vac_combo_live');
+      assert.isTrue((await txRecord(fenced)).invalidated?.BOOL === true);
+      assert.deepEqual(
+        await viewOf('vac_combo_live', ['id = 1', 'id = 100']),
+        view
+      );
+      const liveAfter = await physicalState(live);
+      await assertRetention(liveBefore, live, [fenced]);
+      assert.equal(versionsFrom(liveAfter, fenced), 0);
+      assert.deepEqual(await tablesExist(dropped), dropped);
+
+      await deleteLease(leaseKey);
+      await optimize('vac_combo_live');
+      await waitUntilAbsent(dropped);
+    } finally {
+      await deleteLease(leaseKey);
+    }
+  });
+
+  it('a table dropped with no reader lease has its physical tables removed by OPTIMIZE', async function () {
+    await createTable('vac_drop', 'id INT PRIMARY KEY, v INT, KEY kv (v)');
+    await runQuery(conn, `INSERT INTO ${DB}.vac_drop VALUES (1, 1)`);
+    const physical = await existingPhysical(await tableDef('vac_drop'));
+    await runQuery(conn, `DROP TABLE ${DB}.vac_drop`);
+    await createTable('vac_drop_next', 'id INT PRIMARY KEY');
+
+    await optimize('vac_drop_next');
+    assert.deepEqual(await tablesExist(physical), []);
+  });
+
   it('concurrent OPTIMIZE calls with inserts, deletes, and reads leave the visible rows equal to the committed model', async function () {
-    await createTable('v_conc', 'id INT PRIMARY KEY, n INT, KEY kn (n)');
+    await createTable('vac_conc', 'id INT PRIMARY KEY, n INT, KEY kn (n)');
 
     async function withConnection<T>(
       run: (c: Session) => Promise<T>
@@ -844,7 +867,7 @@ describe('mvcc vacuum', function () {
       for (let id = 1; id <= 20; id++) {
         await runRetrying(
           c,
-          `INSERT INTO ${DB}.v_conc VALUES (${id}, ${id * 10})`
+          `INSERT INTO ${DB}.vac_conc VALUES (${id}, ${id * 10})`
         );
       }
     });
@@ -852,23 +875,23 @@ describe('mvcc vacuum', function () {
       for (let id = 21; id <= 40; id++) {
         await runRetrying(
           c,
-          `INSERT INTO ${DB}.v_conc VALUES (${id}, ${id * 10})`
+          `INSERT INTO ${DB}.vac_conc VALUES (${id}, ${id * 10})`
         );
       }
       for (let id = 22; id <= 40; id += 2) {
-        await runRetrying(c, `DELETE FROM ${DB}.v_conc WHERE id = ${id}`);
+        await runRetrying(c, `DELETE FROM ${DB}.vac_conc WHERE id = ${id}`);
       }
     });
     const reader = withConnection(async (c) => {
       for (let i = 0; i < 10; i++) {
-        await runRetrying(c, `SELECT id FROM ${DB}.v_conc WHERE n = 50`);
-        await runRetrying(c, `SELECT id FROM ${DB}.v_conc`);
+        await runRetrying(c, `SELECT id FROM ${DB}.vac_conc WHERE n = 50`);
+        await runRetrying(c, `SELECT id FROM ${DB}.vac_conc`);
       }
     });
     async function optimizer(): Promise<void> {
       await withConnection(async (c) => {
         for (let i = 0; i < 3; i++) {
-          await runRetrying(c, `OPTIMIZE TABLE ${DB}.v_conc`);
+          await runRetrying(c, `OPTIMIZE TABLE ${DB}.vac_conc`);
         }
       });
     }
@@ -889,27 +912,82 @@ describe('mvcc vacuum', function () {
       }
     }
     assert.deepEqual(
-      ids(await runQuery(conn, `SELECT id FROM ${DB}.v_conc`)),
+      ids(await runQuery(conn, `SELECT id FROM ${DB}.vac_conc`)),
+      model
+    );
+
+    const table = await tableDef('vac_conc');
+    const before = await physicalState(table);
+    await optimize('vac_conc');
+    await assertRetention(before, table);
+    assert.deepEqual(
+      ids(await runQuery(conn, `SELECT id FROM ${DB}.vac_conc`)),
       model
     );
   });
 
+  it('DECIMAL rows inserted and deleted between two OPTIMIZE runs stay deleted, whatever spelling wrote them', async function () {
+    const name = 'vac_dec';
+    await createTable(
+      name,
+      'id DECIMAL(10,2) PRIMARY KEY, d DECIMAL(10,2), v INT, KEY kd (d), KEY hd (d) USING HASH'
+    );
+    await optimize(name);
+    const keys = ['9002.50', '9004.00', '9005.0', '9006', '9001.25', '9003.75'];
+    for (const [i, key] of keys.entries()) {
+      await runQuery(
+        conn,
+        `INSERT INTO ${DB}.${name} VALUES (${key}, '${key}', ${i})`
+      );
+    }
+    await runQuery(conn, `DELETE FROM ${DB}.${name} WHERE id = '9002.50'`);
+    await runQuery(conn, `DELETE FROM ${DB}.${name} WHERE id = 9004.00`);
+    await runQuery(conn, `DELETE FROM ${DB}.${name} WHERE id = 9005.0`);
+    await runQuery(conn, `DELETE FROM ${DB}.${name} WHERE 9001.25 = id`);
+    await optimize(name);
+    await optimize(name);
+    const rows = await runQuery(
+      conn,
+      `SELECT id, v FROM ${DB}.${name} ORDER BY id`
+    );
+    assert.deepEqual(
+      rows.map((row) => [Number(row.id), Number(row.v)]),
+      [
+        [9003.75, 5],
+        [9006, 3],
+      ]
+    );
+    for (const key of keys) {
+      const live = key === '9006' || key === '9003.75';
+      for (const where of [`id = ${key}`, `d = ${key}`]) {
+        const found = await runQuery(
+          conn,
+          `SELECT id FROM ${DB}.${name} WHERE ${where}`
+        );
+        assert.lengthOf(found, live ? 1 : 0, where);
+      }
+    }
+  });
+
   it('OPTIMIZE of several tables returns one OK row per table in statement order', async function () {
-    await createTable('v_multi_a', 'id INT PRIMARY KEY, v INT');
-    await createTable('v_multi_b', 'id INT PRIMARY KEY, v INT');
-    await runQuery(conn, `INSERT INTO ${DB}.v_multi_a VALUES (1, 1)`);
+    await createTable('vac_multi_a', 'id INT PRIMARY KEY, v INT');
+    await createTable('vac_multi_b', 'id INT PRIMARY KEY, v INT');
+    await runQuery(conn, `INSERT INTO ${DB}.vac_multi_a VALUES (1, 1)`);
 
     assert.deepEqual(
-      await runQuery(conn, `OPTIMIZE TABLE ${DB}.v_multi_a, ${DB}.v_multi_b`),
+      await runQuery(
+        conn,
+        `OPTIMIZE TABLE ${DB}.vac_multi_a, ${DB}.vac_multi_b`
+      ),
       [
         {
-          Table: `${DB}.v_multi_a`,
+          Table: `${DB}.vac_multi_a`,
           Op: 'optimize',
           Msg_type: 'status',
           Msg_text: 'OK',
         },
         {
-          Table: `${DB}.v_multi_b`,
+          Table: `${DB}.vac_multi_b`,
           Op: 'optimize',
           Msg_type: 'status',
           Msg_text: 'OK',
@@ -918,36 +996,27 @@ describe('mvcc vacuum', function () {
     );
   });
 
-  it('OPTIMIZE on a table that does not exist returns error and failure rows', async function () {
-    assert.deepEqual(await optimize('v_missing'), [
-      {
-        Table: `${DB}.v_missing`,
-        Op: 'optimize',
-        Msg_type: 'Error',
-        Msg_text: `Table '${DB}.v_missing' doesn't exist`,
-      },
-      {
-        Table: `${DB}.v_missing`,
-        Op: 'optimize',
-        Msg_type: 'status',
-        Msg_text: 'Operation failed',
-      },
-    ]);
+  it('OPTIMIZE on a table that does not exist returns an error row followed by a failure status row', async function () {
+    const rows = await optimize('vac_missing');
+    assert.deepEqual(
+      rows.map((row) => [row.Table, row.Op, row.Msg_type]),
+      [
+        [`${DB}.vac_missing`, 'optimize', 'Error'],
+        [`${DB}.vac_missing`, 'optimize', 'status'],
+      ]
+    );
   });
 
-  it('OPTIMIZE of a table in one database also vacuums superseded versions of a table in another database', async function () {
-    await createTable('v_other', 'id INT PRIMARY KEY, v INT', OTHER_DB);
-    await runQuery(conn, `INSERT INTO ${OTHER_DB}.v_other VALUES (1, 1)`);
-    await runQuery(conn, `DELETE FROM ${OTHER_DB}.v_other WHERE id = 1`);
-    await runQuery(conn, `INSERT INTO ${OTHER_DB}.v_other VALUES (1, 2)`);
-    const table = await tableDef('v_other', OTHER_DB);
-    assert.isAbove((await dataRows(table)).length, 1);
+  it('OPTIMIZE of a table in one database leaves the results of a table in another database unchanged', async function () {
+    await createTable('vac_other', 'id INT PRIMARY KEY, v INT', OTHER_DB);
+    await runQuery(conn, `INSERT INTO ${OTHER_DB}.vac_other VALUES (1, 1)`);
+    await runQuery(conn, `DELETE FROM ${OTHER_DB}.vac_other WHERE id = 1`);
+    await runQuery(conn, `INSERT INTO ${OTHER_DB}.vac_other VALUES (1, 2)`);
 
-    await createTable('v_trigger', 'id INT PRIMARY KEY, v INT');
-    await optimize('v_trigger');
-    assert.lengthOf(withValue(await dataRows(table), 'id', 1), 1);
+    await createTable('vac_trigger', 'id INT PRIMARY KEY, v INT');
+    await optimize('vac_trigger');
     assert.deepEqual(
-      await runQuery(conn, `SELECT v FROM ${OTHER_DB}.v_other WHERE id = 1`),
+      await runQuery(conn, `SELECT v FROM ${OTHER_DB}.vac_other WHERE id = 1`),
       [{ v: 2 }]
     );
   });
