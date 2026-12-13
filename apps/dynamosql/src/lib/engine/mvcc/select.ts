@@ -338,7 +338,7 @@ async function* rowBatches(
     if (after === undefined) {
       throw new SQLError({ err: 'table_not_found', args: [from.table] });
     }
-    if (sameSnapshot(after, current)) {
+    if (after.floor === current.floor) {
       break;
     }
     if (attempt >= MAX_READ_ATTEMPTS) {

@@ -15,3 +15,6 @@ OPTIMIZE TABLE `opt_mem_db`.`opt_t3`, opt_mem_db.opt_t1;
 SELECT id, v FROM opt_t1 ORDER BY id;
 OPTIMIZE TABLE opt_t1;
 SELECT id, v FROM opt_t1 ORDER BY id;
+OPTIMIZE TABLE opt_mem_db.opt_missing_t;
+OPTIMIZE TABLE opt_missing_db.opt_t1;
+OPTIMIZE TABLE opt_t1, opt_missing_t, opt_t2;

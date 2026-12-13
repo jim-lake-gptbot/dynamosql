@@ -398,7 +398,7 @@ export function secondaryWrites(
           table,
           index.dynamodb_table,
           { INDEX_TX_ID: { B: indexTxId } },
-          op === 'insert' ? common : undefined
+          common
         )
       );
       rows.push({
@@ -442,7 +442,7 @@ export function secondaryWrites(
         table,
         index.dynamodb_table,
         { [partition.name]: partitionAttr },
-        op === 'insert' ? common : undefined
+        common
       )
     );
     rows.push({
