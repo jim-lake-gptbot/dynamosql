@@ -472,6 +472,7 @@ cmd_stmt
   = drop_stmt
   / create_stmt
   / truncate_stmt
+  / optimize_stmt
   / rename_stmt
   / call_stmt
   / use_stmt
@@ -1392,6 +1393,25 @@ truncate_stmt
         }
       };
     }
+
+optimize_stmt
+  = 'OPTIMIZE'i !ident_start __ m:(k:('NO_WRITE_TO_BINLOG'i / KW_LOCAL) !ident_start __ { return k.toLowerCase() })? KW_TABLE __ t:table_name_list {
+      t.forEach(tt => tableList.add(`optimize::${tt.db}::${tt.table}`));
+      return {
+        tableList: Array.from(tableList),
+        columnList: columnListTableAlias(columnList),
+        ast: {
+          type: 'optimize',
+          modifier: m,
+          tables: t
+        }
+      };
+    }
+
+table_name_list
+  = head:table_name tail:(__ COMMA __ table_name)* {
+    return createList(head, tail);
+  }
 
 use_stmt
   = KW_USE  __

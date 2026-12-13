@@ -2087,4 +2087,39 @@ describe('mysql', () => {
 
   })
 
+
+  describe('optimize table', () => {
+    const SQL_LIST = [
+      {
+        title: 'plain optimize table',
+        sql: ['OPTIMIZE TABLE t1', 'OPTIMIZE TABLE `t1`']
+      },
+      {
+        title: 'optimize local table',
+        sql: ['OPTIMIZE LOCAL TABLE t1', 'OPTIMIZE LOCAL TABLE `t1`']
+      },
+      {
+        title: 'optimize no_write_to_binlog table',
+        sql: ['OPTIMIZE NO_WRITE_TO_BINLOG TABLE t1', 'OPTIMIZE NO_WRITE_TO_BINLOG TABLE `t1`']
+      },
+      {
+        title: 'optimize multiple tables',
+        sql: ['optimize table t1, t2', 'OPTIMIZE TABLE `t1`, `t2`']
+      },
+      {
+        title: 'optimize db-qualified tables',
+        sql: ['OPTIMIZE TABLE db1.t1, t2', 'OPTIMIZE TABLE `db1`.`t1`, `t2`']
+      }
+    ]
+    SQL_LIST.forEach(sqlInfo => {
+      const { title, sql } = sqlInfo
+      it(`should support ${title}`, () => {
+        expect(getParsedSql(sql[0], { database: 'mysql' })).to.equal(sql[1])
+      })
+    })
+    it('should throw error when optimize table has no table', () => {
+      expect(() => parser.astify('OPTIMIZE TABLE', { database: 'mysql' })).to.throw()
+      expect(() => parser.astify('OPTIMIZE', { database: 'mysql' })).to.throw()
+    })
+  })
 })

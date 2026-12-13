@@ -1709,6 +1709,13 @@ export interface Truncate {
   loc?: LocationRange;
 }
 
+export interface Optimize {
+  type: "optimize";
+  modifier: "no_write_to_binlog" | "local" | null;
+  tables: Array<{ db: string | null; table: string }>;
+  loc?: LocationRange;
+}
+
 export interface Rename {
   type: "rename";
   table: Array<[{ db: string | null; table: string }, { db: string | null; table: string }]>;
@@ -1751,6 +1758,7 @@ export type AST =
   | Grant
   | LoadData
   | Truncate
+  | Optimize
   | Rename
   | Transaction;
 

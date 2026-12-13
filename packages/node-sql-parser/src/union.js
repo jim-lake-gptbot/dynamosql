@@ -28,6 +28,7 @@ import { execToSQL } from './exec'
 import { orderOrPartitionByToSQL } from './expr'
 import { limitToSQL } from './limit'
 import { loadDataToSQL } from './load'
+import { optimizeToSQL } from './optimize'
 import { procToSQL } from './proc'
 import { transactionToSQL } from './transaction'
 import { showToSQL } from './show'
@@ -67,6 +68,7 @@ const typeToSQLFn = {
   describe    : descToSQL,
   set         : setVarToSQL,
   lock        : lockUnlockToSQL,
+  optimize    : optimizeToSQL,
   unlock      : lockUnlockToSQL,
   show        : showToSQL,
   grant       : grantAndRevokeToSQL,
