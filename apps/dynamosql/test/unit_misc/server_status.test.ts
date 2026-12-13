@@ -188,6 +188,8 @@ describe('serverStatus', () => {
     'SET autocommit = 1',
     "SET autocommit = 'OFF'",
     'SET autocommit = FALSE',
+    'SET autocommit = OFF',
+    'SET autocommit = ON',
   ]);
 
   scenario('DML with autocommit off opens the implicit transaction', [

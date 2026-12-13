@@ -555,6 +555,7 @@ describe('Temp', function () {
     'memory_tx_autocommit_open.sql',
     'memory_tx_autocommit_set.sql',
     'memory_tx_autocommit_show.sql',
+    'memory_tx_autocommit_bare.sql',
   ]) {
     runTests(name, path.join(__dirname, name), {
       checkChanged: true,
