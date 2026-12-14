@@ -3,7 +3,6 @@ import { logger } from '@dynamosql/shared';
 import { COLLATIONS } from '@/constants/mysql';
 import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
 import { SQLError } from '@/error';
-import { uniqueIndexName } from '@/lib/helpers/unique_index';
 import type { MysqlType } from '@/lib/types/value_type';
 
 import type {
@@ -13,10 +12,11 @@ import type {
   TableListEntry,
   CreateTableParams,
   DropTableParams,
-  KeyDef,
   ModifyTableParams,
   ModifyTableResult,
   ColumnDef,
+  IndexType,
+  UniqueDefParam,
 } from '../index';
 import type { TableDescription } from '@aws-sdk/client-dynamodb';
 
@@ -189,7 +189,7 @@ export async function dropTable(params: DropTableParams): Promise<void> {
 export async function modifyTable(
   params: ModifyTableParams
 ): Promise<ModifyTableResult> {
-  const { dynamodb, session, database, table, changes, signal } = params;
+  const { dynamodb, session, database, table, signal } = params;
   const info = await getTableInfo({
     dynamodb,
     session,
@@ -197,108 +197,67 @@ export async function modifyTable(
     table,
     signal,
   });
-  const known_list = [
-    ...info.column_list,
-    ...changes.flatMap((change) =>
-      change.type === 'addColumn' ? [change.column] : []
-    ),
-  ];
 
-  const names = info.indexList.map((index) => index.name);
-  const creates: { name: string; key_list: KeyDef[] }[] = [];
-  const drops: string[] = [];
-  for (const change of changes) {
-    switch (change.type) {
-      case 'addColumn':
-        break;
-      case 'addIndex': {
-        if (change.index.kind === 'unique') {
-          throw new SQLError({ err: 'unsupported' });
-        }
-        if (change.index.kind !== 'index') {
-          throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
-        }
-        const columns = change.index.key_list.map((part) => {
-          if (!('column' in part) || part.prefixLength !== null) {
-            throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
-          }
-          return part.column;
-        });
-        const name = uniqueIndexName(change.index.name, columns, names);
-        if (names.includes(name)) {
-          throw new SQLError({ err: 'ER_DUP_KEYNAME', args: [name] });
-        }
-        if (drops.includes(name)) {
-          throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
-        }
-        names.push(name);
-        const key_list = columns.map((column) => ({
-          name: column,
-          mysqlType:
-            known_list.find((col) => col.name === column)?.mysqlType ??
-            'VARCHAR',
-        }));
-        creates.push({ name, key_list });
-        break;
+  const is_append =
+    params.column_list.length >= info.column_list.length &&
+    params.column_list.every((column, i) => {
+      const existing = info.column_list[i];
+      if (column.oldName !== undefined) {
+        return false;
       }
-      case 'dropIndex': {
-        const position = names.indexOf(change.name);
-        if (position < 0) {
-          throw new SQLError({
-            err: 'ER_CANT_DROP_FIELD_OR_KEY',
-            args: [change.name],
-          });
-        }
-        names.splice(position, 1);
-        drops.push(change.name);
-        break;
+      if (existing === undefined) {
+        return true;
       }
-      case 'changeColumn':
-      case 'renameColumn':
-      case 'dropColumn':
-      case 'setColumnDefault':
-      case 'dropColumnDefault':
-      case 'setColumnVisibility':
-      case 'renameIndex':
-      case 'setIndexVisibility':
-      case 'addPrimaryKey':
-      case 'dropPrimaryKey':
-      case 'addForeignKey':
-      case 'dropForeignKey':
-      case 'addCheck':
-      case 'dropCheck':
-      case 'dropConstraint':
-      case 'setConstraintEnforced':
-      case 'renameTable':
-      case 'setTableOptions':
-      case 'convertCharset':
-      case 'orderBy':
-      case 'force':
-      case 'toggleKeys':
-      case 'setTablespaceImport':
-      case 'setAlgorithm':
-      case 'setLock':
-      case 'setValidation':
-      case 'partitionBy':
-      case 'removePartitioning':
-      case 'addPartition':
-      case 'reorganizePartition':
-      case 'coalescePartition':
-      case 'exchangePartition':
-      case 'partitionOperation': {
-        throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
-      }
-      default: {
-        const _exhaustive: never = change;
+      return (
+        column.name === existing.name && column.mysqlType === existing.mysqlType
+      );
+    });
+  if (
+    !is_append ||
+    (params.newTable !== undefined && params.newTable !== table) ||
+    (params.newDatabase !== undefined && params.newDatabase !== database) ||
+    params.comment !== info.comment ||
+    params.collation !== info.collation ||
+    params.autoIncrementStart !== undefined ||
+    params.primary_key.join(',') !== info.primary_key.join(',') ||
+    params.unique_list.length > 0
+  ) {
+    throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
+  }
+
+  const remaining = [...info.indexList];
+  const creates: UniqueDefParam[] = [];
+  for (const index of params.index_list) {
+    const identity = _indexIdentity(
+      false,
+      index.type,
+      index.key_list.map((key) => key.name)
+    );
+    const matchIndex = remaining.findIndex(
+      (existing) =>
+        _indexIdentity(existing.unique, existing.type, existing.column_list) ===
+        identity
+    );
+    const match = remaining[matchIndex];
+    if (match === undefined) {
+      creates.push(index);
+    } else {
+      remaining.splice(matchIndex, 1);
+      if (match.name.toLowerCase() !== index.name.toLowerCase()) {
         throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
       }
     }
+  }
+  const drops = remaining.map((index) => index.name);
+  const dropNames = new Set(drops.map((name) => name.toLowerCase()));
+  if (creates.some((create) => dropNames.has(create.name.toLowerCase()))) {
+    throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
   }
 
   const created: string[] = [];
   for (const create of creates) {
     try {
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
       await dynamodb.createIndex({
         table,
         index_name: create.name,
@@ -336,7 +295,7 @@ export async function modifyTable(
 
   for (const name of drops) {
     try {
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
       await dynamodb.deleteIndex({ table, index_name: name });
       await dynamodb.waitForTable(table, {
         index_name: name,
@@ -352,6 +311,18 @@ export async function modifyTable(
     }
   }
   return {};
+}
+
+function _indexIdentity(
+  unique: boolean,
+  type: IndexType,
+  columnNames: readonly string[]
+): string {
+  return JSON.stringify([
+    unique,
+    type,
+    columnNames.map((name) => name.toLowerCase()),
+  ]);
 }
 
 function _dynamoKeyType(mysqlType: MysqlType): 'N' | 'B' | 'S' {

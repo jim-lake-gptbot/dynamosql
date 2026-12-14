@@ -205,6 +205,7 @@ export interface InternalQueryParams {
   columnRefMap?: Map<ColumnRef, ColumnRefInfo>;
   isWrite?: boolean;
   isIgnore?: boolean;
+  rowKeyFroms?: Set<From>;
 }
 export interface InternalQueryResult {
   rows: MysqlValue[][];
@@ -431,6 +432,7 @@ export async function iterQuery(
       requestAll,
       columnRefMap,
       subqueryValues,
+      rowKeyFroms: params.rowKeyFroms,
       runQuery: iterQuery,
     });
   return _evaluateReturn({

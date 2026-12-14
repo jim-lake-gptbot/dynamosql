@@ -4,6 +4,7 @@ import { COLLATIONS } from '../constants/mysql';
 import { MAX_DECIMAL_SCALE } from '../constants/mysql_type';
 import { SQLError } from '../error';
 
+import * as Engine from './engine';
 import { NON_STRING_TYPES } from './engine/helpers/cell_convert';
 import { getExprCollation } from './expression/collation/collation_expression';
 import { unescapeLiteral } from './expression/evaluate';
@@ -27,18 +28,18 @@ import {
 import { createColumnDefaultFiller } from './helpers/column_default';
 import { containsNode } from './helpers/group';
 import { indexKeyParts } from './helpers/index_key_parts';
+import {
+  loadTableDefinition,
+  toKeyList,
+  validateTableDefinition,
+} from './helpers/table_definition';
 import { isUniqueConstraint, uniqueIndexName } from './helpers/unique_index';
 import * as SchemaManager from './schema_manager';
 import * as SelectHandler from './select_handler';
 import * as TransactionManager from './transaction_manager';
 
 import type { CHARSETS } from '../constants/mysql';
-import type {
-  CellRow,
-  ColumnDefParam,
-  IndexChange,
-  UniqueDefParam,
-} from './engine';
+import type { CellRow, ColumnDefParam, UniqueDefParam } from './engine';
 import type { HandlerParams, AffectedResult } from './handler_types';
 import type {
   Create,
@@ -80,17 +81,6 @@ function _indexType(
   return type === 'btree' || type === 'hash' ? type : null;
 }
 
-const BLOB_TYPES = new Set<string>([
-  'TINYTEXT',
-  'TEXT',
-  'MEDIUMTEXT',
-  'LONGTEXT',
-  'TINYBLOB',
-  'BLOB',
-  'MEDIUMBLOB',
-  'LONGBLOB',
-]);
-
 const MAX_COMPUTED_VARCHAR_CHARS = 512;
 
 export async function query(
@@ -120,14 +110,6 @@ async function _createIndex(
   if (!table || !ast.index) {
     throw new SQLError('bad_table_name');
   }
-  const index: IndexChange = {
-    name: ast.index,
-    kind: ast.index_type === 'unique' ? 'unique' : 'index',
-    key_list: indexKeyParts(ast.index_columns),
-    type: ast.index_using?.type ?? null,
-    visible: true,
-    comment: null,
-  };
   const engine = await SchemaManager.getEngine({
     dynamodb,
     session,
@@ -135,19 +117,43 @@ async function _createIndex(
     table,
     signal,
   });
-  const result = await TransactionManager.run(
-    async (txParams) =>
-      engine.modifyTable({
-        dynamodb,
-        session,
-        database,
-        table,
-        transaction: txParams.transaction,
-        changes: [{ type: 'addIndex', index }],
-        signal,
-      }),
-    { dynamodb, session, ast, signal }
-  );
+  const definition = await loadTableDefinition({
+    dynamodb,
+    session,
+    database,
+    table,
+    signal,
+  });
+  const names = indexKeyParts(ast.index_columns).map((part) => {
+    if (
+      'expression' in part ||
+      part.prefixLength !== null ||
+      part.direction === 'DESC'
+    ) {
+      throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
+    }
+    return part.column;
+  });
+  const key: UniqueDefParam = {
+    name: ast.index,
+    key_list: toKeyList(names, definition.column_list),
+    type: ast.index_using?.type ?? null,
+  };
+  const isUnique = ast.index_type === 'unique';
+  if (isUnique) {
+    definition.unique_list.push(key);
+  } else {
+    definition.index_list.push(key);
+  }
+  validateTableDefinition({
+    column_list: definition.column_list,
+    primary_key: definition.primary_key,
+    unique_list: definition.unique_list,
+    index_list: definition.index_list,
+    isMemory: engine === Engine.getEngineByName('memory'),
+    unprefixedKeyNames: new Set(names.map((name) => name.toLowerCase())),
+  });
+  const result = await engine.modifyTable(definition);
   return { affectedRows: result.affectedRows ?? 0 };
 }
 async function _createDatabase(
@@ -263,6 +269,16 @@ async function _createTable(
 
   for (const def of ast.create_definitions ?? []) {
     if (def.resource === 'column') {
+      if (
+        column_list.some(
+          (c) => c.name.toLowerCase() === def.column.column.toLowerCase()
+        )
+      ) {
+        throw new SQLError({
+          err: 'ER_DUP_FIELDNAME',
+          args: [def.column.column],
+        });
+      }
       if (
         column_list.some(
           (c) => c.name.toLowerCase() === def.column.column.toLowerCase()
@@ -520,6 +536,15 @@ async function _createTable(
         defaultNow: isBaseColumn ? source?.defaultNow : undefined,
         onUpdateNow: isBaseColumn ? source?.onUpdateNow : undefined,
       });
+      const added = column_list[column_list.length - 1];
+      if (
+        added?.nullable &&
+        added.default === undefined &&
+        added.defaultExpr === undefined &&
+        !added.defaultNow
+      ) {
+        added.default = null;
+      }
       return field.name;
     });
     column_list.unshift(...defined.filter((col) => !column_list.includes(col)));
@@ -594,48 +619,22 @@ async function _createTable(
     });
   }
 
-  if (is_memory) {
-    const blob_key = column_list.find(
-      (col) =>
-        BLOB_TYPES.has(col.mysqlType) &&
-        unprefixedKeyNames.has(col.name.toLowerCase())
-    );
-    if (blob_key) {
-      throw new SQLError({
-        err: 'ER_BLOB_KEY_WITHOUT_LENGTH',
-        args: [blob_key.name],
-      });
-    }
-  }
-
-  for (const name of primary_key) {
-    const key_column = column_list.find((col) => col.name === name);
-    if (key_column) {
-      key_column.nullable = false;
-    }
-    if (key_column?.mysqlType === 'JSON') {
-      throw new SQLError({ err: 'ER_JSON_USED_AS_KEY', args: [name] });
-    }
-  }
-
-  if (is_memory) {
-    if (autoIncrementNames.size > 1) {
-      throw new SQLError({ err: 'ER_WRONG_AUTO_KEY' });
-    }
-    const keyStarts = new Set<string>();
-    if (primary_key.length > 0) {
-      keyStarts.add(String(primary_key[0]).toLowerCase());
-    }
-    for (const key of [...unique_list, ...index_list]) {
-      const first = key.key_list[0];
-      if (first) {
-        keyStarts.add(first.name.toLowerCase());
-      }
-    }
-    for (const name of autoIncrementNames) {
-      if (!keyStarts.has(name)) {
-        throw new SQLError({ err: 'ER_WRONG_AUTO_KEY' });
-      }
+  validateTableDefinition({
+    column_list,
+    primary_key,
+    unique_list,
+    index_list,
+    isMemory: is_memory,
+    unprefixedKeyNames,
+  });
+  for (const col of column_list) {
+    if (
+      col.nullable &&
+      col.default === undefined &&
+      col.defaultExpr === undefined &&
+      !col.defaultNow
+    ) {
+      col.default = null;
     }
   }
 

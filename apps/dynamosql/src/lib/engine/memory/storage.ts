@@ -166,6 +166,9 @@ export function primaryKeyOf(
   primary_key: PrimaryKey,
   row: CellRow
 ): HashUniqueMakeKeyResult {
+  if (primary_key.columns.length === 0) {
+    return nextRowId();
+  }
   return primary_key.makeKey(
     primary_key.convertKey(primary_key.columns.map((name) => row[name] ?? null))
   );
@@ -224,7 +227,7 @@ export function findConflicts(
 ): HashUniqueMakeKeyResult[] {
   const keys = new Set<HashUniqueMakeKeyResult>();
   const pk = primaryKeyOf(primary_key, row);
-  if (state.row_map.has(pk)) {
+  if (primary_key.columns.length > 0 && state.row_map.has(pk)) {
     keys.add(pk);
   }
   for (const index of state.indexList) {
@@ -244,7 +247,7 @@ export function duplicateEntryError(
   primary_key: PrimaryKey
 ): SQLError {
   const pk = primaryKeyOf(primary_key, row);
-  if (!state.row_map.has(pk)) {
+  if (primary_key.columns.length === 0 || !state.row_map.has(pk)) {
     for (const index of state.indexList) {
       if (!index.unique) {
         continue;
@@ -266,9 +269,10 @@ export function duplicateEntryError(
 export function appendRow(
   state: TableState,
   row: CellRow,
-  primary_key: PrimaryKey
+  primary_key: PrimaryKey,
+  key: HashUniqueMakeKeyResult = primaryKeyOf(primary_key, row)
 ): void {
-  _setRow(state, primaryKeyOf(primary_key, row), row);
+  _setRow(state, key, row);
 }
 export function replaceRow(
   state: TableState,
@@ -281,7 +285,8 @@ export function replaceRow(
     return;
   }
   _unsetIndexes(state, old_row, key);
-  const new_key = primaryKeyOf(primary_key, row);
+  const new_key =
+    primary_key.columns.length === 0 ? key : primaryKeyOf(primary_key, row);
   if (new_key !== key) {
     state.row_map.delete(key);
   }

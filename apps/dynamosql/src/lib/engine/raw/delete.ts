@@ -2,8 +2,9 @@ import { logger } from '@dynamosql/shared';
 
 import { NoSingleOperationError } from '@/error';
 import { convertWhere } from '@/lib/helpers/convert_partiql/convert_where';
-import type { KeyValue } from '@/tools/dynamodb';
 import { escapeIdentifier } from '@/tools/dynamodb_helper';
+
+import { baseKeyNames, decodeRowKey } from './row_key';
 
 import type { DeleteParams, MultiDeleteParams, AffectedResult } from '../index';
 
@@ -46,14 +47,15 @@ export async function multipleDelete(
   const { dynamodb, list } = params;
   let affectedRows = 0;
   for (const object of list) {
-    const { table, key_list, delete_list } = object;
+    const { table, delete_list } = object;
     try {
-      // Cast is necessary: EngineValue[][] -> KeyValue[][]
-      // For raw engine, EngineValue is always AttributeValue which is compatible with KeyValue
+      const key_list = baseKeyNames(
+        (await dynamodb.getTableCached(table)).Table ?? {}
+      );
       await dynamodb.deleteItems({
         table,
         key_list,
-        list: delete_list as unknown as KeyValue[][],
+        list: delete_list.map(decodeRowKey),
       });
       affectedRows += delete_list.length;
     } catch (err) {

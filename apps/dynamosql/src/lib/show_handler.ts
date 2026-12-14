@@ -366,8 +366,7 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
           .replaceAll("'", "''");
         line += ` DEFAULT '${escaped}'`;
       } else if (
-        isNullable &&
-        !col.hasNoDefault &&
+        col.default === null &&
         !NO_DEFAULT_SHOW_TYPES.has(col.mysqlType)
       ) {
         line += ' DEFAULT NULL';

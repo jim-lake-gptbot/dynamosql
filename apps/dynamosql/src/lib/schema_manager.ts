@@ -356,3 +356,41 @@ export async function dropTable(params: DropTableParams): Promise<void> {
     }
   }
 }
+
+interface RenameTableParams extends SyncParams {
+  database: string;
+  table: string;
+  newDatabase: string;
+  newTable: string;
+}
+
+export async function renameTable(params: RenameTableParams): Promise<void> {
+  const { dynamodb, session, database, table, newDatabase, newTable, signal } =
+    params;
+  const database_lc = database.toLowerCase();
+  const table_lc = table.toLowerCase();
+  const newDatabase_lc = newDatabase.toLowerCase();
+  const newTable_lc = newTable.toLowerCase();
+  await syncSchema({ dynamodb, session, signal });
+  const schema = g_schemaMap.get(database_lc);
+  const newSchema = g_schemaMap.get(newDatabase_lc);
+  const entry = schema?.tables.get(table_lc);
+  if (!schema || !entry) {
+    throw new SQLError('resource_not_found');
+  }
+  if (!newSchema) {
+    throw new SQLError({ err: 'db_not_found', args: [newDatabase] });
+  }
+  if (
+    session.getTempTable(newDatabase_lc, newTable_lc) ||
+    newSchema.tables.has(newTable_lc)
+  ) {
+    throw new SQLError({ err: 'table_exists', args: [newTable] });
+  }
+  g_changeCounter++;
+  schema.tables.delete(table_lc);
+  newSchema.tables.set(newTable_lc, {
+    tableEngine: entry.tableEngine,
+    table: newTable,
+  });
+}

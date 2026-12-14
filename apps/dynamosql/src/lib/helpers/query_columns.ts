@@ -266,7 +266,11 @@ function _makeResultColumn(column: QueryColumnInfo): QueryColumn['result'] {
     scale: column.scale,
     fsp: column.fsp,
     unsigned: column.unsigned,
-    hasNoDefault: column.hasNoDefault ?? column.default === undefined,
+    hasNoDefault:
+      column.hasNoDefault ??
+      (column.default == null &&
+        column.defaultExpr === undefined &&
+        !column.defaultNow),
     collation: column.collation,
     nullable: column.nullable,
     default: column.default,

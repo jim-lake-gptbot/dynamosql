@@ -53,6 +53,7 @@ export interface FromSourcesParams {
   requestAll: Map<From, boolean>;
   columnRefMap: Map<ColumnRef, ColumnRefInfo>;
   subqueryValues: SubqueryValues;
+  rowKeyFroms?: Set<From>;
   runQuery: (params: InternalQueryParams) => Promise<IterQueryResults>;
 }
 
@@ -75,6 +76,7 @@ export async function loadFromSources(
     requestAll,
     columnRefMap,
     subqueryValues,
+    rowKeyFroms,
     runQuery,
   } = params;
   const from = ast.type === 'update' ? ast.table : ast.from;
@@ -156,6 +158,7 @@ export async function loadFromSources(
       subqueryValues,
       orderBy,
       nullableFroms,
+      rowKeyFroms,
     };
     const result = await group.engine.getRowList(opts);
     for (const order of result.orderMap.values()) {

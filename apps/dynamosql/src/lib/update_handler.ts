@@ -15,7 +15,7 @@ import * as SchemaManager from './schema_manager';
 import * as SelectHandler from './select_handler';
 import * as TransactionManager from './transaction_manager';
 
-import type { CellRow, CellValue, UpdateChange, EngineValue } from './engine';
+import type { CellRow, CellValue, RowKey, UpdateChange } from './engine';
 import type { SubqueryValues } from './expression';
 import type { HandlerParams, ChangedResult } from './handler_types';
 import type { RequestInfo } from './helpers/column_ref_helper';
@@ -129,13 +129,12 @@ async function _multipleUpdate(
 
   const updateListMap = new Map<
     From,
-    { key: EngineValue[]; set_list: SetListWithValue[] }[]
+    { key: RowKey; set_list: SetListWithValue[] }[]
   >();
 
   for (const object of ast.table ?? []) {
     const found = result_list.find((result) => result.from === object);
-    const updateList: { key: EngineValue[]; set_list: SetListWithValue[] }[] =
-      [];
+    const updateList: { key: RowKey; set_list: SetListWithValue[] }[] = [];
     const queryColumns = tableInfoMap.get(object)?.columns ?? [];
     const columnDefs = queryColumns.flatMap((col) =>
       col.mysqlType === undefined ? [] : [{ ...col, mysqlType: col.mysqlType }]
@@ -256,11 +255,9 @@ async function _multipleUpdate(
   const from_list = (ast.table ?? [])
     .filter(isBaseFrom)
     .map((obj) => {
-      const found = result_list.find((result) => result.from === obj);
       return {
         database: obj.db ?? '',
         table: obj.table,
-        key_list: found?.key_list ?? [],
         update_list: updateListMap.get(obj) ?? [],
       };
     })

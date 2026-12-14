@@ -13,6 +13,7 @@ import {
 } from '@/tools/dynamodb_helper';
 
 import { toJsonNative } from './insert';
+import { baseKeyNames, decodeRowKey } from './row_key';
 
 import type { MultiUpdateParams, UpdateParams, ChangedResult } from '../index';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
@@ -103,10 +104,13 @@ export async function multipleUpdate(
   let changedRows = 0;
 
   for (const object of list) {
-    const { table, key_list, update_list } = object;
+    const { table, update_list } = object;
+    const key_list = baseKeyNames(
+      (await dynamodb.getTableCached(table)).Table ?? {}
+    );
 
     const transformedList: SetRowByKeys[] = update_list.map((item) => ({
-      key: item.key as unknown as string[],
+      key: decodeRowKey(item.key) as unknown as string[],
       set_list: item.set_list.map((set) => ({
         column: set.column,
         value: toJsonNative(set.value) as AttributeValue | null | string,

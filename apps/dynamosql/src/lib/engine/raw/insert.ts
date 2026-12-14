@@ -18,6 +18,7 @@ import {
 import { trackFirstSeen } from '@/tools/util';
 
 import { cellConvert } from '../helpers/cell_convert';
+import { ROW_KEY } from '../index';
 
 import { getKeyColumns, getTableInfo } from './ddl';
 import {
@@ -34,7 +35,8 @@ import type {
   CellRow,
   InsertParams,
   AffectedResult,
-  CellValue,
+  RowKey,
+  UpdateItem,
 } from '../index';
 import type { DescribeTableCommandOutput } from '@aws-sdk/client-dynamodb';
 import type {
@@ -148,18 +150,19 @@ export async function insertRowList(
       requestSets: new Map<From, Set<string>>([[from, new Set<string>()]]),
       requestAll: new Map<From, boolean>([[from, true]]),
       columnRefMap,
+      rowKeyFroms: new Set([from]),
     });
     const state = new Map<
       string,
-      { cur: CellRow; changed: CellRow; key: CellValue[] | null }
+      { cur: CellRow; changed: CellRow; key: RowKey | null }
     >();
     for await (const batch of sourceMap.get(from) ?? []) {
       for (const item of batch) {
-        const cur = { ...item };
+        const { [ROW_KEY]: row_key, ...cur } = item;
         state.set(_keyOf(cur, primary_key), {
           cur,
           changed: {},
-          key: primary_key.map((key) => orNull(item[findKey(item, key)])),
+          key: row_key ?? null,
         });
       }
     }
@@ -197,23 +200,24 @@ export async function insertRowList(
       affectedRows += changed ? 2 : 1;
     }
 
-    const update_list = [...state.values()]
-      .filter(
-        (entry) => entry.key !== null && Object.keys(entry.changed).length > 0
-      )
-      .map((entry) => ({
-        key: entry.key ?? [],
-        set_list: Object.entries(entry.changed).map(([column, value]) => ({
-          column,
-          value,
-        })),
-      }));
+    const update_list: UpdateItem[] = [];
+    for (const entry of state.values()) {
+      if (entry.key !== null && Object.keys(entry.changed).length > 0) {
+        update_list.push({
+          key: entry.key,
+          set_list: Object.entries(entry.changed).map(([column, value]) => ({
+            column,
+            value,
+          })),
+        });
+      }
+    }
     if (update_list.length > 0) {
       await multipleUpdate({
         dynamodb,
         session,
         transaction,
-        list: [{ database, table, key_list: [...primary_key], update_list }],
+        list: [{ database, table, update_list }],
       });
     }
     const insert_list = [...state.values()]

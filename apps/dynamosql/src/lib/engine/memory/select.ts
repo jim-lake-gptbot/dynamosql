@@ -6,6 +6,7 @@ import type { HashUniqueMakeKeyResult } from '@/lib/helpers/hash_unique_index';
 import { staticCell } from '@/lib/helpers/run_value';
 
 import { cellConvert } from '../helpers/cell_convert';
+import { ROW_KEY } from '../index';
 
 import * as Storage from './storage';
 
@@ -13,6 +14,7 @@ import type {
   QueryTableInfo,
   RowListParams,
   Row,
+  RowKey,
   RowListResult,
   OrderBySpec,
   CellRow,
@@ -50,8 +52,9 @@ export async function getRowList(
   const tableInfoMap: RowListResult['tableInfoMap'] = new Map();
   const orderMap: RowListResult['orderMap'] = new Map();
   for (const from of list) {
-    const { rows, tableInfo, order } = _getFromTable({ ...params, from });
-    sourceMap.set(from, _mapToIterator(rows));
+    const { entries, tableInfo, order } = _getFromTable({ ...params, from });
+    const keyed = params.rowKeyFroms?.has(from) ?? false;
+    sourceMap.set(from, _mapToIterator(entries, keyed));
     tableInfoMap.set(from, tableInfo);
     if (order) {
       orderMap.set(from, order);
@@ -60,7 +63,7 @@ export async function getRowList(
   return { sourceMap, tableInfoMap, orderMap };
 }
 function _getFromTable(params: RowListParams & { from: BaseFrom }): {
-  rows: Iterable<Row>;
+  entries: Iterable<[RowKey, CellRow]>;
   tableInfo: QueryTableInfo;
   order?: OrderBySpec;
 } {
@@ -87,12 +90,12 @@ function _getFromTable(params: RowListParams & { from: BaseFrom }): {
   }
 
   const pkNames = data.primary_key.columns.map((name) => name.toLowerCase());
-  const pkRow = _probeRow(pkNames, cells);
+  const pkRow = pkNames.length > 0 ? _probeRow(pkNames, cells) : undefined;
   if (pkRow) {
     const pkCells = pkNames.map((name) => pkRow[name] ?? null);
     const key = Storage.lookupKeyOf(data, pkCells, session.timeZone);
     const row = data.row_map.get(key);
-    return { rows: row ? [row] : [], tableInfo };
+    return { entries: row ? [[key, row]] : [], tableInfo };
   }
 
   for (const index of data.indexList) {
@@ -102,7 +105,10 @@ function _getFromTable(params: RowListParams & { from: BaseFrom }): {
     if (indexRow) {
       const key = Storage.indexFind(index.map, index.keyOf(indexRow, ''));
       const row = key === undefined ? undefined : data.row_map.get(key);
-      return { rows: row ? [row] : [], tableInfo };
+      return {
+        entries: row && key !== undefined ? [[key, row]] : [],
+        tableInfo,
+      };
     }
   }
   const orderSpec = orderBy?.get(from);
@@ -110,12 +116,12 @@ function _getFromTable(params: RowListParams & { from: BaseFrom }): {
   if (orderSpec && orderedMap) {
     const desc = orderSpec[0]?.direction === 'DESC';
     return {
-      rows: _indexRows(data, orderedMap, desc),
+      entries: _indexRows(data, orderedMap, desc),
       tableInfo,
       order: orderSpec,
     };
   }
-  return { rows: data.row_map.values(), tableInfo };
+  return { entries: data.row_map.entries(), tableInfo };
 }
 function _orderedMap(
   data: TableData,
@@ -146,12 +152,12 @@ function* _indexRows(
   data: TableData,
   map: BTree<IndexKey, HashUniqueMakeKeyResult>,
   desc: boolean
-): Iterable<Row> {
+): Iterable<[RowKey, CellRow]> {
   const entries = desc ? map.entriesReversed() : map.entries();
   for (const [, key] of entries) {
     const row = data.row_map.get(key);
     if (row) {
-      yield row;
+      yield [key, row];
     }
   }
 }
@@ -222,10 +228,13 @@ function _collectEquals(expr: ExpressionValue, ctx: ProbeContext): void {
   });
   ctx.cells.set(name, cell);
 }
-async function* _mapToIterator<T>(rows: Iterable<T>) {
-  let batch: T[] = [];
-  for (const row of rows) {
-    batch.push(row);
+async function* _mapToIterator(
+  entries: Iterable<[RowKey, CellRow]>,
+  keyed: boolean
+) {
+  let batch: Row[] = [];
+  for (const [key, row] of entries) {
+    batch.push(keyed ? { ...row, [ROW_KEY]: key } : row);
     if (batch.length === BATCH_SIZE) {
       yield batch;
       batch = [];

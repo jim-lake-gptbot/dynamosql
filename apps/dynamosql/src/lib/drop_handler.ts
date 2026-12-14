@@ -2,6 +2,7 @@ import { logger } from '@dynamosql/shared';
 
 import { SQLError } from '../error';
 
+import { loadTableDefinition, removeIndex } from './helpers/table_definition';
 import * as SchemaManager from './schema_manager';
 import * as TransactionManager from './transaction_manager';
 
@@ -85,19 +86,15 @@ export async function query(
       table,
       signal,
     });
-    const result = await TransactionManager.run(
-      async (txParams) =>
-        engine.modifyTable({
-          dynamodb,
-          session,
-          database,
-          table,
-          transaction: txParams.transaction,
-          changes: [{ type: 'dropIndex', name: index_name }],
-          signal,
-        }),
-      { dynamodb, session, ast, signal }
-    );
+    const definition = await loadTableDefinition({
+      dynamodb,
+      session,
+      database,
+      table,
+      signal,
+    });
+    removeIndex(definition, index_name);
+    const result = await engine.modifyTable(definition);
     return { affectedRows: result.affectedRows ?? 0 };
   } else {
     logger.error('unsupported:', ast);

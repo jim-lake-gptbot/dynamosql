@@ -32,11 +32,7 @@ export async function multipleUpdate(
 
     for (const update of update_list) {
       const { set_list } = update;
-      const update_key = Storage.lookupKeyOf(
-        data,
-        update.key,
-        session.timeZone
-      );
+      const update_key = update.key;
       const old_row = state.row_map.get(update_key);
 
       if (old_row) {

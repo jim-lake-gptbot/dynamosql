@@ -6,7 +6,7 @@ import { runSelect } from './helpers/select_modify';
 import * as SchemaManager from './schema_manager';
 import * as TransactionManager from './transaction_manager';
 
-import type { EngineValue } from './engine';
+import type { RowKey } from './engine';
 import type { HandlerParams, AffectedResult } from './handler_types';
 import type { RequestInfo } from './helpers/column_ref_helper';
 import type { TransactionFunctionParams } from './transaction_manager';
@@ -102,8 +102,7 @@ async function _multipleDelete(
   const from_list: {
     database: string;
     table: string;
-    key_list: string[];
-    delete_list: EngineValue[][];
+    delete_list: RowKey[];
   }[] = [];
 
   for (const object of (ast.table ?? []) as unknown as DeleteTableItem[]) {
@@ -117,7 +116,6 @@ async function _multipleDelete(
       from_list.push({
         database: object.from.db ?? '',
         table: object.from.table,
-        key_list: found.key_list,
         delete_list: list.map((i) => i.key),
       });
     }

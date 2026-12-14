@@ -12,6 +12,16 @@ describe('Temp', function () {
     path.join(__dirname, 'memory_affected_rows.sql'),
     { checkChanged: true, verify_field_types: true }
   );
+  runTests(
+    'memory_multi_table_keyless.sql',
+    path.join(__dirname, 'memory_multi_table_keyless.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_multi_table_composite_pk.sql',
+    path.join(__dirname, 'memory_multi_table_composite_pk.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
   runTests('temp.sql', path.join(__dirname, 'temp.sql'), {
     checkChanged: true,
     verify_field_types: true,
@@ -565,6 +575,7 @@ describe('Temp', function () {
     'memory_alter_index_error.sql',
     'memory_alter_index_dupes_error.sql',
     'memory_alter_default_error.sql',
+    'memory_alter_default_nullable_error.sql',
     'memory_alter_drop_error.sql',
     'memory_alter_pk_error.sql',
     'memory_alter_add_error.sql',

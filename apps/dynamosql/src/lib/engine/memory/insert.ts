@@ -5,7 +5,6 @@ import { evaluateDuplicateUpdate } from '@/lib/helpers/duplicate_update';
 import { cellValueEqual } from '../helpers/cell_convert';
 
 import * as Storage from './storage';
-import { nextRowId, ROW_ID_NAME } from './storage';
 
 import type { CellRow, InsertParams, AffectedResult } from '../index';
 
@@ -102,9 +101,6 @@ export async function insertRowList(
           });
         }
       }
-      if (primary_key.columns[0] === ROW_ID_NAME) {
-        cellRow[ROW_ID_NAME] = nextRowId();
-      }
       const conflicts = Storage.findConflicts(state, cellRow, primary_key);
       const target = conflicts[0];
 
@@ -119,7 +115,7 @@ export async function insertRowList(
           continue;
         }
         const unique_count =
-          (primary_key.columns[0] === ROW_ID_NAME ? 0 : 1) +
+          (primary_key.columns.length > 0 ? 1 : 0) +
           state.indexList.filter((index) => index.unique).length;
         const same =
           unique_count === 1 &&

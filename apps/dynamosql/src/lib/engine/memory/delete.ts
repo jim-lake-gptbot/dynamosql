@@ -29,16 +29,14 @@ export async function multipleDelete(
 
     const state = Storage.cloneState(data);
 
-    for (const object of delete_list) {
-      const delete_key = Storage.lookupKeyOf(data, object, session.timeZone);
-
+    for (const delete_key of delete_list) {
       if (state.row_map.has(delete_key)) {
         Storage.removeRow(state, delete_key);
         affectedRows++;
       } else {
         logger.info(
           'memory.delete: failed to find key:',
-          object,
+          delete_key,
           'for table:',
           table
         );

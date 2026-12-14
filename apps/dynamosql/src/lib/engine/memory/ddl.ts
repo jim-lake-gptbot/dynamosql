@@ -125,10 +125,7 @@ export async function createTable(params: CreateTableParams): Promise<void> {
       args: ['BTREE'],
     });
   }
-  const primary_columns =
-    params.primary_key.length > 0
-      ? params.primary_key.map((name) => name.toLowerCase())
-      : [Storage.ROW_ID_NAME];
+  const primary_columns = params.primary_key.map((name) => name.toLowerCase());
   const column_list = params.column_list.map((col) =>
     toMemoryColumnDef(col, session.timeZone)
   );
@@ -203,6 +200,12 @@ export function makePrimaryKey(
   const key_column_list = keyColumns(column_list, columns);
   const typed_columns = _keyTypeColumns(key_column_list);
   const key_types = getKeyTypes(typed_columns);
+  if (columns.length === 0) {
+    return {
+      primary_key: { columns, type, makeKey: () => 0, convertKey: () => [] },
+      primaryKeyType: 'string',
+    };
+  }
   return {
     primary_key: {
       columns,
@@ -221,14 +224,6 @@ export function keyColumns(
   names: string[]
 ): MemoryColumnDef[] {
   return names.map((name) => {
-    if (name === Storage.ROW_ID_NAME) {
-      return {
-        name,
-        name_lc: name.toLowerCase(),
-        type: 'longlong' as const,
-        mysqlType: 'BIGINT' as const,
-      };
-    }
     const column = column_list.find(
       (col) => col.name_lc === name.toLowerCase()
     );
@@ -419,15 +414,15 @@ export function getDefault(
   column: ColumnDef,
   timeZone: string
 ): CellValue | undefined {
-  if (column.default !== undefined) {
+  if (column.default === null) {
+    return null;
+  } else if (column.default !== undefined) {
     return cellConvert(column.default, column, {
       strict: true,
       singleRow: true,
       ignore: false,
       timeZone,
     });
-  } else if (column.nullable !== false) {
-    return null;
   } else {
     return undefined;
   }

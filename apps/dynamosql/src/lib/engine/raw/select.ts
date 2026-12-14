@@ -7,7 +7,10 @@ import { SQLJson } from '@/lib/types/sql_json';
 import type { ItemRecord } from '@/tools/dynamodb';
 import { escapeIdentifier, valueToNative } from '@/tools/dynamodb_helper';
 
+import { ROW_KEY } from '../index';
+
 import { getKeyColumns } from './ddl';
+import { baseKeyNames, encodeRowKey } from './row_key';
 
 import type {
   FromJoin,
@@ -52,40 +55,47 @@ async function _getFromTable(
     columnRefMap,
     subqueryValues,
     nullableFroms,
+    rowKeyFroms,
   } = params;
   const { table } = from;
-  const requestSet = requestSets.get(from) ?? new Set<string>();
   const isRequestAll = requestAll.get(from) ?? false;
-  const request_columns = [...requestSet];
-  const column_sql =
-    isRequestAll || request_columns.length === 0
-      ? '*'
-      : request_columns.map(escapeIdentifier).join(',');
-  let sql = `SELECT ${column_sql} FROM ${escapeIdentifier(table)}`;
-  // Don't push down WHERE clause for tables that can be null-padded by an outer join
-  // The WHERE clause must be applied after the join
-  const is_left_join = from.join ? from.join.indexOf('LEFT') >= 0 : false;
-  const is_nullable = nullableFroms?.has(from) === true;
-  const where_result =
-    where && !is_left_join && !is_nullable
-      ? convertWhere(where, {
-          session,
-          signal,
-          from,
-          default_true: true,
-          columnRefMap,
-          subqueryValues,
-        })
-      : null;
-  if (!where_result?.err && where_result?.value && where_result.value !== 1) {
-    sql += ' WHERE ' + where_result.value;
-  }
-
+  const is_row_key = rowKeyFroms?.has(from) === true;
+  let sql = '';
   try {
+    const table_info = (await dynamodb.getTableCached(table)).Table ?? {};
+    const key_names = is_row_key ? baseKeyNames(table_info) : [];
+    const requestSet = new Set(requestSets.get(from) ?? []);
+    if (requestSet.size > 0) {
+      for (const name of key_names) {
+        requestSet.add(name);
+      }
+    }
+    const request_columns = [...requestSet];
+    const column_sql =
+      isRequestAll || request_columns.length === 0
+        ? '*'
+        : request_columns.map(escapeIdentifier).join(',');
+    sql = `SELECT ${column_sql} FROM ${escapeIdentifier(table)}`;
+    // Don't push down WHERE clause for tables that can be null-padded by an outer join
+    // The WHERE clause must be applied after the join
+    const is_left_join = from.join ? from.join.indexOf('LEFT') >= 0 : false;
+    const is_nullable = nullableFroms?.has(from) === true;
+    const where_result =
+      where && !is_left_join && !is_nullable
+        ? convertWhere(where, {
+            session,
+            signal,
+            from,
+            default_true: true,
+            columnRefMap,
+            subqueryValues,
+          })
+        : null;
+    if (!where_result?.err && where_result?.value && where_result.value !== 1) {
+      sql += ' WHERE ' + where_result.value;
+    }
     const iter = dynamodb.queryQLIter({ sql });
-    const key_columns = getKeyColumns(
-      (await dynamodb.getTableCached(table)).Table ?? {}
-    );
+    const key_columns = getKeyColumns(table_info);
     let columns: QueryColumnInfo[] = [];
     let first_values: ItemRecord[] | undefined;
     if (isRequestAll) {
@@ -122,10 +132,14 @@ async function _getFromTable(
     async function* _makeIter(): AsyncIterable<Row[]> {
       try {
         if (first_values !== undefined) {
-          yield _toRows(first_values, key_columns);
+          yield _toRows(
+            first_values,
+            key_columns,
+            is_row_key ? key_names : undefined
+          );
         }
         for await (const batch of iter) {
-          yield _toRows(batch, key_columns);
+          yield _toRows(batch, key_columns, is_row_key ? key_names : undefined);
         }
       } catch (err: unknown) {
         throw _fixErr(err, table, sql);
@@ -150,9 +164,16 @@ async function _getFromTable(
     throw _fixErr(err, table, sql);
   }
 }
-function _toRows(items: ItemRecord[], key_columns: ColumnDef[]): Row[] {
+function _toRows(
+  items: ItemRecord[],
+  key_columns: ColumnDef[],
+  row_key_names: string[] | undefined
+): Row[] {
   return items.map((item) => {
     const row: Row = {};
+    if (row_key_names) {
+      row[ROW_KEY] = encodeRowKey(row_key_names, item);
+    }
     for (const [name, attr] of Object.entries(item)) {
       const key_column = key_columns.find((column) => column.name === name);
       if (key_column && attr.N !== undefined) {
