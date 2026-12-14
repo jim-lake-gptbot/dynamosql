@@ -1075,10 +1075,14 @@ export type AlterTableOption =
   | { type: 'alter'; resource: 'collate'; keyword: 'collate'; symbol: '=' | null; collate: AlterCharsetValue }
   | { type: 'alter'; resource: 'default collate'; keyword: 'default collate'; symbol: '=' | null; 'default collate': AlterCharsetValue }
   | { type: 'alter'; resource: 'stats_persistent'; keyword: 'stats_persistent'; symbol: '=' | null; stats_persistent: StatsPersistentValue }
+  | { type: 'alter'; resource: 'stats_auto_recalc'; keyword: 'stats_auto_recalc'; symbol: '=' | null; stats_auto_recalc: StatsAutoRecalcValue }
   | AlterConvertCharset;
 
 /** Value of STATS_PERSISTENT. MySQL accepts DEFAULT, 0 and 1 only. */
 export type StatsPersistentValue = 'default' | '0' | '1';
+
+/** Value of STATS_AUTO_RECALC. MySQL accepts DEFAULT, 0 and 1 only. */
+export type StatsAutoRecalcValue = 'default' | '0' | '1';
 
 export interface Use {
   type: "use";
@@ -1557,6 +1561,7 @@ export type TableOption =
   | { keyword: 'min_rows'; symbol?: '=' | null; value: number }
   | { keyword: 'stats_sample_pages'; symbol?: '=' | null; value: number }
   | { keyword: 'stats_persistent'; symbol?: '=' | null; value: StatsPersistentValue }
+  | { keyword: 'stats_auto_recalc'; symbol?: '=' | null; value: StatsAutoRecalcValue }
   | { keyword: 'checksum'; symbol?: '=' | null; value: string }
   | { keyword: 'delay_key_write'; symbol?: '=' | null; value: string }
   | { keyword: 'comment'; symbol?: '=' | null; value: string }
