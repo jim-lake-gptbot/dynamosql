@@ -101,7 +101,13 @@ The framed index columns determine the start of the suffix. Its end is the end o
 
 ## Index table
 
-The hash index table's partition key is the indexed column's own attribute for a direct key, and `INDEX_KEY` otherwise. Its sort key is the numeric `TX_ID` of the writing transaction. Items also store the indexed column values and the target PK attributes, and tombstones keep them, as in [MVCC_ORDERED_INDEX.md](MVCC_ORDERED_INDEX.md#secondary-sort-key). The PK is never part of the key except in the NULL case above.
+The partition key is the indexed column's own attribute for a direct key, and `INDEX_KEY` otherwise. A unique HASH index uses numeric `TX_ID` as its sort key. A nonunique HASH index uses binary `INDEX_TX_ID = U64_BE(TX_ID) || U32_BE(change_ordinal)`. Both fields are fixed-width unsigned big-endian integers. Every item, including a tombstone, stores numeric `TX_ID`, the indexed values and the target PK attributes.
+
+For a nonunique HASH index, coalesce writes to one final mapping or tombstone per (indexed tuple, target PK) per transaction. A change of identity tombstones the old mapping and writes the new one. After coalescing, assign consecutive ordinals starting at zero across all entries written to that index by the transaction, including tombstones. Reject a transaction that needs more than 2^32 entries in one index. Persist the partition key and assigned sort key in the transaction payload or spill before staging, and reuse them on retry.
+
+For example, transaction 42 indexes the same non-NULL value for rows 7 and 9. Both items have the same partition key. Their sort keys in hex are `000000000000002a00000000` and `000000000000002a00000001`, respectively.
+
+For a nonunique equality lookup, query the encoded partition in descending sort-key order with `INDEX_TX_ID <= U64_BE(M) || U32_BE(0xffffffff)`, where M is the snapshot's highest committed TX_ID. Apply snapshot visibility to each item's TX_ID. The first visible item for each target PK resolves that mapping, including when it is a tombstone. Carry resolved PKs across pages and resume with the full physical key. Overlay the transaction's own writes and validate live target rows at the same snapshot before applying predicates or LIMIT. Conflict checks and vacuum use the same (indexed tuple, target PK) identity. [Visibility and cleanup](MVCC_STORAGE_SPEC.md#visibility-and-cleanup)
 
 ## Byte fixtures
 

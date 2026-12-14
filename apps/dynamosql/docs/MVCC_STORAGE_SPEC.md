@@ -102,7 +102,7 @@ JSON represents native N as exact numbers, S as strings, BOOL as booleans, and N
 }
 ```
 
-`pk` names the target partition-key attribute. For ordered index writes, record the complete physical `INDEX_TX_ID`, including its assigned change ordinal, so staging retries address the same item. For hash index writes, record `INDEX_KEY`. An empty payload is `{"overflow":false,"changes":[]}`. Read-only transactions need no record.
+`pk` records the target partition-key attribute and value. For HASH writes this is the indexed column's storage attribute or `INDEX_KEY`, as selected by the definition. For BTREE and nonunique HASH writes, also record the complete physical `INDEX_TX_ID`, including the assigned change ordinal. Staging retries reuse these keys. An empty payload is `{"overflow":false,"changes":[]}`. Read-only transactions need no record.
 
 For a rebuild, the DDL resource intents record the same logical `table_uuid` and the physical `dynamodb_table` to create or retire.
 
@@ -296,7 +296,7 @@ Point reads Query the partition key with `TX_ID<=M`, descending, until the first
 
 ## `P_${index.dynamodb_table}`
 
-Use the secondary index's `dynamodb_table` value from the snapshot schema verbatim after the `P_` prefix. Each secondary index has its own table, and its `index_type` selects the key layout. Every index table has these attributes:
+Use the secondary index's `dynamodb_table` value from the snapshot schema verbatim after the `P_` prefix. Each secondary index has its own table. Its `index_type` and `unique` flag select the key layout. Every index table has these attributes:
 
 | Column                       | Type       | Purpose                                                 |
 | ---------------------------- | ---------- | ------------------------------------------------------- |
@@ -309,7 +309,7 @@ Use the secondary index's `dynamodb_table` value from the snapshot schema verbat
 
 Store overlapping index/PK attributes once. Preserve identity values on index tombstones. Column renames retain these storage names. The target PK is an item attribute and never part of the key, except where a hash key appends it for a NULL component. Index changes commit with row changes. Validate live target rows at the same snapshot.
 
-For a unique non-NULL tuple, resolve conflicts and visibility by indexed tuple. For nonunique and NULL-containing entries, resolve them by indexed tuple and target PK, read from the item's PK attributes, not from the key. Reassigning a unique non-NULL tuple within one transaction produces one final mapping.
+The logical index identity determines which writes coalesce, which writes conflict, and which versions reads and vacuum retain. For a unique non-NULL tuple, the identity is the indexed tuple. For nonunique and NULL-containing entries, the identity is the pair (indexed tuple, target PK). Read the target PK from the item's PK attributes. Reassigning a unique non-NULL tuple within one transaction produces one final mapping.
 
 ### Ordered indexes (`BTREE`)
 
@@ -327,7 +327,8 @@ Every ordered sort key ends with the eight-byte TX_ID and a four-byte ordinal un
 | Key                | Type  | Value                                                                             |
 | ------------------ | ----- | --------------------------------------------------------------------------------- |
 | HASH partition key | N/S/B | Indexed column’s own attribute for a direct key, or `INDEX_KEY` for a derived key |
-| `TX_ID`            | N     | Sort key; creating transaction                                                    |
+| `TX_ID`            | N     | Unique HASH sort key, the creating transaction                                    |
+| `INDEX_TX_ID`      | B     | Nonunique HASH sort key, eight-byte TX_ID followed by four-byte change ordinal    |
 
 [MVCC_HASH_INDEX.md](MVCC_HASH_INDEX.md) defines the key. A direct key uses the indexed column's `dynamodb_name` as the partition key and stores the value once. Character values use `canonicalString`, and every collation is NO PAD. A hash index supports only equality lookups. A row whose hash index key would be an empty S or B is not saved in that index. Lookups, unique checks and other uses of the index may not work correctly for such rows.
 
