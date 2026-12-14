@@ -1556,8 +1556,13 @@ alter_action
 partition_add_name
   = n:ident_without_kw { return { type: 'default', value: n } }
 
+// ADD PARTITION bound: same syntax as RANGE COLUMNS bounds, so tuples such as (20, 20)
+// and ((20), (20)) parse here. Whether a tuple fits the table is left to MySQL.
+alter_table_add_partition_bound
+  = partition_columns_less_than_value
+
 alter_table_add_partition
-  = KW_PARTITION __ n:partition_add_name __ KW_VALUES __ 'LESS'i __ 'THAN'i __ v:partition_less_than_value {
+  = KW_PARTITION __ n:partition_add_name __ KW_VALUES __ 'LESS'i __ 'THAN'i __ v:alter_table_add_partition_bound {
     return { name: n, value: v }
   }
 
@@ -1581,23 +1586,26 @@ table_partition_by
   / KW_PARTITION __ KW_BY __ 'KEY'i __ LPAREN __ c:column_ref_list __ RPAREN __ n:partitions_count? {
       return { type: 'partition by', method: 'key', columns: c, count: n }
     }
-  / KW_PARTITION __ KW_BY __ 'RANGE'i __ LPAREN __ c:column_ref_list __ RPAREN __ LPAREN __ d:partition_definition_list __ RPAREN {
-      return { type: 'partition by', method: 'range', columns: c, definitions: d }
+  / KW_PARTITION __ KW_BY __ 'RANGE'i __ 'COLUMNS'i !ident_part __ LPAREN __ c:column_ref_list __ RPAREN __ d:partition_columns_definition_group? {
+      return { type: 'partition by', method: 'range', columns_keyword: true, columns: c, definitions: d || [] }
     }
-  / KW_PARTITION __ KW_BY __ 'LIST'i __ LPAREN __ c:column_ref_list __ RPAREN __ LPAREN __ d:partition_in_definition_list __ RPAREN {
-      return { type: 'partition by', method: 'list', columns: c, definitions: d }
+  / KW_PARTITION __ KW_BY __ 'RANGE'i __ LPAREN __ c:column_ref_list __ RPAREN __ d:partition_columns_definition_group? {
+      return { type: 'partition by', method: 'range', columns_keyword: false, columns: c, definitions: d || [] }
+    }
+  / KW_PARTITION __ KW_BY __ 'LIST'i __ 'COLUMNS'i !ident_part __ LPAREN __ c:column_ref_list __ RPAREN __ d:partition_columns_in_definition_group? {
+      return { type: 'partition by', method: 'list', columns_keyword: true, columns: c, definitions: d || [] }
+    }
+  / KW_PARTITION __ KW_BY __ 'LIST'i __ LPAREN __ c:column_ref_list __ RPAREN __ d:partition_columns_in_definition_group? {
+      return { type: 'partition by', method: 'list', columns_keyword: false, columns: c, definitions: d || [] }
     }
 
-// PARTITION name VALUES IN (v, ...) for PARTITION BY LIST.
-partition_in_definition
-  = KW_PARTITION __ n:ident_without_kw __ KW_VALUES __ 'IN'i __ LPAREN __ v:literal_list __ RPAREN {
-      return { name: n, value: { type: 'in', expr: { type: 'expr_list', value: v, parentheses: true } } }
-    }
+// The parenthesized partition list after PARTITION BY. MySQL reports a missing list as a
+// semantic error (1492), so the list is optional here. An empty "()" is still a syntax error.
+partition_columns_definition_group
+  = LPAREN __ d:partition_columns_definition_list __ RPAREN { return d }
 
-partition_in_definition_list
-  = head:partition_in_definition tail:(__ COMMA __ partition_in_definition)* {
-    return createList(head, tail)
-  }
+partition_columns_in_definition_group
+  = LPAREN __ d:partition_columns_in_definition_list __ RPAREN { return d }
 
 partitions_count
   = 'PARTITIONS'i !ident_part __ n:literal_numeric { return n.value }
@@ -1621,6 +1629,71 @@ partition_less_than_value
 
 partition_definition_list
   = head:partition_definition tail:(__ COMMA __ partition_definition)* {
+    return createList(head, tail)
+  }
+
+// Bound for RANGE COLUMNS: MAXVALUE, one value, or a tuple with one value per column.
+// Values may be quoted strings or date/time literals, as well as numbers.
+partition_columns_bound_item
+  = 'MAXVALUE'i !ident_part { return { type: 'origin', value: 'MAXVALUE' } }
+  / partition_columns_bound_value
+
+// A non-MAXVALUE value, or a parenthesized group of them. Extra parentheses around one value
+// unwrap to that value, e.g. ((10)) is 10. Groups nest, e.g. ((10), 10) or ((10, 10)), which MySQL
+// reports as semantic errors, so they parse here and the engine decides. MAXVALUE is a syntax
+// error inside parentheses (1064), so it is only handled by partition_columns_bound_item.
+partition_columns_bound_value
+  = LPAREN __ head:partition_columns_bound_value tail:(__ COMMA __ partition_columns_bound_value)* __ RPAREN {
+      const items = createList(head, tail)
+      return items.length === 1 ? items[0] : { type: 'expr_list', value: items, parentheses: true }
+    }
+  / literal_datetime
+  / literal_string
+  / literal_numeric
+
+partition_columns_less_than_value
+  = LPAREN __ l:partition_columns_bound_item tail:(__ COMMA __ partition_columns_bound_item)* __ RPAREN {
+      const items = createList(l, tail)
+      return { type: 'less than', expr: items.length === 1 ? items[0] : { type: 'expr_list', value: items, parentheses: true }, parentheses: true }
+    }
+  / 'MAXVALUE'i !ident_part {
+      return { type: 'less than', expr: { type: 'origin', value: 'MAXVALUE' }, parentheses: false }
+    }
+
+partition_columns_definition
+  = KW_PARTITION __ n:ident_without_kw __ KW_VALUES __ 'LESS'i __ 'THAN'i __ v:partition_columns_less_than_value {
+      return { name: n, value: v }
+    }
+
+partition_columns_definition_list
+  = head:partition_columns_definition tail:(__ COMMA __ partition_columns_definition)* {
+    return createList(head, tail)
+  }
+
+// LIST COLUMNS values: each entry is a single literal or a parenthesized tuple. Tuples may nest,
+// e.g. ((1)) or ((1, 2)), which MySQL reports as semantic errors, so they parse here.
+partition_columns_in_value
+  = LPAREN __ head:partition_columns_in_item tail:(__ COMMA __ partition_columns_in_item)* __ RPAREN {
+      return { type: 'expr_list', value: createList(head, tail), parentheses: true }
+    }
+  / partition_columns_in_item
+
+partition_columns_in_item
+  = partition_columns_bound_value
+  / literal
+
+partition_columns_in_list
+  = head:partition_columns_in_value tail:(__ COMMA __ partition_columns_in_value)* {
+    return createList(head, tail)
+  }
+
+partition_columns_in_definition
+  = KW_PARTITION __ n:ident_without_kw __ KW_VALUES __ 'IN'i __ LPAREN __ v:partition_columns_in_list __ RPAREN {
+      return { name: n, value: { type: 'in', expr: { type: 'expr_list', value: v, parentheses: true } } }
+    }
+
+partition_columns_in_definition_list
+  = head:partition_columns_in_definition tail:(__ COMMA __ partition_columns_in_definition)* {
     return createList(head, tail)
   }
 
@@ -2354,6 +2427,13 @@ table_option
     }
   }
   / kw:'STATS_AUTO_RECALC'i __ s:(KW_ASSIGIN_EQUAL)? __ v:('DEFAULT'i / '0' / '1') {
+    return {
+      keyword: kw.toLowerCase(),
+      symbol: s,
+      value: v.toLowerCase()
+    }
+  }
+  / kw:'PACK_KEYS'i __ s:(KW_ASSIGIN_EQUAL)? __ v:('DEFAULT'i / '0' / '1') {
     return {
       keyword: kw.toLowerCase(),
       symbol: s,

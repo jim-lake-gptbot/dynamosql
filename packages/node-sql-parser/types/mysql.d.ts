@@ -866,7 +866,7 @@ export type AlterAddPartition = {
     name: DefaultValue;
     value: {
       type: 'less than';
-      expr: NumberValue | OriginValue;
+      expr: NumberValue | OriginValue | ValueExpr | ExprList;
       parentheses: boolean;
     };
   }>;
@@ -936,6 +936,8 @@ export type TablePartitionByKey = {
 export type TablePartitionByRange = {
   type: 'partition by';
   method: 'range';
+  /** True for `RANGE COLUMNS (...)`, false for plain `RANGE (...)`. */
+  columns_keyword: boolean;
   columns: ColumnRefItem[];
   definitions: PartitionDefinition[];
 };
@@ -943,29 +945,35 @@ export type TablePartitionByRange = {
 export type TablePartitionByList = {
   type: 'partition by';
   method: 'list';
+  /** True for `LIST COLUMNS (...)`, false for plain `LIST (...)`. */
+  columns_keyword: boolean;
   columns: ColumnRefItem[];
   definitions: PartitionInDefinition[];
 };
 
-/** `PARTITION name VALUES IN (v, ...)` for PARTITION BY LIST. */
+/** `PARTITION name VALUES IN (v, ...)` for PARTITION BY LIST. `LIST COLUMNS` allows tuples and non-numeric literals. */
 export type PartitionInDefinition = {
   name: string;
   value: {
     type: 'in';
     expr: {
       type: 'expr_list';
-      value: Array<NumberValue | StringValue>;
+      value: Array<NumberValue | StringValue | ValueExpr | ExprList>;
       parentheses: true;
     };
   };
 };
 
-/** `PARTITION name VALUES LESS THAN (n)` or `PARTITION name VALUES LESS THAN MAXVALUE`. */
+/**
+ * `PARTITION name VALUES LESS THAN (n)` or `PARTITION name VALUES LESS THAN MAXVALUE`.
+ * For `RANGE COLUMNS` the bound may be a quoted string or date/time literal, or a tuple
+ * (`ExprList`) with one value per column. Plain `RANGE` only produces `NumberValue` or `OriginValue`.
+ */
 export type PartitionDefinition = {
   name: string;
   value: {
     type: 'less than';
-    expr: NumberValue | OriginValue;
+    expr: NumberValue | OriginValue | ValueExpr | ExprList;
     parentheses: boolean;
   };
 };
@@ -1076,6 +1084,7 @@ export type AlterTableOption =
   | { type: 'alter'; resource: 'default collate'; keyword: 'default collate'; symbol: '=' | null; 'default collate': AlterCharsetValue }
   | { type: 'alter'; resource: 'stats_persistent'; keyword: 'stats_persistent'; symbol: '=' | null; stats_persistent: StatsPersistentValue }
   | { type: 'alter'; resource: 'stats_auto_recalc'; keyword: 'stats_auto_recalc'; symbol: '=' | null; stats_auto_recalc: StatsAutoRecalcValue }
+  | { type: 'alter'; resource: 'pack_keys'; keyword: 'pack_keys'; symbol: '=' | null; pack_keys: PackKeysValue }
   | AlterConvertCharset;
 
 /** Value of STATS_PERSISTENT. MySQL accepts DEFAULT, 0 and 1 only. */
@@ -1083,6 +1092,9 @@ export type StatsPersistentValue = 'default' | '0' | '1';
 
 /** Value of STATS_AUTO_RECALC. MySQL accepts DEFAULT, 0 and 1 only. */
 export type StatsAutoRecalcValue = 'default' | '0' | '1';
+
+/** Value of PACK_KEYS. MySQL accepts DEFAULT, 0 and 1 only. */
+export type PackKeysValue = 'default' | '0' | '1';
 
 export interface Use {
   type: "use";
@@ -1562,6 +1574,7 @@ export type TableOption =
   | { keyword: 'stats_sample_pages'; symbol?: '=' | null; value: number }
   | { keyword: 'stats_persistent'; symbol?: '=' | null; value: StatsPersistentValue }
   | { keyword: 'stats_auto_recalc'; symbol?: '=' | null; value: StatsAutoRecalcValue }
+  | { keyword: 'pack_keys'; symbol?: '=' | null; value: PackKeysValue }
   | { keyword: 'checksum'; symbol?: '=' | null; value: string }
   | { keyword: 'delay_key_write'; symbol?: '=' | null; value: string }
   | { keyword: 'comment'; symbol?: '=' | null; value: string }

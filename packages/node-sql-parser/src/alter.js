@@ -7,23 +7,34 @@ import { selectToSQL } from './select'
 import { dataTypeToSQL, hasVal, toUpper, identifierToSql, literalToSQL } from './util'
 
 // PARTITION BY HASH (cols) [PARTITIONS n] or PARTITION BY RANGE (cols) (definitions).
+function partitionBoundToSQL(expr) {
+  if (expr.type === 'origin') return expr.value
+  if (expr.type === 'expr_list') return expr.value.map(literalToSQL).join(', ')
+  return literalToSQL(expr)
+}
+// A LIST value is either one literal or a tuple, which keeps its own parentheses.
+function listValueToSQL(entry) {
+  if (entry.type === 'expr_list') return `(${entry.value.map(literalToSQL).join(', ')})`
+  return literalToSQL(entry)
+}
 function partitionDefinitionToSQL({ name, value }) {
-  const expr = value.expr.type === 'origin' ? value.expr.value : `(${literalToSQL(value.expr)})`
+  const expr = value.expr.type === 'origin' ? value.expr.value : `(${partitionBoundToSQL(value.expr)})`
   return ['PARTITION', identifierToSql(name), 'VALUES LESS THAN', expr].join(' ')
 }
 function tablePartitionByToSQL(partitionBy) {
-  const { method, columns, count, definitions } = partitionBy
+  const { method, columns, count, definitions, columns_keyword: columnsKeyword } = partitionBy
   const cols = `(${columns.map(columnRefToSQL).join(', ')})`
   if (method === 'hash' || method === 'linear hash' || method === 'key' || method === 'linear key') {
     const head = `PARTITION BY ${toUpper(method)}`
     return [head, cols, count && `PARTITIONS ${count}`].filter(hasVal).join(' ')
   }
+  const columnsWord = columnsKeyword ? ' COLUMNS' : ''
   if (method === 'list') {
-    const defs = definitions.map(({ name, value }) => `PARTITION ${identifierToSql(name)} VALUES IN (${value.expr.value.map(literalToSQL).join(', ')})`).join(', ')
-    return ['PARTITION BY LIST', cols, `(${defs})`].join(' ')
+    const defs = definitions.map(({ name, value }) => `PARTITION ${identifierToSql(name)} VALUES IN (${value.expr.value.map(listValueToSQL).join(', ')})`).join(', ')
+    return [`PARTITION BY LIST${columnsWord}`, cols, definitions.length ? `(${defs})` : null].filter(hasVal).join(' ')
   }
   const defs = definitions.map(partitionDefinitionToSQL).join(', ')
-  return ['PARTITION BY RANGE', cols, `(${defs})`].join(' ')
+  return [`PARTITION BY RANGE${columnsWord}`, cols, definitions.length ? `(${defs})` : null].filter(hasVal).join(' ')
 }
 // ALTER TABLE partition forms that render as a whole statement tail. Returns null for the rest.
 function alterPartitionSpecialToSQL(expr) {
