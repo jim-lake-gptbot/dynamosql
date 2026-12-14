@@ -1,12 +1,13 @@
 import { zstdDecompressSync } from 'node:zlib';
 
-import { SQLError } from '../../../error';
-import { escapeIdentifier } from '../../../tools/dynamodb_helper';
-import { parallelLimit } from '../../../tools/parallel_limit';
-import { isColumnRef } from '../../helpers/ast_helper';
-import { SQLDate } from '../../types/sql_date';
-import { SQLDateTime } from '../../types/sql_datetime';
-import { SQLTime } from '../../types/sql_time';
+import { SQLError } from '@/error';
+import { isColumnRef } from '@/lib/helpers/ast_helper';
+import { SQLDate } from '@/lib/types/sql_date';
+import { SQLDateTime } from '@/lib/types/sql_datetime';
+import { SQLTime } from '@/lib/types/sql_time';
+import { escapeIdentifier } from '@/tools/dynamodb_helper';
+import type { ItemRecord } from '@/tools/dynamodb_helper';
+import { parallelLimit } from '@/tools/parallel_limit';
 
 import { findTable, primaryColumnsOf, toTableInfo } from './catalog';
 import {
@@ -31,7 +32,6 @@ import {
   keyLiteral,
 } from './write';
 
-import type { ItemRecord } from '../../../tools/dynamodb_helper';
 import type {
   CellRow,
   CellValue,

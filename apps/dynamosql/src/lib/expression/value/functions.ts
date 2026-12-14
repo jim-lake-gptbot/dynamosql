@@ -1,8 +1,8 @@
 import { setTimeout as sleepTimer } from 'node:timers/promises';
 
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
-import { convertNum } from '../../helpers/sql_conversion';
+import { SQLError } from '@/error';
+import { assertArgCount } from '@/lib/helpers/arg_count';
+import { convertNum } from '@/lib/helpers/sql_conversion';
 
 import { convertHandler } from './cast';
 import { CompareFunctions } from './func_compare';

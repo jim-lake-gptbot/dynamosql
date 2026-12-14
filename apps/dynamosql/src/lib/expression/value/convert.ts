@@ -1,8 +1,5 @@
-import {
-  FAMILY_BY_MYSQL_TYPE,
-  INTEGER_FAMILIES,
-} from '../../../constants/mysql_type';
-import { SQLError } from '../../../error';
+import { FAMILY_BY_MYSQL_TYPE, INTEGER_FAMILIES } from '@/constants/mysql_type';
+import { SQLError } from '@/error';
 import {
   convertDate,
   convertDateTime,
@@ -10,9 +7,9 @@ import {
   convertString,
   convertTime,
   roundDecimalText,
-} from '../../helpers/sql_conversion';
+} from '@/lib/helpers/sql_conversion';
+import type { MysqlValue } from '@/lib/types/value_type';
 
-import type { MysqlValue } from '../../types/value_type';
 import type { MysqlTypeInfo } from '../mysql_type';
 
 export function coerceValue(

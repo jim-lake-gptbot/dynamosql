@@ -3,13 +3,13 @@ import {
   INTEGER_FAMILIES,
   NUMERIC_FAMILIES,
   TEMPORAL_FAMILIES,
-} from '../../../constants/mysql_type';
-import { SQLError } from '../../../error';
-import { getFunctionName } from '../../helpers/ast_helper';
-import { isCaseInsensitive, stringCompare } from '../../helpers/collation';
-import { jsonCompare } from '../../helpers/json_compare';
-import { TEXT_FAMILIES } from '../../helpers/json_helper';
-import { likeToRegExp } from '../../helpers/like_helper';
+} from '@/constants/mysql_type';
+import { SQLError } from '@/error';
+import { getFunctionName } from '@/lib/helpers/ast_helper';
+import { isCaseInsensitive, stringCompare } from '@/lib/helpers/collation';
+import { jsonCompare } from '@/lib/helpers/json_compare';
+import { TEXT_FAMILIES } from '@/lib/helpers/json_helper';
+import { likeToRegExp } from '@/lib/helpers/like_helper';
 import {
   convertBigInt,
   convertBooleanValue,
@@ -18,8 +18,12 @@ import {
   convertString,
   convertTime,
   convertTruthValue,
-} from '../../helpers/sql_conversion';
-import { SQLJson } from '../../types/sql_json';
+} from '@/lib/helpers/sql_conversion';
+import type { SQLDate } from '@/lib/types/sql_date';
+import type { SQLDateTime } from '@/lib/types/sql_datetime';
+import { SQLJson } from '@/lib/types/sql_json';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { getExprCollation } from '../collation';
 import { isStrictWrite } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
@@ -27,9 +31,6 @@ import { getExprMysqlType } from '../mysql_type';
 import { getValue } from './get_value';
 import { numericOperandValue } from './leaf_values';
 
-import type { SQLDate } from '../../types/sql_date';
-import type { SQLDateTime } from '../../types/sql_datetime';
-import type { MysqlValue } from '../../types/value_type';
 import type { ExprArgument } from '../collation';
 import type { GetValueResult } from '../evaluate';
 import type { CompileState, SyncGetValueResult } from './types';

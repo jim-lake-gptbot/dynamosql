@@ -1,3 +1,6 @@
+import type { COLLATIONS } from '@/constants/mysql';
+import type { FieldInfo, Types } from '@/types';
+
 import {
   getSourceName,
   isBaseFrom,
@@ -7,8 +10,6 @@ import {
 } from './ast_helper';
 import { convertType } from './column_type_helper';
 
-import type { COLLATIONS } from '../../constants/mysql';
-import type { FieldInfo, Types } from '../../types';
 import type { QueryColumnInfo, TableInfoMap } from '../engine';
 import type { MysqlTypeInfo } from '../expression/mysql_type';
 import type { MysqlType, MysqlValue } from '../types/value_type';

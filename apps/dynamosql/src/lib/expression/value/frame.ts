@@ -1,4 +1,4 @@
-import { SQLError } from '../../../error';
+import { SQLError } from '@/error';
 
 import type { Frame, FrameBound } from '../evaluate';
 import type { FrameBoundNode, WindowOver, WindowSpecification } from './types';

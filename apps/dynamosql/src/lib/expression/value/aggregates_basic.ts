@@ -1,10 +1,8 @@
-import {
-  FAMILY_BY_MYSQL_TYPE,
-  INTEGER_FAMILIES,
-} from '../../../constants/mysql_type';
-import { SQLError } from '../../../error';
-import { foldString, stringCompare } from '../../helpers/collation';
-import { jsonCompare } from '../../helpers/json_compare';
+import { FAMILY_BY_MYSQL_TYPE, INTEGER_FAMILIES } from '@/constants/mysql_type';
+import { SQLError } from '@/error';
+import type { SourceRow } from '@/lib/handler_types';
+import { foldString, stringCompare } from '@/lib/helpers/collation';
+import { jsonCompare } from '@/lib/helpers/json_compare';
 import {
   convertBigInt,
   convertDateTimeOrDate,
@@ -12,18 +10,18 @@ import {
   convertString,
   convertTime,
   roundDecimalText,
-} from '../../helpers/sql_conversion';
+} from '@/lib/helpers/sql_conversion';
+import type { SQLDate } from '@/lib/types/sql_date';
+import type { SQLDateTime } from '@/lib/types/sql_datetime';
+import type { SQLJson } from '@/lib/types/sql_json';
+import type { SQLTime } from '@/lib/types/sql_time';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { getExprCollation } from '../collation/collation_expression';
 import { getExprMysqlType } from '../mysql_type';
 
 import { getValue } from './get_value';
 
-import type { SourceRow } from '../../handler_types';
-import type { SQLDate } from '../../types/sql_date';
-import type { SQLDateTime } from '../../types/sql_datetime';
-import type { SQLJson } from '../../types/sql_json';
-import type { SQLTime } from '../../types/sql_time';
-import type { MysqlValue } from '../../types/value_type';
 import type { AccumulatorFactory, EvaluationState, RowFunc } from '../evaluate';
 import type { AggregateFunction, CompileState } from './types';
 import type { AggrFunc, ExpressionValue } from 'node-sql-parser/build/mysql';

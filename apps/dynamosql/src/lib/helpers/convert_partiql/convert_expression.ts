@@ -2,14 +2,15 @@ import {
   COERCIBILITY,
   getExprCoercibility,
   getExprCollation,
-} from '../../expression/collation';
-import { isSelectSubquery } from '../../expression/evaluate';
+} from '@/lib/expression/collation';
+import type { ExprArgument } from '@/lib/expression/collation';
+import { isSelectSubquery } from '@/lib/expression/evaluate';
+
 import { isCaseInsensitive, isPadCollation } from '../collation';
 import { staticCell } from '../run_value';
 
 import { convertValueExpression, convertWhere } from './convert_where';
 
-import type { ExprArgument } from '../../expression/collation';
 import type { ConvertWhereState, ConvertResult } from './convert_where';
 import type { ExpressionValue, Binary } from 'node-sql-parser/build/mysql';
 

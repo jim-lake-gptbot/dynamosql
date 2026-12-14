@@ -1,7 +1,8 @@
-import { COLLATIONS } from '../../constants/mysql';
-import { MAX_LONGBLOB_BYTES } from '../../constants/mysql_type';
-import { SQLError } from '../../error';
-import { Types } from '../../types';
+import { COLLATIONS } from '@/constants/mysql';
+import { MAX_LONGBLOB_BYTES } from '@/constants/mysql_type';
+import { SQLError } from '@/error';
+import { Types } from '@/types';
+
 import { NON_STRING_TYPES } from '../engine/helpers/cell_convert';
 import { getExprMysqlType } from '../expression/mysql_type';
 

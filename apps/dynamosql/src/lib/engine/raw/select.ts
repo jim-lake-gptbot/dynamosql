@@ -1,12 +1,11 @@
 import { logger } from '@dynamosql/shared';
 
+import { COLLATIONS } from '@/constants/mysql';
+import { SQLError } from '@/error';
+import { convertWhere } from '@/lib/helpers/convert_partiql/convert_where';
+import { SQLJson } from '@/lib/types/sql_json';
 import type { ItemRecord } from '@/tools/dynamodb';
 import { escapeIdentifier, valueToNative } from '@/tools/dynamodb_helper';
-
-import { COLLATIONS } from '../../../constants/mysql';
-import { SQLError } from '../../../error';
-import { convertWhere } from '../../helpers/convert_partiql/convert_where';
-import { SQLJson } from '../../types/sql_json';
 
 import { getKeyColumns } from './ddl';
 

@@ -2,7 +2,11 @@ import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 
 import { createIndexEncoder } from '@dynamosql/mvcc-index-encode';
 
-import { escapeIdentifier, escapeValue } from '../../../tools/dynamodb_helper';
+import type { DynamoDBClient } from '@/lib/handler_types';
+import type { Session } from '@/session';
+import type { KeyDefinition } from '@/tools/dynamodb';
+import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
+import type { ItemRecord } from '@/tools/dynamodb_helper';
 
 import {
   indexColumnsFor,
@@ -11,10 +15,6 @@ import {
   resolveColumns,
 } from './catalog';
 
-import type { Session } from '../../../session';
-import type { KeyDefinition } from '../../../tools/dynamodb';
-import type { ItemRecord } from '../../../tools/dynamodb_helper';
-import type { DynamoDBClient } from '../../handler_types';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import type {
   ColumnDef,

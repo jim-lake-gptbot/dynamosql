@@ -1,6 +1,7 @@
-import { SQLError } from '../../../error';
-import { statementTimeCell } from '../../helpers/column_default';
-import { evaluateDuplicateUpdate } from '../../helpers/duplicate_update';
+import { SQLError } from '@/error';
+import { statementTimeCell } from '@/lib/helpers/column_default';
+import { evaluateDuplicateUpdate } from '@/lib/helpers/duplicate_update';
+
 import { cellValueEqual } from '../helpers/cell_convert';
 
 import * as Storage from './storage';

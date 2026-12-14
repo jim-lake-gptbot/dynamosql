@@ -1,15 +1,16 @@
-import { SQLError } from '../../../error';
-import { convertNum, convertString } from '../../helpers/sql_conversion';
-import { compareKeyValues } from '../../helpers/stage_keys';
-import { SQLJson } from '../../types/sql_json';
+import { SQLError } from '@/error';
+import type { SourceRow } from '@/lib/handler_types';
+import { convertNum, convertString } from '@/lib/helpers/sql_conversion';
+import { compareKeyValues } from '@/lib/helpers/stage_keys';
+import { SQLJson } from '@/lib/types/sql_json';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { getExprCollation } from '../collation';
 import { getExprMysqlType } from '../mysql_type';
 
 import { compileNode } from './func_json_common';
 import { getValue } from './get_value';
 
-import type { SourceRow } from '../../handler_types';
-import type { MysqlValue } from '../../types/value_type';
 import type { ExprArgument } from '../collation';
 import type { AccumulatorFactory, EvaluationState, RowFunc } from '../evaluate';
 import type { AggregateFunction, CompileState } from './types';

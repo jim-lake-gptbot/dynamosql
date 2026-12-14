@@ -1,7 +1,9 @@
 import { zstdDecompressSync } from 'node:zlib';
 
-import { escapeIdentifier, escapeValue } from '../../../tools/dynamodb_helper';
-import { parallelLimit } from '../../../tools/parallel_limit';
+import type { DynamoDBClient } from '@/lib/handler_types';
+import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
+import type { ItemRecord } from '@/tools/dynamodb_helper';
+import { parallelLimit } from '@/tools/parallel_limit';
 
 import { keyText } from './select';
 import {
@@ -12,8 +14,6 @@ import {
   tableEncoders,
 } from './storage';
 
-import type { ItemRecord } from '../../../tools/dynamodb_helper';
-import type { DynamoDBClient } from '../../handler_types';
 import type { MvccContext } from './storage';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 

@@ -1,13 +1,13 @@
+import { SQLError } from '@/error';
+import type { Session } from '@/session';
 import { drainBoth } from '@/tools/drain_both';
 
-import { SQLError } from '../../error';
 import { compileAsync } from '../expression/value';
 
 import { getSourceName, isOuterGroupLeader } from './ast_helper';
 import { bindRefs, bindingsFor } from './lateral';
 import { convertTruthValue } from './sql_conversion';
 
-import type { Session } from '../../session';
 import type { Row, SourceMap, TableInfoMap } from '../engine';
 import type { EvaluationState, GetValueResult } from '../expression';
 import type { DynamoDBClient, SourceRow } from '../handler_types';

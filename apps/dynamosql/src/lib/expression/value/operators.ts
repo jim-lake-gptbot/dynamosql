@@ -1,4 +1,4 @@
-import { SQLError } from '../../../error';
+import { SQLError } from '@/error';
 import {
   convertBigInt,
   convertDateTimeOrDate,
@@ -6,8 +6,14 @@ import {
   convertString,
   numericConverter,
   roundDecimalText,
-} from '../../helpers/sql_conversion';
-import { createSQLInterval } from '../../types/sql_interval';
+} from '@/lib/helpers/sql_conversion';
+import type { SQLDate } from '@/lib/types/sql_date';
+import type { SQLDateTime } from '@/lib/types/sql_datetime';
+import { createSQLInterval } from '@/lib/types/sql_interval';
+import type { SQLInterval } from '@/lib/types/sql_interval';
+import type { SQLTime } from '@/lib/types/sql_time';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { isStrictWrite } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
 
@@ -41,11 +47,6 @@ import { soundsLikeOperator } from './func_string_encoding';
 import { notRegexpOperator, regexpOperator } from './func_string_regexp';
 import { bitIntegerConverter, numericOperandValue } from './leaf_values';
 
-import type { SQLDate } from '../../types/sql_date';
-import type { SQLDateTime } from '../../types/sql_datetime';
-import type { SQLInterval } from '../../types/sql_interval';
-import type { SQLTime } from '../../types/sql_time';
-import type { MysqlValue } from '../../types/value_type';
 import type { GetValueResult } from '../evaluate';
 import type { CompileState, OperatorHandler } from './types';
 import type { Binary } from 'node-sql-parser/build/mysql';

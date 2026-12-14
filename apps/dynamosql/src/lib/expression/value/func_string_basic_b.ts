@@ -1,12 +1,12 @@
-import { FAMILY_BY_MYSQL_TYPE } from '../../../constants/mysql_type';
-import {
-  MAX_PACKET_BYTES,
-  MAX_STRING_BYTES,
-} from '../../../constants/string_limits';
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
-import { isCaseInsensitive, stringCompare } from '../../helpers/collation';
-import { convertNum, convertString } from '../../helpers/sql_conversion';
+import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
+import { MAX_PACKET_BYTES, MAX_STRING_BYTES } from '@/constants/string_limits';
+import { SQLError } from '@/error';
+import type { SourceRow } from '@/lib/handler_types';
+import { assertArgCount } from '@/lib/helpers/arg_count';
+import { isCaseInsensitive, stringCompare } from '@/lib/helpers/collation';
+import { convertNum, convertString } from '@/lib/helpers/sql_conversion';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { getExprCollation } from '../collation';
 import { getExprMysqlType } from '../mysql_type';
 
@@ -18,8 +18,6 @@ import {
 } from './func_string_encoding';
 import { getValue } from './get_value';
 
-import type { SourceRow } from '../../handler_types';
-import type { MysqlValue } from '../../types/value_type';
 import type { EvaluationState, GetValueResult } from '../evaluate';
 import type { CompileState, FunctionHandler } from './types';
 import type { Function as FunctionExpr } from 'node-sql-parser/build/mysql';

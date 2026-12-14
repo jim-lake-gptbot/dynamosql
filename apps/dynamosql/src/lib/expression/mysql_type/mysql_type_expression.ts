@@ -1,4 +1,4 @@
-import { COLLATIONS } from '../../../constants/mysql';
+import { COLLATIONS } from '@/constants/mysql';
 import {
   DEFAULT_DECIMAL_PRECISION,
   FAMILY_BY_MYSQL_TYPE,
@@ -8,13 +8,16 @@ import {
   MAX_JSON_BYTES,
   MAX_LONGBLOB_BYTES,
   TEMPORAL_TEXT_CHARS,
-} from '../../../constants/mysql_type';
-import { SYSTEM_VARIABLE_TYPES } from '../../../constants/system_variables';
-import { SQLError } from '../../../error';
-import { getFunctionName } from '../../helpers/ast_helper';
-import { normalizeFloat } from '../../helpers/column_type_helper';
-import { integerDigits, integerInfo } from '../../helpers/merge_types';
-import { getDecimals } from '../../helpers/sql_conversion';
+} from '@/constants/mysql_type';
+import { SYSTEM_VARIABLE_TYPES } from '@/constants/system_variables';
+import { SQLError } from '@/error';
+import type { QueryColumnInfo } from '@/lib/engine';
+import { getFunctionName } from '@/lib/helpers/ast_helper';
+import { normalizeFloat } from '@/lib/helpers/column_type_helper';
+import { integerDigits, integerInfo } from '@/lib/helpers/merge_types';
+import { getDecimals } from '@/lib/helpers/sql_conversion';
+import type { MysqlType } from '@/lib/types/value_type';
+
 import {
   COERCIBILITY,
   getExprCoercibility,
@@ -24,8 +27,6 @@ import { isSelectSubquery } from '../evaluate';
 
 import { aggregateRules, functionRules } from './functions';
 
-import type { QueryColumnInfo } from '../../engine';
-import type { MysqlType } from '../../types/value_type';
 import type { ExprArgument } from '../collation';
 import type { EvaluationState } from '../evaluate';
 import type { BoundValueNode } from '../value/leaf_values';

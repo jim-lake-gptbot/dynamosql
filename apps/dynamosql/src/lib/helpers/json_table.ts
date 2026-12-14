@@ -1,4 +1,5 @@
-import { SQLError } from '../../error';
+import { SQLError } from '@/error';
+
 import { getExprMysqlType } from '../expression/mysql_type';
 import { SQLJson } from '../types/sql_json';
 

@@ -1,17 +1,16 @@
 import { logger } from '@dynamosql/shared';
 
+import { NoSingleOperationError } from '@/error';
+import {
+  convertValueExpression,
+  convertWhere,
+} from '@/lib/helpers/convert_partiql/convert_where';
 import type { SetRowByKeys, ItemRecord } from '@/tools/dynamodb';
 import {
   escapeIdentifier,
   escapeValue,
   valueToNative,
 } from '@/tools/dynamodb_helper';
-
-import { NoSingleOperationError } from '../../../error';
-import {
-  convertValueExpression,
-  convertWhere,
-} from '../../helpers/convert_partiql/convert_where';
 
 import { toJsonNative } from './insert';
 

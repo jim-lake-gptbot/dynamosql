@@ -1,5 +1,7 @@
-import { SQLError } from '../../../error';
-import { escapeIdentifier } from '../../../tools/dynamodb_helper';
+import { SQLError } from '@/error';
+import { escapeIdentifier } from '@/tools/dynamodb_helper';
+import type { ItemRecord } from '@/tools/dynamodb_helper';
+
 import { cellConvert } from '../helpers/cell_convert';
 
 import { toTableInfo } from './catalog';
@@ -21,7 +23,6 @@ import {
   startWrite,
 } from './write';
 
-import type { ItemRecord } from '../../../tools/dynamodb_helper';
 import type { AffectedResult, CellRow, InsertParams } from '../index';
 import type { DataKey } from './write';
 

@@ -1,6 +1,7 @@
+import type { Session } from '@/session';
+
 import * as SchemaManager from '../schema_manager';
 
-import type { Session } from '../../session';
 import type { Engine } from '../engine';
 import type { DynamoDBClient } from '../handler_types';
 

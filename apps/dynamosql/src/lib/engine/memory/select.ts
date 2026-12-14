@@ -1,7 +1,10 @@
 import BTree from 'sorted-btree';
 
-import { SQLError } from '../../../error';
-import { staticCell } from '../../helpers/run_value';
+import { SQLError } from '@/error';
+import type { EvaluationState } from '@/lib/expression/evaluate';
+import type { HashUniqueMakeKeyResult } from '@/lib/helpers/hash_unique_index';
+import { staticCell } from '@/lib/helpers/run_value';
+
 import { cellConvert } from '../helpers/cell_convert';
 
 import * as Storage from './storage';
@@ -15,8 +18,6 @@ import type {
   CellRow,
   CellValue,
 } from '..';
-import type { EvaluationState } from '../../expression/evaluate';
-import type { HashUniqueMakeKeyResult } from '../../helpers/hash_unique_index';
 import type { IndexKey, TableData } from './storage';
 import type { BaseFrom, ExpressionValue } from 'node-sql-parser/build/mysql';
 

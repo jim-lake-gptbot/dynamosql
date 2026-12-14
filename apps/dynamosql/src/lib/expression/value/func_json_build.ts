@@ -1,13 +1,14 @@
-import { FAMILY_BY_MYSQL_TYPE } from '../../../constants/mysql_type';
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
+import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
+import { SQLError } from '@/error';
+import { assertArgCount } from '@/lib/helpers/arg_count';
 import {
   TEXT_FAMILIES,
   _isRecord,
   compileDocument,
   compileJsonText,
-} from '../../helpers/json_helper';
-import { SQLJson } from '../../types/sql_json';
+} from '@/lib/helpers/json_helper';
+import { SQLJson } from '@/lib/types/sql_json';
+
 import { getExprMysqlType } from '../mysql_type';
 
 import { compileJsonArgs, compileNode } from './func_json_common';

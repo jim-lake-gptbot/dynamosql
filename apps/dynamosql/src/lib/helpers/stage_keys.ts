@@ -1,4 +1,5 @@
-import { COLLATIONS } from '../../constants/mysql';
+import { COLLATIONS } from '@/constants/mysql';
+
 import { SQLJson } from '../types/sql_json';
 
 import { foldString, stringCompare } from './collation';

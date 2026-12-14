@@ -1,10 +1,12 @@
-import { SQLError } from '../../../error';
+import { SQLError } from '@/error';
+import type { SourceRow } from '@/lib/handler_types';
 import {
   convertBigInt,
   convertNum,
   numericConverter,
   roundDecimalText,
-} from '../../helpers/sql_conversion';
+} from '@/lib/helpers/sql_conversion';
+
 import { isStrictWrite } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
 
@@ -12,7 +14,6 @@ import { BasicAggregateFunctions, createDistinctKey } from './aggregates_basic';
 import { ExtraAggregateFunctions } from './aggregates_extra';
 import { numericOperandValue } from './leaf_values';
 
-import type { SourceRow } from '../../handler_types';
 import type { AccumulatorFactory, EvaluationState } from '../evaluate';
 import type { AggregateFunction, CompileState } from './types';
 import type { AggrFunc } from 'node-sql-parser/build/mysql';

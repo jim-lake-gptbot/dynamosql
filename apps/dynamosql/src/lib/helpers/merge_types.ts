@@ -10,9 +10,9 @@ import {
   NUMERIC_TEXT_TYPES,
   TEMPORAL_FAMILIES,
   TEMPORAL_TEXT_CHARS,
-} from '../../constants/mysql_type';
+} from '@/constants/mysql_type';
+import type { Family } from '@/constants/mysql_type';
 
-import type { Family } from '../../constants/mysql_type';
 import type { MysqlTypeInfo } from '../expression/mysql_type';
 import type { MysqlType } from '../types/value_type';
 

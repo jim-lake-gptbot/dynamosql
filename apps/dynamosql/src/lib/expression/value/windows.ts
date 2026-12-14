@@ -1,10 +1,12 @@
-import { SQLError } from '../../../error';
-import { getFunctionName } from '../../helpers/ast_helper';
+import { SQLError } from '@/error';
+import type { SourceRow } from '@/lib/handler_types';
+import { getFunctionName } from '@/lib/helpers/ast_helper';
 import {
   convertBigInt,
   convertNum,
   roundDecimalText,
-} from '../../helpers/sql_conversion';
+} from '@/lib/helpers/sql_conversion';
+
 import { getExprCollation } from '../collation';
 import { getExprMysqlType } from '../mysql_type';
 
@@ -14,7 +16,6 @@ import { WindowAggregateFunctions } from './windows_aggr';
 import { WindowRankFunctions } from './windows_rank';
 import { WindowValueFunctions } from './windows_value';
 
-import type { SourceRow } from '../../handler_types';
 import type { ExprArgument } from '../collation';
 import type {
   EvaluationState,

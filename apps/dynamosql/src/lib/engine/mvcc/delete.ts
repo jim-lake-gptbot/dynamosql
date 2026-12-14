@@ -1,6 +1,6 @@
-import { NoSingleOperationError } from '../../../error';
-import { escapeIdentifier } from '../../../tools/dynamodb_helper';
-import { isColumnRef } from '../../helpers/ast_helper';
+import { NoSingleOperationError } from '@/error';
+import { isColumnRef } from '@/lib/helpers/ast_helper';
+import { escapeIdentifier } from '@/tools/dynamodb_helper';
 
 import { primaryColumnsOf } from './catalog';
 import { firstVisibleVersion, tableEncoders } from './storage';

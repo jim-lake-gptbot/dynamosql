@@ -1,11 +1,11 @@
 import { logger } from '@dynamosql/shared';
 
-import { COLLATIONS } from '../../../constants/mysql';
-import { FAMILY_BY_MYSQL_TYPE } from '../../../constants/mysql_type';
-import { SQLError } from '../../../error';
-import { uniqueIndexName } from '../../helpers/unique_index';
+import { COLLATIONS } from '@/constants/mysql';
+import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
+import { SQLError } from '@/error';
+import { uniqueIndexName } from '@/lib/helpers/unique_index';
+import type { MysqlType } from '@/lib/types/value_type';
 
-import type { MysqlType } from '../../types/value_type';
 import type {
   TableInfoParams,
   TableInfo,

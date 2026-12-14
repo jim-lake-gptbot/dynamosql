@@ -1,10 +1,9 @@
 import { logger } from '@dynamosql/shared';
 
+import { NoSingleOperationError } from '@/error';
+import { convertWhere } from '@/lib/helpers/convert_partiql/convert_where';
 import type { KeyValue } from '@/tools/dynamodb';
 import { escapeIdentifier } from '@/tools/dynamodb_helper';
-
-import { NoSingleOperationError } from '../../../error';
-import { convertWhere } from '../../helpers/convert_partiql/convert_where';
 
 import type { DeleteParams, MultiDeleteParams, AffectedResult } from '../index';
 

@@ -1,5 +1,6 @@
-import { SQLError } from '../../error';
-import { Types } from '../../types';
+import { SQLError } from '@/error';
+import type { Session } from '@/session';
+import { Types } from '@/types';
 
 import {
   getNullableFroms,
@@ -19,7 +20,6 @@ import { loadJsonTable } from './json_table';
 import { bindingsFor, bindRefs, findOuterRefs } from './lateral';
 import { calcColumns } from './query_columns';
 
-import type { Session } from '../../session';
 import type {
   CellRow,
   OrderBySpec,

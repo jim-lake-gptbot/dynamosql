@@ -1,13 +1,13 @@
-import { SQLError } from '../../error';
+import type { COLLATIONS } from '@/constants/mysql';
+import { SQLError } from '@/error';
+import type { Session } from '@/session';
+import type { Types } from '@/types';
 
 import * as InformationSchemaEngine from './information_schema';
 import * as MemoryEngine from './memory';
 import * as MvccEngine from './mvcc';
 import * as RawEngine from './raw';
 
-import type { COLLATIONS } from '../../constants/mysql';
-import type { Session } from '../../session';
-import type { Types } from '../../types';
 import type { SubqueryValues } from '../expression';
 import type {
   DynamoDBClient,

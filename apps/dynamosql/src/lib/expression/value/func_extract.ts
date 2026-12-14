@@ -1,13 +1,13 @@
 import {
   convertDateTimeOrDate,
   convertTime,
-} from '../../helpers/sql_conversion';
+} from '@/lib/helpers/sql_conversion';
+import type { SQLDateTime } from '@/lib/types/sql_datetime';
+import type { MysqlValue } from '@/lib/types/value_type';
 
 import { weekOf, wallDay } from './func_date_calc';
 import { getValue } from './get_value';
 
-import type { SQLDateTime } from '../../types/sql_datetime';
-import type { MysqlValue } from '../../types/value_type';
 import type { GetValueResult } from '../evaluate';
 import type { CompileState } from './types';
 import type { ExtractFunc } from 'node-sql-parser/build/mysql';

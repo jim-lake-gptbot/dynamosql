@@ -1,4 +1,4 @@
-import { SQLError } from '../../../error';
+import { SQLError } from '@/error';
 
 import type { ChangedResult, AffectedResult, OptimizeMessage } from '../index';
 

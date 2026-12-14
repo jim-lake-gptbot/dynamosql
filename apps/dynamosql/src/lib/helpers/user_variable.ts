@@ -1,13 +1,13 @@
-import { COLLATIONS } from '../../constants/mysql';
+import { COLLATIONS } from '@/constants/mysql';
 import {
   FAMILY_BY_MYSQL_TYPE,
   INTEGER_FAMILIES,
   TEMPORAL_FAMILIES,
-} from '../../constants/mysql_type';
+} from '@/constants/mysql_type';
+import type { Session } from '@/session';
 
 import { convertNum, convertString } from './sql_conversion';
 
-import type { Session } from '../../session';
 import type { MysqlTypeInfo } from '../expression/mysql_type';
 import type { MysqlType, MysqlValue } from '../types/value_type';
 

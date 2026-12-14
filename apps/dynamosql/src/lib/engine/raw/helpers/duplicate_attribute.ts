@@ -1,7 +1,6 @@
+import type { CellValue } from '@/lib/engine/index';
 import type { AttributeValue, NativeType } from '@/tools/dynamodb';
 import { nativeToValue, valueToNative } from '@/tools/dynamodb_helper';
-
-import type { CellValue } from '../../index';
 
 export function orNull(cell: CellValue | undefined): CellValue {
   return cell ?? null;

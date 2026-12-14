@@ -1,11 +1,11 @@
 import { zstdCompressSync } from 'node:zlib';
 
-import { SQLError } from '../../../error';
-import { SQLDate } from '../../types/sql_date';
-import { SQLDateTime } from '../../types/sql_datetime';
-import { SQLTime } from '../../types/sql_time';
+import { SQLError } from '@/error';
+import { SQLDate } from '@/lib/types/sql_date';
+import { SQLDateTime } from '@/lib/types/sql_datetime';
+import { SQLTime } from '@/lib/types/sql_time';
+import type { ItemRecord } from '@/tools/dynamodb_helper';
 
-import type { ItemRecord } from '../../../tools/dynamodb_helper';
 import type { CellRow, CellValue } from '../index';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import type { ColumnDef, TableDef } from '@dynamodb/mvcc-types';

@@ -7,28 +7,29 @@ import {
 } from 'node:crypto';
 import { deflateSync, inflateSync } from 'node:zlib';
 
-import { CHARSETS, COLLATIONS } from '../../../constants/mysql';
+import { CHARSETS, COLLATIONS } from '@/constants/mysql';
 import {
   FAMILY_BY_MYSQL_TYPE,
   INTEGER_FAMILIES,
   NUMERIC_FAMILIES,
-} from '../../../constants/mysql_type';
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
-import { COLLATION_CHARSET_MAP } from '../../helpers/charset';
-import { collationName } from '../../helpers/collation';
+} from '@/constants/mysql_type';
+import { SQLError } from '@/error';
+import { assertArgCount } from '@/lib/helpers/arg_count';
+import { COLLATION_CHARSET_MAP } from '@/lib/helpers/charset';
+import { collationName } from '@/lib/helpers/collation';
 import {
   convertBigInt,
   convertNum,
   convertString,
-} from '../../helpers/sql_conversion';
+} from '@/lib/helpers/sql_conversion';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { getExprCoercibility, getExprCollation } from '../collation';
 import { getExprMysqlType } from '../mysql_type';
 
 import { equalsOperator } from './func_comparison';
 import { getValue } from './get_value';
 
-import type { MysqlValue } from '../../types/value_type';
 import type { ExprArgument } from '../collation/types';
 import type { GetValueResult, RowFunc } from '../evaluate';
 import type {

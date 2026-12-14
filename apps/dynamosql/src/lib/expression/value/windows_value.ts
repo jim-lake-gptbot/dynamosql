@@ -1,11 +1,11 @@
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
+import { SQLError } from '@/error';
+import type { SourceRow } from '@/lib/handler_types';
+import { assertArgCount } from '@/lib/helpers/arg_count';
+import type { MysqlValue } from '@/lib/types/value_type';
 
 import { resolveFrame } from './frame';
 import { getValue, getValueAsync } from './get_value';
 
-import type { SourceRow } from '../../handler_types';
-import type { MysqlValue } from '../../types/value_type';
 import type { EvaluationState } from '../evaluate';
 import type { CompileState, WindowFunction } from './types';
 import type { Function as FunctionExpr } from 'node-sql-parser/build/mysql';

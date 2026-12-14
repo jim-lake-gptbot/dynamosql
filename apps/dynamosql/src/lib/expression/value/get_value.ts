@@ -1,7 +1,6 @@
-import { toBigInt } from '@/tools/safe_convert';
-
-import { SQLError } from '../../../error';
-import { getFunctionName } from '../../helpers/ast_helper';
+import { SQLError } from '@/error';
+import type { SourceRow } from '@/lib/handler_types';
+import { getFunctionName } from '@/lib/helpers/ast_helper';
 import {
   convertDate,
   convertDateTime,
@@ -9,8 +8,11 @@ import {
   convertTime,
   getDecimals,
   stringToTime,
-} from '../../helpers/sql_conversion';
-import { MAX_TIME_SECONDS } from '../../types/sql_time';
+} from '@/lib/helpers/sql_conversion';
+import { MAX_TIME_SECONDS } from '@/lib/types/sql_time';
+import type { MysqlValue } from '@/lib/types/value_type';
+import { toBigInt } from '@/tools/safe_convert';
+
 import { isSelectSubquery, unescapeLiteral } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type/mysql_type_expression';
 
@@ -31,8 +33,6 @@ import {
 import { OperatorHandlers } from './operators';
 import { compileWindow } from './windows';
 
-import type { SourceRow } from '../../handler_types';
-import type { MysqlValue } from '../../types/value_type';
 import type { EvaluationState, GetValueResult } from '../evaluate';
 import type { CastNode } from './cast';
 import type { AssignNode, BoundValueNode, LiteralNode } from './leaf_values';

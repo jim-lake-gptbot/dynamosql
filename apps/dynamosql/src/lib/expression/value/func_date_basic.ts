@@ -1,6 +1,6 @@
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
-import { dateFormat } from '../../helpers/date_format';
+import { SQLError } from '@/error';
+import { assertArgCount } from '@/lib/helpers/arg_count';
+import { dateFormat } from '@/lib/helpers/date_format';
 import {
   convertDate,
   convertDateTime,
@@ -8,16 +8,17 @@ import {
   convertString,
   roundDecimalText,
   truncateDecimalText,
-} from '../../helpers/sql_conversion';
-import { offsetAtTime } from '../../helpers/timezone';
-import { SQLDate } from '../../types/sql_date';
-import { createSQLDateTime, SQLDateTime } from '../../types/sql_datetime';
+} from '@/lib/helpers/sql_conversion';
+import { offsetAtTime } from '@/lib/helpers/timezone';
+import { SQLDate } from '@/lib/types/sql_date';
+import { createSQLDateTime, SQLDateTime } from '@/lib/types/sql_datetime';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { getExprMysqlType } from '../mysql_type';
 import { temporalArgumentScale } from '../mysql_type/functions';
 
 import { getValue } from './get_value';
 
-import type { MysqlValue } from '../../types/value_type';
 import type { GetValueResult, RowFunc } from '../evaluate';
 import type { CompileState, FunctionHandler } from './types';
 import type { Function as FunctionExpr } from 'node-sql-parser/build/mysql';

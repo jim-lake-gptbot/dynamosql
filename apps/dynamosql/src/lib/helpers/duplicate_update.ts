@@ -1,7 +1,8 @@
+import type { Session } from '@/session';
+
 import { getFunctionName, walkColumnRefs } from './ast_helper';
 import { evaluateCell } from './run_value';
 
-import type { Session } from '../../session';
 import type {
   CellRow,
   CellValue,

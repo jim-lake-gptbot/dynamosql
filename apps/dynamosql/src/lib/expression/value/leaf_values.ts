@@ -1,13 +1,16 @@
-import { SQLError } from '../../../error';
-import GlobalSettings from '../../../global_settings';
+import { SQLError } from '@/error';
+import GlobalSettings from '@/global_settings';
+import type { QueryColumnInfo } from '@/lib/engine';
 import {
   convertBigInt,
   NUMERIC_PREFIX,
   NUMERIC_STRING,
   numericConverter,
   roundDecimalText,
-} from '../../helpers/sql_conversion';
-import { toUserVariable } from '../../helpers/user_variable';
+} from '@/lib/helpers/sql_conversion';
+import { toUserVariable } from '@/lib/helpers/user_variable';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { getExprCollation } from '../collation';
 import { isStrictWrite, unescapeLiteral } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
@@ -15,8 +18,6 @@ import { isBinaryLiteral } from '../mysql_type/mysql_type_expression';
 
 import { getValue } from './get_value';
 
-import type { QueryColumnInfo } from '../../engine';
-import type { MysqlValue } from '../../types/value_type';
 import type { ExprArgument } from '../collation';
 import type { GetValueResult } from '../evaluate';
 import type { CompileState, SyncGetValueResult } from './types';

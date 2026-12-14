@@ -1,18 +1,19 @@
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
+import { SQLError } from '@/error';
+import { assertArgCount } from '@/lib/helpers/arg_count';
 import {
   convertBigInt,
   convertNum,
   numericConverter,
   roundDecimalText,
-} from '../../helpers/sql_conversion';
+} from '@/lib/helpers/sql_conversion';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { isStrictWrite } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
 
 import { getValue } from './get_value';
 import { numericOperandValue } from './leaf_values';
 
-import type { MysqlValue } from '../../types/value_type';
 import type { GetValueResult } from '../evaluate';
 import type {
   CompileState,

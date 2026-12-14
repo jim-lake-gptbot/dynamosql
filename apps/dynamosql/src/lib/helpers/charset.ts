@@ -1,5 +1,5 @@
-import { CHARSETS, COLLATIONS } from '../../constants/mysql';
-import { SQLError } from '../../error';
+import { CHARSETS, COLLATIONS } from '@/constants/mysql';
+import { SQLError } from '@/error';
 
 export const CHARSET_DEFAULT_COLLATION_MAP = {
   [CHARSETS.ARMSCII8]: COLLATIONS.ARMSCII8_GENERAL_CI,

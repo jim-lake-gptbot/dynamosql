@@ -1,4 +1,4 @@
-import { concatPartLength } from '../../helpers/merge_types';
+import { concatPartLength } from '@/lib/helpers/merge_types';
 
 import { getExprMysqlType, isNullLiteral } from './mysql_type_expression';
 

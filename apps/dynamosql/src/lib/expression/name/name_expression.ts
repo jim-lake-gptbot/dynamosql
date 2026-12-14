@@ -1,4 +1,5 @@
-import { getFunctionName } from '../../helpers/ast_helper';
+import { getFunctionName } from '@/lib/helpers/ast_helper';
+
 import { unescapeLiteral } from '../evaluate';
 
 import { functionRules } from './functions';

@@ -1,5 +1,7 @@
 import { Parser } from 'node-sql-parser/build/mysql';
 
+import type { Session } from '@/session';
+
 import { cellConvert } from '../engine/helpers/cell_convert';
 import { SQLDateTime } from '../types/sql_datetime';
 
@@ -7,7 +9,6 @@ import { buildSyntheticTable, lowerKeys } from './duplicate_update';
 import { evaluateCell } from './run_value';
 import { convertString, truncateDecimalText } from './sql_conversion';
 
-import type { Session } from '../../session';
 import type { CellRow, CellValue, ColumnDef, Row } from '../engine';
 import type { CellConvertFlags } from '../engine/helpers/cell_convert';
 import type { From } from 'node-sql-parser/build/mysql';

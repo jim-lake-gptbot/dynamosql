@@ -1,5 +1,7 @@
-import { SQLError } from '../../../error';
-import { convertNum, roundDecimalText } from '../../helpers/sql_conversion';
+import { SQLError } from '@/error';
+import { convertNum, roundDecimalText } from '@/lib/helpers/sql_conversion';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { getExprMysqlType } from '../mysql_type';
 
 import { minMaxComparison } from './aggregates_basic';
@@ -7,7 +9,6 @@ import { createBitReader } from './aggregates_extra';
 import { resolveFrame } from './frame';
 import { getValue } from './get_value';
 
-import type { MysqlValue } from '../../types/value_type';
 import type { RowFunc, WindowAccumulatorFactory } from '../evaluate';
 import type { CompileState, WindowFunction } from './types';
 import type { AggrFunc } from 'node-sql-parser/build/mysql';

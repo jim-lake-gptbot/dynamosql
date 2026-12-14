@@ -1,3 +1,6 @@
+import type { DynamoDBClient } from '@/lib/handler_types';
+import type { Session } from '@/session';
+
 import * as ddl from './ddl';
 import * as delete_ from './delete';
 import * as insert from './insert';
@@ -5,8 +8,6 @@ import * as select from './select';
 import { bootstrap } from './storage';
 import { vacuum } from './vacuum';
 
-import type { Session } from '../../../session';
-import type { DynamoDBClient } from '../../handler_types';
 import type {
   AffectedResult,
   CommitParams,

@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { zstdCompressSync } from 'node:zlib';
 
-import { SQLError } from '../../../error';
-import { escapeIdentifier, escapeValue } from '../../../tools/dynamodb_helper';
+import { SQLError } from '@/error';
+import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
+import type { ItemRecord } from '@/tools/dynamodb_helper';
+
 import { cellConvert } from '../helpers/cell_convert';
 
 import { findTable, toTableInfo } from './catalog';
@@ -25,7 +27,6 @@ import {
   payloadJson,
 } from './values';
 
-import type { ItemRecord } from '../../../tools/dynamodb_helper';
 import type { CellRow, CellValue } from '../index';
 import type {
   EncodedKey,

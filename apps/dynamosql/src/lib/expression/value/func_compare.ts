@@ -1,13 +1,13 @@
-import { COLLATIONS } from '../../../constants/mysql';
-import {
-  NUMERIC_FAMILIES,
-  FAMILY_BY_MYSQL_TYPE,
-} from '../../../constants/mysql_type';
-import { assertArgCount } from '../../helpers/arg_count';
-import { stringCompare } from '../../helpers/collation';
-import { jsonCompare } from '../../helpers/json_compare';
-import { convertNum, convertTruthValue } from '../../helpers/sql_conversion';
-import { SQLJson } from '../../types/sql_json';
+import { COLLATIONS } from '@/constants/mysql';
+import { NUMERIC_FAMILIES, FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
+import type { SourceRow } from '@/lib/handler_types';
+import { assertArgCount } from '@/lib/helpers/arg_count';
+import { stringCompare } from '@/lib/helpers/collation';
+import { jsonCompare } from '@/lib/helpers/json_compare';
+import { convertNum, convertTruthValue } from '@/lib/helpers/sql_conversion';
+import { SQLJson } from '@/lib/types/sql_json';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { getExprCollation } from '../collation';
 import { isSelectSubquery } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
@@ -17,8 +17,6 @@ import { chooseCompare } from './func_comparison';
 import { getValueAsync, getValue } from './get_value';
 import { numericOperandValue } from './leaf_values';
 
-import type { SourceRow } from '../../handler_types';
-import type { MysqlValue } from '../../types/value_type';
 import type { ExprArgument } from '../collation';
 import type {
   AsyncFunc,

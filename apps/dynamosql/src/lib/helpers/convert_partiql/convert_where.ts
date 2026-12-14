@@ -1,13 +1,14 @@
-import { isSelectSubquery } from '../../expression';
+import { isSelectSubquery } from '@/lib/expression';
+import type { SubqueryValues } from '@/lib/expression';
+import type { BoundValueNode } from '@/lib/expression/value/leaf_values';
+import type { Session } from '@/session';
+
 import { getFunctionName } from '../ast_helper';
 import { staticCell } from '../run_value';
 
 import ConvertExpression from './convert_expression';
 import Functions from './functions';
 
-import type { Session } from '../../../session';
-import type { SubqueryValues } from '../../expression';
-import type { BoundValueNode } from '../../expression/value/leaf_values';
 import type { ColumnRefInfo } from '../column_ref_helper';
 import type {
   ExpressionValue,

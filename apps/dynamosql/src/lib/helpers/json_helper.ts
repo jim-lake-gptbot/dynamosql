@@ -1,5 +1,7 @@
-import { FAMILY_BY_MYSQL_TYPE } from '../../constants/mysql_type';
-import { SQLError } from '../../error';
+import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
+import type { Family } from '@/constants/mysql_type';
+import { SQLError } from '@/error';
+
 import { SQLJson } from '../types/sql_json';
 
 import {
@@ -9,7 +11,6 @@ import {
   roundDecimalText,
 } from './sql_conversion';
 
-import type { Family } from '../../constants/mysql_type';
 import type { MysqlTypeInfo } from '../expression/mysql_type';
 import type { MysqlValue } from '../types/value_type';
 

@@ -1,7 +1,5 @@
-import {
-  FAMILY_BY_MYSQL_TYPE,
-  INTEGER_FAMILIES,
-} from '../../constants/mysql_type';
+import { FAMILY_BY_MYSQL_TYPE, INTEGER_FAMILIES } from '@/constants/mysql_type';
+
 import { getExprCollation } from '../expression/collation';
 import { getExprMysqlType } from '../expression/mysql_type';
 

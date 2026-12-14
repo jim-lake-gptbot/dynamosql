@@ -1,4 +1,4 @@
-import { SQLError } from '../../error';
+import { SQLError } from '@/error';
 
 import { getFunctionName } from './ast_helper';
 

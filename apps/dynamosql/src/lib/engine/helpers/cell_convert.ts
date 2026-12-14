@@ -1,16 +1,16 @@
-import { COLLATIONS } from '../../../constants/mysql';
-import { SQLError } from '../../../error';
-import { foldString } from '../../helpers/collation';
+import { COLLATIONS } from '@/constants/mysql';
+import { SQLError } from '@/error';
+import { foldString } from '@/lib/helpers/collation';
 import {
   convertDate,
   convertDateTime,
   convertTime,
-} from '../../helpers/sql_conversion';
-import { SQLDateTime } from '../../types/sql_datetime';
-import { SQLJson } from '../../types/sql_json';
-import { SQLTime } from '../../types/sql_time';
+} from '@/lib/helpers/sql_conversion';
+import { SQLDateTime } from '@/lib/types/sql_datetime';
+import { SQLJson } from '@/lib/types/sql_json';
+import { SQLTime } from '@/lib/types/sql_time';
+import type { MysqlType } from '@/lib/types/value_type';
 
-import type { MysqlType } from '../../types/value_type';
 import type { CellValue, ColumnDef } from '../index';
 
 export interface CellConvertFlags {

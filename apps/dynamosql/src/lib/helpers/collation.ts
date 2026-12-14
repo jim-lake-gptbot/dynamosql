@@ -1,5 +1,5 @@
-import { COLLATIONS } from '../../constants/mysql';
-import { SQLError } from '../../error';
+import { COLLATIONS } from '@/constants/mysql';
+import { SQLError } from '@/error';
 
 import { CHARSET_DEFAULT_COLLATION_MAP, getCharset } from './charset';
 import { GENERAL_CI_WEIGHTS } from './general_ci_weights';

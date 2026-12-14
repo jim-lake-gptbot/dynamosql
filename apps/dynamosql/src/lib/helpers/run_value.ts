@@ -1,4 +1,5 @@
-import { SQLError } from '../../error';
+import { SQLError } from '@/error';
+
 import { compileAsync } from '../expression/value';
 
 import type { CellValue } from '../engine';

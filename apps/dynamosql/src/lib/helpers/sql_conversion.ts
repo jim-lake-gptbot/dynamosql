@@ -1,6 +1,6 @@
+import { SQLError } from '@/error';
 import { toBigInt } from '@/tools/safe_convert';
 
-import { SQLError } from '../../error';
 import { SQLDate } from '../types/sql_date';
 import { SQLDateTime } from '../types/sql_datetime';
 import { SQLJson } from '../types/sql_json';

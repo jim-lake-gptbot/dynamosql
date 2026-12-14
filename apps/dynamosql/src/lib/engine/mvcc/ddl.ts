@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 
 import { logger } from '@dynamosql/shared';
 
-import { SQLError } from '../../../error';
-import { escapeIdentifier, escapeValue } from '../../../tools/dynamodb_helper';
+import { SQLError } from '@/error';
+import type { KeyDefinition } from '@/tools/dynamodb';
+import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 
 import { buildTable, findTable, removeTable, toTableInfo } from './catalog';
 import {
@@ -20,7 +21,6 @@ import {
   rememberTxGuess,
 } from './storage';
 
-import type { KeyDefinition } from '../../../tools/dynamodb';
 import type {
   CreateTableParams,
   DropTableParams,

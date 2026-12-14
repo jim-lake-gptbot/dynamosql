@@ -6,17 +6,17 @@ import {
   getMaxIndexBytes,
 } from '@dynamosql/mvcc-index-encode';
 
-import { COLLATIONS } from '../../../constants/mysql';
+import { COLLATIONS } from '@/constants/mysql';
 import {
   DEFAULT_DECIMAL_PRECISION,
   FAMILY_BY_MYSQL_TYPE,
   INTEGER_FAMILIES,
-} from '../../../constants/mysql_type';
-import { SQLError } from '../../../error';
-import { COLLATION_CHARSET_MAP, charsetName } from '../../helpers/charset';
-import { collationName, getCollation } from '../../helpers/collation';
+} from '@/constants/mysql_type';
+import { SQLError } from '@/error';
+import { COLLATION_CHARSET_MAP, charsetName } from '@/lib/helpers/charset';
+import { collationName, getCollation } from '@/lib/helpers/collation';
+import type { KeyDefinition } from '@/tools/dynamodb';
 
-import type { KeyDefinition } from '../../../tools/dynamodb';
 import type {
   CreateTableParams,
   IndexInfo,

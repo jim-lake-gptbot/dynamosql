@@ -1,16 +1,17 @@
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
+import { SQLError } from '@/error';
+import { assertArgCount } from '@/lib/helpers/arg_count';
 import {
   _arrayIndex,
   _parsePath,
   compileDocument,
-} from '../../helpers/json_helper';
-import { SQLJson } from '../../types/sql_json';
+} from '@/lib/helpers/json_helper';
+import type { SinglePathSegment } from '@/lib/helpers/json_helper';
+import { SQLJson } from '@/lib/types/sql_json';
+
 import { getExprMysqlType } from '../mysql_type';
 
 import { compileJsonArgs, compileNodeConverters } from './func_json_common';
 
-import type { SinglePathSegment } from '../../helpers/json_helper';
 import type { GetValueResult } from '../evaluate';
 import type { CompileState, FunctionHandler } from './types';
 import type { Function as FunctionExpr } from 'node-sql-parser/build/mysql';

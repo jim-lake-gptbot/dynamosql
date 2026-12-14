@@ -1,3 +1,14 @@
+import { NoSingleOperationError, SQLError } from '@/error';
+import { getFunctionName, walkColumnRefs } from '@/lib/helpers/ast_helper';
+import type { ColumnRefInfo } from '@/lib/helpers/column_ref_helper';
+import { convertValueExpression } from '@/lib/helpers/convert_partiql/convert_where';
+import {
+  buildSetReferences,
+  evaluateDuplicateUpdate,
+  lowerKeys,
+} from '@/lib/helpers/duplicate_update';
+import { staticCell } from '@/lib/helpers/run_value';
+import { SQLJson } from '@/lib/types/sql_json';
 import type { ItemRecord, NativeType } from '@/tools/dynamodb';
 import {
   escapeValue,
@@ -6,16 +17,6 @@ import {
 } from '@/tools/dynamodb_helper';
 import { trackFirstSeen } from '@/tools/util';
 
-import { NoSingleOperationError, SQLError } from '../../../error';
-import { getFunctionName, walkColumnRefs } from '../../helpers/ast_helper';
-import { convertValueExpression } from '../../helpers/convert_partiql/convert_where';
-import {
-  buildSetReferences,
-  evaluateDuplicateUpdate,
-  lowerKeys,
-} from '../../helpers/duplicate_update';
-import { staticCell } from '../../helpers/run_value';
-import { SQLJson } from '../../types/sql_json';
 import { cellConvert } from '../helpers/cell_convert';
 
 import { getKeyColumns, getTableInfo } from './ddl';
@@ -29,7 +30,6 @@ import {
 import { getRowList } from './select';
 import { multipleUpdate } from './update';
 
-import type { ColumnRefInfo } from '../../helpers/column_ref_helper';
 import type {
   CellRow,
   InsertParams,

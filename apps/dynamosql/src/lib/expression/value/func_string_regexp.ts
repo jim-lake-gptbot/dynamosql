@@ -1,13 +1,14 @@
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
-import { isCaseInsensitive } from '../../helpers/collation';
+import { SQLError } from '@/error';
+import type { SourceRow } from '@/lib/handler_types';
+import { assertArgCount } from '@/lib/helpers/arg_count';
+import { isCaseInsensitive } from '@/lib/helpers/collation';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { getExprCollation } from '../collation';
 
 import { countArg, textArg } from './func_string_basic_b';
 import { getValue } from './get_value';
 
-import type { SourceRow } from '../../handler_types';
-import type { MysqlValue } from '../../types/value_type';
 import type { ExprArgument } from '../collation';
 import type { EvaluationState, GetValueResult } from '../evaluate';
 import type {

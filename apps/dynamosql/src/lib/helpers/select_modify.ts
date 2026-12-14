@@ -1,6 +1,7 @@
 import { logger } from '@dynamosql/shared';
 
-import { SQLError } from '../../error';
+import { SQLError } from '@/error';
+
 import { getEngine } from '../schema_manager';
 import { internalQuery } from '../select_handler';
 

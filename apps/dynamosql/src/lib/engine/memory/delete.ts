@@ -1,6 +1,6 @@
 import { logger } from '@dynamosql/shared';
 
-import { SQLError, NoSingleOperationError } from '../../../error';
+import { SQLError, NoSingleOperationError } from '@/error';
 
 import * as Storage from './storage';
 

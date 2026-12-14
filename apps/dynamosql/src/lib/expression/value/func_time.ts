@@ -1,19 +1,20 @@
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
+import { SQLError } from '@/error';
+import { assertArgCount } from '@/lib/helpers/arg_count';
 import {
   convertNum,
   convertString,
   convertTime,
   truncateDecimalText,
-} from '../../helpers/sql_conversion';
-import { offsetAtTime } from '../../helpers/timezone';
-import { createSQLTime } from '../../types/sql_time';
+} from '@/lib/helpers/sql_conversion';
+import { offsetAtTime } from '@/lib/helpers/timezone';
+import { createSQLTime } from '@/lib/types/sql_time';
+import type { SQLTime } from '@/lib/types/sql_time';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { getExprMysqlType } from '../mysql_type';
 
 import { getValue } from './get_value';
 
-import type { SQLTime } from '../../types/sql_time';
-import type { MysqlValue } from '../../types/value_type';
 import type { GetValueResult, RowFunc } from '../evaluate';
 import type { CompileState, FunctionHandler } from './types';
 import type { Function as FunctionExpr } from 'node-sql-parser/build/mysql';

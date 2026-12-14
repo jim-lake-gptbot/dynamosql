@@ -2,18 +2,19 @@ import {
   FAMILY_BY_MYSQL_TYPE,
   NUMERIC_FAMILIES,
   TEMPORAL_FAMILIES,
-} from '../../../constants/mysql_type';
-import { SQLError } from '../../../error';
+} from '@/constants/mysql_type';
+import { SQLError } from '@/error';
 import {
   convertBooleanValue,
   convertString,
-} from '../../helpers/sql_conversion';
+} from '@/lib/helpers/sql_conversion';
+import type { SQLJson } from '@/lib/types/sql_json';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { getExprMysqlType } from '../mysql_type';
 
 import { getValue } from './get_value';
 
-import type { SQLJson } from '../../types/sql_json';
-import type { MysqlValue } from '../../types/value_type';
 import type { GetValueResult, RowFunc } from '../evaluate';
 import type { MysqlTypeInfo } from '../mysql_type';
 import type { CompileState } from './types';

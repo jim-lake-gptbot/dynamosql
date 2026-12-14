@@ -3,13 +3,10 @@ import { userInfo } from 'node:os';
 
 import { Parser } from 'node-sql-parser/build/mysql';
 
-import {
-  FAMILY_BY_MYSQL_TYPE,
-  INTEGER_FAMILIES,
-} from '../../../constants/mysql_type';
-import { SQLError } from '../../../error';
-import { assertArgCount, assertArgCountParse } from '../../helpers/arg_count';
-import { stringCompare } from '../../helpers/collation';
+import { FAMILY_BY_MYSQL_TYPE, INTEGER_FAMILIES } from '@/constants/mysql_type';
+import { SQLError } from '@/error';
+import { assertArgCount, assertArgCountParse } from '@/lib/helpers/arg_count';
+import { stringCompare } from '@/lib/helpers/collation';
 import {
   convertBigInt,
   convertDate,
@@ -18,15 +15,16 @@ import {
   convertTime,
   convertString,
   roundDecimalText,
-} from '../../helpers/sql_conversion';
-import * as Lock from '../../lock';
+} from '@/lib/helpers/sql_conversion';
+import * as Lock from '@/lib/lock';
+import type { SQLDateTime } from '@/lib/types/sql_datetime';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { getExprCollation } from '../collation';
 import { getExprMysqlType } from '../mysql_type';
 
 import { getValue } from './get_value';
 
-import type { SQLDateTime } from '../../types/sql_datetime';
-import type { MysqlValue } from '../../types/value_type';
 import type { EvaluationState, GetValueResult, RowFunc } from '../evaluate';
 import type { CompileState, FunctionHandler } from './types';
 import type {

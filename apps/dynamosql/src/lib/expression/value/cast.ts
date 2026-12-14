@@ -1,8 +1,8 @@
-import { FAMILY_BY_MYSQL_TYPE } from '../../../constants/mysql_type';
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
-import { normalizeFloat } from '../../helpers/column_type_helper';
-import { compileJsonText, TEXT_FAMILIES } from '../../helpers/json_helper';
+import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
+import { SQLError } from '@/error';
+import { assertArgCount } from '@/lib/helpers/arg_count';
+import { normalizeFloat } from '@/lib/helpers/column_type_helper';
+import { compileJsonText, TEXT_FAMILIES } from '@/lib/helpers/json_helper';
 import {
   convertBigInt,
   convertDate,
@@ -13,8 +13,10 @@ import {
   NUMERIC_STRING,
   numericConverter,
   roundDecimalText,
-} from '../../helpers/sql_conversion';
-import { SQLJson } from '../../types/sql_json';
+} from '@/lib/helpers/sql_conversion';
+import { SQLJson } from '@/lib/types/sql_json';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { isStrictWrite } from '../evaluate';
 import {
   getExprMysqlType,
@@ -26,7 +28,6 @@ import { bytesOf } from './func_string_encoding';
 import { getValue } from './get_value';
 import { numericOperandValue } from './leaf_values';
 
-import type { MysqlValue } from '../../types/value_type';
 import type { ExprArgument } from '../collation';
 import type { GetValueResult } from '../evaluate';
 import type { CastTarget } from '../mysql_type/mysql_type_expression';

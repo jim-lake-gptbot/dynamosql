@@ -1,10 +1,12 @@
-import { SQLError } from '../../../error';
+import { SQLError } from '@/error';
 import {
   convertBigInt,
   convertNum,
   convertTruthValue,
   roundDecimalText,
-} from '../../helpers/sql_conversion';
+} from '@/lib/helpers/sql_conversion';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { isStrictWrite } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
 
@@ -12,7 +14,6 @@ import { castHandler } from './cast';
 import { getValue } from './get_value';
 import { bitIntegerConverter, numericOperandValue } from './leaf_values';
 
-import type { MysqlValue } from '../../types/value_type';
 import type { GetValueResult } from '../evaluate';
 import type { CastNode } from './cast';
 import type { CompileState } from './types';

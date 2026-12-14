@@ -1,14 +1,13 @@
+import { FIELD_FLAGS } from '@/constants/mysql';
+import type { TypeCastOptions } from '@/session';
 import { toBigInt } from '@/tools/safe_convert';
+import { Types } from '@/types';
+import type { FieldInfo } from '@/types';
 
-import { FIELD_FLAGS } from '../../constants/mysql';
-import { Types } from '../../types';
 import { SQLDate } from '../types/sql_date';
 import { SQLDateTime } from '../types/sql_datetime';
 import { SQLJson } from '../types/sql_json';
 import { SQLTime } from '../types/sql_time';
-
-import type { TypeCastOptions } from '../../session';
-import type { FieldInfo } from '../../types';
 
 export function typeCast(
   value: unknown,

@@ -1,4 +1,5 @@
-import type { COLLATIONS } from '../../../constants/mysql';
+import type { COLLATIONS } from '@/constants/mysql';
+
 import type { EvaluationState } from '../evaluate';
 import type {
   Assign,

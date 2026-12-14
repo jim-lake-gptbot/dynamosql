@@ -1,8 +1,11 @@
+import type { COLLATIONS } from '@/constants/mysql';
 import {
   INTEGER_DEFINITION_TYPES,
   MAX_DECIMAL_PRECISION,
-} from '../../constants/mysql_type';
-import { SQLError } from '../../error';
+} from '@/constants/mysql_type';
+import { SQLError } from '@/error';
+import type { Session } from '@/session';
+
 import { cellConvert } from '../engine/helpers/cell_convert';
 
 import { getFunctionName } from './ast_helper';
@@ -10,8 +13,6 @@ import { makeCollation } from './collation';
 import { normalizeFloat, precisionFields } from './column_type_helper';
 import { evaluateCell } from './run_value';
 
-import type { COLLATIONS } from '../../constants/mysql';
-import type { Session } from '../../session';
 import type { CellValue, ColumnDef, ColumnDefParam } from '../engine';
 import type {
   CreateColumnDefinition,

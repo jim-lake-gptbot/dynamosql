@@ -11,11 +11,9 @@ import {
   NUMERIC_TEXT_TYPES,
   STRING_FAMILIES,
   TEMPORAL_FAMILIES,
-} from '../../../constants/mysql_type';
-import {
-  MAX_PACKET_BYTES,
-  MAX_STRING_BYTES,
-} from '../../../constants/string_limits';
+} from '@/constants/mysql_type';
+import type { Family } from '@/constants/mysql_type';
+import { MAX_PACKET_BYTES, MAX_STRING_BYTES } from '@/constants/string_limits';
 import {
   concatPartLength,
   decimalPrecision,
@@ -23,13 +21,14 @@ import {
   integerInfo,
   mergeTypes,
   widestIntegerType,
-} from '../../helpers/merge_types';
-import { isParsableDateTimeString } from '../../helpers/sql_conversion';
+} from '@/lib/helpers/merge_types';
+import { isParsableDateTimeString } from '@/lib/helpers/sql_conversion';
 import {
   strToDateLiteralFormat,
   strToDateShape,
   tokenizeStrToDateFormat,
-} from '../../helpers/str_to_date';
+} from '@/lib/helpers/str_to_date';
+import type { MysqlType } from '@/lib/types/value_type';
 
 import {
   binaryLiteralAsNumber,
@@ -44,8 +43,6 @@ import { StringARules } from './rules_string_a';
 import { StringBRules } from './rules_string_b';
 import { ValuesRules } from './rules_values';
 
-import type { Family } from '../../../constants/mysql_type';
-import type { MysqlType } from '../../types/value_type';
 import type { EvaluationState } from '../evaluate';
 import type { CastTarget, MysqlTypeInfo } from './mysql_type_expression';
 import type { Interval } from 'node-sql-parser/build/mysql';

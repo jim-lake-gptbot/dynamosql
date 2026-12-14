@@ -126,6 +126,10 @@ interface PoolConnection extends Connection {
 interface Connection extends EscapeFunctions, EventEmitter {
     state: 'connected' | 'authenticated' | 'disconnected' | 'protocol_error' | string;
     threadId: number | null;
+    readonly serverStatus: number;
+    readonly connection: {
+        readonly serverStatus: number;
+    };
     createQuery: QueryFunction;
     query: QueryFunction;
     end(callback?: (err?: QueryError) => void): void;

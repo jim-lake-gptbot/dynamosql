@@ -1,12 +1,12 @@
 import { randomBytes } from 'node:crypto';
 
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
-import { convertNum, convertString } from '../../helpers/sql_conversion';
+import { SQLError } from '@/error';
+import { assertArgCount } from '@/lib/helpers/arg_count';
+import { convertNum, convertString } from '@/lib/helpers/sql_conversion';
+import type { MysqlValue } from '@/lib/types/value_type';
 
 import { getValue } from './get_value';
 
-import type { MysqlValue } from '../../types/value_type';
 import type { GetValueResult, RowFunc } from '../evaluate';
 import type { CompileState, FunctionHandler } from './types';
 import type { Function as FunctionExpr } from 'node-sql-parser/build/mysql';

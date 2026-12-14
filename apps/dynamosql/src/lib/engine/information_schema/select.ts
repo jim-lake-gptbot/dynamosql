@@ -1,5 +1,3 @@
-import { deepClone } from '@/tools/clone';
-
 import {
   CHARACTER_SETS_LIST,
   CHARACTER_SETS_INFO,
@@ -12,30 +10,32 @@ import {
   TABLE_PRIVILEGES_INFO,
   COLUMN_PRIVILEGES_INFO,
   USER_PRIVILEGES_INFO,
-} from '../../../constants/information_schema';
-import { SQLError } from '../../../error';
-import { getEngineByName } from '../../engine';
+} from '@/constants/information_schema';
+import { SQLError } from '@/error';
+import { getEngineByName } from '@/lib/engine';
 import {
   COLLATION_CHARSET_MAP,
   CHARSET_BYTE_MAP,
   charsetName,
-} from '../../helpers/charset';
-import { collationName } from '../../helpers/collation';
+} from '@/lib/helpers/charset';
+import { collationName } from '@/lib/helpers/collation';
 import {
   columnDefaultText,
   columnExtraParts,
-} from '../../helpers/column_default';
+} from '@/lib/helpers/column_default';
 import {
   memberColumnType,
   unsignedSuffix,
-} from '../../helpers/column_type_helper';
+} from '@/lib/helpers/column_type_helper';
 import {
   getEngine,
   getDatabaseList,
   getDatabase,
   getTableList,
-} from '../../schema_manager';
-import { SQLDateTime } from '../../types/sql_datetime';
+} from '@/lib/schema_manager';
+import { SQLDateTime } from '@/lib/types/sql_datetime';
+import type { Session } from '@/session';
+import { deepClone } from '@/tools/clone';
 
 import {
   CATALOGS_LIST,
@@ -45,7 +45,6 @@ import {
   COLUMNS_INFO,
 } from './schema';
 
-import type { Session } from '../../../session';
 import type {
   ColumnDef,
   RowListParams,

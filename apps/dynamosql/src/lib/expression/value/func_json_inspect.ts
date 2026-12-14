@@ -1,5 +1,5 @@
-import { FAMILY_BY_MYSQL_TYPE } from '../../../constants/mysql_type';
-import { assertArgCount } from '../../helpers/arg_count';
+import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
+import { assertArgCount } from '@/lib/helpers/arg_count';
 import {
   NOT_FOUND,
   TEXT_FAMILIES,
@@ -7,8 +7,9 @@ import {
   _lookup,
   _parsePath,
   compileDocument,
-} from '../../helpers/json_helper';
-import { SQLJson } from '../../types/sql_json';
+} from '@/lib/helpers/json_helper';
+import { SQLJson } from '@/lib/types/sql_json';
+
 import { getExprMysqlType } from '../mysql_type';
 
 import { compileJsonArgs } from './func_json_common';

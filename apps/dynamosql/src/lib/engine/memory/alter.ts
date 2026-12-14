@@ -1,12 +1,13 @@
-import { COLLATIONS } from '../../../constants/mysql';
-import { SQLError } from '../../../error';
+import { COLLATIONS } from '@/constants/mysql';
+import { SQLError } from '@/error';
 import {
   CHARSET_DEFAULT_COLLATION_MAP,
   getCharset,
-} from '../../helpers/charset';
-import { createColumnDefaultFiller } from '../../helpers/column_default';
-import { ascCompare } from '../../helpers/sort';
-import { uniqueIndexName } from '../../helpers/unique_index';
+} from '@/lib/helpers/charset';
+import { createColumnDefaultFiller } from '@/lib/helpers/column_default';
+import type { HashUniqueMakeKeyResult } from '@/lib/helpers/hash_unique_index';
+import { ascCompare } from '@/lib/helpers/sort';
+import { uniqueIndexName } from '@/lib/helpers/unique_index';
 
 import {
   buildIndex,
@@ -18,7 +19,6 @@ import {
 } from './ddl';
 import * as Storage from './storage';
 
-import type { HashUniqueMakeKeyResult } from '../../helpers/hash_unique_index';
 import type {
   CellRow,
   CellValue,

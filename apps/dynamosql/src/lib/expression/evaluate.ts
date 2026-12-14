@@ -1,5 +1,6 @@
-import type { COLLATIONS } from '../../constants/mysql';
-import type { Session } from '../../session';
+import type { COLLATIONS } from '@/constants/mysql';
+import type { Session } from '@/session';
+
 import type { TableInfoMap } from '../engine';
 import type {
   SourceRow,

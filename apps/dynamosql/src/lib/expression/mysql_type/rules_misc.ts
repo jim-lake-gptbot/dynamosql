@@ -1,5 +1,5 @@
-import { MAX_LONGBLOB_BYTES } from '../../../constants/mysql_type';
-import { concatPartLength, integerInfo } from '../../helpers/merge_types';
+import { MAX_LONGBLOB_BYTES } from '@/constants/mysql_type';
+import { concatPartLength, integerInfo } from '@/lib/helpers/merge_types';
 
 import { getExprMysqlType } from './mysql_type_expression';
 

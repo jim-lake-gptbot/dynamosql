@@ -1,4 +1,5 @@
-import type { MysqlValue } from '../../types/value_type';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import type {
   AccumulatorFactory,
   AsyncFunc,

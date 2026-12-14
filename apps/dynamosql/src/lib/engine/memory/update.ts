@@ -1,6 +1,7 @@
 import { logger } from '@dynamosql/shared';
 
-import { SQLError, NoSingleOperationError } from '../../../error';
+import { SQLError, NoSingleOperationError } from '@/error';
+
 import { cellValueEqual } from '../helpers/cell_convert';
 
 import * as Storage from './storage';

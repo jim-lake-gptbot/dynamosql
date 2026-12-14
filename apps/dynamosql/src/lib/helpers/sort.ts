@@ -1,11 +1,12 @@
-import { Types } from '../../types';
+import type { COLLATIONS } from '@/constants/mysql';
+import { Types } from '@/types';
+import type { FieldInfo } from '@/types';
+
 import { SQLJson } from '../types/sql_json';
 
 import { stringCompare } from './collation';
 import { jsonCompare } from './json_compare';
 
-import type { COLLATIONS } from '../../constants/mysql';
-import type { FieldInfo } from '../../types';
 import type { OrderBySpec } from '../engine';
 import type { SourceRow } from '../handler_types';
 import type { OrderBy } from 'node-sql-parser/build/mysql';

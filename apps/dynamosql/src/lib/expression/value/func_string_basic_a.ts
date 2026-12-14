@@ -1,14 +1,15 @@
-import { FAMILY_BY_MYSQL_TYPE } from '../../../constants/mysql_type';
-import { MAX_PACKET_BYTES } from '../../../constants/string_limits';
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
-import { convertNum, convertString } from '../../helpers/sql_conversion';
+import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
+import { MAX_PACKET_BYTES } from '@/constants/string_limits';
+import { SQLError } from '@/error';
+import { assertArgCount } from '@/lib/helpers/arg_count';
+import { convertNum, convertString } from '@/lib/helpers/sql_conversion';
+import type { MysqlValue } from '@/lib/types/value_type';
+
 import { getExprMysqlType } from '../mysql_type';
 
 import { bytesAsLatin1, bytesOf, finishByteMode } from './func_string_encoding';
 import { getValue } from './get_value';
 
-import type { MysqlValue } from '../../types/value_type';
 import type { GetValueResult, RowFunc } from '../evaluate';
 import type { CompileState, FunctionHandler } from './types';
 import type { Function as FunctionExpr } from 'node-sql-parser/build/mysql';

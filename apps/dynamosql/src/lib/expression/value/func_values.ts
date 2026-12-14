@@ -1,5 +1,5 @@
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
+import { SQLError } from '@/error';
+import { assertArgCount } from '@/lib/helpers/arg_count';
 
 import type { GetValueResult } from '../evaluate';
 import type { CompileState, FunctionHandler } from './types';

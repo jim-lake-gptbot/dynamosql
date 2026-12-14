@@ -1,6 +1,6 @@
-import { SQLError } from '../../../error';
-import { assertArgCount } from '../../helpers/arg_count';
-import { convertBigInt } from '../../helpers/sql_conversion';
+import { SQLError } from '@/error';
+import { assertArgCount } from '@/lib/helpers/arg_count';
+import { convertBigInt } from '@/lib/helpers/sql_conversion';
 
 import type { WindowFunction } from './types';
 import type { Function as FunctionExpr } from 'node-sql-parser/build/mysql';

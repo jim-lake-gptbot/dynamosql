@@ -1,15 +1,14 @@
-import { COLLATIONS, FIELD_FLAGS } from '../../constants/mysql';
-import { MAX_LONGBLOB_BYTES } from '../../constants/mysql_type';
-import { Types } from '../../types';
+import { COLLATIONS, FIELD_FLAGS } from '@/constants/mysql';
+import { MAX_LONGBLOB_BYTES } from '@/constants/mysql_type';
+import type { ColumnDef } from '@/lib/engine';
+import { Types } from '@/types';
+import type { FieldInfo } from '@/types';
 
 const BLOB_WIRE_TYPES = new Set<Types>([
   Types.BLOB,
   Types.MEDIUM_BLOB,
   Types.LONG_BLOB,
 ]);
-
-import type { FieldInfo } from '../../types';
-import type { ColumnDef } from '../engine';
 
 export function normalizeFloat<
   T extends { dataType: string; length?: number | null },
