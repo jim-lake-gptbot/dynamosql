@@ -65,10 +65,7 @@ export function shouldRegister(
   slow: boolean
 ): boolean {
   const registration = process.env.TEST_REGISTRATION;
-  if (
-    (registration === 'fast' && slow) ||
-    (registration === 'slow' && !slow)
-  ) {
+  if ((registration === 'fast' && slow) || (registration === 'slow' && !slow)) {
     return false;
   }
   if (SQL_EXCLUDE.some((entry) => file_path.endsWith(`/${entry}`))) {

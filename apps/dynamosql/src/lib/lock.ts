@@ -194,7 +194,7 @@ export async function holder(
 ): Promise<string | null> {
   const key = `${session.transactionDomain}_${name}`;
   const sql = `SELECT owner_id, expires_at FROM "${LOCK_TABLE}" WHERE lock_key = '${escapeString(key)}'`;
-  const rows = await session.dynamodb.queryQL(sql);
+  const rows = await session.dynamodb.queryQL({ sql, consistent: true });
   const row = rows[0];
   const owner = row?.owner_id?.S;
   const expires = Number(row?.expires_at?.N ?? 0);

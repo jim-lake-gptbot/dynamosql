@@ -11,9 +11,15 @@ set -uo pipefail
 # each use their own DynamoDB namespace (TEST_NAMESPACE_PREFIX), so they need no
 # fixtures and cannot see each other. Slow work that needs the fixtures runs in
 # the raw process.
-# Each process writes its own /tmp log. Prints the logs and one merged result.
+# Each process writes its own /tmp log, combined into one log at the end.
+# Prints the combined log path and one summary line.
 
 cd "$(dirname "$0")/.."
+
+start=$SECONDS
+label=test
+[ "${TEST_RUN_SLOW:-}" = "1" ] && label=slow
+combined="/tmp/dynamosql-${label}-$(date +%Y%m%d-%H%M%S)-$$.txt"
 
 shards=${TEST_FREE_SHARDS:-3}
 env_spec=test/environment.test.js
@@ -170,10 +176,16 @@ env "${exclusive_env[@]}" bash scripts/run-tests.sh test-exclusive "$env_spec" "
 passing=0
 failing=0
 skipped=0
+index=""
+logs=()
 for name in "${names[@]}"; do
   log=$(sed -n 1p "$tmp/$name.out")
-  echo "$name: $log"
+  logs+=("$log")
   result=$(tail -n 1 "$tmp/$name.out")
+  group_passing=$(sed -n -E 's/^ *([0-9]+) passing\b.*/\1/p' "$log" 2>/dev/null | tail -n 1)
+  group_failing=$(sed -n -E 's/^ *([0-9]+) failing\b.*/\1/p' "$log" 2>/dev/null | tail -n 1)
+  group_pending=$(sed -n -E 's/^ *([0-9]+) pending\b.*/\1/p' "$log" 2>/dev/null | tail -n 1)
+  index+="$name: ${group_passing:-0} passing, ${group_failing:-0} failing, ${group_pending:-0} pending"$'\n'
   case "$result" in
     SUCCESS*)
       p=$(sed -E 's/^SUCCESS ([0-9]+),.*/\1/' <<< "$result")
@@ -190,16 +202,28 @@ for name in "${names[@]}"; do
       skipped=$((skipped + s))
       ;;
     *)
-      echo "$name: $result"
       failing=$((failing + 1))
       ;;
   esac
 done
 rm -rf "$tmp"
 
+elapsed=$((SECONDS - start))
+elapsed_text=$(printf '%02d:%02d' $((elapsed / 60)) $((elapsed % 60)))
+: > "$combined"
 if [ "$status" -eq 0 ] && [ "$failing" -eq 0 ]; then
-  echo "SUCCESS $passing, SKIP: $skipped"
-  exit 0
+  summary="SUCCESS: $passing, SKIP: $skipped"
+  code=0
+else
+  printf '%s\n' "$index" >> "$combined"
+  summary="FAIL: $failing/$((passing + failing)), SKIP: $skipped"
+  code=1
 fi
-echo "FAIL $failing/$((passing + failing)), SKIP: $skipped"
-exit 1
+for i in "${!names[@]}"; do
+  echo "===== ${names[$i]} =====" >> "$combined"
+  cat "${logs[$i]}" >> "$combined" 2>/dev/null
+  rm -f "${logs[$i]}"
+done
+echo "$combined"
+echo "TIME: $elapsed_text, $summary"
+exit "$code"
