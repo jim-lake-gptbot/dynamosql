@@ -416,7 +416,7 @@ describe('mvcc spec storage', function () {
   it('spec line 332: a HASH secondary index table has INDEX_KEY as partition key and TX_ID N as sort key', async function () {
     await runQuery(
       conn,
-      `CREATE TABLE ${DB}.hashidx (id INT PRIMARY KEY, v INT NOT NULL, KEY v_hash (v) USING HASH) ENGINE=mvcc`
+      `CREATE TABLE ${DB}.hashidx (id INT PRIMARY KEY, v INT NOT NULL, UNIQUE KEY v_hash (v) USING HASH) ENGINE=mvcc`
     );
     const table = await tableDef('hashidx');
     const secondary = secondaryIndex(table, 'v_hash');

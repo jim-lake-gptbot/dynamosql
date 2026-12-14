@@ -930,7 +930,7 @@ describe('mvcc vacuum', function () {
     const name = 'vac_dec';
     await createTable(
       name,
-      'id DECIMAL(10,2) PRIMARY KEY, d DECIMAL(10,2), v INT, KEY kd (d), KEY hd (d) USING HASH'
+      'id DECIMAL(10,2) PRIMARY KEY, d DECIMAL(10,2), v INT, KEY kd (d), UNIQUE KEY hd (d) USING HASH'
     );
     await optimize(name);
     const keys = ['9002.50', '9004.00', '9005.0', '9006', '9001.25', '9003.75'];

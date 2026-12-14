@@ -30,6 +30,7 @@ import {
   isEmptyKey,
   keyAttr,
   keyLiteral,
+  keyText,
 } from './write';
 
 import type {
@@ -171,17 +172,6 @@ function sameSnapshot(a: Snapshot, b: Snapshot): boolean {
     a.floor === b.floor &&
     a.schemaId === b.schemaId
   );
-}
-
-export function keyText(attr: AttributeValue | undefined): string {
-  if (attr === undefined) {
-    throw new Error('mvcc version is missing its row key');
-  }
-  return attr.B !== undefined
-    ? `B${Buffer.from(attr.B).toString('hex')}`
-    : attr.S !== undefined
-      ? `S${attr.S}`
-      : `N${attr.N}`;
 }
 
 type ReadPlan =

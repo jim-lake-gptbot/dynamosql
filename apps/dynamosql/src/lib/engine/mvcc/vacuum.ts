@@ -5,7 +5,6 @@ import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { parallelLimit } from '@/tools/parallel_limit';
 
-import { keyText } from './select';
 import {
   MVCC_TABLES,
   isConditionFailed,
@@ -13,6 +12,7 @@ import {
   readSnapshot,
   tableEncoders,
 } from './storage';
+import { keyText } from './write';
 
 import type { MvccContext } from './storage';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';

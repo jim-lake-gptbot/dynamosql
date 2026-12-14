@@ -567,7 +567,7 @@ describe('mvcc INSERT', function () {
   it('HASH secondary index on a NOT NULL column uses the column as its partition key', async function () {
     await runQuery(
       conn,
-      `CREATE TABLE ${DB}.hs_direct (id INT PRIMARY KEY, v INT NOT NULL, KEY hk (v) USING HASH) ENGINE=mvcc`
+      `CREATE TABLE ${DB}.hs_direct (id INT PRIMARY KEY, v INT NOT NULL, UNIQUE KEY hk (v) USING HASH) ENGINE=mvcc`
     );
     await runQuery(conn, `INSERT INTO ${DB}.hs_direct (id, v) VALUES (1, 5)`);
     const items = await physicalItems(await indexTable('hs_direct', 'hk'));
@@ -581,7 +581,7 @@ describe('mvcc INSERT', function () {
   it('HASH secondary index on a VARCHAR column uses a derived INDEX_KEY partition key', async function () {
     await runQuery(
       conn,
-      `CREATE TABLE ${DB}.hs_derived (id INT PRIMARY KEY, v VARCHAR(100) NOT NULL, KEY hk (v) USING HASH) ENGINE=mvcc`
+      `CREATE TABLE ${DB}.hs_derived (id INT PRIMARY KEY, v VARCHAR(100) NOT NULL, UNIQUE KEY hk (v) USING HASH) ENGINE=mvcc`
     );
     await runQuery(
       conn,
@@ -627,7 +627,7 @@ describe('mvcc INSERT', function () {
   it('multiple secondary indexes in one insert write one item each and share one transaction', async function () {
     await runQuery(
       conn,
-      `CREATE TABLE ${DB}.multi (id INT PRIMARY KEY, a INT, b VARCHAR(10), KEY ka (a), KEY kb (b) USING HASH) ENGINE=mvcc`
+      `CREATE TABLE ${DB}.multi (id INT PRIMARY KEY, a INT, b VARCHAR(10), KEY ka (a), UNIQUE KEY kb (b) USING HASH) ENGINE=mvcc`
     );
     await runQuery(
       conn,

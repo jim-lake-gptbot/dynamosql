@@ -31,7 +31,7 @@ Module-level notes:
 
 - `main` in `package.json` points to `dist/dynamosql.js`. Run `npm run build` before consuming the package from outside the workspace.
 - Source is TypeScript. Test helpers in `test/` are mixed: `test_client.ts`, `test_session.ts`, `test_sql_helper.ts`, `unit_helper.ts`, plus JS files such as `dynamo.js`, `proxy.js`.
-- `scripts/run-tests.sh` is the wrapper behind every `npm run test*` script. It writes the full output to `/tmp` and prints the log path plus `SUCCESS <passing>, SKIP: <n>` or `FAIL <failing>/<total>, SKIP: <n>`.
+- Every `npm run test*` script writes the full output to `/tmp` and prints the log path plus `SUCCESS <passing>, SKIP: <n>` or `FAIL <failing>/<total>, SKIP: <n>`.
 
 ## Commands
 
@@ -58,6 +58,14 @@ After any code change, run `npm run ts:check && npm run lint`, then `npm test`. 
 
 ## Testing Rules
 
+> **MANDATORY: RUN TESTS ONLY THROUGH THE `npm` COMMANDS. NO EXCEPTIONS.**
+>
+> - Use only `npm test`, `npm test -- --grep '<pattern>'`, `npm run test:slow`, `npm run test:slow -- --grep '<pattern>'`, and the other `npm run test*` scripts listed under Commands.
+> - **NEVER** run any script under `scripts/`, `mocha`, `npx mocha`, `tsx`, or any test file directly. **NEVER** set `TEST_RUN_SLOW` or other test environment variables by hand to build your own test command.
+> - The npm commands run the spec files in parallel groups across separate processes and DynamoDB namespaces. Running tests any other way runs them serially and is orders of magnitude slower. That wastes the user's time, and it is a failure of the task.
+> - If an npm test command errors or seems not to fit, read its `/tmp` log to find out why. **Do not** fall back to running scripts by hand. If no npm command can do what you need, ask the user.
+> - This rule applies to subagents too. Every subagent brief that involves running tests must repeat it.
+
 - Test runs always write the complete output to a `/tmp` log file. The terminal shows only the log path and `SUCCESS`/`FAIL`. Use `grep` or `sed` on the log file to find details. Do not pipe the test command itself through a filter.
 - Tests run each query against MySQL and DynamoDB and compare the results. A MySQL server must be running and configured in the .env.
 - JSON results are compared by parsing both sides with `JSON.parse` and comparing the parsed values with deep equality. Never compare the raw JSON text from MySQL with DynamoSQL output. MySQL point releases can change JSON text formatting (spacing, key order, number rendering), and tests that depend on that text would break without any real behavior change.
@@ -76,6 +84,7 @@ After any code change, run `npm run ts:check && npm run lint`, then `npm test`. 
 - The memory engine backs both `TEMPORARY` tables and `ENGINE=MEMORY` tables, and both must behave identically. Its reference behavior is MySQL InnoDB, NOT the MySQL MEMORY engine. Never copy MySQL MEMORY engine limits, such as rejecting TEXT, BLOB, or JSON columns (`ER_TABLE_CANT_HANDLE_BLOB`), fixed-length row storage, or the lack of transactions. Test memory-engine behavior with `TEMPORARY` tables (InnoDB by default in MySQL) whenever the behavior can be tested that way. `ENGINE=MEMORY` tests are still allowed, but if MySQL's MEMORY engine behaves differently from InnoDB for a case, test that case with a `TEMPORARY` table instead.
 - Mocha timeout is 15 seconds per test.
 - `npm test` and `npm run test:slow` run spec files in parallel groups listed in `scripts/run-test-groups.sh`; `npm run test:serial` and `npm run test:slow:serial` run everything in one process. A new `.test.js`/`.test.ts` file must be added to exactly one group there; both commands fail before running anything if a spec file is in no group. Pick `free` only if it touches no `_dynamodb` table, `mvcc_boot` table, lock, global variable, or namespace listing, and gives its databases unique names. A new slow file that creates its own raw or mvcc tables and reads no fixtures goes in a `slow_jobs` entry, which runs it in its own DynamoDB namespace. New `.sql` files in an already-registered spec need nothing.
+- NEVER put a test in the slow suite if it can run in the fast suite against the pre-existing fixture tables (`test/setup/setup.sql`, `test/setup/setup_mvcc.sql`). DML, SELECT, index, constraint and error behavior on mvcc and raw tables all belong in the fast suite: use the `mvcc_boot` tables (see `test/mvcc_select/`) or the raw fixtures, with scratch key ranges that each `.sql` file deletes before it writes. If no existing table fits, ask the user before adding one to `test:setup`. The slow suite is a last resort, only for DDL verification and behavior that is impossible to test against fixtures (storage layout, vacuum, concurrency, namespace-level state).
 - Any test that creates a raw (`_dynamodb`) table, via `.sql` files, `runDynamoTests`, or hand-written `.test.ts`/`.test.js`, MUST be marked slow so it only runs under `TEST_RUN_SLOW`. Raw `CREATE`/`DROP TABLE` takes 4-12 seconds per statement and dominates suite time. Pass `true` as the fourth `runTests` argument, `slow: true` to `runDynamoTests`, or skip in `before` when `TEST_RUN_SLOW` is unset. `TEMPORARY` and memory-engine tables are not raw tables. The default `npm test` must stay under about 1 minute.
 - Test directories: `select/`, `insert/`, `update/`, `delete/`, `replace/`, `join/`, `expression/`, `ddl/`, `memory/`, `client_opts/`, `unit_misc/`, `setup/`.
 - Each feature directory holds `.sql` query files and `.test.js` or `.test.ts` files that compare results. Follow the pattern of the neighboring tests.

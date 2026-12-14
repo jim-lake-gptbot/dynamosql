@@ -370,6 +370,12 @@ export function buildTable(
   ].map(({ def, unique }) => {
     const indexUuid = randomUUID();
     const hash = def.type === 'hash';
+    if (hash && !unique) {
+      throw new SQLError({
+        err: 'ER_NONUNIQUE_HASH_INDEX_UNSUPPORTED',
+        args: [def.name],
+      });
+    }
     const indexColumns = resolveColumns(
       columns,
       def.key_list.map((key) => key.name)

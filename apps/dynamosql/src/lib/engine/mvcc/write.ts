@@ -83,11 +83,20 @@ type CommitPlanner = (
   attempt: number
 ) => Promise<CommitPlan | undefined>;
 
-interface UniqueCheck {
+export interface UniqueCheck {
   keyName: string;
   keyValue: string;
   sql: string;
   bound: AttributeValue[];
+}
+
+export interface StatementState {
+  ordinal: number;
+  uniqueTuples: Map<string, Set<string>>;
+}
+
+export function newStatementState(): StatementState {
+  return { ordinal: 0, uniqueTuples: new Map() };
 }
 
 interface SecondaryWrites {
@@ -354,6 +363,34 @@ export function exactKeyItem(
   return encodeRow(table, keyRow);
 }
 
+export function keyText(attr: AttributeValue | undefined): string {
+  if (attr === undefined) {
+    throw new Error('mvcc version is missing its row key');
+  }
+  return attr.B !== undefined
+    ? `B${Buffer.from(attr.B).toString('hex')}`
+    : attr.S !== undefined
+      ? `S${attr.S}`
+      : `N${attr.N}`;
+}
+
+function claimUnique(
+  state: StatementState,
+  indexName: string,
+  identity: string,
+  keyValue: string
+): void {
+  const seen = state.uniqueTuples.get(indexName) ?? new Set<string>();
+  if (seen.has(identity)) {
+    throw new SQLError({
+      err: 'dup_primary_key_entry',
+      args: [keyValue, indexName],
+    });
+  }
+  seen.add(identity);
+  state.uniqueTuples.set(indexName, seen);
+}
+
 export function secondaryWrites(
   table: TableDef,
   snapshot: Snapshot,
@@ -361,7 +398,8 @@ export function secondaryWrites(
   row: ItemRecord,
   tx: number,
   dataKey: DataKey,
-  op: 'delete' | 'insert'
+  op: 'delete' | 'insert',
+  state: StatementState = newStatementState()
 ): SecondaryWrites {
   const declared = encoders.primary.columns;
   const targets: ItemRecord =
@@ -376,7 +414,6 @@ export function secondaryWrites(
   const changes: string[] = [];
   const rows: { table: string; item: ItemRecord }[] = [];
   const uniqueChecks: UniqueCheck[] = [];
-  let ordinal = 0;
 
   for (const encoder of encoders.secondary) {
     const { index, columns } = encoder;
@@ -391,8 +428,13 @@ export function secondaryWrites(
     const indexTable = `_${index.dynamodb_table}`;
 
     if (encoder.indexType === 'BTREE') {
-      const indexTxId = encoder.encode(values, tx, ordinal);
-      ordinal += 1;
+      if (state.ordinal > MAX_CHANGE_ORDINAL) {
+        throw new Error(
+          `mvcc ${op} needs more than ${MAX_CHANGE_ORDINAL + 1} change entries in one transaction`
+        );
+      }
+      const indexTxId = encoder.encode(values, tx, state.ordinal);
+      state.ordinal += 1;
       changes.push(
         changeJson(
           op,
@@ -413,13 +455,20 @@ export function secondaryWrites(
         },
       });
       if (unique) {
+        const tupleKey = encoder.encode(values, 0, 0);
+        claimUnique(
+          state,
+          index.index_name,
+          keyText({ B: tupleKey }),
+          keyValue
+        );
         uniqueChecks.push({
           keyName: index.index_name,
           keyValue,
           sql: `SELECT * FROM ${escapeIdentifier(indexTable)} WHERE INDEX_PARTITION = ? AND INDEX_TX_ID BETWEEN ? AND ? ORDER BY INDEX_TX_ID DESC`,
           bound: [
             { S: 'ALL' },
-            { B: encoder.encode(values, 0, 0) },
+            { B: tupleKey },
             { B: encoder.encode(values, snapshot.highest, MAX_CHANGE_ORDINAL) },
           ],
         });
@@ -436,6 +485,9 @@ export function secondaryWrites(
     );
     if (isEmptyKey(partitionAttr)) {
       continue;
+    }
+    if (unique) {
+      claimUnique(state, index.index_name, keyText(partitionAttr), keyValue);
     }
     changes.push(
       changeJson(
