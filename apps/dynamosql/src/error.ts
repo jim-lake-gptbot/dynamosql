@@ -266,6 +266,27 @@ const ERROR_MAP: Record<string, ErrorMapEntry> = {
     code: 'ER_REQUIRES_PRIMARY_KEY',
     sqlMessage: 'This table type requires a primary key',
   },
+  ER_CANT_REMOVE_ALL_FIELDS: {
+    code: 'ER_CANT_REMOVE_ALL_FIELDS',
+    sqlMessage:
+      "You can't delete all columns with ALTER TABLE; use DROP TABLE instead",
+  },
+  ER_MULTIPLE_PRI_KEY: {
+    code: 'ER_MULTIPLE_PRI_KEY',
+    sqlMessage: 'Multiple primary key defined',
+  },
+  ER_WRONG_NAME_FOR_INDEX: {
+    code: 'ER_WRONG_NAME_FOR_INDEX',
+    sqlMessage: errStr`Incorrect index name '${0}'`,
+  },
+  ER_KEY_DOES_NOT_EXITS: {
+    code: 'ER_KEY_DOES_NOT_EXITS',
+    sqlMessage: errStr`Key '${0}' doesn't exist in table '${1}'`,
+  },
+  ER_ALTER_OPERATION_NOT_SUPPORTED: {
+    code: 'ER_ALTER_OPERATION_NOT_SUPPORTED',
+    sqlMessage: errStr`${0} is not supported for this operation. Try ${1}.`,
+  },
   ER_DUP_KEYNAME: {
     code: 'ER_DUP_KEYNAME',
     sqlMessage: errStr`Duplicate key name '${0}'`,

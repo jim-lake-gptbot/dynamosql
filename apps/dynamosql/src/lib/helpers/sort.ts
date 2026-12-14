@@ -43,8 +43,8 @@ export async function* sort(
       const valueA = _sortValue(key, key.value(a));
       const valueB = _sortValue(key, key.value(b));
       const result = key.descending
-        ? _asc(valueB, valueA, key.type, key.collation)
-        : _asc(valueA, valueB, key.type, key.collation);
+        ? ascCompare(valueB, valueA, key.type, key.collation)
+        : ascCompare(valueA, valueB, key.type, key.collation);
       if (result !== 0) {
         return result;
       }
@@ -86,7 +86,7 @@ function _isSatisfiedBy(orderby: OrderBy[], iterOrder: OrderBySpec): boolean {
     );
   });
 }
-function _asc(
+export function ascCompare(
   a: unknown,
   b: unknown,
   column: FieldInfo | string | undefined,

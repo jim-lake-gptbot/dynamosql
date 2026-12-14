@@ -545,6 +545,39 @@ describe('Temp', function () {
     { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
   );
   for (const name of [
+    'memory_alter_add.sql',
+    'memory_alter_index.sql',
+    'memory_alter_table_opts.sql',
+    'memory_alter_modify.sql',
+    'memory_alter_default.sql',
+    'memory_alter_multi.sql',
+    'memory_alter_pk.sql',
+    'memory_alter_drop.sql',
+    'memory_alter_change.sql',
+  ]) {
+    runTests(name, path.join(__dirname, name), {
+      checkChanged: true,
+      verify_field_types: true,
+    });
+  }
+  for (const name of [
+    'memory_alter_table_opts_error.sql',
+    'memory_alter_index_error.sql',
+    'memory_alter_index_dupes_error.sql',
+    'memory_alter_default_error.sql',
+    'memory_alter_drop_error.sql',
+    'memory_alter_pk_error.sql',
+    'memory_alter_add_error.sql',
+    'memory_alter_multi_error.sql',
+    'memory_alter_modify_error.sql',
+  ]) {
+    runTests(name, path.join(__dirname, name), {
+      allowedErrors: 'SAME_CODE',
+      checkChanged: true,
+      verify_field_types: true,
+    });
+  }
+  for (const name of [
     'memory_tx_implicit_commit.sql',
     'memory_tx_implicit_commit_noop.sql',
     'memory_tx_implicit_commit_temp.sql',

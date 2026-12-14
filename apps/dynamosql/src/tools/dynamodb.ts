@@ -90,6 +90,7 @@ export interface QueryQLParams {
 }
 export interface WaitForTableParams {
   index_name?: string;
+  index_deleted?: boolean;
   max_ms?: number;
   signal?: AbortSignal;
 }
@@ -613,12 +614,14 @@ export class DynamoDB {
       const index_name = params?.index_name;
       const transitional =
         status === 'CREATING' || status === 'UPDATING' || status === 'DELETING';
+      const index = tableData?.GlobalSecondaryIndexes?.find(
+        (item) => item.IndexName === index_name
+      );
       const index_ready =
         index_name === undefined ||
-        tableData?.GlobalSecondaryIndexes?.some(
-          (item) =>
-            item.IndexName === index_name && item.IndexStatus === 'ACTIVE'
-        );
+        (params?.index_deleted
+          ? index === undefined
+          : index?.IndexStatus === 'ACTIVE');
       if (tableData && !transitional && index_ready) {
         return;
       }

@@ -4,11 +4,9 @@ import { evaluateDuplicateUpdate } from '../../helpers/duplicate_update';
 import { cellValueEqual } from '../helpers/cell_convert';
 
 import * as Storage from './storage';
-import { ROW_ID_NAME } from './storage';
+import { nextRowId, ROW_ID_NAME } from './storage';
 
 import type { CellRow, InsertParams, AffectedResult } from '../index';
-
-let g_last_row_id = 0;
 
 export async function insertRowList(
   params: InsertParams
@@ -104,7 +102,7 @@ export async function insertRowList(
         }
       }
       if (primary_key.columns[0] === ROW_ID_NAME) {
-        cellRow[ROW_ID_NAME] = ++g_last_row_id;
+        cellRow[ROW_ID_NAME] = nextRowId();
       }
       const conflicts = Storage.findConflicts(state, cellRow, primary_key);
       const target = conflicts[0];

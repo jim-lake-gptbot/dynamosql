@@ -3,6 +3,7 @@ import { logger } from '@dynamosql/shared';
 import { COLLATIONS } from '../../../constants/mysql';
 import { FAMILY_BY_MYSQL_TYPE } from '../../../constants/mysql_type';
 import { SQLError } from '../../../error';
+import { uniqueIndexName } from '../../helpers/unique_index';
 
 import type { MysqlType } from '../../types/value_type';
 import type {
@@ -12,10 +13,9 @@ import type {
   TableListEntry,
   CreateTableParams,
   DropTableParams,
-  IndexParams,
-  DeleteIndexParams,
-  AddColumnParams,
-  AffectedResult,
+  KeyDef,
+  ModifyTableParams,
+  ModifyTableResult,
   ColumnDef,
 } from '../index';
 import type { TableDescription } from '@aws-sdk/client-dynamodb';
@@ -186,55 +186,172 @@ export async function dropTable(params: DropTableParams): Promise<void> {
   }
 }
 
-export async function addColumn(_params: AddColumnParams): Promise<undefined> {
-  return undefined;
-}
-
-export async function createIndex(
-  params: IndexParams
-): Promise<AffectedResult> {
-  const { dynamodb, table, index_name } = params;
-  if (params.is_unique) {
-    throw new SQLError({ err: 'unsupported' });
-  }
-  const key_list = params.key_list.map((key) => {
-    return { name: key.name, type: _dynamoKeyType(key.mysqlType) };
+export async function modifyTable(
+  params: ModifyTableParams
+): Promise<ModifyTableResult> {
+  const { dynamodb, session, database, table, changes, signal } = params;
+  const info = await getTableInfo({
+    dynamodb,
+    session,
+    database,
+    table,
+    signal,
   });
-  const opts = { table, index_name, key_list };
-  try {
-    await dynamodb.createIndex(opts);
-    await dynamodb.waitForTable(table, { index_name, signal: params.signal });
-    return { affectedRows: 0 };
-  } catch (err: unknown) {
-    if (err instanceof Error) {
-      if (
-        err.message === 'resource_in_use' ||
-        err.message.indexOf('already exists') >= 0
-      ) {
-        throw new Error('index_exists', { cause: err });
+  const known_list = [
+    ...info.column_list,
+    ...changes.flatMap((change) =>
+      change.type === 'addColumn' ? [change.column] : []
+    ),
+  ];
+
+  const names = info.indexList.map((index) => index.name);
+  const creates: { name: string; key_list: KeyDef[] }[] = [];
+  const drops: string[] = [];
+  for (const change of changes) {
+    switch (change.type) {
+      case 'addColumn':
+        break;
+      case 'addIndex': {
+        if (change.index.kind === 'unique') {
+          throw new SQLError({ err: 'unsupported' });
+        }
+        if (change.index.kind !== 'index') {
+          throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
+        }
+        const columns = change.index.key_list.map((part) => {
+          if (!('column' in part) || part.prefixLength !== null) {
+            throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
+          }
+          return part.column;
+        });
+        const name = uniqueIndexName(change.index.name, columns, names);
+        if (names.includes(name)) {
+          throw new SQLError({ err: 'ER_DUP_KEYNAME', args: [name] });
+        }
+        if (drops.includes(name)) {
+          throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
+        }
+        names.push(name);
+        const key_list = columns.map((column) => ({
+          name: column,
+          mysqlType:
+            known_list.find((col) => col.name === column)?.mysqlType ??
+            'VARCHAR',
+        }));
+        creates.push({ name, key_list });
+        break;
+      }
+      case 'dropIndex': {
+        const position = names.indexOf(change.name);
+        if (position < 0) {
+          throw new SQLError({
+            err: 'ER_CANT_DROP_FIELD_OR_KEY',
+            args: [change.name],
+          });
+        }
+        names.splice(position, 1);
+        drops.push(change.name);
+        break;
+      }
+      case 'changeColumn':
+      case 'renameColumn':
+      case 'dropColumn':
+      case 'setColumnDefault':
+      case 'dropColumnDefault':
+      case 'setColumnVisibility':
+      case 'renameIndex':
+      case 'setIndexVisibility':
+      case 'addPrimaryKey':
+      case 'dropPrimaryKey':
+      case 'addForeignKey':
+      case 'dropForeignKey':
+      case 'addCheck':
+      case 'dropCheck':
+      case 'dropConstraint':
+      case 'setConstraintEnforced':
+      case 'renameTable':
+      case 'setTableOptions':
+      case 'convertCharset':
+      case 'orderBy':
+      case 'force':
+      case 'toggleKeys':
+      case 'setTablespaceImport':
+      case 'setAlgorithm':
+      case 'setLock':
+      case 'setValidation':
+      case 'partitionBy':
+      case 'removePartitioning':
+      case 'addPartition':
+      case 'reorganizePartition':
+      case 'coalescePartition':
+      case 'exchangePartition':
+      case 'partitionOperation': {
+        throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
+      }
+      default: {
+        const _exhaustive: never = change;
+        throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
       }
     }
-    logger.error('raw_engine.createIndex: err:', err);
-    throw err;
   }
-}
 
-export async function deleteIndex(
-  params: DeleteIndexParams
-): Promise<AffectedResult> {
-  const { dynamodb, table, index_name, signal } = params;
-
-  try {
-    await dynamodb.deleteIndex({ table, index_name });
-    await dynamodb.waitForTable(table, { index_name, signal });
-    return { affectedRows: 0 };
-  } catch (err: unknown) {
-    if (err instanceof Error && err.message === 'resource_not_found') {
-      throw new Error('index_not_found', { cause: err });
+  const created: string[] = [];
+  for (const create of creates) {
+    try {
+      signal.throwIfAborted();
+      await dynamodb.createIndex({
+        table,
+        index_name: create.name,
+        key_list: create.key_list.map((key) => ({
+          name: key.name,
+          type: _dynamoKeyType(key.mysqlType),
+        })),
+      });
+      created.push(create.name);
+      await dynamodb.waitForTable(table, { index_name: create.name, signal });
+    } catch (err: unknown) {
+      for (const name of created.reverse()) {
+        try {
+          await dynamodb.deleteIndex({ table, index_name: name });
+          await dynamodb.waitForTable(table, {
+            index_name: name,
+            index_deleted: true,
+            signal,
+          });
+        } catch (cleanup_err: unknown) {
+          logger.error('raw_engine.modifyTable: cleanup err:', cleanup_err);
+        }
+      }
+      if (
+        err instanceof Error &&
+        (err.message === 'resource_in_use' ||
+          err.message.indexOf('already exists') >= 0)
+      ) {
+        throw new SQLError({ err: 'ER_DUP_KEYNAME', args: [create.name] });
+      }
+      logger.error('raw_engine.modifyTable: createIndex err:', err);
+      throw err;
     }
-    logger.error('raw_engine.deleteIndex: err:', err);
-    throw err;
   }
+
+  for (const name of drops) {
+    try {
+      signal.throwIfAborted();
+      await dynamodb.deleteIndex({ table, index_name: name });
+      await dynamodb.waitForTable(table, {
+        index_name: name,
+        index_deleted: true,
+        signal,
+      });
+    } catch (err: unknown) {
+      if (err instanceof Error && err.message === 'resource_not_found') {
+        throw new SQLError({ err: 'ER_CANT_DROP_FIELD_OR_KEY', args: [name] });
+      }
+      logger.error('raw_engine.modifyTable: deleteIndex err:', err);
+      throw err;
+    }
+  }
+  return {};
 }
 
 function _dynamoKeyType(mysqlType: MysqlType): 'N' | 'B' | 'S' {

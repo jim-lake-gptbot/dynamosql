@@ -197,37 +197,143 @@ export interface KeyDef {
   name: string;
   mysqlType: MysqlType;
 }
-export interface IndexParams {
-  dynamodb: DynamoDBClient;
-  session: Session;
-  database: string;
-  table: string;
-  index_name: string;
-  key_list: KeyDef[];
-  is_unique: boolean;
-  indexType: IndexType;
-  signal?: AbortSignal;
-}
-export interface DeleteIndexParams {
-  dynamodb: DynamoDBClient;
-  session: Session;
-  database: string;
-  table: string;
-  index_name: string;
-  signal?: AbortSignal;
-}
-export interface AddColumnPosition {
+export interface ColumnPosition {
   first?: boolean;
   after?: string;
 }
-export interface AddColumnParams {
+export type SortDirection = 'ASC' | 'DESC';
+export type IndexKeyPart =
+  | { column: string; prefixLength: number | null; direction: SortDirection }
+  | { expression: ExpressionValue; direction: SortDirection };
+export interface IndexChange {
+  name: string | null;
+  kind: 'index' | 'unique' | 'fulltext' | 'spatial';
+  key_list: IndexKeyPart[];
+  type: IndexType;
+  visible: boolean;
+  comment: string | null;
+}
+export type ReferenceAction =
+  'RESTRICT' | 'CASCADE' | 'SET NULL' | 'NO ACTION' | 'SET DEFAULT';
+export interface ForeignKeyChange {
+  name: string | null;
+  columns: string[];
+  refDatabase: string | null;
+  refTable: string;
+  refColumns: string[];
+  onDelete: ReferenceAction | null;
+  onUpdate: ReferenceAction | null;
+}
+export interface TableOptions {
+  engine?: string;
+  comment?: string;
+  autoIncrement?: bigint;
+  charset?: string;
+  collation?: COLLATIONS;
+  rowFormat?: string;
+  encryption?: boolean;
+}
+export interface PartitionDefinition {
+  name: string;
+  values: ExpressionValue[] | 'MAXVALUE' | null;
+}
+export interface PartitionSpec {
+  method: 'HASH' | 'KEY' | 'RANGE' | 'LIST';
+  expression: ExpressionValue | null;
+  columns: string[];
+  count: number | null;
+  definitions: PartitionDefinition[];
+}
+export type PartitionOperation =
+  | 'DROP'
+  | 'DISCARD'
+  | 'IMPORT'
+  | 'TRUNCATE'
+  | 'ANALYZE'
+  | 'CHECK'
+  | 'OPTIMIZE'
+  | 'REBUILD'
+  | 'REPAIR';
+export type TableChange =
+  | { type: 'addColumn'; column: ColumnDefParam; position: ColumnPosition }
+  | {
+      type: 'changeColumn';
+      name: string;
+      column: ColumnDefParam;
+      position: ColumnPosition | null;
+    }
+  | { type: 'renameColumn'; from: string; to: string }
+  | { type: 'dropColumn'; name: string }
+  | {
+      type: 'setColumnDefault';
+      name: string;
+      default: MysqlValue | null;
+      defaultExpr: ExpressionValue | null;
+    }
+  | { type: 'dropColumnDefault'; name: string }
+  | { type: 'setColumnVisibility'; name: string; visible: boolean }
+  | { type: 'addIndex'; index: IndexChange }
+  | { type: 'dropIndex'; name: string }
+  | { type: 'renameIndex'; from: string; to: string }
+  | { type: 'setIndexVisibility'; name: string; visible: boolean }
+  | { type: 'addPrimaryKey'; key_list: IndexKeyPart[]; indexType: IndexType }
+  | { type: 'dropPrimaryKey' }
+  | { type: 'addForeignKey'; foreignKey: ForeignKeyChange }
+  | { type: 'dropForeignKey'; name: string }
+  | {
+      type: 'addCheck';
+      name: string | null;
+      expression: ExpressionValue;
+      enforced: boolean;
+    }
+  | { type: 'dropCheck'; name: string }
+  | { type: 'dropConstraint'; name: string }
+  | { type: 'setConstraintEnforced'; name: string; enforced: boolean }
+  | { type: 'renameTable'; database: string | null; table: string }
+  | { type: 'setTableOptions'; options: TableOptions }
+  | { type: 'convertCharset'; charset: string; collation: COLLATIONS | null }
+  | { type: 'orderBy'; columns: { column: string; direction: SortDirection }[] }
+  | { type: 'force' }
+  | { type: 'toggleKeys'; enabled: boolean }
+  | { type: 'setTablespaceImport'; operation: 'DISCARD' | 'IMPORT' }
+  | {
+      type: 'setAlgorithm';
+      algorithm: 'DEFAULT' | 'INSTANT' | 'INPLACE' | 'COPY';
+    }
+  | { type: 'setLock'; lock: 'DEFAULT' | 'NONE' | 'SHARED' | 'EXCLUSIVE' }
+  | { type: 'setValidation'; enabled: boolean }
+  | { type: 'partitionBy'; spec: PartitionSpec }
+  | { type: 'removePartitioning' }
+  | { type: 'addPartition'; definitions: PartitionDefinition[] }
+  | {
+      type: 'reorganizePartition';
+      names: string[];
+      definitions: PartitionDefinition[];
+    }
+  | { type: 'coalescePartition'; count: number }
+  | {
+      type: 'exchangePartition';
+      name: string;
+      database: string | null;
+      table: string;
+      validation: boolean;
+    }
+  | {
+      type: 'partitionOperation';
+      operation: PartitionOperation;
+      partitions: string[] | 'ALL';
+    };
+export interface ModifyTableParams {
   dynamodb: DynamoDBClient;
   session: Session;
   database: string;
   table: string;
-  column: ColumnDefParam;
-  position: AddColumnPosition;
+  transaction: Transaction | null;
+  changes: TableChange[];
   signal: AbortSignal;
+}
+export interface ModifyTableResult {
+  affectedRows?: number;
 }
 export interface DeleteChange {
   database: string;
@@ -313,9 +419,7 @@ export interface Engine {
   getTableList(params: TableListParams): Promise<TableListEntry[]>;
   createTable(params: CreateTableParams): Promise<void>;
   dropTable(params: DropTableParams): Promise<void>;
-  createIndex(params: IndexParams): Promise<AffectedResult>;
-  deleteIndex(params: DeleteIndexParams): Promise<AffectedResult>;
-  addColumn(params: AddColumnParams): Promise<AffectedResult | undefined>;
+  modifyTable(params: ModifyTableParams): Promise<ModifyTableResult>;
   getTableInfo(params: TableInfoParams): Promise<TableInfo>;
   getRowList(params: RowListParams): Promise<RowListResult>;
   singleDelete(params: DeleteParams): Promise<AffectedResult>;
@@ -342,13 +446,7 @@ const NullEngine: Engine = {
   dropTable: async () => {
     throw new Error('unsupported');
   },
-  createIndex: async () => {
-    throw new Error('unsupported');
-  },
-  deleteIndex: async () => {
-    throw new Error('unsupported');
-  },
-  addColumn: async () => {
+  modifyTable: async () => {
     throw new Error('unsupported');
   },
   getTableInfo: async () => {
@@ -408,13 +506,7 @@ export function getDatabaseError(database: string): Engine {
     dropTable: async () => {
       throw error;
     },
-    createIndex: async () => {
-      throw error;
-    },
-    deleteIndex: async () => {
-      throw error;
-    },
-    addColumn: async () => {
+    modifyTable: async () => {
       throw error;
     },
     getTableInfo: async () => {
@@ -462,13 +554,7 @@ export function getTableError(table: string): Engine {
     dropTable: async () => {
       throw error;
     },
-    createIndex: async () => {
-      throw error;
-    },
-    deleteIndex: async () => {
-      throw error;
-    },
-    addColumn: async () => {
+    modifyTable: async () => {
       throw error;
     },
     getTableInfo: async () => {

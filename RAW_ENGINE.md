@@ -96,13 +96,13 @@ Non-key columns are not declared or listed anywhere. They do not appear in `SHOW
 
 Non-key columns hold JSON by convention. The engine reads each non-key attribute as a MySQL JSON value:
 
-| DynamoDB type | JSON value                                  |
-| ------------- | ------------------------------------------- |
-| N             | bare number                                 |
-| S             | bare string                                 |
-| B             | `{"type":"Buffer","data":[1,2,3,4]}`        |
-| BOOL          | bare boolean                                |
-| NULL          | `null`                                      |
+| DynamoDB type | JSON value                           |
+| ------------- | ------------------------------------ |
+| N             | bare number                          |
+| S             | bare string                          |
+| B             | `{"type":"Buffer","data":[1,2,3,4]}` |
+| BOOL          | bare boolean                         |
+| NULL          | `null`                               |
 
 Other DynamoDB types (lists and sets) are out of scope and not supported.
 
@@ -114,6 +114,13 @@ Other DynamoDB types (lists and sets) are out of scope and not supported.
 
 - `UNIQUE` is not supported on DynamoDB tables. `CREATE UNIQUE INDEX`, `UNIQUE` column and table constraints, and `ALTER TABLE ... ADD UNIQUE` fail with `ER_NO`. Memory tables enforce `UNIQUE`.
 - `CREATE INDEX` on a DynamoDB table creates a global secondary index. The `USING BTREE` and `USING HASH` clauses are ignored.
+
+## ALTER TABLE
+
+- On DynamoDB tables `ALTER TABLE` supports only `ADD COLUMN`, non-unique `ADD INDEX` / `ADD KEY`, and `DROP INDEX` / `DROP KEY`. Every other clause fails with `ER_NOT_SUPPORTED_YET`. Index names and unsupported clauses are checked before any change is made.
+- `ADD COLUMN` changes nothing in DynamoDB. Non-key columns are not declared.
+- Index changes in one statement are not atomic. DynamoDB changes one global secondary index at a time, so they run in sequence: index creates first, then drops. If a create fails, the indexes already created by the statement are deleted, but drops that already ran cannot be undone. Dropping and re-adding the same index name in one statement fails with `ER_NOT_SUPPORTED_YET`.
+- Creating an index waits until DynamoDB finishes backfilling it, which can take several minutes even on a small table.
 
 ## LATERAL
 

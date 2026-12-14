@@ -78,31 +78,27 @@ export async function query(
     }
     const table = indexAst.table.table;
     const index_name = String(indexAst.name.column);
-    try {
-      const engine = await SchemaManager.getEngine({
-        dynamodb,
-        session,
-        database,
-        table,
-        signal,
-      });
-      return await engine.deleteIndex({
-        dynamodb,
-        session,
-        database,
-        table,
-        index_name,
-        signal,
-      });
-    } catch (err) {
-      if (err instanceof Error && err.message === 'index_not_found') {
-        throw new SQLError({
-          err: 'ER_CANT_DROP_FIELD_OR_KEY',
-          args: [index_name],
-        });
-      }
-      throw err;
-    }
+    const engine = await SchemaManager.getEngine({
+      dynamodb,
+      session,
+      database,
+      table,
+      signal,
+    });
+    const result = await TransactionManager.run(
+      async (txParams) =>
+        engine.modifyTable({
+          dynamodb,
+          session,
+          database,
+          table,
+          transaction: txParams.transaction,
+          changes: [{ type: 'dropIndex', name: index_name }],
+          signal,
+        }),
+      { dynamodb, session, ast, signal }
+    );
+    return { affectedRows: result.affectedRows ?? 0 };
   } else {
     logger.error('unsupported:', ast);
     throw new SQLError('unsupported');

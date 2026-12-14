@@ -3,7 +3,6 @@ import BTree from 'sorted-btree';
 import { COLLATIONS } from '../../../constants/mysql';
 import { SQLError } from '../../../error';
 import { foldString } from '../../helpers/collation';
-import { createColumnDefaultFiller } from '../../helpers/column_default';
 import { createConvertKey } from '../../helpers/convert_key';
 import { createConvertKeyNullable } from '../../helpers/convert_key_nullable';
 import { createHashNonuniqueMakeKey } from '../../helpers/hash_nonunique_index';
@@ -43,17 +42,14 @@ import type {
   TableListEntry,
   CreateTableParams,
   DropTableParams,
-  IndexParams,
   IndexType,
-  DeleteIndexParams,
-  AddColumnParams,
   ColumnDefParam,
-  AffectedResult,
 } from '../index';
 import type {
   IndexKey,
   MemoryColumnDef,
   MemoryIndex,
+  PrimaryKey,
   TableData,
 } from './storage';
 
@@ -99,7 +95,7 @@ export async function getTableList(
     table,
   }));
 }
-const MEMORY_ENGINE_COLLATIONS: ReadonlySet<COLLATIONS> = new Set([
+export const MEMORY_ENGINE_COLLATIONS: ReadonlySet<COLLATIONS> = new Set([
   COLLATIONS.UTF8MB4_0900_AI_CI,
   COLLATIONS.UTF8MB4_0900_AS_CS,
   COLLATIONS.UTF8MB4_0900_BIN,
@@ -129,25 +125,22 @@ export async function createTable(params: CreateTableParams): Promise<void> {
     });
   }
   const primary_columns =
-    params.primary_key.length > 0 ? params.primary_key : [Storage.ROW_ID_NAME];
+    params.primary_key.length > 0
+      ? params.primary_key.map((name) => name.toLowerCase())
+      : [Storage.ROW_ID_NAME];
   const column_list = params.column_list.map((col) =>
-    _toMemoryColumnDef(col, session.timeZone)
+    toMemoryColumnDef(col, session.timeZone)
   );
-  const key_column_list = _keyColumns(column_list, primary_columns);
-  const key_types = getKeyTypes(_keyTypeColumns(key_column_list));
+  const { primary_key, primaryKeyType } = makePrimaryKey(
+    column_list,
+    primary_columns,
+    params.primaryType
+  );
   const data: TableData = {
     database,
     table,
     column_list,
-    primary_key: {
-      columns: primary_columns,
-      type: params.primaryType,
-      makeKey: createHashUniqueMakeKey(key_types),
-      convertKey: _mapMemberKeys(
-        key_column_list,
-        createConvertKey(_keyTypeColumns(key_column_list), key_types)
-      ),
-    },
+    primary_key,
 
     collation: params.collation,
     comment: params.comment ?? '',
@@ -159,7 +152,6 @@ export async function createTable(params: CreateTableParams): Promise<void> {
       ? (params.autoIncrementStart ?? 1n)
       : Number(params.autoIncrementStart ?? 1n),
   };
-  const primaryKeyType = getPrimaryKeyType(key_types);
   const indexDefs = [
     ...params.unique_list.map((def) => ({ ...def, unique: true })),
     ...params.index_list.map((def) => ({ ...def, unique: false })),
@@ -168,11 +160,11 @@ export async function createTable(params: CreateTableParams): Promise<void> {
     if (data.indexList.some((index) => index.name === def.name)) {
       throw new SQLError({ err: 'ER_DUP_KEYNAME', args: [def.name] });
     }
-    const keyColumnList = _keyColumns(
+    const keyColumnList = keyColumns(
       column_list,
       def.key_list.map((key) => key.name)
     );
-    const { keyOf, map } = _buildIndex(
+    const { keyOf, map } = buildIndex(
       keyColumnList,
       primaryKeyType,
       def.unique,
@@ -202,155 +194,28 @@ export async function dropTable(params: DropTableParams): Promise<void> {
   }
 }
 
-export async function addColumn(
-  params: AddColumnParams
-): Promise<AffectedResult> {
-  const { session, database, table, column, position, signal } = params;
-  const { collation } = column;
-  if (collation !== null && !MEMORY_ENGINE_COLLATIONS.has(collation)) {
-    throw new SQLError({
-      err: 'ER_UNSUPPORTED_ENGINE_COLLATION',
-      args: [COLLATIONS[collation]],
-    });
-  }
-  const data = Storage.getTable(
-    database,
-    table,
-    session,
-    session.getTransaction()
-  );
-  if (!data) {
-    throw new SQLError({ err: 'table_not_found', args: [table] });
-  }
-  const name_lc = column.name.toLowerCase();
-  if (data.column_list.some((col) => col.name_lc === name_lc)) {
-    throw new SQLError({ err: 'ER_DUP_FIELDNAME', args: [column.name] });
-  }
-  const memoryColumn = _toMemoryColumnDef(column, session.timeZone);
-  let insertAt = data.column_list.length;
-  if (position.first) {
-    insertAt = 0;
-  } else if (position.after !== undefined) {
-    const after_lc = position.after.toLowerCase();
-    const index = data.column_list.findIndex((col) => col.name_lc === after_lc);
-    if (index < 0) {
-      throw new SQLError({ err: 'column_not_found', args: [position.after] });
-    }
-    insertAt = index + 1;
-  }
-  const column_list = [...data.column_list];
-  column_list.splice(insertAt, 0, memoryColumn);
-  const fillValue =
-    memoryColumn.defaultValue ??
-    Storage.storeCell(null, memoryColumn, {
-      strict: false,
-      singleRow: false,
-      ignore: false,
-      timeZone: session.timeZone,
-    });
-  const filler = createColumnDefaultFiller({
-    columns: column_list,
-    session,
-    signal,
-    convertFlags: {
-      strict: false,
-      singleRow: false,
-      ignore: false,
-      timeZone: session.timeZone,
+export function makePrimaryKey(
+  column_list: MemoryColumnDef[],
+  columns: string[],
+  type: PrimaryKey['type']
+): { primary_key: PrimaryKey; primaryKeyType: HashUniquePrimaryKeyType } {
+  const key_column_list = keyColumns(column_list, columns);
+  const typed_columns = _keyTypeColumns(key_column_list);
+  const key_types = getKeyTypes(typed_columns);
+  return {
+    primary_key: {
+      columns,
+      type,
+      makeKey: createHashUniqueMakeKey(key_types),
+      convertKey: _mapMemberKeys(
+        key_column_list,
+        createConvertKey(typed_columns, key_types)
+      ),
     },
-  });
-  const targets = new Set([name_lc]);
-  const row_map = new Map<HashUniqueMakeKeyResult, CellRow>();
-  for (const [key, row] of data.row_map) {
-    const filled = filler ? await filler.fill(row, targets) : row;
-    row_map.set(key, { ...filled, [name_lc]: filled[name_lc] ?? fillValue });
-  }
-  Storage.txSaveData(database, table, session.getTransaction(), {
-    column_list,
-    row_map,
-  });
-  return { affectedRows: row_map.size };
-}
-
-export async function createIndex(
-  params: IndexParams
-): Promise<AffectedResult> {
-  const { session, database, table, index_name, key_list, is_unique } = params;
-  const data = Storage.getTable(
-    database,
-    table,
-    session,
-    session.getTransaction()
-  );
-  if (!data) {
-    throw new SQLError({ err: 'table_not_found', args: [table] });
-  }
-  if (data.indexList.some((index) => index.name === index_name)) {
-    throw new SQLError({ err: 'ER_DUP_KEYNAME', args: [index_name] });
-  }
-  const primary_key_column_list = _keyColumns(
-    data.column_list,
-    data.primary_key.columns
-  );
-  const primaryKeyType = getPrimaryKeyType(
-    getKeyTypes(_keyTypeColumns(primary_key_column_list))
-  );
-  const keyColumnList = _keyColumns(
-    data.column_list,
-    key_list.map((key) => key.name)
-  );
-  const { keyOf, map } = _buildIndex(
-    keyColumnList,
-    primaryKeyType,
-    is_unique,
-    params.indexType
-  );
-  const index: MemoryIndex = {
-    name: index_name,
-    unique: is_unique,
-    type: params.indexType,
-    column_list: keyColumnList.map((col) => col.name_lc),
-    keyOf,
-    map,
+    primaryKeyType: getPrimaryKeyType(key_types),
   };
-  for (const row of data.row_map.values()) {
-    const pk = Storage.primaryKeyOf(data.primary_key, row);
-    const key = index.keyOf(row, pk);
-    if (is_unique && Storage.indexFind(index.map, key) !== undefined) {
-      const row_values = index.column_list.map((col) => row[col]);
-      throw new SQLError({
-        err: 'dup_primary_key_entry',
-        args: [index_name, row_values.join('-')],
-      });
-    }
-    Storage.indexAdd(index.map, key, pk);
-  }
-  Storage.updateTableData(database, table, session, {
-    indexList: [...data.indexList, index],
-  });
-  return { affectedRows: data.row_map.size };
 }
-export async function deleteIndex(
-  params: DeleteIndexParams
-): Promise<AffectedResult> {
-  const { session, database, table, index_name } = params;
-  const data = Storage.getTable(
-    database,
-    table,
-    session,
-    session.getTransaction()
-  );
-  if (!data) {
-    throw new SQLError({ err: 'table_not_found', args: [table] });
-  }
-  const indexList = data.indexList.filter((index) => index.name !== index_name);
-  if (indexList.length === data.indexList.length) {
-    throw new SQLError({ err: 'index_not_found', args: [index_name] });
-  }
-  Storage.updateTableData(database, table, session, { indexList });
-  return { affectedRows: data.row_map.size };
-}
-function _keyColumns(
+export function keyColumns(
   column_list: MemoryColumnDef[],
   names: string[]
 ): MemoryColumnDef[] {
@@ -428,7 +293,7 @@ function _mapMemberKeys<T>(
       })
     );
 }
-function _buildIndex(
+export function buildIndex(
   keyColumnList: MemoryColumnDef[],
   primaryKeyType: HashUniquePrimaryKeyType,
   unique: boolean,
@@ -497,7 +362,7 @@ function _buildIndex(
 function _cellList(row: CellRow, names: string[]): MysqlValue[] {
   return names.map((name) => row[name] ?? null);
 }
-function _toMemoryColumnDef(
+export function toMemoryColumnDef(
   col: ColumnDefParam,
   timeZone: string
 ): MemoryColumnDef {
@@ -546,10 +411,10 @@ function _toMemoryColumnDef(
   if (col.autoIncrement) {
     ret.autoIncrement = col.autoIncrement;
   }
-  ret.defaultValue = _getDefault(ret, timeZone);
+  ret.defaultValue = getDefault(ret, timeZone);
   return ret;
 }
-function _getDefault(
+export function getDefault(
   column: ColumnDef,
   timeZone: string
 ): CellValue | undefined {

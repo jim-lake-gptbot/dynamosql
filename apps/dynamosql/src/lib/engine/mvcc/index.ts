@@ -8,16 +8,14 @@ import { vacuum } from './vacuum';
 import type { Session } from '../../../session';
 import type { DynamoDBClient } from '../../handler_types';
 import type {
-  AddColumnParams,
   AffectedResult,
   CommitParams,
   CreateTableParams,
-  DeleteIndexParams,
   DeleteParams,
   DropTableParams,
-  IndexParams,
   InsertParams,
   MultiDeleteParams,
+  ModifyTableParams,
   MultiUpdateParams,
   RowListParams,
   RowListResult,
@@ -50,15 +48,7 @@ export async function getTableInfo(params: TableInfoParams) {
   return ddl.getTableInfo(params);
 }
 
-export async function createIndex(_params: IndexParams): Promise<never> {
-  throw new Error('unsupported');
-}
-
-export async function deleteIndex(_params: DeleteIndexParams): Promise<never> {
-  throw new Error('unsupported');
-}
-
-export async function addColumn(_params: AddColumnParams): Promise<never> {
+export async function modifyTable(_params: ModifyTableParams): Promise<never> {
   throw new Error('unsupported');
 }
 

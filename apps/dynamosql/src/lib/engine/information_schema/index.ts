@@ -19,19 +19,7 @@ export async function dropTable() {
     args: ['user', 'information_schema'],
   });
 }
-export async function createIndex(): Promise<AffectedResult> {
-  throw new SQLError({
-    code: 'ER_DBACCESS_DENIED_ERROR',
-    args: ['user', 'information_schema'],
-  });
-}
-export async function deleteIndex(): Promise<AffectedResult> {
-  throw new SQLError({
-    code: 'ER_DBACCESS_DENIED_ERROR',
-    args: ['user', 'information_schema'],
-  });
-}
-export async function addColumn(): Promise<never> {
+export async function modifyTable(): Promise<never> {
   throw new SQLError({
     code: 'ER_DBACCESS_DENIED_ERROR',
     args: ['user', 'information_schema'],

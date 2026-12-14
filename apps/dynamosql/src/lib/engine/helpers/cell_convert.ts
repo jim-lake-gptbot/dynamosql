@@ -405,14 +405,15 @@ export function cellConvert(
     }
     default: {
       const { length } = column;
+      const isNumeric = typeof value === 'number' || typeof value === 'bigint';
       if (typeof length !== 'number') {
-        return value;
+        return isNumeric ? String(value) : value;
       }
       const isChar = mysqlType === 'CHAR';
       let text = String(value);
       if (text.length <= length) {
         if (!isChar || !text.endsWith(' ')) {
-          return value;
+          return isNumeric ? text : value;
         }
         return text.trimEnd();
       }

@@ -1,14 +1,10 @@
 import { logger } from '@dynamosql/shared';
 
 import { COLLATIONS } from '../constants/mysql';
-import {
-  INTEGER_DEFINITION_TYPES,
-  MAX_DECIMAL_PRECISION,
-  MAX_DECIMAL_SCALE,
-} from '../constants/mysql_type';
+import { MAX_DECIMAL_SCALE } from '../constants/mysql_type';
 import { SQLError } from '../error';
 
-import { NON_STRING_TYPES, cellConvert } from './engine/helpers/cell_convert';
+import { NON_STRING_TYPES } from './engine/helpers/cell_convert';
 import { getExprCollation } from './expression/collation/collation_expression';
 import { unescapeLiteral } from './expression/evaluate';
 import { getExprMysqlType } from './expression/mysql_type';
@@ -22,11 +18,15 @@ import {
   isBaseFrom,
 } from './helpers/ast_helper';
 import { CHARSET_DEFAULT_COLLATION_MAP, getCharset } from './helpers/charset';
-import { makeCollation, getCollation } from './helpers/collation';
+import { getCollation } from './helpers/collation';
+import {
+  convertColumnDef,
+  MAX_TEXT_CHARS,
+  TEXT_LENGTHS,
+} from './helpers/column_def';
 import { createColumnDefaultFiller } from './helpers/column_default';
-import { normalizeFloat, precisionFields } from './helpers/column_type_helper';
 import { containsNode } from './helpers/group';
-import { evaluateCell } from './helpers/run_value';
+import { indexKeyParts } from './helpers/index_key_parts';
 import { isUniqueConstraint, uniqueIndexName } from './helpers/unique_index';
 import * as SchemaManager from './schema_manager';
 import * as SelectHandler from './select_handler';
@@ -34,10 +34,9 @@ import * as TransactionManager from './transaction_manager';
 
 import type { CHARSETS } from '../constants/mysql';
 import type {
-  CellValue,
-  ColumnDef,
-  ColumnDefParam,
   CellRow,
+  ColumnDefParam,
+  IndexChange,
   UniqueDefParam,
 } from './engine';
 import type { HandlerParams, AffectedResult } from './handler_types';
@@ -47,11 +46,7 @@ import type {
   CreateDatabase,
   CreateSchema,
   ColumnRef,
-  ConvertDataType,
-  ExpressionValue,
-  ExprList,
   Function as FunctionExpr,
-  MysqlType as ParserMysqlType,
 } from 'node-sql-parser/build/mysql';
 
 type CreateIndex = Create & {
@@ -96,91 +91,7 @@ const BLOB_TYPES = new Set<string>([
   'LONGBLOB',
 ]);
 
-const TEXT_LENGTHS: Record<string, number> = {
-  TINYTEXT: 1020,
-  TEXT: 262140,
-  MEDIUMTEXT: 67108860,
-  LONGTEXT: 4294967295,
-  TINYBLOB: 255,
-  BLOB: 65535,
-  MEDIUMBLOB: 16777215,
-  LONGBLOB: 4294967295,
-};
-
-const MEMORY_TYPE_ALIASES: Record<string, ParserMysqlType> = {
-  CHARACTER: 'CHAR',
-  NCHAR: 'CHAR',
-  'NATIONAL CHAR': 'CHAR',
-  'CHARACTER VARYING': 'VARCHAR',
-  NVARCHAR: 'VARCHAR',
-  'NATIONAL VARCHAR': 'VARCHAR',
-  INTEGER: 'INT',
-  BOOL: 'BOOLEAN',
-  DEC: 'DECIMAL',
-  NUMERIC: 'DECIMAL',
-  FIXED: 'DECIMAL',
-  REAL: 'DOUBLE',
-  'DOUBLE PRECISION': 'DOUBLE',
-  LONG: 'MEDIUMTEXT',
-  'LONG VARCHAR': 'MEDIUMTEXT',
-};
-
 const MAX_COMPUTED_VARCHAR_CHARS = 512;
-const MAX_TEXT_CHARS = 16383;
-
-const NOW_KEYWORDS = new Set([
-  'CURRENT_TIMESTAMP',
-  'NOW',
-  'LOCALTIME',
-  'LOCALTIMESTAMP',
-]);
-const AUTO_INCREMENT_TYPES = new Set([
-  'TINYINT',
-  'BOOL',
-  'BOOLEAN',
-  'SMALLINT',
-  'MEDIUMINT',
-  'INT',
-  'INTEGER',
-  'BIGINT',
-]);
-
-const NO_DEFAULT_TYPES = new Set([
-  'TINYTEXT',
-  'TEXT',
-  'MEDIUMTEXT',
-  'LONGTEXT',
-  'TINYBLOB',
-  'BLOB',
-  'MEDIUMBLOB',
-  'LONGBLOB',
-  'JSON',
-  'GEOMETRY',
-  'POINT',
-  'LINESTRING',
-  'POLYGON',
-  'MULTIPOINT',
-  'MULTILINESTRING',
-  'MULTIPOLYGON',
-  'GEOMETRYCOLLECTION',
-]);
-
-function _fspArg(
-  arg: ExpressionValue | ConvertDataType | ExprList | undefined
-): number | null {
-  if (arg && 'type' in arg && arg.type === 'number' && 'value' in arg) {
-    return Number(arg.value);
-  }
-  return null;
-}
-
-const UNSIGNED_LENGTHS: Record<string, number> = {
-  TINYINT: 3,
-  SMALLINT: 5,
-  MEDIUMINT: 8,
-  INT: 10,
-  INTEGER: 10,
-};
 
 export async function query(
   params: HandlerParams<Create>
@@ -209,6 +120,14 @@ async function _createIndex(
   if (!table || !ast.index) {
     throw new SQLError('bad_table_name');
   }
+  const index: IndexChange = {
+    name: ast.index,
+    kind: ast.index_type === 'unique' ? 'unique' : 'index',
+    key_list: indexKeyParts(ast.index_columns),
+    type: ast.index_using?.type ?? null,
+    visible: true,
+    comment: null,
+  };
   const engine = await SchemaManager.getEngine({
     dynamodb,
     session,
@@ -216,33 +135,20 @@ async function _createIndex(
     table,
     signal,
   });
-  const info = await engine.getTableInfo({
-    dynamodb,
-    session,
-    database,
-    table,
-    signal,
-  });
-  const key_list = ast.index_columns.map((sub) => {
-    const name = sub.column;
-    return {
-      name,
-      mysqlType:
-        info.column_list.find((col) => col.name === name)?.mysqlType ??
-        'VARCHAR',
-    };
-  });
-  return await engine.createIndex({
-    dynamodb,
-    session,
-    database,
-    table,
-    index_name: ast.index,
-    key_list,
-    is_unique: ast.index_type === 'unique',
-    signal,
-    indexType: ast.index_using?.type ?? null,
-  });
+  const result = await TransactionManager.run(
+    async (txParams) =>
+      engine.modifyTable({
+        dynamodb,
+        session,
+        database,
+        table,
+        transaction: txParams.transaction,
+        changes: [{ type: 'addIndex', index }],
+        signal,
+      }),
+    { dynamodb, session, ast, signal }
+  );
+  return { affectedRows: result.affectedRows ?? 0 };
 }
 async function _createDatabase(
   params: HandlerParams<CreateDatabase | CreateSchema>
@@ -357,199 +263,23 @@ async function _createTable(
 
   for (const def of ast.create_definitions ?? []) {
     if (def.resource === 'column') {
-      if (is_memory) {
-        const alias =
-          MEMORY_TYPE_ALIASES[def.definition.dataType.toUpperCase()];
-        if (alias) {
-          def.definition.dataType = alias;
-        }
-        if (def.definition.dataType.toUpperCase() === 'SERIAL') {
-          def.definition.dataType = 'BIGINT';
-          def.definition.suffix = ['UNSIGNED'];
-          def.nullable = { type: 'not null', value: 'not null' };
-          def.auto_increment = 'auto_increment';
-          def.unique = 'unique';
-        }
-        const dataType = def.definition.dataType.toUpperCase();
-        const length = def.definition.length;
-        const name = def.column.column;
-        if (
-          def.auto_increment === 'auto_increment' &&
-          !AUTO_INCREMENT_TYPES.has(dataType)
-        ) {
-          throw new SQLError({ err: 'ER_WRONG_FIELD_SPEC', args: [name] });
-        }
-        if (
-          dataType === 'DECIMAL' &&
-          length != null &&
-          length > MAX_DECIMAL_PRECISION
-        ) {
-          throw new SQLError({
-            err: 'ER_TOO_BIG_PRECISION_DECIMAL',
-            args: [length, name, MAX_DECIMAL_PRECISION],
-          });
-        }
-        if (
-          dataType === 'DECIMAL' &&
-          length != null &&
-          (def.definition.scale ?? 0) > length
-        ) {
-          throw new SQLError({ err: 'ER_M_BIGGER_THAN_D', args: [name] });
-        }
-        if (dataType === 'FLOAT' && length != null && length > 53) {
-          throw new SQLError({ err: 'ER_WRONG_FIELD_SPEC', args: [name] });
-        }
-        if (
-          (dataType === 'TIME' ||
-            dataType === 'DATETIME' ||
-            dataType === 'TIMESTAMP') &&
-          length != null &&
-          length > 6
-        ) {
-          throw new SQLError({ err: 'ER_TOO_BIG_PRECISION' });
-        }
-        if (dataType === 'YEAR' && length != null && length !== 4) {
-          throw new SQLError({ err: 'ER_INVALID_YEAR_COLUMN_LENGTH' });
-        }
-        if (dataType === 'CHAR' && length != null && length > 255) {
-          throw new SQLError({
-            err: 'ER_TOO_BIG_FIELDLENGTH',
-            args: [name, 255],
-          });
-        }
-        if (
-          dataType === 'VARCHAR' &&
-          length != null &&
-          length > MAX_TEXT_CHARS
-        ) {
-          throw new SQLError({
-            err: 'ER_TOO_BIG_FIELDLENGTH',
-            args: [name, MAX_TEXT_CHARS],
-          });
-        }
-        if (dataType === 'BIT' && length != null && length > 64) {
-          throw new SQLError({
-            err: 'ER_TOO_BIG_DISPLAYWIDTH',
-            args: [name, 64],
-          });
-        }
-      }
-      def.definition = normalizeFloat(def.definition);
-      const suffixWords = Array.isArray(def.definition.suffix)
-        ? def.definition.suffix.map((word) => String(word).toUpperCase())
-        : [];
-      const col: ColumnDefParam = {
-        name: def.column.column,
-        mysqlType: def.definition.dataType,
-        length:
-          (INTEGER_DEFINITION_TYPES.has(def.definition.dataType.toUpperCase())
-            ? undefined
-            : def.definition.length) ??
-          TEXT_LENGTHS[def.definition.dataType] ??
-          (def.definition.suffix?.includes('UNSIGNED')
-            ? (UNSIGNED_LENGTHS[def.definition.dataType] ?? null)
-            : null),
-        ...precisionFields(def.definition.dataType, def.definition),
-        unsigned: suffixWords.includes('UNSIGNED') || undefined,
-        members:
-          (def.definition.dataType === 'ENUM' ||
-            def.definition.dataType === 'SET') &&
-          def.definition.expr
-            ? (
-                def.definition.expr as unknown as { value: { value: string }[] }
-              ).value.map((member) => member.value.replace(/ +$/, ''))
-            : undefined,
-        collation: makeCollation(def, collation),
-        nullable: def.nullable?.value !== 'not null',
-        autoIncrement: def.auto_increment === 'auto_increment' || undefined,
-        comment:
-          typeof def.comment?.value === 'string'
-            ? def.comment.value
-            : def.comment?.value.value,
-      };
       if (
-        column_list.some((c) => c.name.toLowerCase() === col.name.toLowerCase())
+        column_list.some(
+          (c) => c.name.toLowerCase() === def.column.column.toLowerCase()
+        )
       ) {
-        throw new SQLError({ err: 'ER_DUP_FIELDNAME', args: [col.name] });
+        throw new SQLError({
+          err: 'ER_DUP_FIELDNAME',
+          args: [def.column.column],
+        });
       }
-      const defaultValue = def.default_val?.value;
-      const isNowType =
-        col.mysqlType === 'DATETIME' || col.mysqlType === 'TIMESTAMP';
-      const colFsp = col.fsp ?? 0;
-      if (
-        defaultValue &&
-        'parentheses' in defaultValue &&
-        defaultValue.parentheses === true
-      ) {
-        col.defaultExpr = defaultValue;
-      } else if (
-        defaultValue &&
-        'type' in defaultValue &&
-        defaultValue.type === 'function' &&
-        NOW_KEYWORDS.has(getFunctionName(defaultValue.name).toUpperCase())
-      ) {
-        const nowArgs = defaultValue.args?.value ?? [];
-        const nowFsp = nowArgs.length === 0 ? 0 : _fspArg(nowArgs[0]);
-        if (!isNowType || nowArgs.length > 1 || nowFsp !== colFsp) {
-          throw new SQLError({ err: 'ER_INVALID_DEFAULT', args: [col.name] });
-        }
-        col.defaultNow = true;
-      } else if (defaultValue) {
-        if (
-          NO_DEFAULT_TYPES.has(col.mysqlType) &&
-          !('type' in defaultValue && defaultValue.type === 'null')
-        ) {
-          throw new SQLError({
-            err: 'ER_BLOB_CANT_HAVE_DEFAULT',
-            args: [col.name],
-          });
-        }
-        const column: ColumnDef = {
-          ...col,
-          length: col.length ?? undefined,
-          precision: col.precision ?? undefined,
-          scale: col.scale ?? undefined,
-          fsp: col.fsp ?? undefined,
-          collation: col.collation ?? undefined,
-        };
-        let value: CellValue;
-        let source: CellValue;
-        try {
-          source = await evaluateCell(defaultValue, { session, signal });
-          value = cellConvert(source, column, {
-            strict: true,
-            singleRow: true,
-            ignore: false,
-            timeZone: session.timeZone,
-          });
-        } catch {
-          throw new SQLError({ err: 'ER_INVALID_DEFAULT', args: [col.name] });
-        }
-        if (
-          value === null &&
-          (col.nullable === false ||
-            (source !== null &&
-              (col.mysqlType === 'DATE' ||
-                col.mysqlType === 'DATETIME' ||
-                col.mysqlType === 'TIMESTAMP')))
-        ) {
-          throw new SQLError({ err: 'ER_INVALID_DEFAULT', args: [col.name] });
-        }
-        col.default = value;
-      }
-      if (def.on_update) {
-        const updateArgs = def.on_update.expr?.value ?? [];
-        const updateFsp = updateArgs.length === 0 ? 0 : _fspArg(updateArgs[0]);
-        const valid =
-          isNowType &&
-          NOW_KEYWORDS.has(def.on_update.keyword.toUpperCase()) &&
-          updateArgs.length <= 1 &&
-          updateFsp === colFsp;
-        if (!valid) {
-          throw new SQLError({ err: 'ER_INVALID_ON_UPDATE', args: [col.name] });
-        }
-        col.onUpdateNow = true;
-      }
+      const col = await convertColumnDef({
+        def,
+        collation,
+        session,
+        signal,
+        isMemory: is_memory,
+      });
       column_list.push(col);
       if (def.auto_increment === 'auto_increment') {
         autoIncrementNames.add(col.name.toLowerCase());

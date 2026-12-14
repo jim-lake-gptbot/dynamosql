@@ -20,7 +20,7 @@ Only `CHARACTER_SETS`, `COLLATIONS`, `COLUMNS`, `SCHEMATA`, `TABLES`, and the fe
 | COLUMN_STATISTICS                     | ❌        | 4              | 0                 |
 | ENABLED_ROLES                         | ❌        | 4              | 0                 |
 | ENGINES                               | ❌        | 6              | 0                 |
-| EVENTS                                | ✅        | 24             | 24                 |
+| EVENTS                                | ✅        | 24             | 24                |
 | FILES                                 | ❌        | 38             | 0                 |
 | INNODB_BUFFER_PAGE                    | ❌        | 21             | 0                 |
 | INNODB_BUFFER_PAGE_LRU                | ❌        | 20             | 0                 |
@@ -66,7 +66,7 @@ Only `CHARACTER_SETS`, `COLLATIONS`, `COLUMNS`, `SCHEMATA`, `TABLES`, and the fe
 | ROLE_COLUMN_GRANTS                    | ❌        | 10             | 0                 |
 | ROLE_ROUTINE_GRANTS                   | ❌        | 12             | 0                 |
 | ROLE_TABLE_GRANTS                     | ❌        | 9              | 0                 |
-| ROUTINES                              | ✅        | 31             | 31                 |
+| ROUTINES                              | ✅        | 31             | 31                |
 | SCHEMATA                              | ✅        | 6              | 6                 |
 | SCHEMATA_EXTENSIONS                   | ❌        | 3              | 0                 |
 | SCHEMA_PRIVILEGES                     | ✅        | 5              | 5                 |
@@ -83,7 +83,7 @@ Only `CHARACTER_SETS`, `COLLATIONS`, `COLUMNS`, `SCHEMATA`, `TABLES`, and the fe
 | TRIGGERS                              | ❌        | 22             | 0                 |
 | USER_ATTRIBUTES                       | ❌        | 3              | 0                 |
 | USER_PRIVILEGES                       | ✅        | 4              | 4                 |
-| VIEWS                                 | ✅        | 10             | 10                 |
+| VIEWS                                 | ✅        | 10             | 10                |
 | VIEW_ROUTINE_USAGE                    | ❌        | 6              | 0                 |
 | VIEW_TABLE_USAGE                      | ❌        | 6              | 0                 |
 
@@ -188,7 +188,6 @@ Only `CHARACTER_SETS`, `COLLATIONS`, `COLUMNS`, `SCHEMATA`, `TABLES`, and the fe
 | SRS_ID                   | ✅        |
 
 Caveat for raw engine tables (`_dynamodb`): `DATA_TYPE` and `COLUMN_TYPE` for key columns reflect the DynamoDB key type. An `N` key is `double` (`DOUBLE`). An `S` key is `varchar` (`VARCHAR(2048)` partition, `VARCHAR(1024)` sort). A `B` key is `varbinary` (`VARBINARY(2048)` partition, `VARBINARY(1024)` sort). GSI key columns use the same mapping. Non-key columns are not listed, because DynamoDB does not declare them. See `RAW_ENGINE.md`, Column metadata.
-
 
 ### COLUMNS_EXTENSIONS ❌
 

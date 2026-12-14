@@ -21,6 +21,10 @@ export interface MemoryColumnDef extends ColumnDef {
 }
 
 export const ROW_ID_NAME = 'DB_ROW_ID';
+let g_last_row_id = 0;
+export function nextRowId(): number {
+  return ++g_last_row_id;
+}
 
 const TEMPORAL_ZERO: Partial<Record<string, string>> = {
   DATE: '0000-00-00',

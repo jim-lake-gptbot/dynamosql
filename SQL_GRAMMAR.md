@@ -315,15 +315,15 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 
 ## REPLACE
 
-| Feature                                                | Supported | Notes |
-| :----------------------------------------------------- | :-------: | ----- |
-| `REPLACE INTO t (cols) VALUES (...)`                   |    ✅     |       |
-| `REPLACE INTO t SET col = value, ...`                  |    ✅     |       |
-| `REPLACE ... SELECT`                                   |    ✅     |       |
-| `REPLACE ... TABLE tbl_name`                           |    ❌     |       |
-| `REPLACE ... VALUES ROW(...)`                          |    ✅     |       |
+| Feature                                                | Supported | Notes       |
+| :----------------------------------------------------- | :-------: | ----------- |
+| `REPLACE INTO t (cols) VALUES (...)`                   |    ✅     |             |
+| `REPLACE INTO t SET col = value, ...`                  |    ✅     |             |
+| `REPLACE ... SELECT`                                   |    ✅     |             |
+| `REPLACE ... TABLE tbl_name`                           |    ❌     |             |
+| `REPLACE ... VALUES ROW(...)`                          |    ✅     |             |
 | `REPLACE LOW_PRIORITY`, `REPLACE DELAYED` (deprecated) |    ❌     | Deprecated. |
-| `REPLACE ... PARTITION (p1, ...)`                      |    ❌     |       |
+| `REPLACE ... PARTITION (p1, ...)`                      |    ❌     |             |
 
 ## DELETE
 
@@ -499,15 +499,15 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 
 ### CREATE EVENT
 
-| Feature                                                                   | Supported | Notes |
-| :------------------------------------------------------------------------ | :-------: | ----- |
-| `CREATE EVENT name ON SCHEDULE AT timestamp [+ INTERVAL n unit]`          |    ❌     |       |
-| `CREATE EVENT name ON SCHEDULE EVERY n unit [STARTS ...] [ENDS ...]`      |    ❌     |       |
-| `ON COMPLETION [NOT] PRESERVE`                                            |    ❌     |       |
+| Feature                                                                   | Supported | Notes       |
+| :------------------------------------------------------------------------ | :-------: | ----------- |
+| `CREATE EVENT name ON SCHEDULE AT timestamp [+ INTERVAL n unit]`          |    ❌     |             |
+| `CREATE EVENT name ON SCHEDULE EVERY n unit [STARTS ...] [ENDS ...]`      |    ❌     |             |
+| `ON COMPLETION [NOT] PRESERVE`                                            |    ❌     |             |
 | `ENABLE`, `DISABLE`, `DISABLE ON REPLICA` (`DISABLE ON SLAVE` deprecated) |    ❌     | Deprecated. |
-| `COMMENT 'string'` on an event                                            |    ❌     |       |
-| `DO event_body`                                                           |    ❌     |       |
-| `IF NOT EXISTS` and `DEFINER = user` on an event                          |    ❌     |       |
+| `COMMENT 'string'` on an event                                            |    ❌     |             |
+| `DO event_body`                                                           |    ❌     |             |
+| `IF NOT EXISTS` and `DEFINER = user` on an event                          |    ❌     |             |
 
 ### CREATE USER and CREATE ROLE
 
@@ -566,36 +566,42 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 
 ### ALTER TABLE
 
-| Feature                                                                                                                                                                                                                                                                                                   | Supported | Notes               |
-| :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------: | ------------------- |
-| `ALTER TABLE t ADD [COLUMN] col definition`                                                                                                                                                                                                                                                               |    ❌     |                     |
-| `ADD COLUMN` with `FIRST` or `AFTER col`                                                                                                                                                                                                                                                                  |    ✅     | Memory tables only. |
-| `ADD [COLUMN] (col def, ...)` several columns in one list                                                                                                                                                                                                                                                 |    ❌     |                     |
-| Several alter operations in one `ALTER TABLE`                                                                                                                                                                                                                                                             |    ❌     |                     |
-| `ADD {INDEX \| KEY}`, `ADD {FULLTEXT \| SPATIAL}`, `ADD [CONSTRAINT] PRIMARY KEY`, `ADD [CONSTRAINT] UNIQUE`, `ADD [CONSTRAINT] FOREIGN KEY`, `ADD [CONSTRAINT] CHECK (expr) [[NOT] ENFORCED]`                                                                                                            |    ❌     |                     |
-| `DROP [COLUMN] col`                                                                                                                                                                                                                                                                                       |    ❌     |                     |
-| `DROP {INDEX \| KEY} name`, `DROP PRIMARY KEY`, `DROP FOREIGN KEY fk`, `DROP CHECK name`, `DROP CONSTRAINT name`                                                                                                                                                                                          |    ❌     |                     |
-| `ALTER [COLUMN] col SET DEFAULT {literal \| (expr)}`, `ALTER [COLUMN] col DROP DEFAULT`                                                                                                                                                                                                                   |    ❌     |                     |
-| `ALTER [COLUMN] col SET {VISIBLE \| INVISIBLE}`                                                                                                                                                                                                                                                           |    ❌     |                     |
-| `ALTER INDEX name {VISIBLE \| INVISIBLE}`                                                                                                                                                                                                                                                                 |    ❌     |                     |
-| `ALTER {CHECK \| CONSTRAINT} name [NOT] ENFORCED`                                                                                                                                                                                                                                                         |    ❌     |                     |
-| `CHANGE [COLUMN] old new definition [FIRST \| AFTER col]`                                                                                                                                                                                                                                                 |    ❌     |                     |
-| `MODIFY [COLUMN] col definition [FIRST \| AFTER col]`                                                                                                                                                                                                                                                     |    ❌     |                     |
-| `RENAME COLUMN old TO new`                                                                                                                                                                                                                                                                                |    ❌     |                     |
-| `RENAME {INDEX \| KEY} old TO new`                                                                                                                                                                                                                                                                        |    ❌     |                     |
-| `RENAME [TO \| AS] new_tbl_name`                                                                                                                                                                                                                                                                          |    ❌     |                     |
-| `ALGORITHM [=] {DEFAULT \| INSTANT \| INPLACE \| COPY}`                                                                                                                                                                                                                                                   |    ❌     |                     |
-| `LOCK [=] {DEFAULT \| NONE \| SHARED \| EXCLUSIVE}`                                                                                                                                                                                                                                                       |    ❌     |                     |
-| `{WITHOUT \| WITH} VALIDATION`                                                                                                                                                                                                                                                                            |    ❌     |                     |
-| `[DEFAULT] CHARACTER SET [=] cs [COLLATE [=] co]`                                                                                                                                                                                                                                                         |    ❌     |                     |
-| `CONVERT TO CHARACTER SET cs [COLLATE co]`                                                                                                                                                                                                                                                                |    ❌     |                     |
-| `{DISABLE \| ENABLE} KEYS`                                                                                                                                                                                                                                                                                |    ❌     |                     |
-| `{DISCARD \| IMPORT} TABLESPACE`                                                                                                                                                                                                                                                                          |    ❌     |                     |
-| `ORDER BY col [, col] ...`                                                                                                                                                                                                                                                                                |    ❌     |                     |
-| `FORCE`                                                                                                                                                                                                                                                                                                   |    ❌     |                     |
-| `ENGINE = engine`, `ROW_FORMAT`, `ENCRYPTION`, `AUTO_INCREMENT`, `COMMENT`, `TABLESPACE`, `DATA DIRECTORY`, and the other table options listed under CREATE TABLE                                                                                                                                         |    ❌     |                     |
-| `ALTER TABLE ... PARTITION BY ...` (repartition), `REMOVE PARTITIONING`                                                                                                                                                                                                                                   |    ❌     |                     |
-| `ADD PARTITION`, `DROP PARTITION`, `DISCARD PARTITION ... TABLESPACE`, `IMPORT PARTITION ... TABLESPACE`, `TRUNCATE PARTITION`, `COALESCE PARTITION`, `REORGANIZE PARTITION`, `EXCHANGE PARTITION`, `ANALYZE PARTITION`, `CHECK PARTITION`, `OPTIMIZE PARTITION`, `REBUILD PARTITION`, `REPAIR PARTITION` |    ❌     |                     |
+| Feature                                                                                                                                                                                                                                                                                                   | Supported | Notes                                                           |
+| :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------: | --------------------------------------------------------------- |
+| `ALTER TABLE t ADD [COLUMN] col definition`                                                                                                                                                                                                                                                               |    ✅     | Memory tables. DynamoDB tables accept it and change nothing.    |
+| `ADD COLUMN` with `FIRST` or `AFTER col`                                                                                                                                                                                                                                                                  |    ✅     | Memory tables.                                                  |
+| `ADD [COLUMN] (col def, ...)` several columns in one list                                                                                                                                                                                                                                                 |    ✅     | Memory tables.                                                  |
+| Several alter operations in one `ALTER TABLE`                                                                                                                                                                                                                                                             |    ✅     | Memory tables apply all of them or none.                        |
+| `ADD {INDEX \| KEY}`                                                                                                                                                                                                                                                                                      |    ✅     | Memory tables. DynamoDB tables create a global secondary index. |
+| `ADD [CONSTRAINT] UNIQUE`                                                                                                                                                                                                                                                                                 |    ✅     | Memory tables.                                                  |
+| `ADD [CONSTRAINT] PRIMARY KEY`                                                                                                                                                                                                                                                                            |    ✅     | Memory tables.                                                  |
+| `ADD {FULLTEXT \| SPATIAL}`, `ADD [CONSTRAINT] FOREIGN KEY`, `ADD [CONSTRAINT] CHECK (expr) [[NOT] ENFORCED]`                                                                                                                                                                                             |    ❌     |                                                                 |
+| `DROP [COLUMN] col`                                                                                                                                                                                                                                                                                       |    ✅     | Memory tables.                                                  |
+| `DROP {INDEX \| KEY} name`                                                                                                                                                                                                                                                                                |    ✅     | Memory tables and DynamoDB tables.                              |
+| `DROP PRIMARY KEY`                                                                                                                                                                                                                                                                                        |    ✅     | Memory tables.                                                  |
+| `DROP FOREIGN KEY fk`, `DROP CHECK name`, `DROP CONSTRAINT name`                                                                                                                                                                                                                                          |    ❌     |                                                                 |
+| `ALTER [COLUMN] col SET DEFAULT {literal \| (expr)}`, `ALTER [COLUMN] col DROP DEFAULT`                                                                                                                                                                                                                   |    ✅     | Memory tables.                                                  |
+| `ALTER [COLUMN] col SET {VISIBLE \| INVISIBLE}`                                                                                                                                                                                                                                                           |    ❌     |                                                                 |
+| `ALTER INDEX name {VISIBLE \| INVISIBLE}`                                                                                                                                                                                                                                                                 |    ❌     |                                                                 |
+| `ALTER {CHECK \| CONSTRAINT} name [NOT] ENFORCED`                                                                                                                                                                                                                                                         |    ❌     |                                                                 |
+| `CHANGE [COLUMN] old new definition [FIRST \| AFTER col]`                                                                                                                                                                                                                                                 |    ✅     | Memory tables.                                                  |
+| `MODIFY [COLUMN] col definition [FIRST \| AFTER col]`                                                                                                                                                                                                                                                     |    ✅     | Memory tables.                                                  |
+| `RENAME COLUMN old TO new`                                                                                                                                                                                                                                                                                |    ✅     | Memory tables.                                                  |
+| `RENAME {INDEX \| KEY} old TO new`                                                                                                                                                                                                                                                                        |    ❌     |                                                                 |
+| `RENAME [TO \| AS] new_tbl_name`                                                                                                                                                                                                                                                                          |    ✅     | Memory tables, same database.                                   |
+| `ALGORITHM [=] {DEFAULT \| INSTANT \| INPLACE \| COPY}`                                                                                                                                                                                                                                                   |    ✅     | Memory tables. `DEFAULT` and `COPY`.                            |
+| `LOCK [=] {DEFAULT \| NONE \| SHARED \| EXCLUSIVE}`                                                                                                                                                                                                                                                       |    ✅     | Memory tables.                                                  |
+| `{WITHOUT \| WITH} VALIDATION`                                                                                                                                                                                                                                                                            |    ❌     |                                                                 |
+| `[DEFAULT] CHARACTER SET [=] cs [COLLATE [=] co]`                                                                                                                                                                                                                                                         |    ✅     | Memory tables.                                                  |
+| `CONVERT TO CHARACTER SET cs [COLLATE co]`                                                                                                                                                                                                                                                                |    ✅     | Memory tables.                                                  |
+| `{DISABLE \| ENABLE} KEYS`                                                                                                                                                                                                                                                                                |    ✅     | Memory tables.                                                  |
+| `{DISCARD \| IMPORT} TABLESPACE`                                                                                                                                                                                                                                                                          |    ❌     |                                                                 |
+| `ORDER BY col [, col] ...`                                                                                                                                                                                                                                                                                |    ✅     | Memory tables.                                                  |
+| `FORCE`                                                                                                                                                                                                                                                                                                   |    ✅     | Memory tables.                                                  |
+| Table options `COMMENT`, `AUTO_INCREMENT`                                                                                                                                                                                                                                                                 |    ✅     | Memory tables.                                                  |
+| `ENGINE = engine`, `ROW_FORMAT`, `ENCRYPTION`, `TABLESPACE`, `DATA DIRECTORY`, and the other table options listed under CREATE TABLE                                                                                                                                                                      |    ❌     |                                                                 |
+| `ALTER TABLE ... PARTITION BY ...` (repartition), `REMOVE PARTITIONING`                                                                                                                                                                                                                                   |    ❌     |                                                                 |
+| `ADD PARTITION`, `DROP PARTITION`, `DISCARD PARTITION ... TABLESPACE`, `IMPORT PARTITION ... TABLESPACE`, `TRUNCATE PARTITION`, `COALESCE PARTITION`, `REORGANIZE PARTITION`, `EXCHANGE PARTITION`, `ANALYZE PARTITION`, `CHECK PARTITION`, `OPTIMIZE PARTITION`, `REBUILD PARTITION`, `REPAIR PARTITION` |    ❌     |                                                                 |
 
 ### ALTER DATABASE, VIEW, EVENT, PROCEDURE, FUNCTION, INSTANCE, SERVER, USER, TABLESPACE, LOGFILE GROUP, RESOURCE GROUP
 
@@ -699,39 +705,39 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 
 ## SET
 
-| Feature                                                                              | Supported | Notes |
-| :----------------------------------------------------------------------------------- | :-------: | ----- |
-| `SET @var = expr`                                                                    |    ✅     |       |
-| `SET @var := expr`                                                                   |    ✅     |       |
-| Several assignments in one `SET`                                                     |    ✅     |       |
-| `SET @var = (SELECT ...)`                                                            |    ✅     |       |
-| `SET @@var = expr` (no scope keyword)                                                |    ✅     |       |
-| `SET @@SESSION.var = expr`                                                           |    ✅     |       |
-| `SET time_zone = expr` with no scope keyword                                         |    ✅     |       |
-| `SET SESSION time_zone = expr` and `SET LOCAL time_zone = expr`                      |    ✅     |       |
-| `SET @@LOCAL.var = expr`                                                             |    ❌     |       |
-| `SET GLOBAL var = expr`, `SET @@GLOBAL.var = expr`                                   |    ❌     |       |
-| `SET PERSIST var = expr`, `SET @@PERSIST.var = expr`                                 |    ❌     |       |
-| `SET PERSIST_ONLY var = expr`, `SET @@PERSIST_ONLY.var = expr`                       |    ❌     |       |
-| `SET var = DEFAULT`                                                                  |    ✅     |       |
-| `SET GLOBAL a = x, b = y` (scope applies to later assignments)                       |    ❌     |       |
-| `SET @@time_zone = ...` (session variable forms)                                     |    ✅     |       |
-| `SET collation_connection = expr` with no scope keyword                              |    ✅     |       |
-| `SET lc_messages = expr` with no scope keyword                                       |    ✅     |       |
-| `SET lc_messages = unknown_locale`                                                   |    ❌     |       |
-| `SET param_name = expr` and `SET local_var = expr` in stored programs                |    ❌     |       |
+| Feature                                                                              | Supported | Notes                                                              |
+| :----------------------------------------------------------------------------------- | :-------: | ------------------------------------------------------------------ |
+| `SET @var = expr`                                                                    |    ✅     |                                                                    |
+| `SET @var := expr`                                                                   |    ✅     |                                                                    |
+| Several assignments in one `SET`                                                     |    ✅     |                                                                    |
+| `SET @var = (SELECT ...)`                                                            |    ✅     |                                                                    |
+| `SET @@var = expr` (no scope keyword)                                                |    ✅     |                                                                    |
+| `SET @@SESSION.var = expr`                                                           |    ✅     |                                                                    |
+| `SET time_zone = expr` with no scope keyword                                         |    ✅     |                                                                    |
+| `SET SESSION time_zone = expr` and `SET LOCAL time_zone = expr`                      |    ✅     |                                                                    |
+| `SET @@LOCAL.var = expr`                                                             |    ❌     |                                                                    |
+| `SET GLOBAL var = expr`, `SET @@GLOBAL.var = expr`                                   |    ❌     |                                                                    |
+| `SET PERSIST var = expr`, `SET @@PERSIST.var = expr`                                 |    ❌     |                                                                    |
+| `SET PERSIST_ONLY var = expr`, `SET @@PERSIST_ONLY.var = expr`                       |    ❌     |                                                                    |
+| `SET var = DEFAULT`                                                                  |    ✅     |                                                                    |
+| `SET GLOBAL a = x, b = y` (scope applies to later assignments)                       |    ❌     |                                                                    |
+| `SET @@time_zone = ...` (session variable forms)                                     |    ✅     |                                                                    |
+| `SET collation_connection = expr` with no scope keyword                              |    ✅     |                                                                    |
+| `SET lc_messages = expr` with no scope keyword                                       |    ✅     |                                                                    |
+| `SET lc_messages = unknown_locale`                                                   |    ❌     |                                                                    |
+| `SET param_name = expr` and `SET local_var = expr` in stored programs                |    ❌     |                                                                    |
 | `SET autocommit = {0 \| 1}`                                                          |    ✅     | DDL and `START TRANSACTION` implicitly commit an open transaction. |
-| `SET sql_log_bin = {OFF \| ON}`                                                      |    ❌     |       |
-| `SET {CHARACTER SET \| CHARSET} {'cs' \| DEFAULT}`                                   |    ❌     |       |
-| `SET NAMES {'cs' [COLLATE 'co'] \| DEFAULT}`                                         |    ❌     |       |
-| `SET [GLOBAL \| SESSION] TRANSACTION ISOLATION LEVEL ...`                            |    ❌     |       |
-| `SET [GLOBAL \| SESSION] TRANSACTION READ {WRITE \| ONLY}`                           |    ❌     |       |
-| `SET [GLOBAL \| SESSION] transaction_isolation = ...`, `transaction_read_only = ...` |    ❌     |       |
-| `SET PASSWORD [FOR user] auth_option [REPLACE ...] [RETAIN CURRENT PASSWORD]`        |    ❌     |       |
-| `SET PASSWORD [FOR user] = 'auth_string'`, `SET PASSWORD [FOR user] TO RANDOM`       |    ❌     |       |
-| `SET ROLE DEFAULT / NONE / ALL / ALL EXCEPT role / role [, role]`                    |    ❌     |       |
-| `SET DEFAULT ROLE {NONE \| ALL \| role} TO user [, user]`                            |    ❌     |       |
-| `SET RESOURCE GROUP name [FOR thread_id [, ...]]`                                    |    ❌     |       |
+| `SET sql_log_bin = {OFF \| ON}`                                                      |    ❌     |                                                                    |
+| `SET {CHARACTER SET \| CHARSET} {'cs' \| DEFAULT}`                                   |    ❌     |                                                                    |
+| `SET NAMES {'cs' [COLLATE 'co'] \| DEFAULT}`                                         |    ❌     |                                                                    |
+| `SET [GLOBAL \| SESSION] TRANSACTION ISOLATION LEVEL ...`                            |    ❌     |                                                                    |
+| `SET [GLOBAL \| SESSION] TRANSACTION READ {WRITE \| ONLY}`                           |    ❌     |                                                                    |
+| `SET [GLOBAL \| SESSION] transaction_isolation = ...`, `transaction_read_only = ...` |    ❌     |                                                                    |
+| `SET PASSWORD [FOR user] auth_option [REPLACE ...] [RETAIN CURRENT PASSWORD]`        |    ❌     |                                                                    |
+| `SET PASSWORD [FOR user] = 'auth_string'`, `SET PASSWORD [FOR user] TO RANDOM`       |    ❌     |                                                                    |
+| `SET ROLE DEFAULT / NONE / ALL / ALL EXCEPT role / role [, role]`                    |    ❌     |                                                                    |
+| `SET DEFAULT ROLE {NONE \| ALL \| role} TO user [, user]`                            |    ❌     |                                                                    |
+| `SET RESOURCE GROUP name [FOR thread_id [, ...]]`                                    |    ❌     |                                                                    |
 
 ## Transactions and locking
 

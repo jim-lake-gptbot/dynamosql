@@ -6,6 +6,7 @@ import type {
   OptimizeTableParams,
 } from '../index';
 
+export * from './alter';
 export * from './ddl';
 export * from './delete';
 export * from './insert';
