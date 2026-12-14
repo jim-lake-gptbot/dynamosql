@@ -49,6 +49,9 @@ export type {
 } from '@aws-sdk/client-dynamodb';
 export type { KeyValue, ItemRecord, NativeType } from './dynamodb_helper';
 
+// Clients without explicit credentials share one SDK client (connection pool) per region.
+const g_sharedClients = new Map<string, DynamoDBClient>();
+const TABLE_NAME_REGEX = /^[a-zA-Z0-9_.-]{3,255}$/;
 const QUERY_LIMIT = 5;
 const BATCH_LIMIT = 100;
 const TABLE_POLL_MS = 250;
@@ -153,16 +156,25 @@ export class DynamoDB {
   protected readonly namespace: string;
 
   constructor(params?: DynamoDBConstructorParams) {
-    const opts: DynamoDBClientConfig = {
-      region:
-        params?.region ??
-        process.env.AWS_REGION ??
-        process.env.AWS_DEFAULT_REGION,
-    };
+    const region =
+      params?.region ??
+      process.env.AWS_REGION ??
+      process.env.AWS_DEFAULT_REGION;
     if (params?.credentials) {
-      opts.credentials = params.credentials;
+      const opts: DynamoDBClientConfig = {
+        region,
+        credentials: params.credentials,
+      };
+      this.client = new DynamoDBClient(opts);
+    } else {
+      const key = region ?? '';
+      let client = g_sharedClients.get(key);
+      if (client === undefined) {
+        client = new DynamoDBClient({ region });
+        g_sharedClients.set(key, client);
+      }
+      this.client = client;
     }
-    this.client = new DynamoDBClient(opts);
     this.namespace = params?.namespace ?? '';
   }
   public queryQLIter(
@@ -448,16 +460,20 @@ export class DynamoDB {
   async getTableList(): Promise<string[]> {
     const namespace_len = this.namespace.length;
     const command = new ListTablesCommand({ Limit: 100 });
+    // Names come back sorted, so the namespace's tables are one contiguous run.
+    if (TABLE_NAME_REGEX.test(this.namespace)) {
+      command.input.ExclusiveStartTableName = this.namespace;
+    }
     const results: string[] = [];
     for (;;) {
       const result = await this.client.send(command);
-      if (result.TableNames) {
-        for (const table of result.TableNames) {
-          if (namespace_len === 0) {
-            results.push(table);
-          } else if (table.startsWith(this.namespace)) {
-            results.push(table.substring(namespace_len));
-          }
+      for (const table of result.TableNames ?? []) {
+        if (namespace_len === 0) {
+          results.push(table);
+        } else if (table.startsWith(this.namespace)) {
+          results.push(table.substring(namespace_len));
+        } else if (table > this.namespace) {
+          return results;
         }
       }
       if (!result.LastEvaluatedTableName) {

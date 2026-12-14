@@ -17,6 +17,7 @@ const mysql_conn = mysql.createConnection({
 });
 
 const namespace = testNamespace();
+const mysql_raw_database = process.env.TEST_MYSQL_RAW_DATABASE;
 const region = process.env.AWS_REGION;
 console.log('namespace:', namespace);
 console.log('region:', region);
@@ -37,6 +38,10 @@ describe('setup.sql', function () {
   this.timeout(15000);
   SQL_LIST.forEach((sql) => _runTest(sql));
 });
+
+if (process.env.TEST_SETUP_RAW_ONLY) {
+  return;
+}
 
 const MVCC_SQL_LIST = fs
   .readFileSync(path.join(__dirname, 'setup_mvcc.sql'), 'utf8')
@@ -121,8 +126,11 @@ function _runTest(sql) {
     const mysql_result = {};
     const ddb_result = {};
 
+    const mysql_sql = mysql_raw_database
+      ? sql.replaceAll(/\b_dynamodb\b/g, mysql_raw_database)
+      : sql;
     await new Promise((resolve) => {
-      mysql_conn.query(sql, (err, results, columns) => {
+      mysql_conn.query(mysql_sql, (err, results, columns) => {
         mysql_result.err = err;
         mysql_result.results = results;
         mysql_result.columns = columns;

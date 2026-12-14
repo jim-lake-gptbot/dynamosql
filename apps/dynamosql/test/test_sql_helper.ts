@@ -58,10 +58,12 @@ const SHARD_INDEX = parseInt(process.env.TEST_SHARD_INDEX ?? '0');
 const g_shardLoads: number[] = new Array(SHARD_COUNT).fill(0);
 const SQL_EXCLUDE = process.env.TEST_SQL_EXCLUDE?.split(',') ?? [];
 export const g_sqlSuites = new WeakSet<Mocha.Suite>();
+const CURRENT_DATABASE_REGEX = /\b(DATABASE|SCHEMA)\s*\(\s*\)/i;
+const MYSQL_RAW_DATABASE = process.env.TEST_MYSQL_RAW_DATABASE;
 
 export function shouldRegister(
   file_path: string,
-  statements: number,
+  sql_list: string[],
   slow: boolean
 ): boolean {
   const registration = process.env.TEST_REGISTRATION;
@@ -72,8 +74,10 @@ export function shouldRegister(
     return false;
   }
   if (SHARD_COUNT > 1) {
-    const shard = g_shardLoads.indexOf(Math.min(...g_shardLoads));
-    g_shardLoads[shard] = (g_shardLoads[shard] ?? 0) + statements;
+    // DATABASE() would expose the renamed MySQL copy of _dynamodb, so keep those files on shard 0.
+    const pinned = sql_list.some((sql) => CURRENT_DATABASE_REGEX.test(sql));
+    const shard = pinned ? 0 : g_shardLoads.indexOf(Math.min(...g_shardLoads));
+    g_shardLoads[shard] = (g_shardLoads[shard] ?? 0) + sql_list.length;
     return shard === SHARD_INDEX;
   }
   return true;
@@ -105,7 +109,7 @@ export function runTests(
 
   const sql_list = readSqlStatements(file_path);
 
-  if (!shouldRegister(file_path, sql_list.length, maybe_skip === true)) {
+  if (!shouldRegister(file_path, sql_list, maybe_skip === true)) {
     return;
   }
 
@@ -162,16 +166,25 @@ export function runTests(
       if (extra?.nestTables !== undefined) {
         opts.nestTables = extra.nestTables;
       }
+      const mysql_opts_query = MYSQL_RAW_DATABASE
+        ? {
+            ...opts,
+            sql: sql.replaceAll(/\b_dynamodb\b/gi, MYSQL_RAW_DATABASE),
+          }
+        : opts;
 
       await Promise.all([
         new Promise<void>((resolve) => {
-          mysql_conn.query(opts, (err: any, results: any, fields: any) => {
-            mysql_result.err = err;
-            mysql_result.results = results;
-            mysql_result.fields = fields;
-            mysql_fields = fields ?? [];
-            resolve();
-          });
+          mysql_conn.query(
+            mysql_opts_query,
+            (err: any, results: any, fields: any) => {
+              mysql_result.err = err;
+              mysql_result.results = results;
+              mysql_result.fields = fields;
+              mysql_fields = fields ?? [];
+              resolve();
+            }
+          );
         }),
         new Promise<void>((resolve) => {
           ddb_session.query(opts, (err: any, results: any, fields: any) => {

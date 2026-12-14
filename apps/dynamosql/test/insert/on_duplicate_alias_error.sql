@@ -1,5 +1,5 @@
-CREATE DATABASE IF NOT EXISTS odku_alias_test;
-USE odku_alias_test;
+CREATE DATABASE IF NOT EXISTS odku_alias_err_test;
+USE odku_alias_err_test;
 CREATE TEMPORARY TABLE odku_alias_err (id INT PRIMARY KEY, c INT);
 INSERT INTO odku_alias_err (id, c) VALUES (1, 1);
 INSERT INTO odku_alias_err (id, c) VALUES (1, 5) AS new (a, b) ON DUPLICATE KEY UPDATE c = new.d;

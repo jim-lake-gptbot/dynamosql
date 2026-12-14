@@ -1,15 +1,20 @@
 const OFFSET_REGEX = /^([+-])(\d{2}):(\d{2})$/;
 const FLEX_OFFSET_REGEX = /([+-])(\d{1,2})(?::(\d{2}))?$/;
+const g_formatters = new Map<string, Intl.DateTimeFormat>();
+let g_systemZone: { tz: string | undefined; zone: string } | undefined;
 
 export function offsetAtTime(
   time_zone: string,
   unix_time: number
 ): number | null {
   if (time_zone.toUpperCase() === 'SYSTEM') {
-    return offsetAtTime(
-      Intl.DateTimeFormat().resolvedOptions().timeZone,
-      unix_time
-    );
+    if (g_systemZone === undefined || g_systemZone.tz !== process.env.TZ) {
+      g_systemZone = {
+        tz: process.env.TZ,
+        zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      };
+    }
+    return offsetAtTime(g_systemZone.zone, unix_time);
   }
   const simple_match = OFFSET_REGEX.exec(time_zone);
   if (simple_match) {
@@ -23,10 +28,14 @@ export function offsetAtTime(
   }
   try {
     const date = new Date(unix_time * 1000);
-    const fmt = new Intl.DateTimeFormat('en-US', {
-      timeZone: time_zone,
-      timeZoneName: 'shortOffset',
-    });
+    let fmt = g_formatters.get(time_zone);
+    if (fmt === undefined) {
+      fmt = new Intl.DateTimeFormat('en-US', {
+        timeZone: time_zone,
+        timeZoneName: 'shortOffset',
+      });
+      g_formatters.set(time_zone, fmt);
+    }
     const parts = fmt.formatToParts(date);
     const tzPart = parts.find((p) => p.type === 'timeZoneName');
     if (!tzPart) {

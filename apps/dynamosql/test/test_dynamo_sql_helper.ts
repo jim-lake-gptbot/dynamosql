@@ -33,7 +33,7 @@ export function runDynamoTests(
 ) {
   const sql_list = readSqlStatements(file_path);
   const skip = extra?.slow && !process.env.TEST_RUN_SLOW;
-  if (!shouldRegister(file_path, sql_list.length, extra?.slow === true)) {
+  if (!shouldRegister(file_path, sql_list, extra?.slow === true)) {
     return;
   }
 

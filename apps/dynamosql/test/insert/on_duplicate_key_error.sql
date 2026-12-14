@@ -1,5 +1,5 @@
-CREATE DATABASE IF NOT EXISTS odku_mem_test;
-USE odku_mem_test;
+CREATE DATABASE IF NOT EXISTS odku_mem_err_test;
+USE odku_mem_err_test;
 CREATE TEMPORARY TABLE odku_mem (id INT PRIMARY KEY, c INT, s VARCHAR(10));
 INSERT INTO odku_mem (id, c, s) VALUES (1, 1, 'a') ON DUPLICATE KEY UPDATE c = c + 1;
 INSERT INTO odku_mem (id, c, s) VALUES (1, 5, 'b') ON DUPLICATE KEY UPDATE c = c + 1;

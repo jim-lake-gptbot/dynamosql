@@ -4,9 +4,12 @@ set -uo pipefail
 # Runs the suite as resource groups, in parallel processes.
 #   free       no raw or mvcc tables; sharded across TEST_FREE_SHARDS processes,
 #              in an empty DynamoDB namespace so raw DDL elsewhere is invisible
-#   raw        _dynamodb fixture tables; one process
+#   raw        _dynamodb fixture tables; two shards, the second using its own
+#              copy of the fixtures (namespace t_raw1_, MySQL database _dynamodb_r1)
 #   mvcc       mvcc_boot tables; one process, concurrent with raw and free
-#   exclusive  touches everything; runs alone after the others finish
+#   exclusive  touches the base namespace and server-wide state; starts once raw
+#              and mvcc finish, alongside the rest of free
+#   globals    writes MySQL global variables; runs alone at the end
 # With TEST_RUN_SLOW=1 the slow-only work also runs, concurrently, in jobs that
 # each use their own DynamoDB namespace (TEST_NAMESPACE_PREFIX), so they need no
 # fixtures and cannot see each other. Slow work that needs the fixtures runs in
@@ -54,10 +57,12 @@ raw_specs=(
   test/replace/replace.test.js
   test/join/join.test.js
   test/client_opts/client_opts.test.js
-  test/client_opts/option_smoke.test.js
-  test/client_opts/promise_api.test.js
   test/ddl/ddl_raw.test.js
   test/raw_only/raw_only_fixture.test.js
+)
+raw_unit_specs=(
+  test/client_opts/option_smoke.test.js
+  test/client_opts/promise_api.test.js
   test/unit_misc/raw_ctas_no_pk.test.ts
   test/unit_misc/show_raw_format.test.ts
 )
@@ -86,6 +91,9 @@ slow_raw_ddl_specs=(
   test/join/join.test.js
 )
 slow_raw_ddl_fixture_sql=default_insert_raw.sql
+globals_specs=(
+  test/expression/expression_globals.test.js
+)
 exclusive_specs=(
   test/expression/expression_exclusive.test.js
   test/ctas_types/ctas_types_exclusive.test.js
@@ -101,7 +109,7 @@ exclusive_specs=(
   test/unit_misc/unit_query.test.ts
 )
 
-assigned=" ${free_unit_specs[*]} ${free_specs[*]} ${raw_specs[*]} ${mvcc_specs[*]} ${slow_mvcc_specs[*]} ${slow_mvcc_misc_specs[*]} ${slow_raw_only_specs[*]} ${exclusive_specs[*]} "
+assigned=" ${free_unit_specs[*]} ${free_specs[*]} ${raw_specs[*]} ${raw_unit_specs[*]} ${mvcc_specs[*]} ${slow_mvcc_specs[*]} ${slow_mvcc_misc_specs[*]} ${slow_raw_only_specs[*]} ${exclusive_specs[*]} ${globals_specs[*]} "
 unassigned=()
 while IFS= read -r spec; do
   [[ "$assigned" == *" $spec "* ]] || unassigned+=("$spec")
@@ -127,7 +135,11 @@ launch() {
   names+=("$name")
   env "${envs[@]}" bash scripts/run-tests.sh "test-$name" "$env_spec" "$@" > "$tmp/$name.out" 2>&1 &
   pids+=($!)
+  if [[ "$name" == raw* || "$name" == mvcc ]]; then
+    blockers+=($!)
+  fi
 }
+blockers=()
 
 if [ "${TEST_RUN_SLOW:-}" = "1" ]; then
   # Each job is one namespace; its specs run in sequence and split across its shards.
@@ -146,32 +158,33 @@ if [ "${TEST_RUN_SLOW:-}" = "1" ]; then
       launch "slow-$job_name$i" TEST_NAMESPACE_PREFIX="t_${job_name}${i}_" TEST_MVCC_BOOTSTRAP=1 TEST_REGISTRATION=slow TEST_SQL_EXCLUDE=$slow_raw_ddl_fixture_sql TEST_SHARD_COUNT=$job_shards TEST_SHARD_INDEX=$i -- --require test/shard_hooks.ts "${job_specs[@]}"
     done
   done
-  launch raw TEST_SQL_EXCLUDE=insert_numeric_key_error.sql,insert_numeric_key_ignore.sql,join_right_raw.sql -- "${raw_specs[@]}"
+  launch raw TEST_SQL_EXCLUDE=insert_numeric_key_error.sql,insert_numeric_key_ignore.sql,join_right_raw.sql -- "${raw_specs[@]}" "${raw_unit_specs[@]}"
   launch free0 TEST_NAMESPACE_PREFIX=t_free_ -- "${free_specs[@]}" "${free_unit_specs[@]}"
   launch mvcc -- "${mvcc_specs[@]}"
   exclusive_env=(TEST_REGISTRATION=fast)
 else
-  launch raw -- "${raw_specs[@]}" "${slow_raw_only_specs[@]}"
+  launch raw0 TEST_SHARD_COUNT=2 TEST_SHARD_INDEX=0 -- "${raw_specs[@]}" "${raw_unit_specs[@]}" "${slow_raw_only_specs[@]}"
+  launch raw1 TEST_SHARD_COUNT=2 TEST_SHARD_INDEX=1 TEST_NAMESPACE_PREFIX=t_raw1_ TEST_MYSQL_RAW_DATABASE=_dynamodb_r1 -- "${raw_specs[@]}" "${slow_raw_only_specs[@]}" "${free_unit_specs[@]}"
   exclusive_env=()
   mvcc_specs+=("${slow_mvcc_specs[@]}" "${slow_mvcc_misc_specs[@]}")
 
   for ((i = 0; i < shards; i++)); do
-    extra=()
-    if [ "$i" -eq 0 ]; then
-      extra=("${free_unit_specs[@]}")
-    fi
-    launch "free$i" TEST_NAMESPACE_PREFIX=t_free_ TEST_SHARD_COUNT=$shards TEST_SHARD_INDEX=$i -- "${free_specs[@]}" "${extra[@]}"
+    launch "free$i" TEST_NAMESPACE_PREFIX=t_free_ TEST_MVCC_BOOTSTRAP=1 TEST_SHARD_COUNT=$shards TEST_SHARD_INDEX=$i -- --require test/shard_hooks.ts "${free_specs[@]}"
   done
   launch mvcc -- "${mvcc_specs[@]}"
 fi
 
 status=0
+for pid in "${blockers[@]}"; do
+  wait "$pid" || status=1
+done
+launch exclusive "${exclusive_env[@]}" -- "${exclusive_specs[@]}"
 for pid in "${pids[@]}"; do
   wait "$pid" || status=1
 done
 
-names+=(exclusive)
-env "${exclusive_env[@]}" bash scripts/run-tests.sh test-exclusive "$env_spec" "${exclusive_specs[@]}" > "$tmp/exclusive.out" 2>&1 || status=1
+names+=(globals)
+env "${exclusive_env[@]}" bash scripts/run-tests.sh test-globals "$env_spec" "${globals_specs[@]}" > "$tmp/globals.out" 2>&1 || status=1
 
 passing=0
 failing=0

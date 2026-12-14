@@ -29,7 +29,8 @@ export NO_COLOR=1
 # npm adds this to PATH for npm scripts. Add it here too so direct calls work.
 export PATH="$PWD/../../node_modules/.bin:$PATH"
 
-runner=(node --require tsx/cjs ../../node_modules/mocha/bin/mocha.js)
+runner=(node --env-file-if-exists=.env --require tsx/cjs ../../node_modules/mocha/bin/mocha.js)
+env_loader=()
 coverage_json=""
 if [ "${TEST_COVER:-0}" = "1" ]; then
   rm -rf coverage
@@ -39,9 +40,10 @@ if [ "${TEST_COVER:-0}" = "1" ]; then
     *) echo "FAIL 0/0 (unknown TEST_COVER_REPORTER: ${TEST_COVER_REPORTER}; use text or json)"; exit 2 ;;
   esac
   runner=(c8 "${cover_reporter[@]}" '--exclude=test/**' '--exclude=examples/**' '--exclude=dist/**' "${runner[@]}")
+  env_loader=(dotenv --)
 fi
 
-dotenv -- "${runner[@]}" --timeout "${TEST_TIMEOUT:-15000}" "$@" > "$outfile" 2>&1
+"${env_loader[@]}" "${runner[@]}" --timeout "${TEST_TIMEOUT:-15000}" "$@" > "$outfile" 2>&1
 status=$?
 
 # mocha's spec reporter ends with "  N passing (time)", "  N failing", and

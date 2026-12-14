@@ -26,7 +26,7 @@
     "ts:check": "tsc --noEmit -p tsconfig.test.json && npm run test:export:check",
     "precommit": "npm run ts:check && npm run lint && npm run pretty && npm test",
     "test:export:check": "tsc --noEmit -p test/import_compare_tsconfig.json",
-    "test:setup": "bash scripts/run-tests.sh setup test/setup/setup.js",
+    "test:setup": "bash scripts/run-tests.sh setup test/setup/setup.js && TEST_NAMESPACE_PREFIX=t_raw1_ TEST_MYSQL_RAW_DATABASE=_dynamodb_r1 TEST_SETUP_RAW_ONLY=1 bash scripts/run-tests.sh setup-raw1 test/setup/setup.js",
     "test:single": "bash scripts/run-tests.sh single",
     "test:single:slow": "TEST_RUN_SLOW=1 bash scripts/run-tests.sh single-slow",
     "test:slow": "TEST_RUN_SLOW=1 bash scripts/run-test-groups.sh",

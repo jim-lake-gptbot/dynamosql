@@ -1,5 +1,5 @@
-CREATE DATABASE IF NOT EXISTS mem_join_forms;
-USE mem_join_forms;
+CREATE DATABASE IF NOT EXISTS mem_join_union;
+USE mem_join_union;
 CREATE TEMPORARY TABLE ta (id INT, x INT, k CHAR(1));
 CREATE TEMPORARY TABLE tb (id INT, y INT, k CHAR(1));
 CREATE TEMPORARY TABLE tc (id INT, z INT, k CHAR(1));
