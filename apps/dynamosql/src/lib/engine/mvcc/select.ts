@@ -423,7 +423,7 @@ async function* rowBatches(
   }
 }
 
-function decodeRow(def: TableDef, version: ItemRecord): CellRow {
+export function decodeRow(def: TableDef, version: ItemRecord): CellRow {
   const row: CellRow = {};
   for (const column of def.columns) {
     const attr = version[column.dynamodb_name];

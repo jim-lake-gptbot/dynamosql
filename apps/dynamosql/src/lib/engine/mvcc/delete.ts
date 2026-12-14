@@ -1,26 +1,22 @@
 import { NoSingleOperationError } from '@/error';
-import { isColumnRef } from '@/lib/helpers/ast_helper';
-import { escapeIdentifier } from '@/tools/dynamodb_helper';
+import type { ItemRecord } from '@/tools/dynamodb_helper';
 
-import { primaryColumnsOf } from './catalog';
-import { firstVisibleVersion, tableEncoders } from './storage';
+import { planExactKeys } from './helpers/key_plan';
+import { matchingRows } from './helpers/match_rows';
+import { tableEncoders } from './storage';
 import {
   assertItemLimit,
   changeJson,
   commitWithRetry,
   declaredDataKey,
-  exactKeyItem,
   findCurrentTable,
-  isEmptyKey,
-  keyLiteral,
+  newStatementState,
   secondaryWrites,
   startWrite,
 } from './write';
 
 import type { AffectedResult, DeleteParams } from '../index';
 import type { MvccContext } from './storage';
-import type { KeyLiteral } from './write';
-import type { Binary } from 'node-sql-parser/build/mysql';
 
 const CONFLICT_MESSAGE =
   'mvcc delete kept conflicting with other commits; retry the statement';
@@ -30,16 +26,15 @@ const UNRESOLVED_MESSAGE =
 export async function singleDelete(
   params: DeleteParams
 ): Promise<AffectedResult> {
-  const { dynamodb, session, signal, from, where } = params;
+  const { dynamodb, session, signal, from, where, columnRefMap } = params;
   const database = from.db;
-  if (!database || where === null || !isBinary(where)) {
+  if (!database || where === null) {
     throw new NoSingleOperationError();
   }
-  const predicates = new Map<string, KeyLiteral>();
-  collectPredicates(where, from.as ?? from.table, predicates);
 
   const ctx: MvccContext = { dynamodb, session, signal };
   const start = await startWrite(ctx, from.table);
+  let affectedRows = 0;
   const committed = await commitWithRetry(
     ctx,
     start,
@@ -61,46 +56,53 @@ export async function singleDelete(
           `mvcc table ${table.name} has no loaded index encoders`
         );
       }
-      const keyColumns = primaryColumnsOf(table);
-      const keyItem =
-        keyColumns.length === predicates.size
-          ? exactKeyItem(table, keyColumns, predicates, session.timeZone)
-          : undefined;
-      if (keyColumns.length === 0 || keyItem === undefined) {
+      const keys = planExactKeys(
+        where,
+        table,
+        from,
+        columnRefMap,
+        session.timeZone
+      );
+      if (keys === null) {
         throw new NoSingleOperationError();
       }
-      const lookup = declaredDataKey(encoders, keyItem);
-      if (isEmptyKey(lookup.attr)) {
-        return undefined;
-      }
-      const visible = await firstVisibleVersion(ctx, current, {
-        sql: `SELECT * FROM ${escapeIdentifier(`_${table.dynamodb_table}`)} WHERE ${escapeIdentifier(lookup.name)} = ? AND TX_ID <= ${current.highest} ORDER BY TX_ID DESC`,
-        bound: [lookup.attr],
+      const matches = await matchingRows({
+        ctx,
+        signal,
+        snapshot: current,
+        encoders,
+        table,
+        from,
+        keys,
+        where,
+        columnRefMap,
       });
-      if (visible === undefined || visible.DELETED?.BOOL === true) {
+      if (matches.length === 0) {
         return undefined;
       }
 
-      const oldKey = declaredDataKey(encoders, visible);
-      const writes = secondaryWrites(
-        table,
-        current,
-        encoders,
-        visible,
-        tx,
-        oldKey,
-        'delete'
-      );
-      assertItemLimit('delete', writes.rows.length + 3);
-      return {
-        snapshot: current,
-        changes: [
+      const statement = newStatementState();
+      const changes: string[] = [];
+      const rows: { table: string; item: ItemRecord }[] = [];
+      for (const { version } of matches) {
+        const oldKey = declaredDataKey(encoders, version);
+        const writes = secondaryWrites(
+          table,
+          current,
+          encoders,
+          version,
+          tx,
+          oldKey,
+          'delete',
+          statement
+        );
+        changes.push(
           changeJson('delete', table, table.dynamodb_table, {
             [oldKey.name]: oldKey.attr,
           }),
-          ...writes.changes,
-        ],
-        rows: [
+          ...writes.changes
+        );
+        rows.push(
           {
             table: `_${table.dynamodb_table}`,
             item: {
@@ -109,56 +111,13 @@ export async function singleDelete(
               DELETED: { BOOL: true },
             },
           },
-          ...writes.rows,
-        ],
-      };
-    }
-  );
-  return { affectedRows: committed ? 1 : 0 };
-}
-
-function collectPredicates(
-  node: Binary,
-  alias: string,
-  predicates: Map<string, KeyLiteral>
-): void {
-  if (node.operator === 'AND') {
-    for (const side of [node.left, node.right]) {
-      if (!isBinary(side)) {
-        throw new NoSingleOperationError();
+          ...writes.rows
+        );
       }
-      collectPredicates(side, alias, predicates);
+      assertItemLimit('delete', rows.length + 2);
+      affectedRows = matches.length;
+      return { snapshot: current, changes, rows };
     }
-    return;
-  }
-  if (node.operator !== '=') {
-    throw new NoSingleOperationError();
-  }
-  const ref = isColumnRef(node.left) ? node.left : node.right;
-  const literal = ref === node.left ? node.right : node.left;
-  if (
-    !isColumnRef(ref) ||
-    !('column' in ref) ||
-    typeof ref.column !== 'string'
-  ) {
-    throw new NoSingleOperationError();
-  }
-  if (ref.table !== null && ref.table !== alias) {
-    throw new NoSingleOperationError();
-  }
-  const name = ref.column.toLowerCase();
-  const value = keyLiteral(literal);
-  if (value === undefined || predicates.has(name)) {
-    throw new NoSingleOperationError();
-  }
-  predicates.set(name, value);
-}
-
-function isBinary(expr: unknown): expr is Binary {
-  return (
-    typeof expr === 'object' &&
-    expr !== null &&
-    'type' in expr &&
-    expr.type === 'binary_expr'
   );
+  return { affectedRows: committed ? affectedRows : 0 };
 }

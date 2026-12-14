@@ -4,6 +4,7 @@ import { Parser } from 'node-sql-parser/build/mysql';
 import * as DynamoSQL from '../../src/callbacks';
 import { NoSingleOperationError } from '../../src/error';
 import { singleDelete } from '../../src/lib/engine/mvcc/delete';
+import { resolveReferences } from '../../src/lib/helpers/column_ref_helper';
 import { Transaction } from '../../src/lib/transaction_manager';
 import { testNamespace } from '../test_namespace';
 
@@ -16,20 +17,29 @@ const parser = new Parser();
 const UNSUPPORTED_SQL = [
   'DELETE FROM mvcc_boot.orders',
   'DELETE FROM mvcc_boot.orders WHERE id > 1',
-  'DELETE FROM mvcc_boot.orders WHERE id = 1 OR id = 2',
   "DELETE FROM mvcc_boot.orders WHERE name = 'widget'",
-  'DELETE FROM mvcc_boot.orders WHERE id = 1 AND id = 1',
   'DELETE FROM mvcc_boot.orders WHERE id = qty',
-  'DELETE FROM mvcc_boot.orders WHERE id = 1 AND (qty = 5 OR qty = 6)',
-  'DELETE FROM mvcc_boot.orders WHERE other.id = 1',
   'DELETE FROM mvcc_boot.pair WHERE a = 1',
   'DELETE FROM mvcc_boot.heap WHERE v = 10',
   'DELETE FROM mvcc_boot.typed WHERE id = 1.505',
   'DELETE FROM mvcc_boot.orders WHERE id = 1.5',
   "DELETE FROM mvcc_boot.orders WHERE id = 'abc'",
-  'DELETE FROM mvcc_boot.orders WHERE id = 1 AND TRUE',
   'DELETE FROM mvcc_boot.orders WHERE 1 = 1',
+  'DELETE FROM mvcc_boot.orders WHERE id NOT IN (1, 2)',
+  'DELETE FROM mvcc_boot.orders WHERE id = 1 OR qty = 5',
+  'DELETE FROM mvcc_boot.orders WHERE id = 1 OR id > 4',
+  "DELETE FROM mvcc_boot.pair WHERE a = 1 AND (b = 'x' OR c = 999)",
+  'DELETE FROM mvcc_boot.orders WHERE id = NULL',
+  'DELETE FROM mvcc_boot.orders WHERE id = (SELECT 1)',
+  'DELETE FROM mvcc_boot.orders WHERE id IN (SELECT 1)',
+  'DELETE FROM mvcc_boot.orders WHERE id = 1 + 0',
+  'DELETE FROM mvcc_boot.orders WHERE qty = 5',
 ];
+
+function overLimitInList(): string {
+  const ids = Array.from({ length: 101 }, (_, i) => i + 1000);
+  return `DELETE FROM mvcc_boot.orders WHERE id IN (${ids.join(', ')})`;
+}
 
 function parseDelete(sql: string): Delete {
   const ast = parser.astify(sql, { database: 'MySQL' });
@@ -52,7 +62,7 @@ function deleteParams(session: Session, sql: string): DeleteParams {
     transaction: new Transaction(false, false),
     from,
     where: ast.where as DeleteParams['where'],
-    columnRefMap: new Map(),
+    columnRefMap: resolveReferences(ast, 'mvcc_boot').columnRefMap,
   };
 }
 
@@ -79,8 +89,8 @@ describe('mvcc_single_delete_fallback', () => {
     }) as Session;
   });
 
-  for (const sql of UNSUPPORTED_SQL) {
-    it(`rejects with NoSingleOperationError: ${sql}`, async () => {
+  for (const sql of [...UNSUPPORTED_SQL, overLimitInList()]) {
+    it(`rejects with NoSingleOperationError: ${sql.slice(0, 120)}`, async () => {
       const params = deleteParams(session, sql);
       let caught: unknown;
       try {

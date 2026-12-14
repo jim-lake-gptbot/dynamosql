@@ -102,7 +102,7 @@ export async function runSelect(
           const key1 = key_list[1];
           if (key1) {
             const value1 = sourceRow[key1];
-            if (value1 !== undefined && keys) {
+            if (value1 !== undefined) {
               keys = [value0, value1];
             }
           } else {

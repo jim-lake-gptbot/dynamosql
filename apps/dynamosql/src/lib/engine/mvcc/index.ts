@@ -6,10 +6,12 @@ import * as delete_ from './delete';
 import * as insert from './insert';
 import * as select from './select';
 import { bootstrap } from './storage';
+import * as update from './update';
 import { vacuum } from './vacuum';
 
 import type {
   AffectedResult,
+  ChangedResult,
   CommitParams,
   CreateTableParams,
   DeleteParams,
@@ -71,8 +73,10 @@ export async function multipleDelete(
   throw new Error('unsupported');
 }
 
-export async function singleUpdate(_params: UpdateParams): Promise<never> {
-  throw new Error('unsupported');
+export async function singleUpdate(
+  params: UpdateParams
+): Promise<ChangedResult> {
+  return update.singleUpdate(params);
 }
 
 export async function multipleUpdate(

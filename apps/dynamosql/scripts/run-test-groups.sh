@@ -69,6 +69,7 @@ raw_unit_specs=(
 mvcc_specs=(
   test/mvcc_select/*.test.js
   test/unit_misc/mvcc_single_delete_fallback.test.ts
+  test/unit_misc/mvcc_single_update_fallback.test.ts
 )
 slow_mvcc_specs=(
   test/mvcc/mvcc.test.ts

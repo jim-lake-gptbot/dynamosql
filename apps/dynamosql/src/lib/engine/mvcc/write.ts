@@ -234,7 +234,7 @@ export async function commitWithRetry(
 }
 
 export function assertItemLimit(
-  verb: 'delete' | 'insert',
+  verb: 'delete' | 'insert' | 'update',
   count: number
 ): void {
   if (count > MAX_TRANSACTION_ITEMS) {
@@ -365,7 +365,10 @@ export function exactKeyItem(
       }
       throw err;
     }
-    if (value === null || String(value) !== String(literal)) {
+    if (
+      value === null ||
+      String(value) !== String(literal).replace(/^([+-]?\d+)\.0*$/, '$1')
+    ) {
       return undefined;
     }
     keyRow[column.column_name] = value;
@@ -408,7 +411,7 @@ export function secondaryWrites(
   row: ItemRecord,
   tx: number,
   dataKey: DataKey,
-  op: 'delete' | 'insert',
+  op: 'delete' | 'insert' | 'update',
   state: StatementState = newStatementState()
 ): SecondaryWrites {
   const declared = encoders.primary.columns;
@@ -551,7 +554,7 @@ export function secondaryWrites(
 }
 
 export function changeJson(
-  kind: 'delete' | 'insert',
+  kind: 'delete' | 'insert' | 'update',
   table: TableDef,
   dynamodbTable: string,
   pk: ItemRecord,
