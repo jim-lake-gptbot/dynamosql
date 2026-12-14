@@ -495,15 +495,13 @@ describe('mvcc INSERT', function () {
     const key = row.DB_ROW_KEY;
     assert.isDefined(key?.B);
     assert.isAbove(key?.B?.length ?? 0, 0);
-    const encoder: (values: unknown[]) => Buffer = createIndexEncoder({
+    const encoder = createIndexEncoder({
       indexType: 'HASH',
+      unique: true,
       columns: indexColumnsFor(primaryColumnsOf(table)),
-    }) as never;
-    const expected = encoder([1, 'x']);
-    assert.equal(
-      Buffer.from(key?.B ?? []).toString('hex'),
-      expected.toString('hex')
-    );
+    });
+    const [expected] = encoder([1, 'x'], 0, 0, 0);
+    assert.deepEqual(Buffer.from(key?.B ?? []), expected);
   });
 
   it('declared VARCHAR case-insensitive primary key rejects a case variant as a duplicate', async function () {
@@ -560,14 +558,14 @@ describe('mvcc INSERT', function () {
     });
     assert.equal(
       Buffer.from(item.INDEX_TX_ID?.B ?? []).toString('hex'),
-      encoder([40] as never, tx, 0).toString('hex')
+      encoder([40], tx, 0)[1].toString('hex')
     );
   });
 
   it('HASH secondary index on a NOT NULL column uses the column as its partition key', async function () {
     await runQuery(
       conn,
-      `CREATE TABLE ${DB}.hs_direct (id INT PRIMARY KEY, v INT NOT NULL, UNIQUE KEY hk (v) USING HASH) ENGINE=mvcc`
+      `CREATE TABLE ${DB}.hs_direct (id INT PRIMARY KEY, v INT NOT NULL, KEY hk (v) USING HASH) ENGINE=mvcc`
     );
     await runQuery(conn, `INSERT INTO ${DB}.hs_direct (id, v) VALUES (1, 5)`);
     const items = await physicalItems(await indexTable('hs_direct', 'hk'));
@@ -581,7 +579,7 @@ describe('mvcc INSERT', function () {
   it('HASH secondary index on a VARCHAR column uses a derived INDEX_KEY partition key', async function () {
     await runQuery(
       conn,
-      `CREATE TABLE ${DB}.hs_derived (id INT PRIMARY KEY, v VARCHAR(100) NOT NULL, UNIQUE KEY hk (v) USING HASH) ENGINE=mvcc`
+      `CREATE TABLE ${DB}.hs_derived (id INT PRIMARY KEY, v VARCHAR(100) NOT NULL, KEY hk (v) USING HASH) ENGINE=mvcc`
     );
     await runQuery(
       conn,
@@ -627,7 +625,7 @@ describe('mvcc INSERT', function () {
   it('multiple secondary indexes in one insert write one item each and share one transaction', async function () {
     await runQuery(
       conn,
-      `CREATE TABLE ${DB}.multi (id INT PRIMARY KEY, a INT, b VARCHAR(10), KEY ka (a), UNIQUE KEY kb (b) USING HASH) ENGINE=mvcc`
+      `CREATE TABLE ${DB}.multi (id INT PRIMARY KEY, a INT, b VARCHAR(10), KEY ka (a), KEY kb (b) USING HASH) ENGINE=mvcc`
     );
     await runQuery(
       conn,

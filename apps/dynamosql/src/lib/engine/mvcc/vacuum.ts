@@ -46,7 +46,7 @@ interface TxRow {
 
 interface Target {
   table: string;
-  family: 'partition' | 'prefix';
+  family: 'partition' | 'sequence' | 'prefix';
   partName: string;
   columns: string[];
   targets: string[];
@@ -362,7 +362,11 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
           encoder.index.dynamodb_table,
           encoder.indexType === 'BTREE'
             ? { ...base, family: 'prefix', partName: 'INDEX_TX_ID' }
-            : { ...base, family: 'partition', partName: encoder.key.name }
+            : {
+                ...base,
+                family: encoder.unique ? 'partition' : 'sequence',
+                partName: encoder.key.name,
+              }
         );
       }
     }
@@ -382,15 +386,19 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
           }
           continue;
         }
-        if (!inUse.has(change.dynamodbTable)) {
+        const target = targets.get(change.dynamodbTable);
+        if (target === undefined || !inUse.has(change.dynamodbTable)) {
           continue;
         }
-        const indexTxId = change.pk.INDEX_TX_ID;
-        const key: ItemRecord =
-          indexTxId === undefined
-            ? { ...change.pk, TX_ID: { N: String(change.txId) } }
-            : { INDEX_PARTITION: { S: 'ALL' }, INDEX_TX_ID: indexTxId };
-        stage(fencedKeys, `_${change.dynamodbTable}`, key);
+        stage(
+          fencedKeys,
+          target.table,
+          keyOf(target, {
+            ...change.pk,
+            TX_ID: { N: String(change.txId) },
+            INDEX_PARTITION: { S: 'ALL' },
+          })
+        );
       }
     }
 
@@ -529,13 +537,19 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
           return;
         }
         const scopeKey = scopeText(scope);
+        const table = escapeIdentifier(target.table);
+        const partName = escapeIdentifier(target.partName);
         const sql =
           target.family === 'partition'
-            ? `SELECT * FROM ${escapeIdentifier(target.table)} WHERE ${escapeIdentifier(target.partName)} = ? AND TX_ID < ${floor}`
-            : `SELECT * FROM ${escapeIdentifier(target.table)} WHERE INDEX_PARTITION = ? AND INDEX_TX_ID BETWEEN ? AND ?`;
+            ? `SELECT * FROM ${table} WHERE ${partName} = ? AND TX_ID < ${floor}`
+            : target.family === 'sequence'
+              ? `SELECT * FROM ${table} WHERE ${partName} = ? AND INDEX_TX_ID < ?`
+              : `SELECT * FROM ${table} WHERE INDEX_PARTITION = ? AND INDEX_TX_ID BETWEEN ? AND ?`;
         const bound: AttributeValue[] =
           scope.kind === 'partition'
-            ? [scope.attr]
+            ? target.family === 'sequence'
+              ? [scope.attr, { B: ordinalSuffix(floor, 0) }]
+              : [scope.attr]
             : [
                 { S: 'ALL' },
                 { B: Buffer.concat([scope.bytes, ordinalSuffix(0, 0)]) },
@@ -601,7 +615,7 @@ function scopeOf(target: Target, record: ItemRecord): Scope | undefined {
   if (attr === undefined) {
     return undefined;
   }
-  if (target.family === 'partition') {
+  if (target.family !== 'prefix') {
     return { kind: 'partition', attr };
   }
   if (attr.B === undefined || attr.B.length < BTREE_SUFFIX_BYTES) {
@@ -662,7 +676,9 @@ function keyOf(target: Target, record: ItemRecord): ItemRecord {
   const names =
     target.family === 'prefix'
       ? ['INDEX_PARTITION', 'INDEX_TX_ID']
-      : [target.partName, 'TX_ID'];
+      : target.family === 'sequence'
+        ? [target.partName, 'INDEX_TX_ID']
+        : [target.partName, 'TX_ID'];
   const key: ItemRecord = {};
   for (const name of names) {
     const attr = record[name];

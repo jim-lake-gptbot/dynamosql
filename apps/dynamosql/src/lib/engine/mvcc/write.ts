@@ -40,7 +40,7 @@ import type { ColumnDef, TableDef } from '@dynamodb/mvcc-types';
 
 const MAX_ATTEMPTS = 20;
 const MAX_TRANSACTION_ITEMS = 100;
-const MAX_CHANGE_ORDINAL = 0xffffffff;
+export const MAX_CHANGE_ORDINAL = 0xffffffff;
 
 const STRING_KEY_TYPES: ReadonlySet<string> = new Set(['VARCHAR', 'VARBINARY']);
 const EXACT_KEY_TYPES: ReadonlySet<string> = new Set([
@@ -91,12 +91,12 @@ export interface UniqueCheck {
 }
 
 export interface StatementState {
-  ordinal: number;
+  ordinals: Map<string, number>;
   uniqueTuples: Map<string, Set<string>>;
 }
 
 export function newStatementState(): StatementState {
-  return { ordinal: 0, uniqueTuples: new Map() };
+  return { ordinals: new Map(), uniqueTuples: new Map() };
 }
 
 interface SecondaryWrites {
@@ -275,7 +275,17 @@ export function declaredDataKey(
   if (encode === undefined) {
     throw new Error(`mvcc ${key.name} has no primary encoder`);
   }
-  const encoded = encode(declared.map((col) => encoderInput(col, row)));
+  const [first, ...rest] = declared.map((col) => {
+    const value = encoderInput(col, row);
+    if (value === null) {
+      throw new SQLError({ err: 'ER_BAD_NULL_ERROR', args: [col.column_name] });
+    }
+    return value;
+  });
+  if (first === undefined) {
+    throw new Error(`mvcc ${key.name} has no primary columns`);
+  }
+  const [encoded] = encode([first, ...rest], 0, 0);
   const [single] = declared;
   const direct =
     declared.length === 1 &&
@@ -417,7 +427,7 @@ export function secondaryWrites(
 
   for (const encoder of encoders.secondary) {
     const { index, columns } = encoder;
-    const values = columns.map((col) => encoderInput(col, row));
+    const values = encoderValues(columns, row);
     const userAttrs: ItemRecord = {};
     for (const col of columns) {
       userAttrs[col.dynamodb_name] = row[col.dynamodb_name] ?? { NULL: true };
@@ -426,36 +436,29 @@ export function secondaryWrites(
     const unique = index.unique && !values.some((value) => value === null);
     const keyValue = values.map((value) => String(value)).join('-');
     const indexTable = `_${index.dynamodb_table}`;
+    const ordinal = state.ordinals.get(index.index_uuid) ?? 0;
+    if (ordinal > MAX_CHANGE_ORDINAL) {
+      throw new Error(
+        `mvcc ${op} needs more than ${MAX_CHANGE_ORDINAL + 1} entries in index ${index.index_name} in one transaction`
+      );
+    }
 
     if (encoder.indexType === 'BTREE') {
-      if (state.ordinal > MAX_CHANGE_ORDINAL) {
-        throw new Error(
-          `mvcc ${op} needs more than ${MAX_CHANGE_ORDINAL + 1} change entries in one transaction`
-        );
-      }
-      const indexTxId = encoder.encode(values, tx, state.ordinal);
-      state.ordinal += 1;
+      const [, indexTxId] = encoder.encode(values, tx, ordinal);
+      state.ordinals.set(index.index_uuid, ordinal + 1);
+      const physical: ItemRecord = {
+        INDEX_PARTITION: { S: 'ALL' },
+        INDEX_TX_ID: { B: indexTxId },
+      };
       changes.push(
-        changeJson(
-          op,
-          table,
-          index.dynamodb_table,
-          { INDEX_TX_ID: { B: indexTxId } },
-          common
-        )
+        changeJson(op, table, index.dynamodb_table, physical, common)
       );
       rows.push({
         table: indexTable,
-        item: {
-          INDEX_PARTITION: { S: 'ALL' },
-          INDEX_TX_ID: { B: indexTxId },
-          TX_ID: { N: String(tx) },
-          ...marker,
-          ...common,
-        },
+        item: { ...physical, TX_ID: { N: String(tx) }, ...marker, ...common },
       });
       if (unique) {
-        const tupleKey = encoder.encode(values, 0, 0);
+        const [, tupleKey] = encoder.encode(values, 0, 0);
         claimUnique(
           state,
           index.index_name,
@@ -469,7 +472,13 @@ export function secondaryWrites(
           bound: [
             { S: 'ALL' },
             { B: tupleKey },
-            { B: encoder.encode(values, snapshot.highest, MAX_CHANGE_ORDINAL) },
+            {
+              B: encoder.encode(
+                values,
+                snapshot.highest,
+                MAX_CHANGE_ORDINAL
+              )[1],
+            },
           ],
         });
       }
@@ -477,12 +486,34 @@ export function secondaryWrites(
     }
 
     const partition = encoder.key;
-    const partitionAttr = keyAttr(
-      partition.type,
-      encoder.nullable
-        ? encoder.encode(values, dataKey.encoded)
-        : encoder.encode(values)
-    );
+    if (!encoder.unique) {
+      const [hashKey, indexTxId] = encoder.encode(
+        values,
+        tx,
+        ordinal,
+        dataKey.encoded
+      );
+      const partitionAttr = keyAttr(partition.type, hashKey);
+      if (isEmptyKey(partitionAttr)) {
+        continue;
+      }
+      state.ordinals.set(index.index_uuid, ordinal + 1);
+      const physical: ItemRecord = {
+        [partition.name]: partitionAttr,
+        INDEX_TX_ID: { B: indexTxId },
+      };
+      changes.push(
+        changeJson(op, table, index.dynamodb_table, physical, common)
+      );
+      rows.push({
+        table: indexTable,
+        item: { ...physical, TX_ID: { N: String(tx) }, ...marker, ...common },
+      });
+      continue;
+    }
+
+    const [hashKey] = encoder.encode(values, tx, 0, dataKey.encoded);
+    const partitionAttr = keyAttr(partition.type, hashKey);
     if (isEmptyKey(partitionAttr)) {
       continue;
     }
@@ -546,6 +577,17 @@ export function keyAttr(
 
 export function isEmptyKey(attr: AttributeValue): boolean {
   return attr.S === '' || (attr.B !== undefined && attr.B.length === 0);
+}
+
+export function encoderValues(
+  columns: ColumnDef[],
+  row: ItemRecord
+): readonly [EncoderInput, ...EncoderInput[]] {
+  const [first, ...rest] = columns.map((col) => encoderInput(col, row));
+  if (first === undefined) {
+    throw new Error('mvcc index has no columns');
+  }
+  return [first, ...rest];
 }
 
 export function encoderInput(col: ColumnDef, row: ItemRecord): EncoderInput {

@@ -109,10 +109,6 @@ const ERROR_MAP: Record<string, ErrorMapEntry> = {
     code: 'ER_BLOB_KEY_WITHOUT_LENGTH',
     sqlMessage: errStr`BLOB/TEXT column '${0}' used in key specification without a key length`,
   },
-  ER_NONUNIQUE_HASH_INDEX_UNSUPPORTED: {
-    code: 'ER_FEATURE_UNSUPPORTED',
-    sqlMessage: errStr`Index type HASH on non-unique index '${0}' not supported on this engine.`,
-  },
   ER_PK_INDEX_TYPE_UNSUPPORTED: {
     code: 'ER_FEATURE_UNSUPPORTED',
     sqlMessage: errStr`Index type of ${0} not supported on this engine. Primary key type not supported.`,

@@ -370,12 +370,6 @@ export function buildTable(
   ].map(({ def, unique }) => {
     const indexUuid = randomUUID();
     const hash = def.type === 'hash';
-    if (hash && !unique) {
-      throw new SQLError({
-        err: 'ER_NONUNIQUE_HASH_INDEX_UNSUPPORTED',
-        args: [def.name],
-      });
-    }
     const indexColumns = resolveColumns(
       columns,
       def.key_list.map((key) => key.name)
@@ -401,7 +395,12 @@ export function buildTable(
     }
     const dynamodbTable = `${params.table}_${def.name}_${indexUuid}`;
     const keys: KeyDefinition[] = hash
-      ? [keyFor(indexColumns, 'INDEX_KEY'), { name: 'TX_ID', type: 'N' }]
+      ? [
+          keyFor(indexColumns, 'INDEX_KEY'),
+          unique
+            ? { name: 'TX_ID', type: 'N' }
+            : { name: 'INDEX_TX_ID', type: 'B' },
+        ]
       : [
           { name: 'INDEX_PARTITION', type: 'S' },
           { name: 'INDEX_TX_ID', type: 'B' },

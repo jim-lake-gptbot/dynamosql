@@ -24,8 +24,9 @@ import {
   doubleFromOrderedBytes,
 } from './values';
 import {
+  MAX_CHANGE_ORDINAL,
   declaredDataKey,
-  encoderInput,
+  encoderValues,
   exactKeyItem,
   isEmptyKey,
   keyAttr,
@@ -56,6 +57,8 @@ const MAX_YEAR = 2155;
 const SCHEMA_CHANGED_MESSAGE =
   'mvcc table definition changed during the read; retry the statement';
 const MAX_READ_ATTEMPTS = 10;
+// Lookup values are never NULL, so the hash encoder never reads the primary-key suffix.
+const NO_NULL_PRIMARY_KEY = 0;
 
 export async function getRowList(
   params: RowListParams
@@ -228,7 +231,7 @@ async function planRead(
     if (item === undefined) {
       continue;
     }
-    const values = encoder.columns.map((col) => encoderInput(col, item));
+    const values = encoderValues(encoder.columns, item);
     const indexTable = escapeIdentifier(`_${encoder.index.dynamodb_table}`);
     let entries: ItemRecord[];
     if (encoder.indexType === 'BTREE') {
@@ -236,20 +239,32 @@ async function planRead(
         sql: `SELECT * FROM ${indexTable} WHERE INDEX_PARTITION = ? AND INDEX_TX_ID BETWEEN ? AND ? ORDER BY INDEX_TX_ID DESC`,
         bound: [
           { S: 'ALL' },
-          { B: encoder.encode(values, 0, 0) },
-          { B: encoder.encode(values, snapshot.highest, 0xffffffff) },
+          { B: encoder.encode(values, 0, 0)[1] },
+          {
+            B: encoder.encode(values, snapshot.highest, MAX_CHANGE_ORDINAL)[1],
+          },
         ],
         consistent: true,
         signal: ctx.signal,
       });
     } else {
-      const partition = keyAttr(encoder.key.type, encoder.encode(values));
+      const [hashKey, upper] = encoder.encode(
+        values,
+        snapshot.highest,
+        MAX_CHANGE_ORDINAL,
+        NO_NULL_PRIMARY_KEY
+      );
+      const partition = keyAttr(encoder.key.type, hashKey);
       if (isEmptyKey(partition)) {
         continue;
       }
+      const name = escapeIdentifier(encoder.key.name);
       entries = await ctx.dynamodb.queryQL({
-        sql: `SELECT * FROM ${indexTable} WHERE ${escapeIdentifier(encoder.key.name)} = ? AND TX_ID <= ${snapshot.highest} ORDER BY TX_ID DESC`,
-        bound: [partition],
+        sql: encoder.unique
+          ? `SELECT * FROM ${indexTable} WHERE ${name} = ? AND TX_ID <= ${snapshot.highest} ORDER BY TX_ID DESC`
+          : `SELECT * FROM ${indexTable} WHERE ${name} = ? AND INDEX_TX_ID <= ? ORDER BY INDEX_TX_ID DESC`,
+        bound:
+          typeof upper === 'object' ? [partition, { B: upper }] : [partition],
         consistent: true,
         signal: ctx.signal,
       });

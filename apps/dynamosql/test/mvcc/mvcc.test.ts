@@ -295,23 +295,23 @@ describe('mvcc CREATE TABLE and DROP TABLE', function () {
     assert.isFalse(await tableExists(indexPhysical));
   });
 
-  it('UNIQUE KEY USING HASH on a NOT NULL INT gives a direct N partition key', async function () {
+  it('KEY USING HASH on a NOT NULL INT gives a direct N partition key and an INDEX_TX_ID B sort key', async function () {
     await runQuery(
       conn,
-      `CREATE TABLE ${DB}.hash_direct (id INT PRIMARY KEY, v INT NOT NULL, UNIQUE KEY hk (v) USING HASH) ENGINE=mvcc`
+      `CREATE TABLE ${DB}.hash_direct (id INT PRIMARY KEY, v INT NOT NULL, KEY hk (v) USING HASH) ENGINE=mvcc`
     );
     const table = requireTable(await readCatalog(), DB, 'hash_direct');
     const index = requireIndex(table, 'hk');
     assert.equal(index.index_type, 'HASH');
-    assert.isTrue(index.unique);
+    assert.isFalse(index.unique);
     const indexPhysical = `_${index.dynamodb_table}`;
     const desc = await dynamo.getTable(indexPhysical);
     assert.deepEqual(desc.Table?.KeySchema, [
       { AttributeName: 'v', KeyType: 'HASH' },
-      { AttributeName: 'TX_ID', KeyType: 'RANGE' },
+      { AttributeName: 'INDEX_TX_ID', KeyType: 'RANGE' },
     ]);
     assert.deepEqual(sortByName(desc.Table?.AttributeDefinitions ?? []), [
-      { AttributeName: 'TX_ID', AttributeType: 'N' },
+      { AttributeName: 'INDEX_TX_ID', AttributeType: 'B' },
       { AttributeName: 'v', AttributeType: 'N' },
     ]);
     await runQuery(conn, `DROP TABLE ${DB}.hash_direct`);
@@ -346,32 +346,15 @@ describe('mvcc CREATE TABLE and DROP TABLE', function () {
     }
   });
 
-  it('UNIQUE KEY USING HASH on a JSON column is rejected with ER_JSON_USED_AS_KEY', async function () {
+  it('KEY USING HASH on a JSON column is rejected with ER_JSON_USED_AS_KEY', async function () {
     assert.equal(
       await errorCode(
         conn,
-        `CREATE TABLE ${DB}.hash_json (id INT PRIMARY KEY, j JSON NOT NULL, UNIQUE KEY hj (j) USING HASH) ENGINE=mvcc`
+        `CREATE TABLE ${DB}.hash_json (id INT PRIMARY KEY, j JSON NOT NULL, KEY hj (j) USING HASH) ENGINE=mvcc`
       ),
       'ER_JSON_USED_AS_KEY'
     );
     assert.isUndefined(findTable(await readCatalog(), DB, 'hash_json'));
-  });
-
-  it('non-unique KEY USING HASH is rejected with ER_FEATURE_UNSUPPORTED and creates nothing', async function () {
-    for (const [name, key] of [
-      ['hash_plain', 'KEY hk (v) USING HASH'],
-      ['hash_composite', 'KEY hk (v, id) USING HASH'],
-      ['hash_index', 'INDEX hk (v) USING HASH'],
-    ] as const) {
-      assert.equal(
-        await errorCode(
-          conn,
-          `CREATE TABLE ${DB}.${name} (id INT PRIMARY KEY, v INT NOT NULL, ${key}) ENGINE=mvcc`
-        ),
-        'ER_FEATURE_UNSUPPORTED'
-      );
-      assert.isUndefined(findTable(await readCatalog(), DB, name));
-    }
   });
 
   it('a key on a column that does not exist is rejected with ER_KEY_COLUMN_DOES_NOT_EXITS', async function () {
@@ -388,7 +371,7 @@ describe('mvcc CREATE TABLE and DROP TABLE', function () {
   it('DROP TABLE removes the physical tables of its secondary indexes', async function () {
     await runQuery(
       conn,
-      `CREATE TABLE ${DB}.drop_idx (id INT PRIMARY KEY, v INT, UNIQUE KEY uk_v (v), UNIQUE KEY hk (v) USING HASH) ENGINE=mvcc`
+      `CREATE TABLE ${DB}.drop_idx (id INT PRIMARY KEY, v INT, UNIQUE KEY uk_v (v), KEY hk (v) USING HASH) ENGINE=mvcc`
     );
     const table = requireTable(await readCatalog(), DB, 'drop_idx');
     const physicals = table.indexes
@@ -408,7 +391,7 @@ describe('mvcc CREATE TABLE and DROP TABLE', function () {
   it('SHOW INDEX lists secondary indexes with their uniqueness', async function () {
     await runQuery(
       conn,
-      `CREATE TABLE ${DB}.show_idx (id INT PRIMARY KEY, v INT NOT NULL, UNIQUE KEY uk_v (v), KEY hk (v)) ENGINE=mvcc`
+      `CREATE TABLE ${DB}.show_idx (id INT PRIMARY KEY, v INT NOT NULL, UNIQUE KEY uk_v (v), KEY hk (v) USING HASH) ENGINE=mvcc`
     );
     const rows = await runQuery(conn, `SHOW INDEX FROM ${DB}.show_idx`);
     const byName = new Map(rows.map((row) => [String(row.Key_name), row]));

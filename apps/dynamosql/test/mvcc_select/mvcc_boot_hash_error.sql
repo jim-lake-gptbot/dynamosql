@@ -1,0 +1,16 @@
+DELETE FROM mvcc_boot.indexed WHERE id = 9311;
+DELETE FROM mvcc_boot.indexed WHERE id = 9312;
+DELETE FROM mvcc_boot.indexed WHERE id = 9313;
+DELETE FROM mvcc_boot.typed WHERE id = 9411.00;
+INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (9311, 7101, 'he-a', NULL, 'he1@x.io', 'hd1');
+INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (9311, 7101, 'he-b', NULL, NULL, 'hd1');
+INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (9312, 7101, 'he-c', NULL, 'he1@x.io', 'hd1');
+INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (9313, 7101, 'he-d', NULL, NULL, 'hd1'), (9311, 7101, 'he-e', NULL, NULL, 'hd1');
+SELECT id, score, nick FROM mvcc_boot.indexed WHERE score = 7101 ORDER BY id;
+INSERT INTO mvcc_boot.typed (id, dt, vc) VALUES (9411.00, '2025-07-01 08:00:00', 'Dup');
+INSERT INTO mvcc_boot.typed (id, dt, vc) VALUES (9411.00, '2025-07-01 08:00:00', 'dup');
+SELECT id, dt, vc FROM mvcc_boot.typed WHERE dt = '2025-07-01 08:00:00' AND vc = 'DUP' ORDER BY id;
+DELETE FROM mvcc_boot.indexed WHERE id = 9311;
+DELETE FROM mvcc_boot.indexed WHERE id = 9312;
+DELETE FROM mvcc_boot.indexed WHERE id = 9313;
+DELETE FROM mvcc_boot.typed WHERE id = 9411.00;

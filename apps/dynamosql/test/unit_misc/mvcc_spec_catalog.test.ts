@@ -298,6 +298,23 @@ describe('mvcc spec catalog: buildTable', function () {
     assert.isDefined(index?.keys.find((k) => k.name === 'INDEX_KEY'));
   });
 
+  it('spec MVCC_HASH_INDEX: a nonunique HASH secondary index table has INDEX_KEY and INDEX_TX_ID of type B', function () {
+    const plan = built({
+      index_list: [
+        {
+          name: 'h_id',
+          type: 'hash',
+          key_list: [{ name: 'id', mysqlType: 'INT' }],
+        },
+      ],
+    });
+    const index = plan.tables[1];
+    assert.deepEqual(keysByName(index?.keys ?? []), {
+      INDEX_KEY: 'B',
+      INDEX_TX_ID: 'B',
+    });
+  });
+
   it('spec P__mvcc_schema: each secondary index table has its own dynamodb_table name, which the index definition records', function () {
     const plan = built({
       unique_list: [
@@ -344,27 +361,6 @@ describe('mvcc spec catalog: buildTable', function () {
         ],
       })
     ).to.throw(SQLError);
-  });
-
-  it('a non-unique HASH secondary index is rejected with ER_FEATURE_UNSUPPORTED', function () {
-    for (const key_list of [
-      [{ name: 'id', mysqlType: 'INT' }],
-      [
-        { name: 'id', mysqlType: 'INT' },
-        { name: 'v', mysqlType: 'INT' },
-      ],
-    ] as const) {
-      expect(
-        errorCode(() =>
-          built({
-            column_list: [col('id', 'INT'), col('v', 'INT')],
-            index_list: [
-              { name: 'h_id', type: 'hash', key_list: [...key_list] },
-            ],
-          })
-        )
-      ).to.equal('ER_FEATURE_UNSUPPORTED');
-    }
   });
 
   it('spec MVCC_HASH_INDEX: a HASH index on a JSON column is rejected', function () {
@@ -453,6 +449,8 @@ describe('mvcc spec catalog: toTableInfo', function () {
           type: 'btree',
           key_list: [{ name: 'id', mysqlType: 'INT' }],
         },
+      ],
+      index_list: [
         {
           name: 'h_id',
           type: 'hash',
@@ -471,7 +469,7 @@ describe('mvcc spec catalog: toTableInfo', function () {
     });
     assert.deepEqual(byName.h_id, {
       name: 'h_id',
-      unique: true,
+      unique: false,
       column_list: ['id'],
       type: 'hash',
     });

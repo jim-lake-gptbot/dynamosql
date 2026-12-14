@@ -57,15 +57,39 @@ export const txGuesses = new WeakMap<DynamoDBClient, Map<string, number>>();
 
 export type EncoderInput = number | bigint | string | Buffer | null;
 export type EncodedKey = number | bigint | string | Buffer;
-type HashEncode = (
-  values: readonly EncoderInput[],
-  encodedPrimaryKey?: EncodedKey
-) => EncodedKey;
-type BtreeEncode = (
-  values: readonly EncoderInput[],
-  txId: number | bigint,
-  changeOrdinal: number
-) => Buffer;
+type Columns = ReturnType<typeof indexColumnsFor>;
+type NotNullColumn = Columns[number] & { readonly nullable: false };
+type BtreeEncode = ReturnType<
+  typeof createIndexEncoder<{ indexType: 'BTREE'; columns: Columns }>
+>;
+type UniqueHashEncode = ReturnType<
+  typeof createIndexEncoder<{
+    indexType: 'HASH';
+    unique: true;
+    columns: Columns;
+  }>
+>;
+type PrimaryEncode = ReturnType<
+  typeof createIndexEncoder<{
+    indexType: 'HASH';
+    unique: true;
+    columns: readonly [NotNullColumn, ...NotNullColumn[]];
+  }>
+>;
+type NonUniqueHashEncode = ReturnType<
+  typeof createIndexEncoder<{
+    indexType: 'HASH';
+    unique: false;
+    columns: Columns;
+  }>
+>;
+
+interface HashEncoderBase {
+  index: SecondaryIndexDef;
+  columns: ColumnDef[];
+  indexType: 'HASH';
+  key: KeyDefinition;
+}
 
 export type SecondaryEncoder =
   | {
@@ -74,20 +98,14 @@ export type SecondaryEncoder =
       indexType: 'BTREE';
       encode: BtreeEncode;
     }
-  | {
-      index: SecondaryIndexDef;
-      columns: ColumnDef[];
-      indexType: 'HASH';
-      key: KeyDefinition;
-      nullable: boolean;
-      encode: HashEncode;
-    };
+  | (HashEncoderBase & { unique: true; encode: UniqueHashEncode })
+  | (HashEncoderBase & { unique: false; encode: NonUniqueHashEncode });
 
 export interface TableEncoders {
   primary: {
     columns: ColumnDef[];
     key: KeyDefinition;
-    encode: HashEncode | undefined;
+    encode: PrimaryEncode | undefined;
   };
   secondary: SecondaryEncoder[];
 }
@@ -105,40 +123,64 @@ export function rememberSnapshot(ctx: MvccContext, snapshot: Snapshot): void {
         primaryColumns.length === 0
           ? { name: 'DB_ROW_ID', type: 'N' }
           : keyFor(primaryColumns, 'DB_ROW_KEY');
+      let primaryEncode: PrimaryEncode | undefined;
+      if (primaryColumns.length > 0) {
+        const [first, ...rest] = indexColumnsFor(primaryColumns);
+        primaryEncode = createIndexEncoder({
+          indexType: 'HASH',
+          unique: true,
+          columns: [
+            { ...first, nullable: false },
+            ...rest.map((col): NotNullColumn => ({ ...col, nullable: false })),
+          ],
+        });
+      }
       tableEncoders.set(def, {
         primary: {
           columns: primaryColumns,
           key: primaryKey,
-          encode:
-            primaryColumns.length === 0
-              ? undefined
-              : (createIndexEncoder({
-                  indexType: 'HASH',
-                  columns: indexColumnsFor(primaryColumns),
-                }) as unknown as HashEncode),
+          encode: primaryEncode,
         },
         secondary: def.indexes
           .filter((index): index is SecondaryIndexDef => 'index_uuid' in index)
           .map((index): SecondaryEncoder => {
             const columns = resolveColumns(def.columns, index.columns);
-            const spec = {
-              indexType: index.index_type,
-              columns: indexColumnsFor(columns),
-            };
-            return index.index_type === 'BTREE'
-              ? {
-                  index,
-                  columns,
+            const indexColumns = indexColumnsFor(columns);
+            if (index.index_type === 'BTREE') {
+              return {
+                index,
+                columns,
+                indexType: 'BTREE',
+                encode: createIndexEncoder({
                   indexType: 'BTREE',
-                  encode: createIndexEncoder(spec) as unknown as BtreeEncode,
+                  columns: indexColumns,
+                }),
+              };
+            }
+            const base: HashEncoderBase = {
+              index,
+              columns,
+              indexType: 'HASH',
+              key: keyFor(columns, 'INDEX_KEY'),
+            };
+            return index.unique
+              ? {
+                  ...base,
+                  unique: true,
+                  encode: createIndexEncoder({
+                    indexType: 'HASH',
+                    unique: true,
+                    columns: indexColumns,
+                  }),
                 }
               : {
-                  index,
-                  columns,
-                  indexType: 'HASH',
-                  key: keyFor(columns, 'INDEX_KEY'),
-                  nullable: columns.some((col) => col.nullable),
-                  encode: createIndexEncoder(spec) as unknown as HashEncode,
+                  ...base,
+                  unique: false,
+                  encode: createIndexEncoder({
+                    indexType: 'HASH',
+                    unique: false,
+                    columns: indexColumns,
+                  }),
                 };
           }),
       });
