@@ -3,5 +3,5 @@ export function testNamespace(): string {
   if (!namespace) {
     throw new Error('DYNAMO_NAMESPACE must be set in .env');
   }
-  return namespace;
+  return (process.env.TEST_NAMESPACE_PREFIX ?? '') + namespace;
 }

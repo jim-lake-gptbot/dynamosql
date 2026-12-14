@@ -92,11 +92,12 @@ describe('mvcc CREATE TABLE and DROP TABLE', function () {
   const dynamo = createDynamoDB({ namespace, region: process.env.AWS_REGION });
   let conn: Conn;
 
-  before(function () {
+  before(async function () {
     if (!process.env.TEST_RUN_SLOW) {
       return this.skip();
     }
     conn = DynamoSQL.createConnection({ namespace });
+    await runQuery(conn, `CREATE DATABASE IF NOT EXISTS ${DB}`);
   });
 
   after(async function () {

@@ -53,11 +53,6 @@ describe('Raw only', function () {
     { timeout: 15000, slow: true }
   );
   runDynamoTests(
-    'join_using_raw_only.sql',
-    path.join(__dirname, 'join_using_raw_only.sql'),
-    { timeout: 15000, slow: true }
-  );
-  runDynamoTests(
     'json_number_write_raw_only.sql',
     path.join(__dirname, 'json_number_write_raw_only.sql'),
     { timeout: 15000, slow: true }

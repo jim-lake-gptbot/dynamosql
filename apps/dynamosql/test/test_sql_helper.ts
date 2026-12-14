@@ -56,6 +56,31 @@ process.on('unhandledRejection', (err) => {
 const SHARD_COUNT = parseInt(process.env.TEST_SHARD_COUNT ?? '1');
 const SHARD_INDEX = parseInt(process.env.TEST_SHARD_INDEX ?? '0');
 const g_shardLoads: number[] = new Array(SHARD_COUNT).fill(0);
+const SQL_EXCLUDE = process.env.TEST_SQL_EXCLUDE?.split(',') ?? [];
+export const g_sqlSuites = new WeakSet<Mocha.Suite>();
+
+export function shouldRegister(
+  file_path: string,
+  statements: number,
+  slow: boolean
+): boolean {
+  const registration = process.env.TEST_REGISTRATION;
+  if (
+    (registration === 'fast' && slow) ||
+    (registration === 'slow' && !slow)
+  ) {
+    return false;
+  }
+  if (SQL_EXCLUDE.some((entry) => file_path.endsWith(`/${entry}`))) {
+    return false;
+  }
+  if (SHARD_COUNT > 1) {
+    const shard = g_shardLoads.indexOf(Math.min(...g_shardLoads));
+    g_shardLoads[shard] = (g_shardLoads[shard] ?? 0) + statements;
+    return shard === SHARD_INDEX;
+  }
+  return true;
+}
 
 export function runTests(
   test_name: string,
@@ -83,17 +108,14 @@ export function runTests(
 
   const sql_list = readSqlStatements(file_path);
 
-  if (SHARD_COUNT > 1) {
-    const shard = g_shardLoads.indexOf(Math.min(...g_shardLoads));
-    g_shardLoads[shard] = (g_shardLoads[shard] ?? 0) + sql_list.length;
-    if (shard !== SHARD_INDEX) {
-      return;
-    }
+  if (!shouldRegister(file_path, sql_list.length, maybe_skip === true)) {
+    return;
   }
 
   let mysql_conn: mysql.Connection;
   let ddb_session: ReturnType<typeof createSession>;
   describe(test_name, function (this: Mocha.Suite) {
+    g_sqlSuites.add(this);
     this.timeout(extra?.timeout || 5000);
     before(async () => {
       if (skip) {

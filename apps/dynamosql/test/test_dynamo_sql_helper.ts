@@ -3,8 +3,10 @@ import { createSession } from '../src/session';
 import {
   CONNECTION_COLLATION,
   SQL_MODE,
+  g_sqlSuites,
   readSqlStatements,
   sessionOptions,
+  shouldRegister,
 } from './test_sql_helper';
 
 interface DynamoTestExtra {
@@ -31,9 +33,13 @@ export function runDynamoTests(
 ) {
   const sql_list = readSqlStatements(file_path);
   const skip = extra?.slow && !process.env.TEST_RUN_SLOW;
+  if (!shouldRegister(file_path, sql_list.length, extra?.slow === true)) {
+    return;
+  }
 
   let ddb_session: ReturnType<typeof createSession>;
   describe(test_name, function (this: Mocha.Suite) {
+    g_sqlSuites.add(this);
     this.timeout(extra?.timeout || 5000);
     before(async () => {
       if (skip) {

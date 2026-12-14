@@ -172,7 +172,7 @@ export class DynamoDB {
       Statement: namespacePartiQL(params.sql, this.namespace),
       Parameters: params.bound,
       ConsistentRead: params.consistent,
-      Limit: params.pageSize ?? 3,
+      Limit: params.pageSize,
       ReturnValuesOnConditionCheckFailure:
         params.return ?? ReturnValuesOnConditionCheckFailure.NONE,
     });
