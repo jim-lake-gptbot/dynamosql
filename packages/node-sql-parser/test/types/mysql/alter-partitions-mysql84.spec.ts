@@ -20,6 +20,10 @@ function alterExpr(sql: string) {
   return ast.expr[0];
 }
 
+function sqlOf(sql: string): string {
+  return parser.sqlify(parseOne(sql), { database: 'mysql' });
+}
+
 function createAst(sql: string): CreateTable {
   const ast = parseOne(sql) as CreateTable;
   assert.strictEqual(ast.type, 'create');
@@ -114,6 +118,35 @@ test('ALTER TABLE ADD PARTITION PARTITIONS n records the count', () => {
   assert.strictEqual(expr.count, 3);
 });
 
+test('ALTER TABLE ADD PARTITION bare MAXVALUE has no parentheses', () => {
+  const expr = alterExpr('ALTER TABLE u ADD PARTITION (PARTITION pmax VALUES LESS THAN MAXVALUE)');
+  assert.strictEqual(expr.action, 'add');
+  assert.strictEqual(expr.partitions.length, 1);
+  const [part] = expr.partitions;
+  assert.deepStrictEqual(part.name, { type: 'default', value: 'pmax' });
+  assert.strictEqual(part.value.type, 'less than');
+  assert.deepStrictEqual(part.value.expr, { type: 'origin', value: 'MAXVALUE' });
+  assert.strictEqual(part.value.parentheses, false);
+});
+
+test('ALTER TABLE ADD PARTITION parenthesized MAXVALUE sets parentheses', () => {
+  const expr = alterExpr('ALTER TABLE u ADD PARTITION (PARTITION pz VALUES LESS THAN (MAXVALUE))');
+  const [part] = expr.partitions;
+  assert.deepStrictEqual(part.name, { type: 'default', value: 'pz' });
+  assert.deepStrictEqual(part.value.expr, { type: 'origin', value: 'MAXVALUE' });
+  assert.strictEqual(part.value.parentheses, true);
+});
+
+test('ALTER TABLE ADD PARTITION MAXVALUE sqlifies with and without parentheses', () => {
+  const cases: [string, string][] = [
+    ['ALTER TABLE u ADD PARTITION (PARTITION pmax VALUES LESS THAN MAXVALUE)', 'ALTER TABLE `u` ADD PARTITION (PARTITION pmax VALUES LESS THAN MAXVALUE)'],
+    ['ALTER TABLE u ADD PARTITION (PARTITION pz VALUES LESS THAN (MAXVALUE))', 'ALTER TABLE `u` ADD PARTITION (PARTITION pz VALUES LESS THAN (MAXVALUE))'],
+  ];
+  for (const [input, expected] of cases) {
+    assert.strictEqual(parser.sqlify(parseOne(input), { database: 'mysql' }), expected, input);
+  }
+});
+
 test('ALTER TABLE partition forms sqlify to MySQL text', () => {
   const cases: [string, string][] = [
     ['ALTER TABLE t REMOVE PARTITIONING', 'ALTER TABLE `t` REMOVE PARTITIONING'],
@@ -130,4 +163,29 @@ test('Rejected partition forms throw', () => {
   // Forms MySQL 8.4 rejects with a syntax error (1064).
   assertRejected('ALTER TABLE t REMOVE PARTITION');
   assertRejected('ALTER TABLE h ADD PARTITION PARTITIONS');
+  assertRejected('ALTER TABLE u ADD PARTITION (PARTITION pz VALUES LESS THAN MAXVALUE MAXVALUE)');
+  assertRejected('ALTER TABLE u ADD PARTITION (PARTITION pz VALUES LESS THAN ())');
+  assertRejected('ALTER TABLE u ADD PARTITION (PARTITION pz VALUES LESS THAN MAXVALUE,)');
+  assertRejected('ALTER TABLE u ADD PARTITION (PARTITION pz VALUES LESS THAN ((MAXVALUE)))');
+  assertRejected("ALTER TABLE u ADD PARTITION (PARTITION pz VALUES LESS THAN 'MAXVALUE')");
+});
+
+test('ALTER TABLE ADD PARTITION quoted names are default values, the same as unquoted names', () => {
+  const quoted = alterExpr('ALTER TABLE t ADD PARTITION (PARTITION `p2` VALUES LESS THAN (30))');
+  const unquoted = alterExpr('ALTER TABLE t ADD PARTITION (PARTITION p2 VALUES LESS THAN (30))');
+  assert.strictEqual(quoted.action, 'add');
+  assert.deepStrictEqual(quoted.partitions[0].name, { type: 'default', value: 'p2' });
+  assert.deepStrictEqual(quoted.partitions, unquoted.partitions);
+});
+
+test('ALTER TABLE ADD PARTITION quoted name keeps spaces in the value', () => {
+  const expr = alterExpr('ALTER TABLE t ADD PARTITION (PARTITION `my part` VALUES LESS THAN (30))');
+  assert.deepStrictEqual(expr.partitions[0].name, { type: 'default', value: 'my part' });
+});
+
+test('ALTER TABLE ADD PARTITION quoted name sqlifies to the same text as the unquoted name', () => {
+  assert.strictEqual(
+    sqlOf('ALTER TABLE t ADD PARTITION (PARTITION `p2` VALUES LESS THAN (30))'),
+    'ALTER TABLE `t` ADD PARTITION (PARTITION p2 VALUES LESS THAN (30))',
+  );
 });

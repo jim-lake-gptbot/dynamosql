@@ -636,6 +636,8 @@ export type AlterExpr =
   | AlterRenameColumn
   | AlterRenameIndex
   | AlterColumnVisibility
+  | AlterSetColumnDefault
+  | AlterDropColumnDefault
   | AlterAddIndex
   | AlterDropIndex
   | AlterDropKey
@@ -651,10 +653,46 @@ export type AlterExpr =
   | AlterIndexVisibility
   | AlterDropPartition
   | AlterOperatePartition
+  | AlterCoalescePartition
   | AlterAlgorithm
   | AlterLock
   | AlterTableOption
-  | AlterTablespace;
+  | AlterTablespace
+  | AlterAddColumnList
+  | AlterKeysSwitch
+  | AlterOrderBy
+  | AlterForce;
+
+/** ALTER TABLE t ADD [COLUMN] (col_def, ...) */
+export type AlterAddColumnList = {
+  type: 'alter';
+  resource: 'column';
+  action: 'add';
+  keyword?: 'column';
+  columns: CreateColumnDefinition[];
+};
+
+/** ALTER TABLE t DISABLE KEYS | ENABLE KEYS */
+export type AlterKeysSwitch = {
+  type: 'alter';
+  resource: 'keys';
+  action: 'disable' | 'enable';
+};
+
+/** ALTER TABLE t ORDER BY col, ... */
+export type AlterOrderBy = {
+  type: 'alter';
+  resource: 'order';
+  action: 'order by';
+  orderby: OrderBy[];
+};
+
+/** ALTER TABLE t FORCE */
+export type AlterForce = {
+  type: 'alter';
+  resource: 'force';
+  action: 'force';
+};
 
 /** ALTER TABLE t DISCARD TABLESPACE | IMPORT TABLESPACE */
 export type AlterTablespace = {
@@ -738,6 +776,25 @@ export type AlterColumnVisibility = {
   visibility: 'VISIBLE' | 'INVISIBLE';
 };
 
+/** ALTER TABLE t ALTER [COLUMN] c SET DEFAULT expr */
+export type AlterSetColumnDefault = {
+  type: 'alter';
+  resource: 'column';
+  action: 'set default';
+  keyword: 'column';
+  column: ColumnRef;
+  default: ExpressionValue;
+};
+
+/** ALTER TABLE t ALTER [COLUMN] c DROP DEFAULT */
+export type AlterDropColumnDefault = {
+  type: 'alter';
+  resource: 'column';
+  action: 'drop default';
+  keyword: 'column';
+  column: ColumnRef;
+};
+
 export type AlterRenameColumn = {
   type: 'alter';
   resource: 'column';
@@ -809,7 +866,7 @@ export type AlterAddPartition = {
     name: DefaultValue;
     value: {
       type: 'less than';
-      expr: NumberValue;
+      expr: NumberValue | OriginValue;
       parentheses: boolean;
     };
   }>;
@@ -820,23 +877,57 @@ export type AlterDropPartition = {
   resource: 'partition';
   action: 'drop';
   keyword: 'PARTITION';
-  partitions: Column[];
+  partitions: PartitionItem[];
 };
 
+/** ALL, the whole-table form of ANALYZE, CHECK, TRUNCATE, DISCARD and IMPORT PARTITION. */
+export type PartitionAll = {
+  type: 'all';
+  value: 'ALL';
+};
+
+/** One entry of an ALTER PARTITION name list: a partition name, or ALL. */
+export type PartitionItem = DefaultValue | PartitionAll;
+
+/** ALTER TABLE t ANALYZE | CHECK | TRUNCATE | OPTIMIZE | REBUILD | REPAIR PARTITION names-or-ALL. ALTER TABLE t DISCARD | IMPORT PARTITION names-or-ALL TABLESPACE. */
 export type AlterOperatePartition = {
   type: 'alter';
   resource: 'partition';
-  action: 'analyze' | 'check' | 'truncate' | 'discard' | 'import' | 'coalesce';
+  action: 'analyze' | 'check' | 'truncate' | 'discard' | 'import' | 'optimize' | 'rebuild' | 'repair';
   keyword: 'PARTITION';
-  partitions: Column[];
+  partitions: PartitionItem[];
+  /** Present only on DISCARD and IMPORT, which MySQL requires to end with TABLESPACE. */
+  suffix?: { keyword: 'TABLESPACE' };
+};
+
+/** ALTER TABLE t COALESCE PARTITION n (HASH tables). */
+export type AlterCoalescePartition = {
+  type: 'alter';
+  resource: 'partition';
+  action: 'coalesce';
+  keyword: 'PARTITION';
+  count: number;
 };
 
 /** Table-level `PARTITION BY HASH (cols) [PARTITIONS n]` or `PARTITION BY RANGE (cols) (definitions)`. */
-export type TablePartitionBy = TablePartitionByHash | TablePartitionByRange;
+export type TablePartitionBy =
+  | TablePartitionByHash
+  | TablePartitionByKey
+  | TablePartitionByRange
+  | TablePartitionByList;
 
+/** `PARTITION BY [LINEAR] HASH` and `PARTITION BY [LINEAR] KEY` share the count field. */
 export type TablePartitionByHash = {
   type: 'partition by';
-  method: 'hash';
+  method: 'hash' | 'linear hash';
+  columns: ColumnRefItem[];
+  /** Number of partitions from `PARTITIONS n`, or null when the count is omitted. */
+  count: number | null;
+};
+
+export type TablePartitionByKey = {
+  type: 'partition by';
+  method: 'key' | 'linear key';
   columns: ColumnRefItem[];
   /** Number of partitions from `PARTITIONS n`, or null when the count is omitted. */
   count: number | null;
@@ -847,6 +938,26 @@ export type TablePartitionByRange = {
   method: 'range';
   columns: ColumnRefItem[];
   definitions: PartitionDefinition[];
+};
+
+export type TablePartitionByList = {
+  type: 'partition by';
+  method: 'list';
+  columns: ColumnRefItem[];
+  definitions: PartitionInDefinition[];
+};
+
+/** `PARTITION name VALUES IN (v, ...)` for PARTITION BY LIST. */
+export type PartitionInDefinition = {
+  name: string;
+  value: {
+    type: 'in';
+    expr: {
+      type: 'expr_list';
+      value: Array<NumberValue | StringValue>;
+      parentheses: true;
+    };
+  };
 };
 
 /** `PARTITION name VALUES LESS THAN (n)` or `PARTITION name VALUES LESS THAN MAXVALUE`. */
@@ -886,7 +997,7 @@ export type AlterReorganizePartition = {
   partitions: PartitionDefinition[];
 };
 
-/** ALTER TABLE t EXCHANGE PARTITION p WITH TABLE t2. */
+/** ALTER TABLE t EXCHANGE PARTITION p WITH TABLE t2 [WITH | WITHOUT VALIDATION]. */
 export type AlterExchangePartition = {
   type: 'alter';
   resource: 'partition';
@@ -894,6 +1005,8 @@ export type AlterExchangePartition = {
   keyword: 'PARTITION';
   names: [string];
   table: { db: string | null; table: string };
+  /** Present only when the statement has a VALIDATION clause. */
+  validation?: 'WITH VALIDATION' | 'WITHOUT VALIDATION';
 };
 
 /** ALTER TABLE t ADD PARTITION PARTITIONS n (HASH tables). */
@@ -961,7 +1074,11 @@ export type AlterTableOption =
   | { type: 'alter'; resource: 'default character set'; keyword: 'default character set'; symbol: '=' | null; 'default character set': AlterCharsetValue }
   | { type: 'alter'; resource: 'collate'; keyword: 'collate'; symbol: '=' | null; collate: AlterCharsetValue }
   | { type: 'alter'; resource: 'default collate'; keyword: 'default collate'; symbol: '=' | null; 'default collate': AlterCharsetValue }
+  | { type: 'alter'; resource: 'stats_persistent'; keyword: 'stats_persistent'; symbol: '=' | null; stats_persistent: StatsPersistentValue }
   | AlterConvertCharset;
+
+/** Value of STATS_PERSISTENT. MySQL accepts DEFAULT, 0 and 1 only. */
+export type StatsPersistentValue = 'default' | '0' | '1';
 
 export interface Use {
   type: "use";
@@ -1439,6 +1556,7 @@ export type TableOption =
   | { keyword: 'max_rows'; symbol?: '=' | null; value: number }
   | { keyword: 'min_rows'; symbol?: '=' | null; value: number }
   | { keyword: 'stats_sample_pages'; symbol?: '=' | null; value: number }
+  | { keyword: 'stats_persistent'; symbol?: '=' | null; value: StatsPersistentValue }
   | { keyword: 'checksum'; symbol?: '=' | null; value: string }
   | { keyword: 'delay_key_write'; symbol?: '=' | null; value: string }
   | { keyword: 'comment'; symbol?: '=' | null; value: string }

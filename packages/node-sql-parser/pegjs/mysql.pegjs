@@ -954,8 +954,18 @@ create_index_stmt
   lo:ALTER_LOCK? __ {
     // MySQL 8.4 rejects USING on CREATE FULLTEXT INDEX and CREATE SPATIAL INDEX (1064).
     const fulltextOrSpatial = kw && (kw.toUpperCase() === 'FULLTEXT' || kw.toUpperCase() === 'SPATIAL')
-    if (fulltextOrSpatial && (um || (io && io.some(o => o.keyword === 'using')))) {
+    const trailingUsing = io && io.find(o => o.keyword === 'using')
+    if (fulltextOrSpatial && (um || trailingUsing)) {
       error('USING is not allowed on ' + kw.toUpperCase() + ' indexes')
+    }
+    // MySQL accepts USING before ON or after the column list. Both positions set index_using.
+    // A USING before ON takes precedence. The other one stays in index_options.
+    let indexUsing = um
+    let indexOptions = io
+    if (trailingUsing && !um) {
+      indexUsing = trailingUsing
+      indexOptions = io.filter(o => o !== trailingUsing)
+      if (indexOptions.length === 0) indexOptions = null
     }
     return {
         columnList: columnListTableAlias(columnList),
@@ -967,8 +977,8 @@ create_index_stmt
           on_kw: on[0].toLowerCase(),
           table: ta,
           index_columns: cols,
-          index_using: um,
-          index_options: io,
+          index_using: indexUsing,
+          index_options: indexOptions,
           algorithm_option: al,
           lock_option: lo,
         }
@@ -1523,6 +1533,7 @@ alter_action
   / ALTER_REORGANIZE_PARTITION
   / ALTER_EXCHANGE_PARTITION
   / ALTER_ADD_PARTITION_COUNT
+  / ALTER_COALESCE_PARTITION
   / ALTER_OPERATE_PARTITION
   / ALTER_COLUMN_VISIBILITY
   / ALTER_COLUMN_DEFAULT
@@ -1541,16 +1552,13 @@ alter_action
     }
   }
 
+// ADD PARTITION names are always {type:'default', value}, quoted or not.
+partition_add_name
+  = n:ident_without_kw { return { type: 'default', value: n } }
+
 alter_table_add_partition
-  = KW_PARTITION __ n:ident_without_kw_type __ KW_VALUES __ 'LESS'i __ 'THAN'i __ LPAREN __ v:literal_numeric __ RPAREN {
-    return {
-      name: n,
-      value: {
-        type: 'less than',
-        expr: v,
-        parentheses: true,
-      }
-    }
+  = KW_PARTITION __ n:partition_add_name __ KW_VALUES __ 'LESS'i __ 'THAN'i __ v:partition_less_than_value {
+    return { name: n, value: v }
   }
 
 alter_table_add_partition_list
@@ -1561,12 +1569,35 @@ alter_table_add_partition_list
 // MySQL: PARTITION BY HASH (cols) [PARTITIONS n] or PARTITION BY RANGE (cols) (definitions).
 // Shared by CREATE TABLE and ALTER TABLE ... PARTITION BY.
 table_partition_by
-  = KW_PARTITION __ KW_BY __ 'HASH'i __ LPAREN __ c:column_ref_list __ RPAREN __ n:partitions_count? {
+  = KW_PARTITION __ KW_BY __ 'LINEAR'i !ident_part __ 'HASH'i __ LPAREN __ c:column_ref_list __ RPAREN __ n:partitions_count? {
+      return { type: 'partition by', method: 'linear hash', columns: c, count: n }
+    }
+  / KW_PARTITION __ KW_BY __ 'HASH'i __ LPAREN __ c:column_ref_list __ RPAREN __ n:partitions_count? {
       return { type: 'partition by', method: 'hash', columns: c, count: n }
+    }
+  / KW_PARTITION __ KW_BY __ 'LINEAR'i !ident_part __ 'KEY'i __ LPAREN __ c:column_ref_list __ RPAREN __ n:partitions_count? {
+      return { type: 'partition by', method: 'linear key', columns: c, count: n }
+    }
+  / KW_PARTITION __ KW_BY __ 'KEY'i __ LPAREN __ c:column_ref_list __ RPAREN __ n:partitions_count? {
+      return { type: 'partition by', method: 'key', columns: c, count: n }
     }
   / KW_PARTITION __ KW_BY __ 'RANGE'i __ LPAREN __ c:column_ref_list __ RPAREN __ LPAREN __ d:partition_definition_list __ RPAREN {
       return { type: 'partition by', method: 'range', columns: c, definitions: d }
     }
+  / KW_PARTITION __ KW_BY __ 'LIST'i __ LPAREN __ c:column_ref_list __ RPAREN __ LPAREN __ d:partition_in_definition_list __ RPAREN {
+      return { type: 'partition by', method: 'list', columns: c, definitions: d }
+    }
+
+// PARTITION name VALUES IN (v, ...) for PARTITION BY LIST.
+partition_in_definition
+  = KW_PARTITION __ n:ident_without_kw __ KW_VALUES __ 'IN'i __ LPAREN __ v:literal_list __ RPAREN {
+      return { name: n, value: { type: 'in', expr: { type: 'expr_list', value: v, parentheses: true } } }
+    }
+
+partition_in_definition_list
+  = head:partition_in_definition tail:(__ COMMA __ partition_in_definition)* {
+    return createList(head, tail)
+  }
 
 partitions_count
   = 'PARTITIONS'i !ident_part __ n:literal_numeric { return n.value }
@@ -1621,8 +1652,8 @@ ALTER_REORGANIZE_PARTITION
     }
 
 ALTER_EXCHANGE_PARTITION
-  = 'EXCHANGE'i !ident_part __ KW_PARTITION __ n:ident_without_kw __ KW_WITH __ KW_TABLE __ t:table_name {
-      return {
+  = 'EXCHANGE'i !ident_part __ KW_PARTITION __ n:ident_without_kw __ KW_WITH __ KW_TABLE __ t:table_name v:(__ alter_validation)? {
+      const expr = {
         type: 'alter',
         resource: 'partition',
         action: 'exchange',
@@ -1630,6 +1661,8 @@ ALTER_EXCHANGE_PARTITION
         names: [n],
         table: t,
       }
+      if (v) expr.validation = v[1]
+      return expr
     }
 
 // ADD PARTITION PARTITIONS n (HASH tables). The list form is ALTER_OPERATE_PARTITION.
@@ -1655,19 +1688,64 @@ ALTER_PARTITION_BY
       }
     }
 
-ALTER_OPERATE_PARTITION
-  = a:('DROP'i / 'TRUNCATE'i / 'DISCARD'i / 'IMPORT'i / 'COALESCE'i / 'ANALYZE'i / 'CHECK'i) __ kc:KW_PARTITION __ t:column_clause __ ts:'TABLESPACE'i? {
-      const expr = {
-        action: a.toLowerCase(),
-        keyword: kc,
-        resource: 'partition',
+// A partition name in an ALTER PARTITION list. ALL is not a name. Quoted names are
+// normalized to the same default item as plain names, so every name has one shape.
+alter_partition_name
+  = !('ALL'i !ident_part) n:ident_without_kw_type {
+      return { type: 'default', value: n.value }
+    }
+
+alter_partition_name_list
+  = head:alter_partition_name tail:(__ COMMA __ alter_partition_name)* {
+    return createList(head, tail)
+  }
+
+// ANALYZE, CHECK and TRUNCATE accept ALL in place of a name list.
+alter_partition_name_or_all
+  = 'ALL'i !ident_part { return [{ type: 'all', value: 'ALL' }] }
+  / alter_partition_name_list
+
+// MySQL 8.4: ALTER TABLE t COALESCE PARTITION n (HASH tables). The count is a plain integer.
+ALTER_COALESCE_PARTITION
+  = 'COALESCE'i !ident_part __ KW_PARTITION __ n:$[0-9]+ {
+      return {
         type: 'alter',
+        resource: 'partition',
+        action: 'coalesce',
+        keyword: 'PARTITION',
+        count: Number(n),
+      }
+    }
+
+ALTER_OPERATE_PARTITION
+  = 'DROP'i !ident_part __ KW_PARTITION __ t:alter_partition_name_list {
+      return {
+        type: 'alter',
+        resource: 'partition',
+        action: 'drop',
+        keyword: 'PARTITION',
         partitions: t,
       }
-      if (ts) expr.suffix = {
-        keyword: ts,
+    }
+  / a:('TRUNCATE'i / 'ANALYZE'i / 'CHECK'i / 'OPTIMIZE'i / 'REBUILD'i / 'REPAIR'i) !ident_part __ KW_PARTITION __ t:alter_partition_name_or_all {
+      return {
+        type: 'alter',
+        resource: 'partition',
+        action: a.toLowerCase(),
+        keyword: 'PARTITION',
+        partitions: t,
       }
-      return expr
+    }
+  // DISCARD and IMPORT need the TABLESPACE keyword in MySQL 8.4.
+  / a:('DISCARD'i / 'IMPORT'i) !ident_part __ KW_PARTITION __ t:alter_partition_name_or_all __ 'TABLESPACE'i !ident_part {
+      return {
+        type: 'alter',
+        resource: 'partition',
+        action: a.toLowerCase(),
+        keyword: 'PARTITION',
+        partitions: t,
+        suffix: { keyword: 'TABLESPACE' },
+      }
     }
   / KW_ADD __ kc:KW_PARTITION __ LPAREN __ e:alter_table_add_partition_list  __ RPAREN {
     const expr = {
@@ -1693,8 +1771,9 @@ ALTER_COLUMN_VISIBILITY
     }
   }
 
+// MySQL specific: the COLUMN keyword is optional in ALTER [COLUMN] col SET DEFAULT / DROP DEFAULT.
 ALTER_COLUMN_DEFAULT
-  = KW_ALTER __ KW_COLUMN __ c:column_ref __ KW_SET __ KW_DEFAULT __ v:expr {
+  = KW_ALTER __ (KW_COLUMN __)? c:column_ref __ KW_SET __ KW_DEFAULT __ v:expr {
     return {
       action: 'set default',
       column: c,
@@ -1704,7 +1783,7 @@ ALTER_COLUMN_DEFAULT
       default: v,
     }
   }
-  / KW_ALTER __ KW_COLUMN __ c:column_ref __ KW_DROP __ KW_DEFAULT {
+  / KW_ALTER __ (KW_COLUMN __)? c:column_ref __ KW_DROP __ KW_DEFAULT {
     return {
       action: 'drop default',
       column: c,
@@ -2265,6 +2344,20 @@ table_option
       keyword: kw.toLowerCase(),
       symbol: s,
       value: v.value
+    }
+  }
+  / kw:'STATS_PERSISTENT'i __ s:(KW_ASSIGIN_EQUAL)? __ v:('DEFAULT'i / '0' / '1') {
+    return {
+      keyword: kw.toLowerCase(),
+      symbol: s,
+      value: v.toLowerCase()
+    }
+  }
+  / kw:'STATS_AUTO_RECALC'i __ s:(KW_ASSIGIN_EQUAL)? __ v:('DEFAULT'i / '0' / '1') {
+    return {
+      keyword: kw.toLowerCase(),
+      symbol: s,
+      value: v.toLowerCase()
     }
   }
   / kw:('CHECKSUM' / 'DELAY_KEY_WRITE') __  s:(KW_ASSIGIN_EQUAL) __ v:[01] {

@@ -186,14 +186,18 @@ function createIndexToSQL(stmt) {
   } = stmt
   const withIndexOpt = withExpr && `WITH (${indexOptionListToSQL(withExpr).join(', ')})`
   const includeColumns = include && `${toUpper(include.keyword)} (${include.columns.map(col => (typeof col === 'string' ? identifierToSql(col) : exprToSQL(col))).join(', ')})`
+  // MySQL takes USING after the column list (or before ON). Other dialects keep the position they used before.
+  const { database } = getParserOpt()
+  const usingBeforeColumns = !(database && database.toLowerCase() === 'mysql')
+  const usingSQL = indexTypeToSQL(indexUsing)
   let indexName = index
   if (index) {
     indexName = typeof index === 'string' ? identifierToSql(index) : [identifierToSql(index.schema), identifierToSql(index.name)].filter(hasVal).join('.')
   }
   const sql = [
     toUpper(type), toUpper(indexType), toUpper(keyword), toUpper(ifNotExists), toUpper(concurrently),
-    indexName, toUpper(onKw), tableToSQL(table), ...indexTypeToSQL(indexUsing),
-    `(${columnOrderListToSQL(indexColumns)})`, includeColumns, indexOptionListToSQL(indexOpt).join(' '), alterExprToSQL(algorithmOpt), alterExprToSQL(lockOpt),
+    indexName, toUpper(onKw), tableToSQL(table), ...(usingBeforeColumns ? usingSQL : []),
+    `(${columnOrderListToSQL(indexColumns)})`, ...(usingBeforeColumns ? [] : usingSQL), includeColumns, indexOptionListToSQL(indexOpt).join(' '), alterExprToSQL(algorithmOpt), alterExprToSQL(lockOpt),
     commonOptionConnector('TABLESPACE', literalToSQL, tablespace),
   ]
   if (withBeforeWhere) {

@@ -15,13 +15,15 @@ test('IndexOption - KEY_BLOCK_SIZE variant', () => {
 test('IndexOption - USING BTREE variant', () => {
   const ast = parser.astify('CREATE INDEX idx1 ON users (name) USING BTREE');
   assertType(isCreateIndex, ast);
-  assertType(isIndexOption, ast.index_options[0]);
+  assert.deepStrictEqual(ast.index_using, { keyword: 'using', type: 'btree' });
+  assert.strictEqual(ast.index_options, null);
 });
 
 test('IndexOption - USING HASH variant', () => {
   const ast = parser.astify('CREATE INDEX idx1 ON users (name) USING HASH');
   assertType(isCreateIndex, ast);
-  assertType(isIndexOption, ast.index_options[0]);
+  assert.deepStrictEqual(ast.index_using, { keyword: 'using', type: 'hash' });
+  assert.strictEqual(ast.index_options, null);
 });
 
 test('IndexOption - WITH PARSER variant (FULLTEXT only)', () => {
@@ -51,6 +53,6 @@ test('IndexOption - COMMENT variant', () => {
 test('IndexOption - multiple options', () => {
   const ast = parser.astify('CREATE INDEX idx1 ON users (name) USING BTREE KEY_BLOCK_SIZE = 8');
   assertType(isCreateIndex, ast);
+  assert.deepStrictEqual(ast.index_using, { keyword: 'using', type: 'btree' });
   assertType(isIndexOption, ast.index_options[0]);
-  assertType(isIndexOption, ast.index_options[1]);
 });

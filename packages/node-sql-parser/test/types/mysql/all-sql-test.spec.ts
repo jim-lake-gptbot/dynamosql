@@ -50,6 +50,14 @@ test('alter.sql statements', () => {
   }
 });
 
+test('alter-partition-ops.sql statements', () => {
+  const statements = readSqlFile('alter-partition-ops.sql');
+  for (const sql of statements) {
+    const ast = astify(sql);
+    assertType(isAlter, ast, `isAlter: ${sql}`);
+  }
+});
+
 test('call.sql statements', () => {
   const statements = readSqlFile('call.sql');
   for (const sql of statements) {

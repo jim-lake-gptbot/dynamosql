@@ -2,7 +2,7 @@
  * Generated type guards for "mysql.d.ts".
  * WARNING: Do not manually change this file.
  */
-import { With, Location, LocationRange, ParseOptions, Option, TableColumnAst, IndexHint, BaseFrom, Join, Values, TableExpr, JoinGroup, LeftmostJoinGroup, OdbcOuterJoinGroup, Dual, From, LimitValue, Limit, OrderBy, LikeEscape, ValueExpr, StringValue, OriginValue, DefaultValue, NumberValue, IntervalExprValue, SeparatorValue, SortDirection, ColumnRefItem, ColumnRef, IndexKeyPart, SetList, InsertReplaceValue, Star, Case, CastTarget, CastCharsetSuffix, Cast, AggrFunc, FunctionNameValue, FunctionName, Function, JsonOnClause, JsonTable, JsonTableColumn, FulltextSearch, Column, Interval, Var, Assign, Binary, Unary, Expr, ExtractFunc, ExpressionValue, ExprList, DateIntervalArgs, PartitionBy, WindowSpec, WindowFrameBound, WindowFrameBetween, WindowFrameClause, AsWindowSpec, NamedWindowExpr, WindowExpr, Select, Insert_Replace, Update, Delete, Alter, AlterIndexVisibility, AlterExpr, AlterTablespace, AlterColumnPosition, AlterAddColumn, AlterDropColumn, AlterModifyColumn, AlterChangeColumn, AlterRenameTable, AlterRenameIndex, AlterColumnVisibility, AlterRenameColumn, AlterAddIndex, AlterDropIndex, AlterDropKey, AlterAddConstraint, AlterDropConstraint, AlterEnforcedConstraint, AlterAddPartition, AlterDropPartition, AlterOperatePartition, TablePartitionBy, TablePartitionByHash, TablePartitionByRange, PartitionDefinition, AlterPartitionBy, AlterRemovePartitioning, AlterReorganizePartition, AlterExchangePartition, AlterAddPartitionCount, AlterAlgorithm, AlterLock, AlterCharsetValue, AlterConvertCharset, AlterTableOption, Use, KeywordComment, CollateExpr, MysqlType, ConvertDataType, DataType, OnUpdateCurrentTimestamp, LiteralNotNull, LiteralNull, ColumnConstraint, ColumnDefinitionOptList, ReferenceDefinition, OnReference, ReferenceOptionValue, CreateColumnDefinition, IndexType, IndexOption, CreateIndexDefinition, FulltextSpatialIndexOption, CreateFulltextSpatialIndexDefinition, ConstraintName, CreateConstraintPrimary, CreateConstraintUnique, CreateConstraintForeign, CreateConstraintCheck, CreateConstraintDefinition, CreateDefinition, CreateTable, DatabaseOption, CreateDatabase, CreateSchema, CreateIndex, CreateView, CreateTrigger, AlterUser, AlterUserAuthOption, AlterUserAuth, CreateUser, Create, TriggerEvent, UserAuthOption, RequireTlsString, RequireTlsList, RequireTlsOrigin, RequireOption, ResourceOption, PasswordOption, TableOption, TableCharsetValue, DropTable, DropDatabase, DropView, DropIndex, DropTrigger, Drop, ShowLogs, ShowStatus, ShowTables, ShowVariables, ShowSimple, ShowProfile, ShowWarningsErrors, ShowProcedureFunctionStatus, ShowBinlogEvents, ShowCharacterSet, ShowCollationDatabases, ShowColumnsIndexes, ShowCreateTable, ShowCreateView, ShowCreateEvent, ShowCreateTrigger, ShowCreateProcedure, ShowCreateDatabase, ShowGrants, Show, Desc, Explain, Call, SetAssign, SetStatement, SetNames, SetPassword, SetPasswordValue, Lock, LockTable, Unlock, GrantUser, Grant, LoadData, LoadDataField, LoadDataLine, Truncate, Optimize, Rename, Transaction, AST } from "./mysql";
+import { With, Location, LocationRange, ParseOptions, Option, TableColumnAst, IndexHint, BaseFrom, Join, Values, TableExpr, JoinGroup, LeftmostJoinGroup, OdbcOuterJoinGroup, Dual, From, LimitValue, Limit, OrderBy, LikeEscape, ValueExpr, StringValue, OriginValue, DefaultValue, NumberValue, IntervalExprValue, SeparatorValue, SortDirection, ColumnRefItem, ColumnRef, IndexKeyPart, SetList, InsertReplaceValue, Star, Case, CastTarget, CastCharsetSuffix, Cast, AggrFunc, FunctionNameValue, FunctionName, Function, JsonOnClause, JsonTable, JsonTableColumn, FulltextSearch, Column, Interval, Var, Assign, Binary, Unary, Expr, ExtractFunc, ExpressionValue, ExprList, DateIntervalArgs, PartitionBy, WindowSpec, WindowFrameBound, WindowFrameBetween, WindowFrameClause, AsWindowSpec, NamedWindowExpr, WindowExpr, Select, Insert_Replace, Update, Delete, Alter, AlterIndexVisibility, AlterExpr, AlterAddColumnList, AlterKeysSwitch, AlterOrderBy, AlterForce, AlterTablespace, AlterColumnPosition, AlterAddColumn, AlterDropColumn, AlterModifyColumn, AlterChangeColumn, AlterRenameTable, AlterRenameIndex, AlterColumnVisibility, AlterSetColumnDefault, AlterDropColumnDefault, AlterRenameColumn, AlterAddIndex, AlterDropIndex, AlterDropKey, AlterAddConstraint, AlterDropConstraint, AlterEnforcedConstraint, AlterAddPartition, AlterDropPartition, PartitionAll, PartitionItem, AlterOperatePartition, AlterCoalescePartition, TablePartitionBy, TablePartitionByHash, TablePartitionByKey, TablePartitionByRange, TablePartitionByList, PartitionInDefinition, PartitionDefinition, AlterPartitionBy, AlterRemovePartitioning, AlterReorganizePartition, AlterExchangePartition, AlterAddPartitionCount, AlterAlgorithm, AlterLock, AlterCharsetValue, AlterConvertCharset, AlterTableOption, StatsPersistentValue, StatsAutoRecalcValue, Use, KeywordComment, CollateExpr, MysqlType, ConvertDataType, DataType, OnUpdateCurrentTimestamp, LiteralNotNull, LiteralNull, ColumnConstraint, ColumnDefinitionOptList, ReferenceDefinition, OnReference, ReferenceOptionValue, CreateColumnDefinition, IndexType, IndexOption, CreateIndexDefinition, FulltextSpatialIndexOption, CreateFulltextSpatialIndexDefinition, ConstraintName, CreateConstraintPrimary, CreateConstraintUnique, CreateConstraintForeign, CreateConstraintCheck, CreateConstraintDefinition, CreateDefinition, CreateTable, DatabaseOption, CreateDatabase, CreateSchema, CreateIndex, CreateView, CreateTrigger, AlterUser, AlterUserAuthOption, AlterUserAuth, CreateUser, Create, TriggerEvent, UserAuthOption, RequireTlsString, RequireTlsList, RequireTlsOrigin, RequireOption, ResourceOption, PasswordOption, TableOption, TableCharsetValue, DropTable, DropDatabase, DropView, DropIndex, DropTrigger, Drop, ShowLogs, ShowStatus, ShowTables, ShowVariables, ShowSimple, ShowProfile, ShowWarningsErrors, ShowProcedureFunctionStatus, ShowBinlogEvents, ShowCharacterSet, ShowCollationDatabases, ShowColumnsIndexes, ShowCreateTable, ShowCreateView, ShowCreateEvent, ShowCreateTrigger, ShowCreateProcedure, ShowCreateDatabase, ShowGrants, Show, Desc, Explain, Call, SetAssign, SetStatement, SetNames, SetPassword, SetPasswordValue, Lock, LockTable, Unlock, GrantUser, Grant, LoadData, LoadDataField, LoadDataLine, Truncate, Optimize, Rename, Transaction, AST } from "./mysql";
 
 export function isWith(obj: unknown): obj is With {
     const typedObj = obj as With
@@ -2026,6 +2026,8 @@ export function isAlterExpr(obj: unknown): obj is AlterExpr {
             isAlterRenameColumn(typedObj) as boolean ||
             isAlterRenameIndex(typedObj) as boolean ||
             isAlterColumnVisibility(typedObj) as boolean ||
+            isAlterSetColumnDefault(typedObj) as boolean ||
+            isAlterDropColumnDefault(typedObj) as boolean ||
             isAlterAddIndex(typedObj) as boolean ||
             isAlterDropIndex(typedObj) as boolean ||
             isAlterDropKey(typedObj) as boolean ||
@@ -2040,6 +2042,7 @@ export function isAlterExpr(obj: unknown): obj is AlterExpr {
             isAlterExchangePartition(typedObj) as boolean ||
             isAlterDropPartition(typedObj) as boolean ||
             isAlterOperatePartition(typedObj) as boolean ||
+            isAlterCoalescePartition(typedObj) as boolean ||
             isAlterAlgorithm(typedObj) as boolean ||
             isAlterLock(typedObj) as boolean ||
             (typedObj !== null &&
@@ -2258,8 +2261,89 @@ export function isAlterExpr(obj: unknown): obj is AlterExpr {
             (typedObj["symbol"] === null ||
                 typedObj["symbol"] === "=") &&
             isAlterCharsetValue(typedObj["default collate"]) as boolean ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["type"] === "alter" &&
+            typedObj["resource"] === "stats_persistent" &&
+            typedObj["keyword"] === "stats_persistent" &&
+            (typedObj["symbol"] === null ||
+                typedObj["symbol"] === "=") &&
+            isStatsPersistentValue(typedObj["stats_persistent"]) as boolean ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["type"] === "alter" &&
+            typedObj["resource"] === "stats_auto_recalc" &&
+            typedObj["keyword"] === "stats_auto_recalc" &&
+            (typedObj["symbol"] === null ||
+                typedObj["symbol"] === "=") &&
+            isStatsAutoRecalcValue(typedObj["stats_auto_recalc"]) as boolean ||
             isAlterConvertCharset(typedObj) as boolean ||
-            isAlterTablespace(typedObj) as boolean)
+            isAlterTablespace(typedObj) as boolean ||
+            isAlterAddColumnList(typedObj) as boolean ||
+            isAlterKeysSwitch(typedObj) as boolean ||
+            isAlterOrderBy(typedObj) as boolean ||
+            isAlterForce(typedObj) as boolean)
+    )
+}
+
+export function isAlterAddColumnList(obj: unknown): obj is AlterAddColumnList {
+    const typedObj = obj as AlterAddColumnList
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "alter" &&
+        typedObj["resource"] === "column" &&
+        typedObj["action"] === "add" &&
+        (typeof typedObj["keyword"] === "undefined" ||
+            typedObj["keyword"] === "column") &&
+        Array.isArray(typedObj["columns"]) &&
+        typedObj["columns"].every((e: any) =>
+            isCreateColumnDefinition(e) as boolean
+        )
+    )
+}
+
+export function isAlterKeysSwitch(obj: unknown): obj is AlterKeysSwitch {
+    const typedObj = obj as AlterKeysSwitch
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "alter" &&
+        typedObj["resource"] === "keys" &&
+        (typedObj["action"] === "disable" ||
+            typedObj["action"] === "enable")
+    )
+}
+
+export function isAlterOrderBy(obj: unknown): obj is AlterOrderBy {
+    const typedObj = obj as AlterOrderBy
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "alter" &&
+        typedObj["resource"] === "order" &&
+        typedObj["action"] === "order by" &&
+        Array.isArray(typedObj["orderby"]) &&
+        typedObj["orderby"].every((e: any) =>
+            isOrderBy(e) as boolean
+        )
+    )
+}
+
+export function isAlterForce(obj: unknown): obj is AlterForce {
+    const typedObj = obj as AlterForce
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "alter" &&
+        typedObj["resource"] === "force" &&
+        typedObj["action"] === "force"
     )
 }
 
@@ -2668,6 +2752,35 @@ export function isAlterColumnVisibility(obj: unknown): obj is AlterColumnVisibil
     )
 }
 
+export function isAlterSetColumnDefault(obj: unknown): obj is AlterSetColumnDefault {
+    const typedObj = obj as AlterSetColumnDefault
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "alter" &&
+        typedObj["resource"] === "column" &&
+        typedObj["action"] === "set default" &&
+        typedObj["keyword"] === "column" &&
+        isColumnRefItem(typedObj["column"]) as boolean &&
+        isExpressionValue(typedObj["default"]) as boolean
+    )
+}
+
+export function isAlterDropColumnDefault(obj: unknown): obj is AlterDropColumnDefault {
+    const typedObj = obj as AlterDropColumnDefault
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "alter" &&
+        typedObj["resource"] === "column" &&
+        typedObj["action"] === "drop default" &&
+        typedObj["keyword"] === "column" &&
+        isColumnRefItem(typedObj["column"]) as boolean
+    )
+}
+
 export function isAlterRenameColumn(obj: unknown): obj is AlterRenameColumn {
     const typedObj = obj as AlterRenameColumn
     return (
@@ -2852,7 +2965,8 @@ export function isAlterAddPartition(obj: unknown): obj is AlterAddPartition {
                 typeof e["value"] === "object" ||
                 typeof e["value"] === "function") &&
             e["value"]["type"] === "less than" &&
-            isNumberValue(e["value"]["expr"]) as boolean &&
+            (isOriginValue(e["value"]["expr"]) as boolean ||
+                isNumberValue(e["value"]["expr"]) as boolean) &&
             typeof e["value"]["parentheses"] === "boolean"
         )
     )
@@ -2870,8 +2984,27 @@ export function isAlterDropPartition(obj: unknown): obj is AlterDropPartition {
         typedObj["keyword"] === "PARTITION" &&
         Array.isArray(typedObj["partitions"]) &&
         typedObj["partitions"].every((e: any) =>
-            isColumn(e) as boolean
+            isPartitionItem(e) as boolean
         )
+    )
+}
+
+export function isPartitionAll(obj: unknown): obj is PartitionAll {
+    const typedObj = obj as PartitionAll
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "all" &&
+        typedObj["value"] === "ALL"
+    )
+}
+
+export function isPartitionItem(obj: unknown): obj is PartitionItem {
+    const typedObj = obj as PartitionItem
+    return (
+        (isDefaultValue(typedObj) as boolean ||
+            isPartitionAll(typedObj) as boolean)
     )
 }
 
@@ -2888,12 +3021,33 @@ export function isAlterOperatePartition(obj: unknown): obj is AlterOperatePartit
             typedObj["action"] === "import" ||
             typedObj["action"] === "analyze" ||
             typedObj["action"] === "truncate" ||
-            typedObj["action"] === "coalesce") &&
+            typedObj["action"] === "optimize" ||
+            typedObj["action"] === "rebuild" ||
+            typedObj["action"] === "repair") &&
         typedObj["keyword"] === "PARTITION" &&
         Array.isArray(typedObj["partitions"]) &&
         typedObj["partitions"].every((e: any) =>
-            isColumn(e) as boolean
-        )
+            isPartitionItem(e) as boolean
+        ) &&
+        (typeof typedObj["suffix"] === "undefined" ||
+            (typedObj["suffix"] !== null &&
+                typeof typedObj["suffix"] === "object" ||
+                typeof typedObj["suffix"] === "function") &&
+            typedObj["suffix"]["keyword"] === "TABLESPACE")
+    )
+}
+
+export function isAlterCoalescePartition(obj: unknown): obj is AlterCoalescePartition {
+    const typedObj = obj as AlterCoalescePartition
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "alter" &&
+        typedObj["resource"] === "partition" &&
+        typedObj["action"] === "coalesce" &&
+        typedObj["keyword"] === "PARTITION" &&
+        typeof typedObj["count"] === "number"
     )
 }
 
@@ -2901,7 +3055,9 @@ export function isTablePartitionBy(obj: unknown): obj is TablePartitionBy {
     const typedObj = obj as TablePartitionBy
     return (
         (isTablePartitionByHash(typedObj) as boolean ||
-            isTablePartitionByRange(typedObj) as boolean)
+            isTablePartitionByKey(typedObj) as boolean ||
+            isTablePartitionByRange(typedObj) as boolean ||
+            isTablePartitionByList(typedObj) as boolean)
     )
 }
 
@@ -2912,7 +3068,26 @@ export function isTablePartitionByHash(obj: unknown): obj is TablePartitionByHas
             typeof typedObj === "object" ||
             typeof typedObj === "function") &&
         typedObj["type"] === "partition by" &&
-        typedObj["method"] === "hash" &&
+        (typedObj["method"] === "hash" ||
+            typedObj["method"] === "linear hash") &&
+        Array.isArray(typedObj["columns"]) &&
+        typedObj["columns"].every((e: any) =>
+            isColumnRefItem(e) as boolean
+        ) &&
+        (typedObj["count"] === null ||
+            typeof typedObj["count"] === "number")
+    )
+}
+
+export function isTablePartitionByKey(obj: unknown): obj is TablePartitionByKey {
+    const typedObj = obj as TablePartitionByKey
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "partition by" &&
+        (typedObj["method"] === "key" ||
+            typedObj["method"] === "linear key") &&
         Array.isArray(typedObj["columns"]) &&
         typedObj["columns"].every((e: any) =>
             isColumnRefItem(e) as boolean
@@ -2938,6 +3113,49 @@ export function isTablePartitionByRange(obj: unknown): obj is TablePartitionByRa
         typedObj["definitions"].every((e: any) =>
             isPartitionDefinition(e) as boolean
         )
+    )
+}
+
+export function isTablePartitionByList(obj: unknown): obj is TablePartitionByList {
+    const typedObj = obj as TablePartitionByList
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "partition by" &&
+        typedObj["method"] === "list" &&
+        Array.isArray(typedObj["columns"]) &&
+        typedObj["columns"].every((e: any) =>
+            isColumnRefItem(e) as boolean
+        ) &&
+        Array.isArray(typedObj["definitions"]) &&
+        typedObj["definitions"].every((e: any) =>
+            isPartitionInDefinition(e) as boolean
+        )
+    )
+}
+
+export function isPartitionInDefinition(obj: unknown): obj is PartitionInDefinition {
+    const typedObj = obj as PartitionInDefinition
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typeof typedObj["name"] === "string" &&
+        (typedObj["value"] !== null &&
+            typeof typedObj["value"] === "object" ||
+            typeof typedObj["value"] === "function") &&
+        typedObj["value"]["type"] === "in" &&
+        (typedObj["value"]["expr"] !== null &&
+            typeof typedObj["value"]["expr"] === "object" ||
+            typeof typedObj["value"]["expr"] === "function") &&
+        typedObj["value"]["expr"]["type"] === "expr_list" &&
+        Array.isArray(typedObj["value"]["expr"]["value"]) &&
+        typedObj["value"]["expr"]["value"].every((e: any) =>
+        (isStringValue(e) as boolean ||
+            isNumberValue(e) as boolean)
+        ) &&
+        typedObj["value"]["expr"]["parentheses"] === true
     )
 }
 
@@ -3023,7 +3241,10 @@ export function isAlterExchangePartition(obj: unknown): obj is AlterExchangePart
             typeof typedObj["table"] === "function") &&
         (typedObj["table"]["db"] === null ||
             typeof typedObj["table"]["db"] === "string") &&
-        typeof typedObj["table"]["table"] === "string"
+        typeof typedObj["table"]["table"] === "string" &&
+        (typeof typedObj["validation"] === "undefined" ||
+            typedObj["validation"] === "WITH VALIDATION" ||
+            typedObj["validation"] === "WITHOUT VALIDATION")
     )
 }
 
@@ -3320,7 +3541,43 @@ export function isAlterTableOption(obj: unknown): obj is AlterTableOption {
             (typedObj["symbol"] === null ||
                 typedObj["symbol"] === "=") &&
             isAlterCharsetValue(typedObj["default collate"]) as boolean ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["type"] === "alter" &&
+            typedObj["resource"] === "stats_persistent" &&
+            typedObj["keyword"] === "stats_persistent" &&
+            (typedObj["symbol"] === null ||
+                typedObj["symbol"] === "=") &&
+            isStatsPersistentValue(typedObj["stats_persistent"]) as boolean ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["type"] === "alter" &&
+            typedObj["resource"] === "stats_auto_recalc" &&
+            typedObj["keyword"] === "stats_auto_recalc" &&
+            (typedObj["symbol"] === null ||
+                typedObj["symbol"] === "=") &&
+            isStatsAutoRecalcValue(typedObj["stats_auto_recalc"]) as boolean ||
             isAlterConvertCharset(typedObj) as boolean)
+    )
+}
+
+export function isStatsPersistentValue(obj: unknown): obj is StatsPersistentValue {
+    const typedObj = obj as StatsPersistentValue
+    return (
+        (typedObj === "default" ||
+            typedObj === "0" ||
+            typedObj === "1")
+    )
+}
+
+export function isStatsAutoRecalcValue(obj: unknown): obj is StatsAutoRecalcValue {
+    const typedObj = obj as StatsAutoRecalcValue
+    return (
+        (typedObj === "default" ||
+            typedObj === "0" ||
+            typedObj === "1")
     )
 }
 
@@ -3728,11 +3985,11 @@ export function isReferenceOptionValue(obj: unknown): obj is ReferenceOptionValu
             typeof typedObj === "object" ||
             typeof typedObj === "function") &&
         typedObj["type"] === "origin" &&
-        (typedObj["value"] === "cascade" ||
+        (typedObj["value"] === "set default" ||
+            typedObj["value"] === "cascade" ||
             typedObj["value"] === "restrict" ||
             typedObj["value"] === "set null" ||
-            typedObj["value"] === "no action" ||
-            typedObj["value"] === "set default")
+            typedObj["value"] === "no action")
     )
 }
 
@@ -4119,7 +4376,9 @@ export function isCreateTable(obj: unknown): obj is CreateTable {
             )) &&
         (typeof typedObj["partition_by"] === "undefined" ||
             isTablePartitionByHash(typedObj["partition_by"]) as boolean ||
-            isTablePartitionByRange(typedObj["partition_by"]) as boolean) &&
+            isTablePartitionByKey(typedObj["partition_by"]) as boolean ||
+            isTablePartitionByRange(typedObj["partition_by"]) as boolean ||
+            isTablePartitionByList(typedObj["partition_by"]) as boolean) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -4829,6 +5088,22 @@ export function isTableOption(obj: unknown): obj is TableOption {
                 typedObj["symbol"] === null ||
                 typedObj["symbol"] === "=") &&
             typeof typedObj["value"] === "number" ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["keyword"] === "stats_persistent" &&
+            (typeof typedObj["symbol"] === "undefined" ||
+                typedObj["symbol"] === null ||
+                typedObj["symbol"] === "=") &&
+            isStatsPersistentValue(typedObj["value"]) as boolean ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["keyword"] === "stats_auto_recalc" &&
+            (typeof typedObj["symbol"] === "undefined" ||
+                typedObj["symbol"] === null ||
+                typedObj["symbol"] === "=") &&
+            isStatsAutoRecalcValue(typedObj["value"]) as boolean ||
             (typedObj !== null &&
                 typeof typedObj === "object" ||
                 typeof typedObj === "function") &&

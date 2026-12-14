@@ -14,7 +14,14 @@ function partitionDefinitionToSQL({ name, value }) {
 function tablePartitionByToSQL(partitionBy) {
   const { method, columns, count, definitions } = partitionBy
   const cols = `(${columns.map(columnRefToSQL).join(', ')})`
-  if (method === 'hash') return ['PARTITION BY HASH', cols, count && `PARTITIONS ${count}`].filter(hasVal).join(' ')
+  if (method === 'hash' || method === 'linear hash' || method === 'key' || method === 'linear key') {
+    const head = `PARTITION BY ${toUpper(method)}`
+    return [head, cols, count && `PARTITIONS ${count}`].filter(hasVal).join(' ')
+  }
+  if (method === 'list') {
+    const defs = definitions.map(({ name, value }) => `PARTITION ${identifierToSql(name)} VALUES IN (${value.expr.value.map(literalToSQL).join(', ')})`).join(', ')
+    return ['PARTITION BY LIST', cols, `(${defs})`].join(' ')
+  }
   const defs = definitions.map(partitionDefinitionToSQL).join(', ')
   return ['PARTITION BY RANGE', cols, `(${defs})`].join(' ')
 }
@@ -28,16 +35,40 @@ function alterPartitionSpecialToSQL(expr) {
     return `REORGANIZE PARTITION ${names.map(partitionName => identifierToSql(partitionName)).join(', ')} INTO (${defs})`
   }
   if (action === 'exchange') {
-    return `EXCHANGE PARTITION ${identifierToSql(names[0])} WITH TABLE ${tableToSQL(table)}`
+    const validation = expr.validation ? ` ${expr.validation}` : ''
+    return `EXCHANGE PARTITION ${identifierToSql(names[0])} WITH TABLE ${tableToSQL(table)}${validation}`
   }
   if (action === 'add' && hasVal(count)) return `ADD PARTITION PARTITIONS ${count}`
+  if (action === 'coalesce') return `COALESCE PARTITION ${count}`
   return null
+}
+// ALTER PARTITION name list: names are identifiers, and ALL is the keyword.
+// The mariadb grammar still emits column_ref items ({ expr: { column } }), so those render as columns.
+function partitionItemsToSQL(items) {
+  return items.map(entry => {
+    if (entry.type === 'all') return 'ALL'
+    if (entry.type === 'default') return identifierToSql(entry.value)
+    return columnRefToSQL(entry.expr)
+  }).join(', ')
 }
 function alterExprPartition(action, expr) {
   switch (action) {
     case 'add':
-      const sql = expr.map(({ name, value }) => ['PARTITION', literalToSQL(name), 'VALUES', toUpper(value.type), `(${literalToSQL(value.expr)})`].join(' ')).join(', ')
+      const sql = expr.map(({ name, value }) => {
+        const bound = value.parentheses ? `(${literalToSQL(value.expr)})` : literalToSQL(value.expr)
+        return ['PARTITION', literalToSQL(name), 'VALUES', toUpper(value.type), bound].join(' ')
+      }).join(', ')
       return `(${sql})`
+    case 'drop':
+    case 'analyze':
+    case 'check':
+    case 'optimize':
+    case 'rebuild':
+    case 'repair':
+    case 'truncate':
+    case 'discard':
+    case 'import':
+      return partitionItemsToSQL(expr)
     default:
       return columnsToSQL(expr)
   }
@@ -47,6 +78,8 @@ function alterExprPartition(action, expr) {
 function charsetValueText(value) {
   return value && typeof value === 'object' ? value.value : value
 }
+// Table options whose value is a bare DEFAULT, 0 or 1 and prints as an upper-cased word.
+const STATS_OPTION_RESOURCES = ['stats_persistent', 'stats_auto_recalc']
 function alterExprBodyToSQL(expr) {
   const {
     action,
@@ -123,7 +156,11 @@ function alterExprBodyToSQL(expr) {
       name = identifierToSql(expr[resource])
       break
     default:
-      name = [symbol, charsetValueText(expr[resource])].filter(val => val !== null).join(' ')
+      if (STATS_OPTION_RESOURCES.includes(resource)) {
+        name = [symbol, toUpper(expr[resource])].filter(hasVal).join(' ')
+      } else {
+        name = [symbol, charsetValueText(expr[resource])].filter(val => val !== null).join(' ')
+      }
       break
   }
   const alterArray = [
