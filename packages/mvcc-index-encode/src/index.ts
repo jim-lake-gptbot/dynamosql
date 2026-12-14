@@ -66,10 +66,18 @@ export type IndexColumn = {
 
 type Columns = readonly [IndexColumn, ...IndexColumn[]];
 
-export interface IndexSpec {
-  readonly indexType: 'BTREE' | 'HASH';
+export interface BtreeIndexSpec {
+  readonly indexType: 'BTREE';
   readonly columns: Columns;
 }
+
+export interface HashIndexSpec {
+  readonly indexType: 'HASH';
+  readonly unique: boolean;
+  readonly columns: Columns;
+}
+
+export type IndexSpec = BtreeIndexSpec | HashIndexSpec;
 
 type NullableValue<C extends IndexColumn> = C extends {
   readonly nullable?: infer N;
@@ -167,25 +175,51 @@ type HasNullableColumn<C extends readonly IndexColumn[]> = C extends readonly [
     ? boolean
     : false;
 
-type HashEncoder<
+type UniqueHashEncoder<
   C extends Columns,
   Nullable extends boolean = HasNullableColumn<C>,
 > = Nullable extends true
-  ? (values: ColumnValues<C>, encodedPrimaryKey: EncodedPrimaryKey) => Buffer
-  : (values: ColumnValues<C>) => NonNullHashKey<C>;
+  ? (
+      values: ColumnValues<C>,
+      txId: number | bigint,
+      changeOrdinal: number,
+      encodedPrimaryKey: EncodedPrimaryKey
+    ) => readonly [Buffer, number | bigint]
+  : (
+      values: ColumnValues<C>,
+      txId: number | bigint,
+      changeOrdinal: number
+    ) => readonly [NonNullHashKey<C>, number | bigint];
 
-interface Encoders<C extends Columns> {
-  BTREE: (
-    values: ColumnValues<C>,
-    txId: number | bigint,
-    changeOrdinal: number
-  ) => Buffer;
-  HASH: HashEncoder<C>;
-}
+type NonUniqueHashEncoder<
+  C extends Columns,
+  Nullable extends boolean = HasNullableColumn<C>,
+> = Nullable extends true
+  ? (
+      values: ColumnValues<C>,
+      txId: number | bigint,
+      changeOrdinal: number,
+      encodedPrimaryKey: EncodedPrimaryKey
+    ) => readonly [Buffer, Buffer]
+  : (
+      values: ColumnValues<C>,
+      txId: number | bigint,
+      changeOrdinal: number
+    ) => readonly [NonNullHashKey<C>, Buffer];
 
-type IndexEncoder<S extends IndexSpec> = S extends IndexSpec
-  ? Encoders<S['columns']>[S['indexType']]
-  : never;
+type BtreeEncoder<C extends Columns> = (
+  values: ColumnValues<C>,
+  txId: number | bigint,
+  changeOrdinal: number
+) => readonly ['ALL', Buffer];
+
+type IndexEncoder<S extends IndexSpec> = S extends BtreeIndexSpec
+  ? BtreeEncoder<S['columns']>
+  : S extends { readonly unique: true }
+    ? UniqueHashEncoder<S['columns']>
+    : S extends { readonly unique: false }
+      ? NonUniqueHashEncoder<S['columns']>
+      : UniqueHashEncoder<S['columns']> | NonUniqueHashEncoder<S['columns']>;
 
 export function getMaxIndexBytes(spec: IndexSpec): number {
   return planIndex(spec).maxBytes;

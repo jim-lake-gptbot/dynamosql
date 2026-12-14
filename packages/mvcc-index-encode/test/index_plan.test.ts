@@ -12,6 +12,7 @@ const btree = (...columns: IndexSpec['columns']): IndexSpec => ({
 });
 const hash = (...columns: IndexSpec['columns']): IndexSpec => ({
   indexType: 'HASH',
+  unique: true,
   columns,
 });
 

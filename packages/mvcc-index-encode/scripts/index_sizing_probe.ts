@@ -99,7 +99,14 @@ for (let i = 0; i < count; i++) {
   ) as unknown as IndexSpec['columns'];
   const spec: IndexSpec = { indexType: 'BTREE', columns };
   const bound = getMaxIndexBytes(spec);
-  const encode = createIndexEncoder(spec);
+  const encode = (...args: [unknown[], number, number]): Buffer =>
+    (
+      createIndexEncoder(spec) as unknown as (
+        values: unknown[],
+        txId: number,
+        ordinal: number
+      ) => readonly ['ALL', Buffer]
+    )(...args)[1];
   const values = columns.map((c) => {
     if (c.nullable && rng.bool()) return null;
     switch (c.mysqlType) {

@@ -3,14 +3,26 @@ import { expect } from 'chai';
 import { createHash } from 'node:crypto';
 import type { IndexSpec } from '../src/index';
 import { createHashEncoder } from '../src/hash_encoder';
-import { planIndex } from '../src/index_plan';
+import { planIndex, type HashPlan, type IndexPlan } from '../src/index_plan';
+import { expectAscending } from './order';
 
 type Column = Record<string, unknown>;
-type Encode = ReturnType<typeof createHashEncoder>;
+type Encoded = number | bigint | string | Buffer;
+type Encode = (values: unknown[], encodedPrimaryKey?: unknown) => Encoded;
+
+function keyEncoder(plan: IndexPlan): Encode {
+  const encoder = createHashEncoder(plan);
+  return (values, encodedPrimaryKey) =>
+    encoder(values, 0, 0, encodedPrimaryKey)[0];
+}
 
 function encoderFor(...columns: Column[]): Encode {
-  return createHashEncoder(
-    planIndex({ indexType: 'HASH', columns } as unknown as IndexSpec)
+  return keyEncoder(
+    planIndex({
+      indexType: 'HASH',
+      unique: true,
+      columns,
+    } as unknown as IndexSpec)
   );
 }
 
@@ -24,6 +36,18 @@ function bufferOf(
     throw new TypeError('expected a Buffer result');
   }
   return out;
+}
+
+function hashPlanOf(columns: Column[], unique: boolean): HashPlan {
+  const plan = planIndex({
+    indexType: 'HASH',
+    unique,
+    columns,
+  } as unknown as IndexSpec);
+  if (plan.indexType !== 'HASH') {
+    throw new TypeError('expected a HASH plan');
+  }
+  return plan;
 }
 
 function sha(...parts: Buffer[]): Buffer {
@@ -64,6 +88,46 @@ function str(collation: string, length: number): Column {
 
 const INT = { mysqlType: 'INT' };
 const NULLABLE_INT = { mysqlType: 'INT', nullable: true };
+
+describe('createHashEncoder non-unique index', () => {
+  it('returns the unique encoder key for the same non-NULL values', () => {
+    const columns = [{ mysqlType: 'VARBINARY', length: 40 }];
+    const unique = encoderFor(...columns);
+    const nonUnique = createHashEncoder(hashPlanOf(columns, false));
+    const value = [Buffer.from('nonunique key')];
+    const [key, indexTxId] = nonUnique(value, 7, 3);
+    expect(bufferOf(unique, value).equals(key as Buffer)).to.equal(true);
+    expect(Buffer.isBuffer(indexTxId)).to.equal(true);
+  });
+
+  it('returns the unique encoder key for NULL values with the primary key', () => {
+    const columns = [{ mysqlType: 'INT', nullable: true }];
+    const unique = encoderFor(...columns);
+    const nonUnique = createHashEncoder(hashPlanOf(columns, false));
+    const pk = Buffer.from([5]);
+    const [key] = nonUnique([null], 7, 3, pk);
+    expect(bufferOf(unique, [null], pk).equals(key as Buffer)).to.equal(true);
+  });
+
+  it('orders indexTxId by txId then changeOrdinal', () => {
+    const encode = createHashEncoder(hashPlanOf([{ mysqlType: 'INT' }], false));
+    const chain: [string, Uint8Array][] = [
+      ['a', encode([1], 1, 5)[1] as Buffer],
+      ['b', encode([1], 1, 6)[1] as Buffer],
+      ['c', encode([1], 2, 0)[1] as Buffer],
+      ['d', encode([1], 2 ** 33, 0)[1] as Buffer],
+    ];
+    expectAscending(chain, '<');
+  });
+});
+
+describe('createHashEncoder unique index tuple', () => {
+  it('returns the txId passed in as the second element', () => {
+    const encode = createHashEncoder(hashPlanOf([INT], true));
+    expect(encode([1], 42, 0)[1]).to.equal(42);
+    expect(encode([1], 2n ** 64n - 1n, 0)[1]).to.equal(2n ** 64n - 1n);
+  });
+});
 
 describe('createHashEncoder result representation', () => {
   it('returns bigint for BIGINT and SERIAL and keeps the type at the extremes', () => {
@@ -526,9 +590,10 @@ describe('createHashEncoder seeded digest cross-check', () => {
       -(2n ** 63n),
     ];
     for (const shapes of tuples) {
-      const encode = createHashEncoder(
+      const encode = keyEncoder(
         planIndex({
           indexType: 'HASH',
+          unique: true,
           columns: shapes.map((s) => s.spec),
         } as unknown as IndexSpec)
       );
@@ -546,9 +611,10 @@ describe('createHashEncoder seeded digest cross-check', () => {
 
 describe('createHashEncoder seven-byte BIT after a workspace-filling frame', () => {
   it('hashes BIT(56) the same as its seven little-endian bytes', () => {
-    const encode = createHashEncoder(
+    const encode = keyEncoder(
       planIndex({
         indexType: 'HASH',
+        unique: true,
         columns: [
           { mysqlType: 'VARBINARY', length: 1100 },
           { mysqlType: 'BIT', length: 56 },
@@ -566,9 +632,7 @@ describe('createHashEncoder seven-byte BIT after a workspace-filling frame', () 
       const expected = createHash('sha256')
         .update(Buffer.concat([prefix, bytes, bit]))
         .digest();
-      expect((encode([bytes, value]) as Buffer).equals(expected)).to.equal(
-        true
-      );
+      expect(bufferOf(encode, [bytes, value]).equals(expected)).to.equal(true);
     }
   });
 });

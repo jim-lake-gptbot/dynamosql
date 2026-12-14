@@ -430,9 +430,11 @@ function planIndex(spec) {
   );
   const nullableCount = columns.filter((column) => column.nullable).length;
   if (indexType === "HASH") {
+    const unique = Boolean(raw.unique);
     const choice = hashChoice(columns, nullableCount);
     return {
       indexType,
+      unique,
       columns,
       nullableCount,
       hashKind: choice.hashKind,
@@ -782,6 +784,24 @@ function requireCollation(source) {
     );
   }
   return value;
+}
+
+const TWO_POW_32 = 4294967296;
+const INDEX_TX_ID_BYTES = 12;
+function indexTxId(txId, changeOrdinal) {
+  const out = Buffer.allocUnsafe(INDEX_TX_ID_BYTES);
+  writeIndexTxId(out, 0, txId, changeOrdinal);
+  return out;
+}
+function writeIndexTxId(buf, at, txId, changeOrdinal) {
+  if (typeof txId === "number") {
+    buf.writeUInt32BE(Math.floor(txId / TWO_POW_32), at);
+    buf.writeUInt32BE(txId % TWO_POW_32, at + 4);
+  } else {
+    buf.writeBigUInt64BE(txId, at);
+  }
+  buf.writeUInt32BE(changeOrdinal, at + 8);
+  return at + INDEX_TX_ID_BYTES;
 }
 
 const secondaryLengths = new Uint8Array(277);
@@ -1701,7 +1721,6 @@ function binaryKey(value) {
 
 const DAY_MICROS = 86400000000n;
 const MARKER = 1;
-const TWO_POW_32 = 4294967296;
 const TWO_POW_48 = 2 ** 48;
 const SIGN_BIT = 2147483648;
 const scratch = new DataView(new ArrayBuffer(8));
@@ -1724,8 +1743,8 @@ function createBtreeEncoder(plan) {
       const write = writers[0];
       return (values, txId, changeOrdinal) => {
         const out = Buffer.allocUnsafe(maxBytes);
-        writeSuffix(out, write(out, 0, values[0]), txId, changeOrdinal);
-        return out;
+        writeIndexTxId(out, write(out, 0, values[0]), txId, changeOrdinal);
+        return ["ALL", out];
       };
     }
     return (values, txId, changeOrdinal) => {
@@ -1734,8 +1753,8 @@ function createBtreeEncoder(plan) {
       for (let i = 0; i < arity; i++) {
         at = writers[i](out, at, values[i]);
       }
-      writeSuffix(out, at, txId, changeOrdinal);
-      return out;
+      writeIndexTxId(out, at, txId, changeOrdinal);
+      return ["ALL", out];
     };
   }
   const workspace = Buffer.allocUnsafe(maxBytes);
@@ -1744,10 +1763,10 @@ function createBtreeEncoder(plan) {
     for (let i = 0; i < arity; i++) {
       at = writers[i](workspace, at, values[i]);
     }
-    at = writeSuffix(workspace, at, txId, changeOrdinal);
+    at = writeIndexTxId(workspace, at, txId, changeOrdinal);
     const out = Buffer.allocUnsafe(at);
     workspace.copy(out, 0, 0, at);
-    return out;
+    return ["ALL", out];
   };
 }
 function isDirect(column) {
@@ -1959,16 +1978,6 @@ function writeOrderedDouble(buf, at, value) {
     buf.writeUInt32BE((hi | SIGN_BIT) >>> 0, at);
     buf.writeUInt32BE(lo, at + 4);
   }
-}
-function writeSuffix(buf, at, txId, changeOrdinal) {
-  if (typeof txId === "number") {
-    buf.writeUInt32BE(Math.floor(txId / TWO_POW_32), at);
-    buf.writeUInt32BE(txId % TWO_POW_32, at + 4);
-  } else {
-    buf.writeBigUInt64BE(txId, at);
-  }
-  buf.writeUInt32BE(changeOrdinal, at + 8);
-  return at + 12;
 }
 
 const CANONICAL_0900_DEPTH_1_BASE64 = [
@@ -2262,6 +2271,19 @@ function createHashEncoder(plan) {
   if (plan.indexType !== "HASH") {
     throw new TypeError("createHashEncoder requires a HASH plan");
   }
+  const key = hashKeyEncoder(plan);
+  if (plan.unique) {
+    return (values, txId, _changeOrdinal, encodedPrimaryKey) => [
+      key(values, encodedPrimaryKey),
+      txId
+    ];
+  }
+  return (values, txId, changeOrdinal, encodedPrimaryKey) => [
+    key(values, encodedPrimaryKey),
+    indexTxId(txId, changeOrdinal)
+  ];
+}
+function hashKeyEncoder(plan) {
   const [only] = plan.columns;
   if (plan.hashKind === "digest" || only === void 0) {
     return digestEncoder(plan);

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createHashEncoder } from '../src/hash_encoder';
 import { planIndex } from '../src/index_plan';
 
-type Encoder = ReturnType<typeof createHashEncoder>;
+type Encoder = (values: readonly unknown[], pk?: unknown) => Buffer;
 
 let failures = 0;
 
@@ -44,7 +44,10 @@ function i32le(n: number): Buffer {
 }
 
 function encoder(...columns: unknown[]): Encoder {
-  return createHashEncoder(planIndex({ indexType: 'HASH', columns } as never));
+  const encode = createHashEncoder(
+    planIndex({ indexType: 'HASH', unique: true, columns } as never)
+  );
+  return (values, pk) => encode(values, 0, 0, pk)[0] as Buffer;
 }
 
 const ASCII_4 = { mysqlType: 'VARCHAR', collation: 'ascii_bin', length: 4 };

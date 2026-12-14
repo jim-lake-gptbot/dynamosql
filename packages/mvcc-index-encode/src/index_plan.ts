@@ -37,14 +37,24 @@ export interface ColumnPlan {
 
 export type HashKind = 'number' | 'bigint' | 'string' | 'buffer' | 'digest';
 
-export interface IndexPlan {
-  readonly indexType: 'BTREE' | 'HASH';
+interface IndexPlanBase {
   readonly columns: readonly ColumnPlan[];
   readonly nullableCount: number;
   readonly hashKind: HashKind;
   readonly maxBytes: number;
   readonly tupleBytes: number;
 }
+
+export interface BtreePlan extends IndexPlanBase {
+  readonly indexType: 'BTREE';
+}
+
+export interface HashPlan extends IndexPlanBase {
+  readonly indexType: 'HASH';
+  readonly unique: boolean;
+}
+
+export type IndexPlan = BtreePlan | HashPlan;
 
 export const MAX_BTREE_TUPLE_BYTES = 1012;
 
@@ -116,9 +126,11 @@ export function planIndex(spec: IndexSpec): IndexPlan {
   );
   const nullableCount = columns.filter((column) => column.nullable).length;
   if (indexType === 'HASH') {
+    const unique = Boolean(raw.unique);
     const choice = hashChoice(columns, nullableCount);
     return {
       indexType,
+      unique,
       columns,
       nullableCount,
       hashKind: choice.hashKind,

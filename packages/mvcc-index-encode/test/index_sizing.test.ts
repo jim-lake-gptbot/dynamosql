@@ -13,15 +13,28 @@ const btree = (...columns: IndexSpec['columns']): IndexSpec => ({
   columns,
 });
 
-type Encode = (values: unknown[], txId: number, ordinal: number) => Buffer;
-type HashEncode = (values: unknown[]) => Buffer;
+type Encode = (
+  values: unknown[],
+  txId: number,
+  ordinal: number
+) => readonly ['ALL', Buffer];
+type HashEncode = (
+  values: unknown[],
+  txId?: number,
+  ordinal?: number
+) => readonly [Buffer, unknown];
 
-const encoderOf = (spec: IndexSpec): Encode =>
-  createIndexEncoder(spec) as unknown as Encode;
-const hashEncoderOf = (spec: IndexSpec): HashEncode =>
-  createIndexEncoder(spec) as unknown as HashEncode;
+const encoderOf =
+  (spec: IndexSpec) =>
+  (values: unknown[], txId: number, ordinal: number): Buffer =>
+    (createIndexEncoder(spec) as unknown as Encode)(values, txId, ordinal)[1];
+const hashEncoderOf =
+  (spec: IndexSpec) =>
+  (values: unknown[]): Buffer =>
+    (createIndexEncoder(spec) as unknown as HashEncode)(values, 0, 0)[0];
 const hash = (...columns: IndexSpec['columns']): IndexSpec => ({
   indexType: 'HASH',
+  unique: true,
   columns,
 });
 

@@ -6,7 +6,11 @@ import type { IndexSpec } from '../src/index';
 import { planIndex, type IndexPlan } from '../src/index_plan';
 import { expectAscending } from './order';
 
-type Encoder = ReturnType<typeof createBtreeEncoder>;
+type Encoder = (
+  values: readonly unknown[],
+  txId: number | bigint,
+  changeOrdinal: number
+) => Buffer;
 type ColumnSpec = IndexSpec['columns'][number];
 type Chain = [string, Uint8Array][];
 
@@ -17,7 +21,12 @@ interface Built {
 
 const build = (...columns: IndexSpec['columns']): Built => {
   const plan = planIndex({ indexType: 'BTREE', columns });
-  return { plan, encode: createBtreeEncoder(plan) };
+  const encoder = createBtreeEncoder(plan);
+  return {
+    plan,
+    encode: (values, txId, changeOrdinal) =>
+      encoder(values, txId, changeOrdinal)[1],
+  };
 };
 
 const btreeOf = (...columns: IndexSpec['columns']): Encoder =>
@@ -561,6 +570,7 @@ describe('BTREE encoder validation', () => {
   it('rejects a HASH plan', () => {
     const plan = planIndex({
       indexType: 'HASH',
+      unique: true,
       columns: [{ mysqlType: 'INT' }],
     });
     expect(() => createBtreeEncoder(plan)).to.throw(TypeError);

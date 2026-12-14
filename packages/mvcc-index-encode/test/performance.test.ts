@@ -5,13 +5,15 @@ import { createIndexEncoder, type IndexSpec } from '../src/index';
 
 type Hash = (
   values: readonly unknown[],
+  txId: number | bigint,
+  changeOrdinal: number,
   encodedPrimaryKey?: unknown
-) => unknown;
+) => readonly [unknown, unknown];
 type Btree = (
   values: readonly unknown[],
   txId: number | bigint,
   changeOrdinal: number
-) => Buffer;
+) => readonly ['ALL', Buffer];
 
 const ARRAY_BUFFER_SLACK = 32 * 1024 * 1024;
 
@@ -34,7 +36,7 @@ describe('encoder allocation behavior', () => {
     const before = arrayBuffers();
     let checksum = 0;
     for (let i = 0; i < 20000; i++) {
-      const key = encode(
+      const [, key] = encode(
         [i % 2 === 0 ? long : short],
         BigInt(i) + 1n,
         i % 4096
@@ -49,6 +51,7 @@ describe('encoder allocation behavior', () => {
   it('keeps arrayBuffers flat over many alternating hashed string rows', () => {
     const spec = {
       indexType: 'HASH',
+      unique: true,
       columns: [
         {
           mysqlType: 'VARCHAR',
@@ -62,11 +65,11 @@ describe('encoder allocation behavior', () => {
     const encode = createIndexEncoder(spec) as unknown as Hash;
     const long = 'x'.repeat(200);
     for (let i = 0; i < 2000; i++) {
-      encode([i % 2 === 0 ? long : null, i], i);
+      encode([i % 2 === 0 ? long : null, i], i, 0);
     }
     const before = arrayBuffers();
     for (let i = 0; i < 20000; i++) {
-      encode([i % 2 === 0 ? long : null, i], i);
+      encode([i % 2 === 0 ? long : null, i], i, 0);
     }
     expect(arrayBuffers() - before).to.be.below(ARRAY_BUFFER_SLACK);
   });
@@ -74,10 +77,12 @@ describe('encoder allocation behavior', () => {
   it('does not keep arrayBuffers inflated after a large BLOB workload', () => {
     const blobSpec = {
       indexType: 'HASH',
+      unique: true,
       columns: [{ mysqlType: 'VARBINARY', length: 2000000 }],
     } as unknown as IndexSpec;
     const smallSpec = {
       indexType: 'HASH',
+      unique: true,
       columns: [{ mysqlType: 'INT' }],
     } as unknown as IndexSpec;
     const blob = createIndexEncoder(blobSpec) as unknown as Hash;
@@ -86,13 +91,13 @@ describe('encoder allocation behavior', () => {
     const payload = Buffer.alloc(1500000, 0x33);
     const baseline = arrayBuffers();
     for (let i = 0; i < 40; i++) {
-      const digest = blob([payload]);
+      const [digest] = blob([payload], 1, 0);
       expect(Buffer.isBuffer(digest) || typeof digest === 'string').to.equal(
         true
       );
     }
     for (let i = 0; i < 20000; i++) {
-      small([i]);
+      small([i], i, 0);
     }
     const after = arrayBuffers();
     expect(after - baseline).to.be.below(ARRAY_BUFFER_SLACK);

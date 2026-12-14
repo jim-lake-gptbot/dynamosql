@@ -3,8 +3,8 @@ import { expect } from 'chai';
 import { describe, it } from 'mocha';
 import {
   COLLATION_NAMES,
-  type CollationName,
   createIndexEncoder,
+  type CollationName,
   getMaxIndexBytes,
   type IndexSpec,
 } from '../src/index';
@@ -52,6 +52,17 @@ const CASE_INSENSITIVE: readonly CollationName[] = [
 
 const scalarCount = (value: string): number => Array.from(value).length;
 
+type Key = (v: unknown[], t: number, o: number) => Buffer;
+
+const btreeKeyEncoder = (spec: IndexSpec): Key => {
+  const encode = createIndexEncoder(spec) as unknown as (
+    v: unknown[],
+    t: number,
+    o: number
+  ) => readonly ['ALL', Buffer];
+  return (v, t, o) => encode(v, t, o)[1];
+};
+
 const varcharSpec = (collation: CollationName): IndexSpec => ({
   indexType: 'BTREE',
   columns: [
@@ -60,11 +71,7 @@ const varcharSpec = (collation: CollationName): IndexSpec => ({
 });
 
 const oracleSamples = (collation: CollationName): OrderItem[] => {
-  const encode = createIndexEncoder(varcharSpec(collation)) as unknown as (
-    v: unknown[],
-    t: number,
-    o: number
-  ) => Buffer;
+  const encode = btreeKeyEncoder(varcharSpec(collation));
   const length = declaredLength[collation];
   return [...oracle.utf8, ...oracle.ascii]
     .filter((row) => row.collation === collation)
@@ -84,11 +91,7 @@ const oracleSamples = (collation: CollationName): OrderItem[] => {
 };
 
 const storageSamples = (collation: CollationName): OrderItem[] => {
-  const encode = createIndexEncoder(varcharSpec(collation)) as unknown as (
-    v: unknown[],
-    t: number,
-    o: number
-  ) => Buffer;
+  const encode = btreeKeyEncoder(varcharSpec(collation));
   const length = declaredLength[collation];
   const ranks = oracle.storage[collation].ranks;
   return storageInputs[collation].flatMap((value, i): OrderItem[] => {
@@ -145,7 +148,7 @@ describe('index encoder composite BTREE ordering', () => {
     const length = 100;
 
     it(`orders (string, nullable INT) by string, then INT, for ${collation}`, () => {
-      const encode = createIndexEncoder({
+      const encode = btreeKeyEncoder({
         indexType: 'BTREE',
         columns: [
           { mysqlType: 'VARCHAR', collation, length },
@@ -174,7 +177,7 @@ describe('index encoder composite BTREE ordering', () => {
     });
 
     it(`orders (nullable INT, string) by INT, then string, for ${collation}`, () => {
-      const encode = createIndexEncoder({
+      const encode = btreeKeyEncoder({
         indexType: 'BTREE',
         columns: [
           { mysqlType: 'INT', nullable: true },
@@ -201,7 +204,7 @@ describe('index encoder composite BTREE ordering', () => {
     });
 
     it(`ties all columns and orders by TX_ID then change ordinal for ${collation}`, () => {
-      const encode = createIndexEncoder({
+      const encode = btreeKeyEncoder({
         indexType: 'BTREE',
         columns: [
           { mysqlType: 'VARCHAR', collation, length },
@@ -236,7 +239,7 @@ describe('index encoder composite BTREE ordering', () => {
 
     if (CASE_INSENSITIVE.includes(collation)) {
       it(`ties case variants of a string under ${collation} and keeps the second column order`, () => {
-        const encode = createIndexEncoder({
+        const encode = btreeKeyEncoder({
           indexType: 'BTREE',
           columns: [
             { mysqlType: 'VARCHAR', collation, length },

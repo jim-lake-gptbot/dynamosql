@@ -19,6 +19,26 @@ type Hash = (
   encodedPrimaryKey?: unknown
 ) => unknown;
 
+function btreeEncoder(index: IndexSpec): Btree {
+  const encode = createIndexEncoder(index) as unknown as (
+    values: readonly unknown[],
+    txId: number | bigint,
+    changeOrdinal: number
+  ) => readonly ['ALL', Buffer];
+  return (values, txId, changeOrdinal) =>
+    encode(values, txId, changeOrdinal)[1];
+}
+
+function hashEncoder(index: IndexSpec): Hash {
+  const encode = createIndexEncoder(index) as unknown as (
+    values: readonly unknown[],
+    txId: number | bigint,
+    changeOrdinal: number,
+    encodedPrimaryKey?: unknown
+  ) => readonly [unknown, unknown];
+  return (values, pk) => encode(values, 0, 0, pk)[0];
+}
+
 const NULLABLE_INT: Column = { mysqlType: 'INT', nullable: true };
 const INT: Column = { mysqlType: 'INT' };
 
@@ -26,15 +46,15 @@ function spec(
   indexType: 'BTREE' | 'HASH',
   columns: readonly Column[]
 ): IndexSpec {
-  return { indexType, columns } as unknown as IndexSpec;
+  return { indexType, unique: true, columns } as unknown as IndexSpec;
 }
 
 function btree(...columns: Column[]): Btree {
-  return createIndexEncoder(spec('BTREE', columns)) as unknown as Btree;
+  return btreeEncoder(spec('BTREE', columns));
 }
 
 function hash(...columns: Column[]): Hash {
-  return createIndexEncoder(spec('HASH', columns)) as unknown as Hash;
+  return hashEncoder(spec('HASH', columns));
 }
 
 function hashBuffer(
@@ -118,7 +138,7 @@ describe('public API selection table', () => {
       { mysqlType: 'DECIMAL', precision: 65, scale: 30 },
     ]) {
       const index = spec('HASH', [column]);
-      const encode = createIndexEncoder(index) as unknown as Hash;
+      const encode = hashEncoder(index);
       const out = hashBuffer(encode, [0n]);
       expect(out.length).to.be.at.most(getMaxIndexBytes(index));
     }
@@ -194,7 +214,7 @@ describe('public API hash result sizes', () => {
     const index = spec('HASH', [
       { mysqlType: 'VARCHAR', collation: 'utf8mb4_0900_bin', length: 7 },
     ]);
-    const encode = createIndexEncoder(index) as unknown as Hash;
+    const encode = hashEncoder(index);
     const out = encode(['aé漢𝄞xyz']);
     expect(out).to.be.a('string');
     expect(Buffer.byteLength(out as string, 'utf8')).to.be.at.most(
@@ -557,6 +577,66 @@ describe('public API HASH primary key and framing', () => {
   });
 });
 
+describe('public API non-unique HASH encoder', () => {
+  const nonUnique = (columns: readonly Column[]): IndexSpec =>
+    ({ indexType: 'HASH', unique: false, columns }) as unknown as IndexSpec;
+
+  type NonUniqueHash = (
+    values: readonly unknown[],
+    txId: number | bigint,
+    changeOrdinal: number,
+    encodedPrimaryKey?: unknown
+  ) => readonly [unknown, Buffer];
+
+  it('returns the same key as the unique encoder for the same values', () => {
+    const columns: Column[] = [{ mysqlType: 'INT' }, { mysqlType: 'DOUBLE' }];
+    const unique = hashEncoder(spec('HASH', columns));
+    const encode = createIndexEncoder(
+      nonUnique(columns)
+    ) as unknown as NonUniqueHash;
+    const [key, indexTxId] = encode([7, 0.5], 42, 0);
+    expect(key).to.deep.equal(unique([7, 0.5]));
+    expect(indexTxId).to.be.instanceOf(Buffer);
+  });
+
+  it('gives equal index transaction IDs for equal inputs and distinct ones otherwise', () => {
+    const encode = createIndexEncoder(
+      nonUnique([INT])
+    ) as unknown as NonUniqueHash;
+    expect(encode([1], 42, 0)[1].equals(encode([2], 42, 0)[1])).to.equal(true);
+    expect(encode([1], 42, 0)[1].equals(encode([1], 42, 1)[1])).to.equal(false);
+    expect(encode([1], 42, 0)[1].equals(encode([1], 43, 0)[1])).to.equal(false);
+  });
+
+  it('orders index transaction IDs by transaction ID then change ordinal', () => {
+    const encode = createIndexEncoder(
+      nonUnique([INT])
+    ) as unknown as NonUniqueHash;
+    const rows: [string, Buffer][] = [
+      ['1/0', encode([1], 1, 0)[1]],
+      ['1/1', encode([1], 1, 1)[1]],
+      ['1/4294967295', encode([1], 1, 4294967295)[1]],
+      ['2/0', encode([1], 2, 0)[1]],
+      ['256/0', encode([1], 256, 0)[1]],
+      ['2^32/0', encode([1], 2 ** 32, 0)[1]],
+      ['2^64-1/0', encode([1], 2n ** 64n - 1n, 0)[1]],
+    ];
+    expectAscending(rows, '<');
+  });
+
+  it('takes the encoded primary key when a column is nullable', () => {
+    const encode = createIndexEncoder(
+      nonUnique([NULLABLE_INT])
+    ) as unknown as NonUniqueHash;
+    const unique = hashEncoder(spec('HASH', [NULLABLE_INT]));
+    const [key, indexTxId] = encode([null], 9, 3, Buffer.from([1]));
+    expect(key).to.deep.equal(unique([null], Buffer.from([1])));
+    expect(indexTxId.length).to.equal(12);
+    const [other] = encode([null], 9, 3, Buffer.from([2]));
+    expect(other).to.not.deep.equal(key);
+  });
+});
+
 describe('public API construction errors', () => {
   it('rejects malformed specs at construction and in sizing', () => {
     const malformed: IndexSpec[] = [
@@ -592,7 +672,7 @@ describe('public API ownership and state', () => {
       { mysqlType: 'INT' },
     ];
     const source = spec('BTREE', columns);
-    const encode = createIndexEncoder(source) as unknown as Btree;
+    const encode = btreeEncoder(source);
     const before = [encode(['ab', 1], 7, 3), encode([null, 1], 7, 4)];
     const first = columns[0];
     if (first === undefined) {
@@ -763,7 +843,7 @@ describe('public API seeded cross-check', () => {
           nullable: nullable[i],
         }))
       );
-      const encode = createIndexEncoder(indexSpec) as unknown as Btree;
+      const encode = btreeEncoder(indexSpec);
       const max = getMaxIndexBytes(indexSpec);
       const items: { id: string; oracle: Buffer; ours: Buffer }[] = [];
       for (let row = 0; row < 150; row++) {

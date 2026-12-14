@@ -42,10 +42,16 @@ type IndexColumn = {
     } & ColumnFormat<T>;
 }[keyof MysqlValueMap];
 type Columns = readonly [IndexColumn, ...IndexColumn[]];
-interface IndexSpec {
-    readonly indexType: 'BTREE' | 'HASH';
+interface BtreeIndexSpec {
+    readonly indexType: 'BTREE';
     readonly columns: Columns;
 }
+interface HashIndexSpec {
+    readonly indexType: 'HASH';
+    readonly unique: boolean;
+    readonly columns: Columns;
+}
+type IndexSpec = BtreeIndexSpec | HashIndexSpec;
 type NullableValue<C extends IndexColumn> = C extends {
     readonly nullable?: infer N;
 } ? true extends N ? null : never : never;
@@ -79,14 +85,16 @@ type HasNullableColumn<C extends readonly IndexColumn[]> = C extends readonly [
 ] ? First extends {
     readonly nullable: true;
 } ? true : (null extends NullableValue<First> ? true : never) | HasNullableColumn<Rest> : null extends NullableValue<C[number]> ? boolean : false;
-type HashEncoder<C extends Columns, Nullable extends boolean = HasNullableColumn<C>> = Nullable extends true ? (values: ColumnValues<C>, encodedPrimaryKey: EncodedPrimaryKey) => Buffer : (values: ColumnValues<C>) => NonNullHashKey<C>;
-interface Encoders<C extends Columns> {
-    BTREE: (values: ColumnValues<C>, txId: number | bigint, changeOrdinal: number) => Buffer;
-    HASH: HashEncoder<C>;
-}
-type IndexEncoder<S extends IndexSpec> = S extends IndexSpec ? Encoders<S['columns']>[S['indexType']] : never;
+type UniqueHashEncoder<C extends Columns, Nullable extends boolean = HasNullableColumn<C>> = Nullable extends true ? (values: ColumnValues<C>, txId: number | bigint, changeOrdinal: number, encodedPrimaryKey: EncodedPrimaryKey) => readonly [Buffer, number | bigint] : (values: ColumnValues<C>, txId: number | bigint, changeOrdinal: number) => readonly [NonNullHashKey<C>, number | bigint];
+type NonUniqueHashEncoder<C extends Columns, Nullable extends boolean = HasNullableColumn<C>> = Nullable extends true ? (values: ColumnValues<C>, txId: number | bigint, changeOrdinal: number, encodedPrimaryKey: EncodedPrimaryKey) => readonly [Buffer, Buffer] : (values: ColumnValues<C>, txId: number | bigint, changeOrdinal: number) => readonly [NonNullHashKey<C>, Buffer];
+type BtreeEncoder<C extends Columns> = (values: ColumnValues<C>, txId: number | bigint, changeOrdinal: number) => readonly ['ALL', Buffer];
+type IndexEncoder<S extends IndexSpec> = S extends BtreeIndexSpec ? BtreeEncoder<S['columns']> : S extends {
+    readonly unique: true;
+} ? UniqueHashEncoder<S['columns']> : S extends {
+    readonly unique: false;
+} ? NonUniqueHashEncoder<S['columns']> : UniqueHashEncoder<S['columns']> | NonUniqueHashEncoder<S['columns']>;
 declare function getMaxIndexBytes(spec: IndexSpec): number;
 declare function createIndexEncoder<const S extends IndexSpec>(spec: S): IndexEncoder<S>;
 
 export { COLLATION_NAMES, STORAGE_VERSION, canonicalString, createIndexEncoder, getCanonicalBytes, getMaxIndexBytes, getWeightStringBytes, weightString };
-export type { CollationName, EncodedPrimaryKey, IndexColumn, IndexSpec };
+export type { BtreeIndexSpec, CollationName, EncodedPrimaryKey, HashIndexSpec, IndexColumn, IndexSpec };

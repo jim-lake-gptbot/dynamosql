@@ -3,13 +3,13 @@ import {
   type ColumnPlan,
   type IndexPlan,
 } from './index_plan';
+import { writeIndexTxId } from './index_tx_id';
 import { selectWeightString } from './weight_string';
 
 type Writer = (buf: Buffer, at: number, value: unknown) => number;
 
 const DAY_MICROS = 86400000000n;
 const MARKER = 1;
-const TWO_POW_32 = 0x100000000;
 const TWO_POW_48 = 2 ** 48;
 const SIGN_BIT = 0x80000000;
 
@@ -21,7 +21,7 @@ export function createBtreeEncoder(
   values: readonly unknown[],
   txId: number | bigint,
   changeOrdinal: number
-) => Buffer {
+) => readonly ['ALL', Buffer] {
   if (plan.indexType !== 'BTREE') {
     throw new TypeError('Index plan is not a BTREE index');
   }
@@ -41,8 +41,8 @@ export function createBtreeEncoder(
       const write = writers[0] as Writer;
       return (values, txId, changeOrdinal) => {
         const out = Buffer.allocUnsafe(maxBytes);
-        writeSuffix(out, write(out, 0, values[0]), txId, changeOrdinal);
-        return out;
+        writeIndexTxId(out, write(out, 0, values[0]), txId, changeOrdinal);
+        return ['ALL', out];
       };
     }
     return (values, txId, changeOrdinal) => {
@@ -51,8 +51,8 @@ export function createBtreeEncoder(
       for (let i = 0; i < arity; i++) {
         at = (writers[i] as Writer)(out, at, values[i]);
       }
-      writeSuffix(out, at, txId, changeOrdinal);
-      return out;
+      writeIndexTxId(out, at, txId, changeOrdinal);
+      return ['ALL', out];
     };
   }
 
@@ -62,10 +62,10 @@ export function createBtreeEncoder(
     for (let i = 0; i < arity; i++) {
       at = (writers[i] as Writer)(workspace, at, values[i]);
     }
-    at = writeSuffix(workspace, at, txId, changeOrdinal);
+    at = writeIndexTxId(workspace, at, txId, changeOrdinal);
     const out = Buffer.allocUnsafe(at);
     workspace.copy(out, 0, 0, at);
-    return out;
+    return ['ALL', out];
   };
 }
 
@@ -298,20 +298,4 @@ function writeOrderedDouble(buf: Buffer, at: number, value: number): void {
     buf.writeUInt32BE((hi | SIGN_BIT) >>> 0, at);
     buf.writeUInt32BE(lo, at + 4);
   }
-}
-
-function writeSuffix(
-  buf: Buffer,
-  at: number,
-  txId: number | bigint,
-  changeOrdinal: number
-): number {
-  if (typeof txId === 'number') {
-    buf.writeUInt32BE(Math.floor(txId / TWO_POW_32), at);
-    buf.writeUInt32BE(txId % TWO_POW_32, at + 4);
-  } else {
-    buf.writeBigUInt64BE(txId, at);
-  }
-  buf.writeUInt32BE(changeOrdinal, at + 8);
-  return at + 12;
 }

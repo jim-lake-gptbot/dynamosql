@@ -303,7 +303,7 @@ const toHex = (bytes: Uint8Array): string => Buffer.from(bytes).toString('hex');
 for (const row of componentRows) {
   const plan = planIndex({ indexType: 'BTREE', columns: [row.column] });
   const encode = createBtreeEncoder(plan);
-  const full = toHex(encode([row.value], 42, 1));
+  const full = toHex(encode([row.value], 42, 1)[1]);
   const component = full.slice(0, full.length - SUFFIX_HEX_BYTES * 2);
   check(row.name, component, row.hex);
 }
@@ -313,7 +313,7 @@ check(suffixRow.name, toHex(suffixBytes()), suffixRow.hex);
 for (const row of keyRows) {
   const plan = planIndex({ indexType: 'BTREE', columns: row.columns });
   const encode = createBtreeEncoder(plan);
-  check(row.name, toHex(encode(row.values, row.txId, row.ordinal)), row.hex);
+  check(row.name, toHex(encode(row.values, row.txId, row.ordinal)[1]), row.hex);
 }
 
 function suffixBytes(): Uint8Array {
@@ -322,7 +322,7 @@ function suffixBytes(): Uint8Array {
     columns: [{ mysqlType: 'TINYINT' }],
   });
   const encode = createBtreeEncoder(plan);
-  const full = encode([0], 42, 1);
+  const full = encode([0], 42, 1)[1];
   return full.subarray(full.length - SUFFIX_HEX_BYTES);
 }
 

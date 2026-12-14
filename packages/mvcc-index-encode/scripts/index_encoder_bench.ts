@@ -22,8 +22,8 @@ type Encode = (
   values: readonly unknown[],
   a: unknown,
   b: number,
-  c: number
-) => unknown;
+  c?: unknown
+) => readonly [unknown, unknown];
 
 const POOL = 4096;
 const WARM_KEYS = 20000;
@@ -57,7 +57,9 @@ function toSpec(kind: Kind, cols: readonly Col[]): IndexSpec {
     }
     return { mysqlType: 'VARBINARY', length: c.length, nullable: c.nullable };
   });
-  return { indexType: kind, columns } as unknown as IndexSpec;
+  return (kind === 'HASH'
+    ? { indexType: kind, unique: true, columns }
+    : { indexType: kind, columns }) as unknown as IndexSpec;
 }
 
 function makeValue(c: Col, rng: () => number): unknown {
@@ -303,8 +305,8 @@ function generic(
   const ours = (i: number): unknown => {
     const row = pool[i % POOL] as Row;
     return kind === 'BTREE'
-      ? enc(row.values, i + 1, i & 0xffff)
-      : enc(row.values, row.pk, 0, 0);
+      ? enc(row.values, i + 1, i & 0xffff)[1]
+      : enc(row.values, 0, 0, row.pk)[0];
   };
   const ref = (i: number): unknown => {
     const row = pool[i % POOL] as Row;
@@ -337,10 +339,10 @@ function blobWorkload(seed: number): Workload {
   ) as unknown as Encode;
   const ours = (i: number): unknown => {
     if (i % 1000 === 0) {
-      return blobEnc([blobs[Math.floor(i / 1000) % blobs.length]], 0, 0, 0);
+      return blobEnc([blobs[Math.floor(i / 1000) % blobs.length]], 0, 0, 0)[0];
     }
     const row = smalls[i % POOL] as Row;
-    return smallEnc(row.values, row.pk, 0, 0);
+    return smallEnc(row.values, 0, 0, row.pk)[0];
   };
   const ref = (i: number): unknown => {
     if (i % 1000 === 0) {

@@ -1,15 +1,28 @@
 import { createHash, hash as oneShotHash, type Hash } from 'node:crypto';
 import { selectCanonicalString } from './canonical_string';
+import { indexTxId } from './index_tx_id';
 import type { ColumnPlan, IndexPlan } from './index_plan';
 
 type Encode = (sink: Sink, value: unknown) => void;
 type Feeder = (sink: Sink, value: unknown) => boolean;
 type Read = (value: unknown) => number | bigint | string | Buffer;
 type Encoded = number | bigint | string | Buffer;
-type Encoder = (
+type KeyEncoder = (
   values: readonly unknown[],
-  encodedPrimaryKey?: unknown
+  encodedPrimaryKey: unknown
 ) => Encoded;
+type UniqueEncoder = (
+  values: readonly unknown[],
+  txId: number | bigint,
+  changeOrdinal: number,
+  encodedPrimaryKey?: unknown
+) => [Encoded, number | bigint];
+type NonUniqueEncoder = (
+  values: readonly unknown[],
+  txId: number | bigint,
+  changeOrdinal: number,
+  encodedPrimaryKey?: unknown
+) => [Encoded, Buffer];
 
 interface Sink {
   readonly buf: Buffer;
@@ -23,10 +36,26 @@ const WORKSPACE_BYTES = 1024;
 const NULL_MARKER = 0;
 const PRESENT_MARKER = 1;
 
-export function createHashEncoder(plan: IndexPlan): Encoder {
+export function createHashEncoder(
+  plan: IndexPlan
+): UniqueEncoder | NonUniqueEncoder {
   if (plan.indexType !== 'HASH') {
     throw new TypeError('createHashEncoder requires a HASH plan');
   }
+  const key = hashKeyEncoder(plan);
+  if (plan.unique) {
+    return (values, txId, _changeOrdinal, encodedPrimaryKey) => [
+      key(values, encodedPrimaryKey),
+      txId,
+    ];
+  }
+  return (values, txId, changeOrdinal, encodedPrimaryKey) => [
+    key(values, encodedPrimaryKey),
+    indexTxId(txId, changeOrdinal),
+  ];
+}
+
+function hashKeyEncoder(plan: IndexPlan): KeyEncoder {
   const [only] = plan.columns;
   if (plan.hashKind === 'digest' || only === undefined) {
     return digestEncoder(plan);
@@ -35,7 +64,7 @@ export function createHashEncoder(plan: IndexPlan): Encoder {
   return (values) => read(values[0]);
 }
 
-function digestEncoder(plan: IndexPlan): Encoder {
+function digestEncoder(plan: IndexPlan): KeyEncoder {
   const feeders = plan.columns.map((column) => feederFor(column));
   const count = feeders.length;
   const sink: Sink = {
