@@ -128,7 +128,7 @@ function columnOption(definition) {
     column_format: columnFormat,
     reference_definition: referenceDefinition,
     generated_by_default: generateByDefault,
-    visibility,
+    visibility, srid,
   } = definition
   const nullSQL = [toUpper(nullable && nullable.action), toUpper(nullable && nullable.value)].filter(hasVal).join(' ')
   if (!generated) columnOpt.push(nullSQL)
@@ -146,6 +146,7 @@ function columnOption(definition) {
   columnOpt.push(...commonTypeValue(characterSet))
   if (database.toLowerCase() !== 'sqlite') columnOpt.push(exprToSQL(collate))
   columnOpt.push(...commonTypeValue(columnFormat))
+  if (srid != null) columnOpt.push('SRID', String(srid))
   columnOpt.push(...commonTypeValue(storage))
   columnOpt.push(...columnReferenceDefinitionToSQL(referenceDefinition))
   columnOpt.push(commonOptionConnector('USING', exprToSQL, using))

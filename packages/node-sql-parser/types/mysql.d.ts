@@ -634,6 +634,8 @@ export type AlterExpr =
   | AlterChangeColumn
   | AlterRenameTable
   | AlterRenameColumn
+  | AlterRenameIndex
+  | AlterColumnVisibility
   | AlterAddIndex
   | AlterDropIndex
   | AlterDropKey
@@ -641,12 +643,26 @@ export type AlterExpr =
   | AlterDropConstraint
   | AlterEnforcedConstraint
   | AlterAddPartition
+  | AlterAddPartitionCount
+  | AlterPartitionBy
+  | AlterRemovePartitioning
+  | AlterReorganizePartition
+  | AlterExchangePartition
   | AlterIndexVisibility
   | AlterDropPartition
   | AlterOperatePartition
   | AlterAlgorithm
   | AlterLock
-  | AlterTableOption;
+  | AlterTableOption
+  | AlterTablespace;
+
+/** ALTER TABLE t DISCARD TABLESPACE | IMPORT TABLESPACE */
+export type AlterTablespace = {
+  type: 'alter';
+  resource: 'tablespace';
+  action: 'discard' | 'import';
+  keyword: 'tablespace';
+};
 
 export type AlterColumnPosition = { keyword: string } | { keyword: string; expr: ColumnRef };
 
@@ -658,6 +674,8 @@ export type AlterAddColumn = {
   column: ColumnRef;
   definition: DataType;
   suffix: AlterColumnPosition | null;
+  /** Set only for `ADD COLUMN ..., WITH|WITHOUT VALIDATION`. */
+  validation?: 'WITH VALIDATION' | 'WITHOUT VALIDATION';
 } & Partial<ColumnDefinitionOptList>;
 
 export type AlterDropColumn = {
@@ -695,6 +713,29 @@ export type AlterRenameTable = {
   action: 'rename';
   keyword: 'to' | 'as' | null;
   table: string;
+  /** Target database when the new name is qualified, e.g. `db.t2`. */
+  database?: string;
+};
+
+/** ALTER TABLE t RENAME {INDEX | KEY} old TO new */
+export type AlterRenameIndex = {
+  type: 'alter';
+  resource: 'index';
+  action: 'rename';
+  keyword: 'index' | 'key';
+  old_index: string;
+  prefix: 'to';
+  index: string;
+};
+
+/** ALTER TABLE t ALTER COLUMN c SET VISIBLE | INVISIBLE */
+export type AlterColumnVisibility = {
+  type: 'alter';
+  resource: 'column';
+  action: 'set visibility';
+  keyword: 'column';
+  column: ColumnRef;
+  visibility: 'VISIBLE' | 'INVISIBLE';
 };
 
 export type AlterRenameColumn = {
@@ -790,6 +831,80 @@ export type AlterOperatePartition = {
   partitions: Column[];
 };
 
+/** Table-level `PARTITION BY HASH (cols) [PARTITIONS n]` or `PARTITION BY RANGE (cols) (definitions)`. */
+export type TablePartitionBy = TablePartitionByHash | TablePartitionByRange;
+
+export type TablePartitionByHash = {
+  type: 'partition by';
+  method: 'hash';
+  columns: ColumnRefItem[];
+  /** Number of partitions from `PARTITIONS n`, or null when the count is omitted. */
+  count: number | null;
+};
+
+export type TablePartitionByRange = {
+  type: 'partition by';
+  method: 'range';
+  columns: ColumnRefItem[];
+  definitions: PartitionDefinition[];
+};
+
+/** `PARTITION name VALUES LESS THAN (n)` or `PARTITION name VALUES LESS THAN MAXVALUE`. */
+export type PartitionDefinition = {
+  name: string;
+  value: {
+    type: 'less than';
+    expr: NumberValue | OriginValue;
+    parentheses: boolean;
+  };
+};
+
+/** ALTER TABLE t PARTITION BY HASH (cols) [PARTITIONS n] | RANGE (cols) (definitions). */
+export type AlterPartitionBy = {
+  type: 'alter';
+  resource: 'partition';
+  action: 'partition by';
+  keyword: 'PARTITION';
+  partition_by: TablePartitionBy;
+};
+
+/** ALTER TABLE t REMOVE PARTITIONING. */
+export type AlterRemovePartitioning = {
+  type: 'alter';
+  resource: 'partition';
+  action: 'remove partitioning';
+  keyword: 'PARTITIONING';
+};
+
+/** ALTER TABLE t REORGANIZE PARTITION p1, p2 INTO (definitions). */
+export type AlterReorganizePartition = {
+  type: 'alter';
+  resource: 'partition';
+  action: 'reorganize';
+  keyword: 'PARTITION';
+  names: string[];
+  partitions: PartitionDefinition[];
+};
+
+/** ALTER TABLE t EXCHANGE PARTITION p WITH TABLE t2. */
+export type AlterExchangePartition = {
+  type: 'alter';
+  resource: 'partition';
+  action: 'exchange';
+  keyword: 'PARTITION';
+  names: [string];
+  table: { db: string | null; table: string };
+};
+
+/** ALTER TABLE t ADD PARTITION PARTITIONS n (HASH tables). */
+export type AlterAddPartitionCount = {
+  type: 'alter';
+  resource: 'partition';
+  action: 'add';
+  keyword: 'PARTITION';
+  count: number;
+};
+
 export type AlterAlgorithm = {
   type: 'alter';
   resource: 'algorithm';
@@ -839,6 +954,7 @@ export type AlterTableOption =
   | { type: 'alter'; resource: 'engine_attribute'; keyword: 'engine_attribute'; symbol: '=' | null; engine_attribute: string }
   | { type: 'alter'; resource: 'secondary_engine_attribute'; keyword: 'secondary_engine_attribute'; symbol: '=' | null; secondary_engine_attribute: string }
   | { type: 'alter'; resource: 'row_format'; keyword: 'row_format'; symbol: '=' | null; row_format: string }
+  | { type: 'alter'; resource: 'encryption'; keyword: 'encryption'; symbol: '=' | null; encryption: string }
   | { type: 'alter'; resource: 'charset'; keyword: 'charset'; symbol: '=' | null; charset: AlterCharsetValue }
   | { type: 'alter'; resource: 'character set'; keyword: 'character set'; symbol: '=' | null; 'character set': AlterCharsetValue }
   | { type: 'alter'; resource: 'default charset'; keyword: 'default charset'; symbol: '=' | null; 'default charset': AlterCharsetValue }
@@ -938,6 +1054,8 @@ export type ColumnDefinitionOptList = {
   primary_key?: "key" | "primary key";
   comment?: KeywordComment;
   collate?: CollateExpr;
+  /** Spatial column SRID, e.g. `GEOMETRY SRID 4326`. */
+  srid?: number;
   column_format?: { type: string; value: string };
   storage?: { type: string; value: string };
   reference_definition?: ReferenceDefinition;
@@ -1083,6 +1201,8 @@ export type CreateConstraintCheck = {
   keyword?: ConstraintName["keyword"] | null;
   resource: "constraint";
   index_type?: IndexType | null;
+  /** Set only on a CHECK with an ENFORCED clause, as in ALTER TABLE ... ADD CHECK (...) [NOT] ENFORCED. */
+  enforced?: "enforced" | "not enforced";
 };
 
 export type CreateConstraintDefinition =
@@ -1113,6 +1233,8 @@ export interface CreateTable {
   query_expr?: Select | null;
   create_definitions?: CreateDefinition[] | null;
   table_options?: TableOption[] | null;
+  /** Table-level `PARTITION BY` clause, when present. */
+  partition_by?: TablePartitionBy;
   loc?: LocationRange;
 }
 
@@ -1327,6 +1449,7 @@ export type TableOption =
   | { keyword: 'engine_attribute'; symbol?: '=' | null; value: string }
   | { keyword: 'secondary_engine_attribute'; symbol?: '=' | null; value: string }
   | { keyword: 'row_format'; symbol?: '=' | null; value: string }
+  | { keyword: 'encryption'; symbol?: '=' | null; value: string }
   | { keyword: 'charset' | 'character set' | 'default charset' | 'default character set'; symbol?: '=' | null; value: TableCharsetValue }
   | { keyword: 'collate' | 'default collate'; symbol?: '=' | null; value: TableCharsetValue };
 

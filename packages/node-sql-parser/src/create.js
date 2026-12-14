@@ -1,4 +1,4 @@
-import { alterArgsToSQL, alterExprToSQL } from './alter'
+import { alterArgsToSQL, alterExprToSQL, tablePartitionByToSQL } from './alter'
 import { exprToSQL } from './expr'
 import { indexDefinitionToSQL, indexOptionListToSQL, indexTypeToSQL } from './index-definition'
 import { columnDefinitionToSQL, columnRefToSQL } from './column'
@@ -74,6 +74,7 @@ function createTableToSQL(stmt) {
     ignore_replace: ignoreReplace,
     replace: orReplace,
     partition_of: partitionOf,
+    partition_by: partitionBy,
     query_expr: queryExpr,
     unlogged: unLogged,
     with: withExpr,
@@ -92,6 +93,7 @@ function createTableToSQL(stmt) {
     const symbol = database && database.toLowerCase() === 'sqlite' ? ', ' : ' '
     sql.push(tableOptions.map(tableOptionToSQL).join(symbol))
   }
+  if (partitionBy) sql.push(tablePartitionByToSQL(partitionBy))
   if (withExpr) {
     const withSQL = withExpr.map(withExprItem => [literalToSQL(withExprItem.keyword), toUpper(withExprItem.symbol), literalToSQL(withExprItem.value)].join(' ')).join(', ')
     sql.push(`WITH (${withSQL})`)

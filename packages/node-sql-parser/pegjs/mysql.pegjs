@@ -441,6 +441,15 @@
       refreshColumnList(columnList)
     })
   }
+
+  // Spatial data types, which may carry an SRID. Matches the dataType names from geometry_type.
+  const SPATIAL_DATA_TYPES = {
+    GEOMETRY: true, POINT: true, LINESTRING: true, POLYGON: true, MULTIPOINT: true,
+    MULTILINESTRING: true, MULTIPOLYGON: true, GEOMETRYCOLLECTION: true,
+  }
+  function isSpatialDataType(d) {
+    return !!d && typeof d.dataType === 'string' && SPATIAL_DATA_TYPES[d.dataType.toUpperCase()] === true
+  }
 }
 
 start
@@ -994,6 +1003,7 @@ create_table_stmt
     t:table_name __
     c:create_table_definition? __
     to:table_options? __
+    pb:table_partition_by? __
     ir:(KW_IGNORE / KW_REPLACE)? __
     as:KW_AS? __
     qe:set_op_stmt? {
@@ -1011,7 +1021,8 @@ create_table_stmt
           as: as && as[0].toLowerCase(),
           query_expr: qe && qe.ast,
           create_definitions: c,
-          table_options: to
+          table_options: to,
+          ...(pb ? { partition_by: pb } : {}),
         }
       }
     }
@@ -1096,6 +1107,16 @@ column_definition_opt
   / g:generated {
     return { generated: g }
   }
+  / s:column_srid {
+    return { srid: s }
+  }
+
+// MySQL specific: SRID is valid only on a spatial column. create_column_definition rejects it on
+// other types (MySQL error 1221), so the spatial check is done there.
+column_srid
+  = 'SRID'i __ n:[0-9]+ !ident_part {
+    return parseInt(n.join(''), 10)
+  }
 
 column_definition_opt_list
   = head:column_definition_opt __ tail:(__ column_definition_opt)* {
@@ -1120,7 +1141,10 @@ create_column_definition_list
 create_column_definition
   = c:column_ref __
     d:data_type __
-    cdo:column_definition_opt_list? {
+    cdo:column_definition_opt_list? &{
+      // MySQL rejects SRID on a non-spatial column (error 1221).
+      return !(cdo && cdo.srid !== undefined) || isSpatialDataType(d)
+    } {
       columnList.add(`create::${c.table}::${c.column}`)
       return {
         column: c,
@@ -1230,8 +1254,9 @@ collate_expr
   }
 
 // Column-level COLLATE takes no "=" (MySQL 8.4 rejects COLLATE = x in a column definition).
+// MySQL specific: binary is a reserved word, yet MySQL accepts it as a column collation.
 column_collate_expr
-  = KW_COLLATE __ ca:ident {
+  = KW_COLLATE __ ca:(ident / 'binary'i) {
     return {
       type: 'collate',
       keyword: 'collate',
@@ -1476,7 +1501,8 @@ alter_table_option
   }
 
 alter_action
-  = ALTER_ADD_CONSTRAINT
+  = ALTER_ADD_CHECK_ENFORCED
+  / ALTER_ADD_CONSTRAINT
   / ALTER_DROP_CONSTRAINT
   / ALTER_DROP_KEY_INDEX
   / ALTER_ENFORCED_CONSTRAINT
@@ -1486,11 +1512,19 @@ alter_action
   / ALTER_ADD_INDEX_OR_KEY
   / ALTER_ADD_FULLETXT_SPARITAL_INDEX
   / ALTER_RENAME_COLUMN
+  / ALTER_RENAME_INDEX
   / ALTER_RENAME_TABLE
   / ALTER_ALGORITHM
   / ALTER_LOCK
   / ALTER_CHANGE_COLUMN
+  / ALTER_TABLESPACE
+  / ALTER_PARTITION_BY
+  / ALTER_REMOVE_PARTITIONING
+  / ALTER_REORGANIZE_PARTITION
+  / ALTER_EXCHANGE_PARTITION
+  / ALTER_ADD_PARTITION_COUNT
   / ALTER_OPERATE_PARTITION
+  / ALTER_COLUMN_VISIBILITY
   / ALTER_COLUMN_DEFAULT
   / ALTER_INDEX_VISIBILITY
   / ALTER_CONVERT_CHARSET
@@ -1523,6 +1557,104 @@ alter_table_add_partition_list
   = head:alter_table_add_partition tail:(__ COMMA __ alter_table_add_partition)* {
     return createList(head, tail)
   }
+
+// MySQL: PARTITION BY HASH (cols) [PARTITIONS n] or PARTITION BY RANGE (cols) (definitions).
+// Shared by CREATE TABLE and ALTER TABLE ... PARTITION BY.
+table_partition_by
+  = KW_PARTITION __ KW_BY __ 'HASH'i __ LPAREN __ c:column_ref_list __ RPAREN __ n:partitions_count? {
+      return { type: 'partition by', method: 'hash', columns: c, count: n }
+    }
+  / KW_PARTITION __ KW_BY __ 'RANGE'i __ LPAREN __ c:column_ref_list __ RPAREN __ LPAREN __ d:partition_definition_list __ RPAREN {
+      return { type: 'partition by', method: 'range', columns: c, definitions: d }
+    }
+
+partitions_count
+  = 'PARTITIONS'i !ident_part __ n:literal_numeric { return n.value }
+
+// PARTITION name VALUES LESS THAN (n) or PARTITION name VALUES LESS THAN MAXVALUE
+partition_definition
+  = KW_PARTITION __ n:ident_without_kw __ KW_VALUES __ 'LESS'i __ 'THAN'i __ v:partition_less_than_value {
+      return { name: n, value: v }
+    }
+
+partition_less_than_value
+  = LPAREN __ 'MAXVALUE'i !ident_part __ RPAREN {
+      return { type: 'less than', expr: { type: 'origin', value: 'MAXVALUE' }, parentheses: true }
+    }
+  / 'MAXVALUE'i !ident_part {
+      return { type: 'less than', expr: { type: 'origin', value: 'MAXVALUE' }, parentheses: false }
+    }
+  / LPAREN __ v:literal_numeric __ RPAREN {
+      return { type: 'less than', expr: v, parentheses: true }
+    }
+
+partition_definition_list
+  = head:partition_definition tail:(__ COMMA __ partition_definition)* {
+    return createList(head, tail)
+  }
+
+ident_without_kw_list
+  = head:ident_without_kw tail:(__ COMMA __ ident_without_kw)* {
+    return createList(head, tail)
+  }
+
+ALTER_REMOVE_PARTITIONING
+  = 'REMOVE'i !ident_part __ 'PARTITIONING'i !ident_part {
+      return {
+        type: 'alter',
+        resource: 'partition',
+        action: 'remove partitioning',
+        keyword: 'PARTITIONING',
+      }
+    }
+
+ALTER_REORGANIZE_PARTITION
+  = 'REORGANIZE'i !ident_part __ KW_PARTITION __ names:ident_without_kw_list __ KW_INTO __ LPAREN __ defs:partition_definition_list __ RPAREN {
+      return {
+        type: 'alter',
+        resource: 'partition',
+        action: 'reorganize',
+        keyword: 'PARTITION',
+        names,
+        partitions: defs,
+      }
+    }
+
+ALTER_EXCHANGE_PARTITION
+  = 'EXCHANGE'i !ident_part __ KW_PARTITION __ n:ident_without_kw __ KW_WITH __ KW_TABLE __ t:table_name {
+      return {
+        type: 'alter',
+        resource: 'partition',
+        action: 'exchange',
+        keyword: 'PARTITION',
+        names: [n],
+        table: t,
+      }
+    }
+
+// ADD PARTITION PARTITIONS n (HASH tables). The list form is ALTER_OPERATE_PARTITION.
+ALTER_ADD_PARTITION_COUNT
+  = KW_ADD __ KW_PARTITION __ c:partitions_count {
+      return {
+        type: 'alter',
+        resource: 'partition',
+        action: 'add',
+        keyword: 'PARTITION',
+        count: c,
+      }
+    }
+
+ALTER_PARTITION_BY
+  = p:table_partition_by {
+      return {
+        type: 'alter',
+        resource: 'partition',
+        action: 'partition by',
+        keyword: 'PARTITION',
+        partition_by: p,
+      }
+    }
+
 ALTER_OPERATE_PARTITION
   = a:('DROP'i / 'TRUNCATE'i / 'DISCARD'i / 'IMPORT'i / 'COALESCE'i / 'ANALYZE'i / 'CHECK'i) __ kc:KW_PARTITION __ t:column_clause __ ts:'TABLESPACE'i? {
       const expr = {
@@ -1546,6 +1678,19 @@ ALTER_OPERATE_PARTITION
         partitions: e,
       }
       return expr
+  }
+
+// MySQL 8.4: ALTER [COLUMN] col SET {VISIBLE | INVISIBLE}
+ALTER_COLUMN_VISIBILITY
+  = KW_ALTER __ KW_COLUMN __ c:column_ref __ KW_SET __ v:('VISIBLE'i / 'INVISIBLE'i) {
+    return {
+      action: 'set visibility',
+      column: c,
+      keyword: 'column',
+      resource: 'column',
+      type: 'alter',
+      visibility: v.toUpperCase(),
+    }
   }
 
 ALTER_COLUMN_DEFAULT
@@ -1649,6 +1794,30 @@ ALTER_ADD_COLUMN
   }
   / KW_ADD __
     kc:KW_COLUMN __
+    cd:create_column_definition __ af:alter_column_suffix? __ COMMA __ vl:alter_validation {
+      return {
+        action: 'add',
+        ...cd,
+        keyword: kc,
+        suffix: af,
+        validation: vl,
+        resource: 'column',
+        type: 'alter',
+      }
+    }
+  / KW_ADD __
+    cd:create_column_definition __ af:alter_column_suffix? __ COMMA __ vl:alter_validation {
+      return {
+        action: 'add',
+        ...cd,
+        suffix: af,
+        validation: vl,
+        resource: 'column',
+        type: 'alter',
+      }
+    }
+  / KW_ADD __
+    kc:KW_COLUMN __
     cd:create_column_definition __ af:alter_column_suffix? {
       return {
         action: 'add',
@@ -1669,6 +1838,12 @@ ALTER_ADD_COLUMN
         type: 'alter',
       }
     }
+
+// MySQL specific: WITH or WITHOUT VALIDATION, joined to a single ADD COLUMN by a comma.
+alter_validation
+  = k:('WITHOUT'i / 'WITH'i) __ 'VALIDATION'i !ident_part {
+    return k.toUpperCase() + ' VALIDATION'
+  }
 
 ALTER_MODIFY_COLUMN
   = KW_MODIFY __
@@ -1716,16 +1891,48 @@ ALTER_ADD_INDEX_OR_KEY
       }
     }
 
+// MySQL 8.4: RENAME {INDEX | KEY} old_name TO new_name
+ALTER_RENAME_INDEX
+  = KW_RENAME __ kw:(KW_INDEX / KW_KEY) __ o:ident __ KW_TO __ n:ident {
+    return {
+      action: 'rename',
+      type: 'alter',
+      resource: 'index',
+      keyword: kw.toLowerCase(),
+      old_index: o,
+      prefix: 'to',
+      index: n,
+    }
+  }
+
 ALTER_RENAME_TABLE
   = KW_RENAME __
   kw:(KW_TO / KW_AS)? __
-  tn:ident {
-    return {
+  tn:alter_rename_target {
+    const expr = {
       action: 'rename',
       type: 'alter',
       resource: 'table',
       keyword: kw && kw[0].toLowerCase(),
-      table: tn
+      table: tn.table
+    }
+    // MySQL specific: the target may be database-qualified, as in RENAME TO db.t2.
+    if (tn.db) expr.database = tn.db
+    return expr
+  }
+
+alter_rename_target
+  = db:ident __ DOT __ tn:ident { return { db, table: tn } }
+  / tn:ident { return { db: null, table: tn } }
+
+// MySQL specific: ALTER TABLE t DISCARD TABLESPACE and IMPORT TABLESPACE, with no PARTITION.
+ALTER_TABLESPACE
+  = a:('DISCARD'i / 'IMPORT'i) __ 'TABLESPACE'i !ident_part {
+    return {
+      action: a.toLowerCase(),
+      type: 'alter',
+      resource: 'tablespace',
+      keyword: 'tablespace',
     }
   }
 
@@ -1777,6 +1984,18 @@ ALTER_CHANGE_COLUMN
         type: 'alter',
         suffix: af,
       }
+  }
+
+// MySQL 8.4: ADD [CONSTRAINT [name]] CHECK (expr) [NOT] ENFORCED. The predicate limits this rule
+// to a CHECK that has an ENFORCED clause, so other CHECK forms still use ALTER_ADD_CONSTRAINT.
+ALTER_ADD_CHECK_ENFORCED
+  = KW_ADD __ c:check_constraint_definition &{ return c.enforced !== '' } {
+    return {
+      action: 'add',
+      create_definitions: c,
+      resource: 'constraint',
+      type: 'alter',
+    }
   }
 
 ALTER_ADD_CONSTRAINT
@@ -2082,6 +2301,13 @@ table_option
       keyword: kw.toLowerCase(),
       symbol: s,
       value: c.toUpperCase()
+    }
+  }
+  / kw:'ENCRYPTION'i __ s:(KW_ASSIGIN_EQUAL)? __ c:literal_string {
+    return {
+      keyword: kw.toLowerCase(),
+      symbol: s,
+      value: `'${c.value}'`
     }
   }
   / kw:'ROW_FORMAT'i __ s:(KW_ASSIGIN_EQUAL)? __ c:('DEFAULT'i / 'DYNAMIC'i / 'FIXED'i / 'COMPRESSED'i / 'REDUNDANT'i / 'COMPACT'i) {

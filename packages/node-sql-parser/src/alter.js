@@ -6,6 +6,33 @@ import { exprToSQL } from './expr'
 import { selectToSQL } from './select'
 import { dataTypeToSQL, hasVal, toUpper, identifierToSql, literalToSQL } from './util'
 
+// PARTITION BY HASH (cols) [PARTITIONS n] or PARTITION BY RANGE (cols) (definitions).
+function partitionDefinitionToSQL({ name, value }) {
+  const expr = value.expr.type === 'origin' ? value.expr.value : `(${literalToSQL(value.expr)})`
+  return ['PARTITION', identifierToSql(name), 'VALUES LESS THAN', expr].join(' ')
+}
+function tablePartitionByToSQL(partitionBy) {
+  const { method, columns, count, definitions } = partitionBy
+  const cols = `(${columns.map(columnRefToSQL).join(', ')})`
+  if (method === 'hash') return ['PARTITION BY HASH', cols, count && `PARTITIONS ${count}`].filter(hasVal).join(' ')
+  const defs = definitions.map(partitionDefinitionToSQL).join(', ')
+  return ['PARTITION BY RANGE', cols, `(${defs})`].join(' ')
+}
+// ALTER TABLE partition forms that render as a whole statement tail. Returns null for the rest.
+function alterPartitionSpecialToSQL(expr) {
+  const { action, names, partitions, partition_by: partitionBy, count, table } = expr
+  if (partitionBy) return tablePartitionByToSQL(partitionBy)
+  if (action === 'remove partitioning') return 'REMOVE PARTITIONING'
+  if (action === 'reorganize') {
+    const defs = partitions.map(partitionDefinitionToSQL).join(', ')
+    return `REORGANIZE PARTITION ${names.map(partitionName => identifierToSql(partitionName)).join(', ')} INTO (${defs})`
+  }
+  if (action === 'exchange') {
+    return `EXCHANGE PARTITION ${identifierToSql(names[0])} WITH TABLE ${tableToSQL(table)}`
+  }
+  if (action === 'add' && hasVal(count)) return `ADD PARTITION PARTITIONS ${count}`
+  return null
+}
 function alterExprPartition(action, expr) {
   switch (action) {
     case 'add':
@@ -20,8 +47,7 @@ function alterExprPartition(action, expr) {
 function charsetValueText(value) {
   return value && typeof value === 'object' ? value.value : value
 }
-function alterExprToSQL(expr) {
-  if (!expr) return ''
+function alterExprBodyToSQL(expr) {
   const {
     action,
     create_definitions: createDefinition,
@@ -66,6 +92,8 @@ function alterExprToSQL(expr) {
     case 'force':
       return 'FORCE'
     case 'table':
+      name = [expr.database && identifierToSql(expr.database), identifierToSql(expr[resource])].filter(hasVal).join('.')
+      break
     case 'schema':
       name = identifierToSql(expr[resource])
       break
@@ -111,7 +139,17 @@ function alterExprToSQL(expr) {
   if (suffix) {
     alterArray.push(toUpper(suffix.keyword), suffix.expr && columnRefToSQL(suffix.expr))
   }
+  // MySQL specific: WITH or WITHOUT VALIDATION follows a single ADD COLUMN after a comma.
+  if (expr.validation) return `${alterArray.filter(hasVal).join(' ')}, ${expr.validation}`
   return alterArray.filter(hasVal).join(' ')
+}
+function alterExprToSQL(expr) {
+  if (!expr) return ''
+  if (expr.resource === 'partition') {
+    const partitionSQL = alterPartitionSpecialToSQL(expr)
+    if (partitionSQL) return partitionSQL
+  }
+  return alterExprBodyToSQL(expr)
 }
 
 function alterTableToSQL(stmt) {
@@ -221,4 +259,5 @@ export {
   alterArgsToSQL,
   alterToSQL,
   alterExprToSQL,
+  tablePartitionByToSQL,
 }
