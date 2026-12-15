@@ -14,18 +14,17 @@
 // Minimized mismatches are written to difftest/regressions/.
 //
 // Usage (from the package dir):
-//   ../../../dynamosql-cand/packages/node-sql-parser/node_modules/.bin/tsx ../../difftest/b1.mts
+//   npm run difftest   (or node_modules/.bin/tsx difftest/b1.mts from the package dir)
 
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildFastBundle } from './build-candidate.mts'
-import { isSelect } from '../packages/node-sql-parser/test/types/mysql/types.guard.ts'
+import { BASELINE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { recordTypesIssue, typesIssueTotals, writeTypesIssues } from './types-issue.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
-const BASELINE_BUILD = '/home/jlake/sandbox/dynamosql/packages/node-sql-parser/build/mysql.mjs'
 
 const CAND_BUNDLE = await buildFastBundle()
 const { tryFast, UNSUPPORTED } = (await import(CAND_BUNDLE)) as {

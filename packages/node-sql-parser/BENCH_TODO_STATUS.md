@@ -11,12 +11,26 @@ Plan: `BENCH_TODO.md`. Haiku subagents did the significant work. The main agent 
 - `types/mysql.d.ts` is a gating shape check. A fast-path result that violates it is wrong, or the type is wrong. Cases where Peggy's own output violates it are logged as types issues in `difftest/types-issues.json`.
 - Stop after B2b, update this file and report.
 
-## Locations
+## How to run
 
-- Driver and frozen baseline: this checkout. Baseline bundle `build/mysql.mjs` `10816231…4729`, oracle `5caa22d2…37b6`, manifest `bd3d81f3…7e53` (verified at start).
-- Candidate: `/home/jlake/sandbox/dynamosql-cand/packages/node-sql-parser` (from `git archive 8764fcb` plus the package's modified `.gitignore` and `package.json`). Nothing is committed.
+Everything runs from one checkout of this package. Nothing outside the clone is read.
+
+```bash
+git clone <repo> && cd <repo>/packages/node-sql-parser
+npm ci
+npm run build            # lint, typecheck, typegen, rollup: writes build/mysql.mjs (the candidate)
+npm run test:only        # mocha unit tests
+npm run test:types:mysql # generates the type guard, then the type tests
+npm run difftest         # slice1, b1, b2 differentials; fails on any mismatch
+npm run bench:gates      # compare, semantics, edge cases; writes bench-results/run-<timestamp>/
+npm run bench:time       # paired timing, 5 pairs; run on a quiet machine
+```
+
+- Baseline: `bench/baseline/mysql.mjs` is committed. Its SHA-256 is in `bench/baseline/identity.json`, and every driver run checks it. Its oracle is committed as `bench/baseline/oracle-baseline.jsonl.gz` (recorded oracle, header build path omitted from the body hash). `bench-results/oracle-baseline.jsonl` and its meta file are materialized from that gzip when missing, and checked against the recorded gzip, body and manifest identities.
+- Manifest: `bench/manifest.identity.json` is committed. `bench-results/manifest.json` is regenerated with `node bench/manifest.mjs generate` when missing and must match the identity.
+- Candidate: `build/mysql.mjs` by default. `--candidate-build <mjs>` overrides it for `node bench/mysql.mjs --compare`, `--edge-cases` and `bench:time`.
 - Fast path: `src/mysql-fast.ts` (`wrapMysql`, `tryFast`, `UNSUPPORTED`), `src/mysql-fast/{scanner,parser,number,reserved-words}.ts`. Wired into `src/parser.all.js` and the rollup MySQL virtual module. `tsconfig.src.json` (strict) is checked by `npm run build`.
-- Differential and timing tools: `/home/jlake/sandbox/dynamosql-cand/difftest/` (`slice1.mts`, `b1.mts`, `b2.mts`, `reasons.mts`, `time-handled.mts`, `types-issue.mts`, `regressions/`). Run with the candidate's `node_modules/.bin/tsx`.
+- Difftests: `difftest/` (`slice1.mts`, `b1.mts`, `b2.mts`, `reasons.mts`, `time-handled.mts`, `types-issue.mts`, `regressions/`). Paths come from the package root. The candidate fast path is bundled on the fly by `difftest/build-candidate.mts` into the OS temp directory.
 
 ## Steps
 

@@ -12,18 +12,16 @@
 //   - Every handled result must pass isSelect (types/mysql.d.ts guard) and
 //     tableList/columnList must be string arrays.
 //
-// Usage: npx tsx difftest/slice1.ts
+// Usage: npm run difftest (or tsx difftest/slice1.mts from the package dir)
 // The fast path is bundled from src/mysql-fast.ts by buildFastBundle() (build-candidate.mts),
 // so this check never runs a stale bundle.
-// and the baseline build at BASELINE_BUILD.
+// and the committed baseline build at bench/baseline/mysql.mjs (BASELINE_BUILD).
 
 import path from 'node:path'
-import { buildFastBundle } from './build-candidate.mts'
-import { isSelect } from '../packages/node-sql-parser/test/types/mysql/types.guard.ts'
+import { BASELINE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts'
+import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { recordTypesIssue, typesIssueTotals, writeTypesIssues } from './types-issue.mts'
 
-const BASELINE_BUILD = '/home/jlake/sandbox/dynamosql/packages/node-sql-parser/build/mysql.mjs'
-const BASELINE_DIR = '/home/jlake/sandbox/dynamosql/packages/node-sql-parser'
 const MIN_GENERATED = 3000
 
 const CAND_BUNDLE = await buildFastBundle()
@@ -33,7 +31,7 @@ const { tryFast, UNSUPPORTED } = (await import(CAND_BUNDLE)) as {
 }
 const { Parser } = (await import(BASELINE_BUILD)) as { Parser: new () => { parse(sql: string, opts?: unknown): { ast: unknown } } & Record<string, any> }
 const baselineParser = new Parser()
-const { loadCorpus } = (await import(path.join(BASELINE_DIR, 'bench/corpus.mjs'))) as { loadCorpus: () => { files: { relPath: string, statements: string[] }[] } }
+const { loadCorpus } = (await import(path.join(PKG_DIR, 'bench/corpus.mjs'))) as { loadCorpus: () => { files: { relPath: string, statements: string[] }[] } }
 
 const baseline = baselineParser
 const peggyParse = (sql: string) => baseline.parse(sql, { database: 'mysql' })

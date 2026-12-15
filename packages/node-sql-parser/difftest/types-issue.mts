@@ -8,7 +8,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isSelect } from '../packages/node-sql-parser/test/types/mysql/types.guard.ts'
+import { isSelect } from '../test/types/mysql/types.guard.ts'
 
 const FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'types-issues.json')
 

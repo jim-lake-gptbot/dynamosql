@@ -5,12 +5,11 @@
 
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { buildFastBundle } from './build-candidate.mts';
+import { BASELINE_BUILD, CANDIDATE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts';
 
-const BASE_DIR = '/home/jlake/sandbox/dynamosql/packages/node-sql-parser';
-const CAND_DIR = '/home/jlake/sandbox/dynamosql-cand/packages/node-sql-parser';
-const BASE_BUILD = path.join(BASE_DIR, 'build/mysql.mjs');
-const CAND_BUILD = path.join(CAND_DIR, 'build/mysql.mjs');
+const BASE_DIR = PKG_DIR;
+const BASE_BUILD = BASELINE_BUILD;
+const CAND_BUILD = CANDIDATE_BUILD;
 
 const WARMUP_PASSES = 3;
 const REPEATS = Number(process.env.TIMING_REPEATS ?? 5);

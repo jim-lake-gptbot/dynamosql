@@ -11,14 +11,21 @@
 //
 //   node bench/investigation/task15-semantics.mjs --build <probe.mjs> --out <json>
 
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertManifestIdentity, readFrozenIdentity } from '../manifest.mjs';
 import { diffValues, encodeValue } from '../oracle.mjs';
 
 const PACKAGE_DIR = realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
-const BASELINE = path.join(PACKAGE_DIR, 'build', 'mysql.mjs');
+const BASELINE = path.join(PACKAGE_DIR, 'bench', 'baseline', 'mysql.mjs');
+// The committed baseline must match the SHA-256 recorded in bench/baseline/identity.json.
+const baselineIdentity = JSON.parse(readFileSync(path.join(PACKAGE_DIR, 'bench', 'baseline', 'identity.json'), 'utf8'));
+const baselineSha256 = createHash('sha256').update(readFileSync(BASELINE)).digest('hex');
+if (baselineSha256 !== baselineIdentity.baseline.sha256) {
+  throw new Error(`baseline ${BASELINE} has sha256 ${baselineSha256}; identity.json records ${baselineIdentity.baseline.sha256}`);
+}
 const argAfter = (name) => {
   const at = process.argv.indexOf(name);
   if (at === -1 || at + 1 >= process.argv.length) return null;

@@ -1,46 +1,48 @@
-// MySQL parser benchmark entry point (BENCH.md section 1 and section 2).
+// MySQL parser benchmark driver (BENCH.md section 1 and section 2).
 //
-// Default (no flags, `npm run bench:mysql`): the full timed benchmark. It checks the
-// frozen manifest, runs paired fresh worker processes (baseline and candidate, order
-// alternating per pair), verifies the build and manifest identity of every process,
-// runs the oracle comparison and writes bench-results/timing-<timestamp>.json.
-//   Options: --candidate-build <mjs>  candidate build file (explicit path, .mjs);
+// Builds under test:
+//   baseline   bench/baseline/mysql.mjs, the committed pre-fast-path build. Its SHA-256 must
+//              match bench/baseline/identity.json; the driver refuses to run otherwise.
+//   candidate  build/mysql.mjs (the output of `npm run build`), or the file given by --candidate-build.
+//
+// Timed run (default, `npm run bench:time`): runs paired fresh worker processes (baseline and
+// candidate, order alternating per pair), verifies the build and manifest identity of every
+// process, runs the oracle comparison and writes bench-results/timing-<timestamp>.json.
+//   Options: --candidate-build <mjs>  candidate build file (.mjs);
 //            --pairs <n>               process pairs (default 5);
 //            --warmup-passes <n>       warm-up passes per process (default 3, min 2);
 //            --samples <n>             timed samples per process (default 3, min 3);
 //            --passes-per-sample <n>   whole passes per timed sample (default 1);
 //            --out <path>              timing JSON path (default bench-results/timing-<timestamp>.json).
-//   Without --candidate-build the baseline is run against itself (noise floor).
 //
-// Worker mode (--worker --manifest-identity <sha256>) regenerates the manifest, fails on any
-// mismatch, loads the built MySQL bundle through the package self-reference and runs the smoke parse.
+// Worker mode (--worker --manifest-identity <sha256> --build <mjs>) regenerates the manifest,
+// fails on any mismatch, loads the given build and runs the smoke parse. Workers have no default build.
 //   --timed                  runs the timed protocol (warm-up, samples) and prints its JSON.
-//   --worker --oracle        records the raw astify result for every ID (see below).
+//   --oracle --out <path>    records the raw astify result for every ID.
+//   --edge-cases             runs the edge fixtures.
 //
 // Correctness modes (untimed, each in its own worker process):
 //   --oracle [--force]
-//       Records the raw astify result or exception for every manifest ID to
-//       bench-results/oracle-baseline.jsonl, with a meta file holding its SHA-256,
-//       build identity and counts. Refuses to replace an existing baseline
-//       unless --force.
+//       Regenerates bench-results/oracle-baseline.jsonl from the committed baseline build and
+//       writes a meta file. Checks the manifest identity and the body SHA-256 recorded in
+//       bench/baseline/identity.json, and writes nothing on mismatch. Refuses to replace an
+//       existing baseline unless --force.
 //   --compare [--baseline <jsonl>] [--candidate-build <mjs>] [--candidate-out <jsonl>]
-//       Runs a candidate worker (the checkout build, or the file given by
-//       --candidate-build) and compares per-ID outcomes with the baseline.
-//       Exits 1 on any difference. Checks the baseline digest against its meta file first.
-//   --edge-cases
-//       Runs bench/fixtures/edge-cases.json through one reused parser, compares
-//       each result with a fresh parser, and runs the shared-state check. Writes
-//       bench-results/edge-cases.json. These inputs are not part of the score.
-//
-// Worker-only flags: --build <mjs> loads an alternate build from an absolute or
-// relative file path (used for candidates outside the checkout).
+//       Runs a candidate worker (build/mysql.mjs, or the file given by --candidate-build) and
+//       compares per-ID outcomes with the baseline. Exits 1 on any difference. Materializes the
+//       baseline oracle first when it is missing (see ensureBaselineOracle).
+//   --edge-cases [--baseline] [--candidate-build <mjs>] [--out <json>]
+//       Runs bench/fixtures/edge-cases.json through one reused parser per build, compares each
+//       result with a fresh parser, and runs the shared-state check. The default build is the
+//       candidate; --baseline selects the committed baseline. These inputs are not part of the score.
 
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import {
   assertManifestIdentity,
   buildCorpusManifest,
@@ -55,7 +57,12 @@ const BASELINE_PATH = path.join(RESULTS_DIR, 'oracle-baseline.jsonl');
 const BASELINE_META_PATH = path.join(RESULTS_DIR, 'oracle-baseline.meta.json');
 const CANDIDATE_PATH = path.join(RESULTS_DIR, 'oracle-candidate.jsonl');
 const EDGE_RESULTS_PATH = path.join(RESULTS_DIR, 'edge-cases.json');
-const SELF_SPECIFIER = 'node-sql-parser/build/mysql';
+const EDGE_BASELINE_RESULTS_PATH = path.join(RESULTS_DIR, 'edge-cases-baseline.json');
+const BASELINE_DIR = path.join(PACKAGE_DIR, 'bench', 'baseline');
+const BASELINE_BUILD_PATH = path.join(BASELINE_DIR, 'mysql.mjs');
+const BASELINE_IDENTITY_PATH = path.join(BASELINE_DIR, 'identity.json');
+const BASELINE_GZ_PATH = path.join(BASELINE_DIR, 'oracle-baseline.jsonl.gz');
+const DEFAULT_CANDIDATE_BUILD = path.join(PACKAGE_DIR, 'build', 'mysql.mjs');
 const MAX_BUFFER = 64 * 1024 * 1024;
 const META_SCHEMA = 'node-sql-parser-oracle-meta/v1';
 const EDGE_SCHEMA = 'node-sql-parser-edge-cases/v1';
@@ -84,8 +91,6 @@ const SMOKE_SQL = [
 
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const sha256File = (filePath) => sha256(readFileSync(filePath));
-
-const isInside = (child, parent) => child === parent || child.startsWith(parent + path.sep);
 
 function git(args) {
   return execFileSync('git', ['-C', PACKAGE_DIR, ...args], {
@@ -151,6 +156,13 @@ function argAfter(name) {
   return process.argv[at + 1];
 }
 
+// Workers load exactly the build the driver names. There is no default.
+function requiredBuildArg() {
+  const build = argAfter('--build');
+  if (build === null) throw new Error('worker requires --build <mjs>');
+  return build;
+}
+
 function positiveInt(name, raw, fallback, min) {
   if (raw === undefined || raw === null) return fallback;
   if (!/^[1-9]\d*$/.test(raw)) throw new Error(`${name} must be a positive integer, got ${raw}`);
@@ -159,37 +171,58 @@ function positiveInt(name, raw, fallback, min) {
   return value;
 }
 
-// Resolves the build a worker loads. Without --build, the package self-reference
-// must resolve inside this checkout. With --build, the path must be an existing
-// .mjs file supplied by the user; it is resolved with realpath and flagged as external.
-function resolveBuild(externalPath) {
-  if (externalPath === null) {
-    const resolvedUrl = import.meta.resolve(SELF_SPECIFIER);
-    const buildPath = realpathSync(fileURLToPath(resolvedUrl));
-    if (!isInside(buildPath, PACKAGE_DIR)) {
-      throw new Error(`build resolved outside checkout: ${buildPath} (checkout ${PACKAGE_DIR})`);
-    }
-    return { moduleSpecifier: SELF_SPECIFIER, path: buildPath, sha256: sha256File(buildPath), external: false };
-  }
-  const absolute = path.resolve(externalPath);
+// Resolves a build file to its realpath and SHA-256. The file must be an existing .mjs file.
+function resolveBuild(buildFile) {
+  const absolute = path.resolve(buildFile);
   if (!existsSync(absolute) || !statSync(absolute).isFile()) {
-    throw new Error(`candidate build is not an existing file: ${absolute}`);
+    throw new Error(`build is not an existing file: ${absolute}`);
   }
   const buildPath = realpathSync(absolute);
   if (!buildPath.endsWith('.mjs')) {
-    throw new Error(`candidate build must be an .mjs file (the package import export): ${buildPath}`);
+    throw new Error(`build must be an .mjs file (the package import export): ${buildPath}`);
   }
   return {
     moduleSpecifier: pathToFileURL(buildPath).href,
     path: buildPath,
     sha256: sha256File(buildPath),
-    external: true,
   };
 }
 
+// The committed baseline. Its SHA-256 is checked against bench/baseline/identity.json on every call.
+function resolveBaselineBuild() {
+  const identity = readBaselineIdentity();
+  const build = resolveBuild(BASELINE_BUILD_PATH);
+  if (build.sha256 !== identity.baseline.sha256) {
+    throw new Error(
+      `baseline build ${build.path} has sha256 ${build.sha256}; bench/baseline/identity.json records ${identity.baseline.sha256}`
+    );
+  }
+  return build;
+}
+
+// The candidate: build/mysql.mjs by default, or the explicit --candidate-build path.
+function resolveCandidateBuild(override) {
+  const requested = override ?? DEFAULT_CANDIDATE_BUILD;
+  if (!existsSync(requested)) {
+    throw new Error(`candidate build not found: ${path.resolve(requested)} (run npm run build, or pass --candidate-build)`);
+  }
+  return resolveBuild(requested);
+}
+
+function readBaselineIdentity() {
+  return JSON.parse(readFileSync(BASELINE_IDENTITY_PATH, 'utf8'));
+}
+
 function buildSummary(build) {
-  const summary = { specifier: build.external ? pathToFileURL(build.path).href : SELF_SPECIFIER, path: build.path, sha256: build.sha256 };
-  return build.external ? { ...summary, external: true } : summary;
+  return { specifier: pathToFileURL(build.path).href, path: build.path, sha256: build.sha256 };
+}
+
+// SHA-256 over the outcome lines, i.e. everything after the header line. The header holds the
+// build path, so this is the path-independent part of an oracle file.
+function oracleBodySha256(bytes) {
+  const newline = bytes.indexOf(0x0a);
+  if (newline === -1) throw new Error('oracle file has no header line');
+  return sha256(bytes.subarray(newline + 1));
 }
 
 const median = (values) => {
@@ -200,6 +233,7 @@ const median = (values) => {
 
 // Reads the baseline oracle meta and returns the per-pass totals every timed pass must reproduce.
 function loadOracleExpectations(manifestIdentitySha256) {
+  ensureBaselineOracle();
   const meta = JSON.parse(readFileSync(BASELINE_META_PATH, 'utf8'));
   if (meta.schema !== META_SCHEMA) throw new Error(`${BASELINE_META_PATH}: unexpected schema ${meta.schema}`);
   if (meta.manifestIdentitySha256 !== manifestIdentitySha256) {
@@ -287,7 +321,7 @@ function timedProtocol({ sqls, parseQuery, expected, warmupPasses, samples, pass
 async function workerMode() {
   const expectedIdentity = manifestIdentityArg();
   const manifest = assertManifestIdentity(expectedIdentity);
-  const build = resolveBuild(argAfter('--build'));
+  const build = resolveBuild(requiredBuildArg());
   const { Parser } = await import(build.moduleSpecifier);
   const parser = new Parser();
   // Same call and normalization as _astify in apps/dynamosql/src/query.ts.
@@ -404,23 +438,37 @@ function writeJsonAtomic(filePath, value) {
   renameSync(tmp, filePath);
 }
 
+// Regenerates the baseline oracle from the committed baseline build. Results are checked against
+// bench/baseline/identity.json (manifest identity and body SHA-256). A mismatch throws and leaves
+// bench-results/ unchanged. The build path in the header is recorded but not compared.
 function oracleMode() {
   const flags = parseFlags({ '--oracle': 'bool', '--force': 'bool' });
-  requireFrozenMatch();
+  const frozen = requireFrozenMatch();
   if (existsSync(BASELINE_PATH) && !flags['--force']) {
     throw new Error(`${BASELINE_PATH} exists; pass --force to replace the baseline`);
   }
+  const identity = readBaselineIdentity();
+  if (identity.manifestIdentitySha256 !== frozen.identitySha256) {
+    throw new Error(`bench/baseline/identity.json is for manifest ${identity.manifestIdentitySha256}, frozen ${frozen.identitySha256}`);
+  }
+  resolveBaselineBuild();
   const source = sourceIdentity(readPackageJson());
   mkdirSync(RESULTS_DIR, { recursive: true });
   const tmp = `${BASELINE_PATH}.tmp`;
-  const worker = runWorker(['--oracle', '--out', tmp]);
-  const digest = sha256File(tmp);
+  const worker = runWorker(['--oracle', '--out', tmp, '--build', BASELINE_BUILD_PATH]);
+  const bytes = readFileSync(tmp);
+  const bodyDigest = oracleBodySha256(bytes);
+  if (bodyDigest !== identity.oracle.bodySha256) {
+    unlinkSync(tmp);
+    throw new Error(`regenerated oracle body sha256 ${bodyDigest} != recorded ${identity.oracle.bodySha256}; baseline not written`);
+  }
   renameSync(tmp, BASELINE_PATH);
   const meta = {
     schema: META_SCHEMA,
     file: path.relative(PACKAGE_DIR, BASELINE_PATH),
-    sha256: digest,
-    bytes: readFileSync(BASELINE_PATH).length,
+    sha256: sha256(bytes),
+    bodySha256: bodyDigest,
+    bytes: bytes.length,
     manifestIdentitySha256: worker.manifest.identitySha256,
     build: worker.build,
     source,
@@ -432,8 +480,51 @@ function oracleMode() {
   console.log(JSON.stringify(meta, null, 2));
 }
 
+// Ensures bench-results/oracle-baseline.jsonl and its meta exist. When either is missing, it
+// decompresses the committed bench/baseline/oracle-baseline.jsonl.gz, checks the gzip SHA-256,
+// the decompressed SHA-256 and the manifest identity against bench/baseline/identity.json, and
+// writes the pair. The copy is the same bytes as the committed gzip, so it needs no rebuild.
+function ensureBaselineOracle() {
+  if (existsSync(BASELINE_PATH) && existsSync(BASELINE_META_PATH)) return;
+  const identity = readBaselineIdentity();
+  const gz = readFileSync(BASELINE_GZ_PATH);
+  if (sha256(gz) !== identity.oracle.gzipSha256) {
+    throw new Error(`${BASELINE_GZ_PATH}: gzip sha256 ${sha256(gz)} != recorded ${identity.oracle.gzipSha256}`);
+  }
+  const bytes = gunzipSync(gz);
+  if (sha256(bytes) !== identity.oracle.sha256) {
+    throw new Error(`decompressed oracle sha256 ${sha256(bytes)} != recorded ${identity.oracle.sha256}`);
+  }
+  if (oracleBodySha256(bytes) !== identity.oracle.bodySha256) {
+    throw new Error('decompressed oracle body does not match bench/baseline/identity.json');
+  }
+  const header = JSON.parse(bytes.subarray(0, bytes.indexOf(0x0a)).toString('utf8'));
+  if (header.manifestIdentitySha256 !== identity.manifestIdentitySha256) {
+    throw new Error('decompressed oracle header records a different manifest identity');
+  }
+  mkdirSync(RESULTS_DIR, { recursive: true });
+  const tmp = `${BASELINE_PATH}.tmp`;
+  writeFileSync(tmp, bytes);
+  renameSync(tmp, BASELINE_PATH);
+  writeJsonAtomic(BASELINE_META_PATH, {
+    schema: META_SCHEMA,
+    file: path.relative(PACKAGE_DIR, BASELINE_PATH),
+    sha256: identity.oracle.sha256,
+    bodySha256: identity.oracle.bodySha256,
+    bytes: bytes.length,
+    manifestIdentitySha256: identity.manifestIdentitySha256,
+    build: { ...header.build, path: BASELINE_BUILD_PATH },
+    source: { note: 'materialized from bench/baseline/oracle-baseline.jsonl.gz; see bench/baseline/identity.json' },
+    node: null,
+    counts: null,
+    command: 'materialized from bench/baseline/oracle-baseline.jsonl.gz',
+  });
+  process.stderr.write(`materialized ${path.relative(PACKAGE_DIR, BASELINE_PATH)} from the committed gzip\n`);
+}
+
 // Runs the candidate oracle worker and compares it with the baseline. Returns the report and pass flag.
 function comparisonReport({ baselinePath, candidateBuild, candidateOut }) {
+  ensureBaselineOracle();
   const metaPath = baselinePath.replace(/\.jsonl$/, '.meta.json');
   const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
   if (meta.schema !== META_SCHEMA) throw new Error(`${metaPath}: unexpected schema ${meta.schema}`);
@@ -442,8 +533,7 @@ function comparisonReport({ baselinePath, candidateBuild, candidateOut }) {
     throw new Error(`baseline digest mismatch: file ${baselineDigest}, meta ${meta.sha256}`);
   }
 
-  const workerArgs = ['--oracle', '--out', candidateOut];
-  if (candidateBuild) workerArgs.push('--build', candidateBuild);
+  const workerArgs = ['--oracle', '--out', candidateOut, '--build', candidateBuild];
   const worker = runWorker(workerArgs);
 
   const baseline = readOracleFile(baselinePath);
@@ -480,23 +570,30 @@ function compareMode() {
     '--candidate-out': 'value',
   });
   requireFrozenMatch();
+  const candidate = resolveCandidateBuild(flags['--candidate-build'] ? path.resolve(flags['--candidate-build']) : null);
   const { report, passed } = comparisonReport({
     baselinePath: path.resolve(flags['--baseline'] ?? BASELINE_PATH),
-    candidateBuild: flags['--candidate-build'] ? path.resolve(flags['--candidate-build']) : null,
+    candidateBuild: candidate.path,
     candidateOut: path.resolve(flags['--candidate-out'] ?? CANDIDATE_PATH),
   });
   console.log(JSON.stringify(report, null, 2));
   process.exitCode = passed ? 0 : 1;
 }
 
+// Edge cases: one worker per build. The default build is the candidate. --baseline runs the
+// committed baseline instead. The exit status reflects that build only.
 function edgeMode() {
-  parseFlags({ '--edge-cases': 'bool' });
+  const flags = parseFlags({ '--edge-cases': 'bool', '--baseline': 'bool', '--candidate-build': 'value', '--out': 'value' });
   const frozen = requireFrozenMatch();
-  const worker = runWorker(['--edge-cases']);
+  const useBaseline = Boolean(flags['--baseline']);
+  if (useBaseline && flags['--candidate-build']) throw new Error('--baseline and --candidate-build are mutually exclusive');
+  const build = useBaseline ? resolveBaselineBuild() : resolveCandidateBuild(flags['--candidate-build'] ? path.resolve(flags['--candidate-build']) : null);
+  const worker = runWorker(['--edge-cases', '--build', build.path]);
   const passed = worker.sharedState.passed && worker.counts.reusedVsFreshDiffering === 0;
   const report = {
     schema: EDGE_SCHEMA,
     scored: false,
+    role: useBaseline ? 'baseline' : 'candidate',
     manifestIdentitySha256: frozen.identitySha256,
     build: worker.build,
     fixturesSha256: worker.fixturesSha256,
@@ -505,10 +602,12 @@ function edgeMode() {
     sharedState: worker.sharedState,
     cases: worker.cases,
   };
-  writeJsonAtomic(EDGE_RESULTS_PATH, report);
+  const outPath = flags['--out'] ? path.resolve(flags['--out']) : useBaseline ? EDGE_BASELINE_RESULTS_PATH : EDGE_RESULTS_PATH;
+  writeJsonAtomic(outPath, report);
   const summary = {
     passed,
-    written: path.relative(PACKAGE_DIR, EDGE_RESULTS_PATH),
+    role: report.role,
+    written: path.relative(PACKAGE_DIR, outPath),
     counts: worker.counts,
     sharedStatePassed: worker.sharedState.passed,
     cases: worker.cases.map((c) => ({ id: c.id, observed: c.observed, expect: c.expect, reusedVsFresh: c.reusedVsFresh })),
@@ -560,7 +659,6 @@ function verifyWorker(worker, build, frozen, protocol, label) {
   }
   if (worker.build.sha256 !== build.sha256) problems.push(`build sha256 ${worker.build.sha256} != expected ${build.sha256}`);
   if (worker.build.path !== build.path) problems.push(`build path ${worker.build.path} != expected ${build.path}`);
-  if (Boolean(worker.build.external) !== build.external) problems.push('build external flag differs');
   const echoed = worker.timed.protocol;
   if (
     echoed.warmupPasses !== protocol.warmupPasses ||
@@ -622,7 +720,7 @@ function aggregateRole(processes, manifest) {
 const round = (value, digits) => Number(value.toFixed(digits));
 
 function printSummary(result) {
-  const { processes, aggregate, pairedRatios, speedup, oracle, target, load, environment: env, selfRun, protocol, written } = result;
+  const { processes, aggregate, pairedRatios, speedup, oracle, target, load, environment: env, protocol, written } = result;
   const lines = [];
   lines.push(`timed MySQL corpus: ${result.manifest.inputCalls} calls, ${result.manifest.totalUtf8Bytes} UTF-8 bytes, manifest ${result.manifest.identitySha256.slice(0, 12)}`);
   lines.push(`protocol: ${protocol.warmupPasses} warm-up passes, ${protocol.samples} samples x ${protocol.passesPerSample} pass, ${protocol.pairs} pairs (${processes.length} processes)`);
@@ -630,8 +728,8 @@ function printSummary(result) {
     `${name}: median of process medians ${round(a.medianMsPerPass, 1)} ms/pass ` +
     `(range ${round(a.minMsPerPass, 1)}-${round(a.maxMsPerPass, 1)} ms, ${round(a.rangePctOfMedian, 1)}% of median), ` +
     `${round(a.callsPerSecond, 0)} calls/s, ${round(a.mibPerSecond, 2)} MiB/s`;
-  lines.push(label(selfRun ? 'baseline (self run)' : 'baseline', aggregate.baseline));
-  lines.push(label(selfRun ? 'candidate (same build)' : 'candidate', aggregate.candidate));
+  lines.push(label('baseline', aggregate.baseline));
+  lines.push(label('candidate', aggregate.candidate));
   const ratios = pairedRatios.map((p) => round(p.ratio, 3));
   lines.push(`paired ratios baseline/candidate: ${ratios.join(', ')} (min ${round(Math.min(...pairedRatios.map((p) => p.ratio)), 3)}, max ${round(Math.max(...pairedRatios.map((p) => p.ratio)), 3)})`);
   lines.push(`speedup (baseline/candidate medians): ${round(speedup, 2)}x; target >= ${target.targetSpeedup}x: ${target.speedupMeetsTarget ? 'met' : 'NOT met'}`);
@@ -658,9 +756,8 @@ function timingMode(flags) {
   const manifestTotals = JSON.parse(readFileSync(path.join(PACKAGE_DIR, 'bench', 'manifest.identity.json'), 'utf8')).totals;
   const pkg = readPackageJson();
   const source = sourceIdentity(pkg);
-  const baseline = resolveBuild(null);
-  const selfRun = !flags['--candidate-build'];
-  const candidate = selfRun ? baseline : resolveBuild(flags['--candidate-build']);
+  const baseline = resolveBaselineBuild();
+  const candidate = resolveCandidateBuild(flags['--candidate-build'] ? path.resolve(flags['--candidate-build']) : null);
   const roles = { baseline, candidate };
   const outPath = flags['--out'] ? path.resolve(flags['--out']) : null;
 
@@ -676,8 +773,8 @@ function timingMode(flags) {
         '--samples', String(protocol.samples),
         '--passes-per-sample', String(protocol.passesPerSample),
         '--min-sample-ms', String(protocol.minSampleMs),
+        '--build', build.path,
       ];
-      if (build.external) extra.push('--build', build.path);
       const worker = runWorker(extra);
       verifyWorker(worker, build, frozen, protocol, `pair ${pair + 1} ${role}`);
       processes.push(summarizeProcess({ role, pair, position, worker }));
@@ -688,7 +785,7 @@ function timingMode(flags) {
 
   const oracle = comparisonReport({
     baselinePath: BASELINE_PATH,
-    candidateBuild: selfRun ? null : candidate.path,
+    candidateBuild: candidate.path,
     candidateOut: CANDIDATE_PATH,
   });
 
@@ -712,7 +809,6 @@ function timingMode(flags) {
   const written = outPath ?? path.join(RESULTS_DIR, `timing-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
   const result = {
     schema: TIMING_SCHEMA,
-    selfRun,
     protocol: {
       ...protocol,
       timer: 'process.hrtime.bigint',

@@ -16,24 +16,21 @@
 // Minimized mismatches are written to difftest/regressions/.
 //
 // Usage (from the package dir):
-//   ../../../dynamosql-cand/packages/node-sql-parser/node_modules/.bin/tsx ../../difftest/b2.mts
+//   npm run difftest   (or node_modules/.bin/tsx difftest/b2.mts from the package dir)
 
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { buildFastBundle } from './build-candidate.mts'
-import { isSelect } from '../packages/node-sql-parser/test/types/mysql/types.guard.ts'
+import { BASELINE_BUILD, CANDIDATE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts'
+import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { recordTypesIssue, typesIssueTotals, writeTypesIssues } from './types-issue.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
-const BASELINE_DIR = '/home/jlake/sandbox/dynamosql/packages/node-sql-parser'
-const BASELINE_BUILD = path.join(BASELINE_DIR, 'build/mysql.mjs')
-const CAND_DIR = '/home/jlake/sandbox/dynamosql-cand/packages/node-sql-parser'
 
 const CAND_BUNDLE = await buildFastBundle()
 // Full candidate package bundle, the same Parser the release ships (build/mysql.mjs).
-const CAND_BUNDLE_PARSER = path.join(CAND_DIR, 'build/mysql.mjs')
+const CAND_BUNDLE_PARSER = CANDIDATE_BUILD
 const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href)) as {
   tryFast: (sql: string, opts?: unknown, diag?: { reason?: string, token?: string | null }) => unknown
   UNSUPPORTED: symbol
@@ -49,7 +46,7 @@ const peggyAstify = (sql: string) => baseline.astify(sql, PARSE_OPTS)
 // The fast path accepts only { includeLocations: false }.
 const candOpts = { includeLocations: false }
 
-const { buildCorpusManifest } = (await import(pathToFileURL(path.join(BASELINE_DIR, 'bench/manifest.mjs')).href)) as {
+const { buildCorpusManifest } = (await import(pathToFileURL(path.join(PKG_DIR, 'bench/manifest.mjs')).href)) as {
   buildCorpusManifest: () => { inputs: { sql: string }[] }
 }
 

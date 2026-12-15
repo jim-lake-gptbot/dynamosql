@@ -8,10 +8,10 @@
 
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { buildFastBundle } from './build-candidate.mts'
+import { BASELINE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts'
 
-const BASE_DIR = '/home/jlake/sandbox/dynamosql/packages/node-sql-parser'
-const BASE_BUILD = path.join(BASE_DIR, 'build/mysql.mjs')
+const BASE_DIR = PKG_DIR
+const BASE_BUILD = BASELINE_BUILD
 const REPEATS = 7
 const PARSE_OPTIONS = { includeLocations: false }
 
