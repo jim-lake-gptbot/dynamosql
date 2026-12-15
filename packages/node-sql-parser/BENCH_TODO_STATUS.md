@@ -2,14 +2,24 @@
 
 Plan: `BENCH_TODO.md`. Haiku subagents did the significant work. The main agent reviewed each result, re-dispatched on mistakes and checked the final gate files itself.
 
-**Current state (2026-12-15): stopped at the user's request after B2b with all gates green. The 10x target is not met: the measured speedup is 1.26x.**
+**Current state (2026-12-15): stopped at the user's request after B2b with all gates green. The 10x target is not met: the measured speedup is 1.26x.** All work is committed on branch `fast-parser` (not pushed). See `FAST_PARSER.md` for how to test the fast parser.
 
 ## Goals and decisions (from the user)
 
 - Only two goals count: output identical to the original parser, and faster. Frozen dependency and lockfile identity are not tracked.
-- New code is TypeScript. TypeScript tooling (esbuild via rollup, tsx, TypeScript 7.0.2) is installed in the candidate.
+- New code is TypeScript. TypeScript tooling (esbuild via rollup, tsx, TypeScript 7.0.2) is a package devDependency.
 - `types/mysql.d.ts` is a gating shape check. A fast-path result that violates it is wrong, or the type is wrong. Cases where Peggy's own output violates it are logged as types issues in `difftest/types-issues.json`.
 - Stop after B2b, update this file and report.
+- Everything must work from this one git checkout. The work was first done in a separate copy (`dynamosql-cand`). It was moved onto the `fast-parser` branch, the original bundle and oracle were committed under `bench/baseline/`, and all outside paths were removed.
+
+## Commits on `fast-parser`
+
+| Commit | Content |
+|---|---|
+| `d8b00c7` | Benchmark harness (`bench/`), `bench:mysql` script, BENCH plan, report, TODO and status docs |
+| `2df0513` | TypeScript fast path, rollup and `parser.all.js` wiring, strict `tsc` check, TypeScript 7, `difftest/` |
+| `3ea4ce5` | Self-contained benchmark: committed baseline bundle and gzipped oracle, repo-relative paths, `difftest`, `bench:gates` and `bench:time` scripts |
+| `42d0657` | `parser.ts` split into modules (no behavior change, same-process A/B timing 0.992), `FAST_PARSER.md` |
 
 ## How to run
 
@@ -29,7 +39,7 @@ npm run bench:time       # paired timing, 5 pairs; run on a quiet machine
 - Baseline: `bench/baseline/mysql.mjs` is committed. Its SHA-256 is in `bench/baseline/identity.json`, and every driver run checks it. Its oracle is committed as `bench/baseline/oracle-baseline.jsonl.gz` (recorded oracle, header build path omitted from the body hash). `bench-results/oracle-baseline.jsonl` and its meta file are materialized from that gzip when missing, and checked against the recorded gzip, body and manifest identities.
 - Manifest: `bench/manifest.identity.json` is committed. `bench-results/manifest.json` is regenerated with `node bench/manifest.mjs generate` when missing and must match the identity.
 - Candidate: `build/mysql.mjs` by default. `--candidate-build <mjs>` overrides it for `node bench/mysql.mjs --compare`, `--edge-cases` and `bench:time`.
-- Fast path: `src/mysql-fast.ts` (`wrapMysql`, `tryFast`, `UNSUPPORTED`), `src/mysql-fast/{scanner,parser,number,reserved-words}.ts`. Wired into `src/parser.all.js` and the rollup MySQL virtual module. `tsconfig.src.json` (strict) is checked by `npm run build`.
+- Fast path: `src/mysql-fast.ts` (`wrapMysql`, `tryFast`, `UNSUPPORTED`) and `src/mysql-fast/`: `scanner.ts`, `tokens.ts`, `context.ts` (per-call `ParseContext`), `ast.ts`, `constants.ts`, `expressions.ts`, `functions.ts`, `select.ts`, `number.ts`, `reserved-words.ts`, with `parser.ts` as the public re-export. `FAST_PARSER.md` describes each file. Wired into `src/parser.all.js` and the rollup MySQL virtual module. `tsconfig.src.json` (strict) is checked by `npm run build`.
 - Difftests: `difftest/` (`slice1.mts`, `b1.mts`, `b2.mts`, `reasons.mts`, `time-handled.mts`, `types-issue.mts`, `regressions/`). Paths come from the package root. The candidate fast path is bundled on the fly by `difftest/build-candidate.mts` into the OS temp directory.
 
 ## Steps
@@ -49,7 +59,9 @@ npm run bench:time       # paired timing, 5 pairs; run on a quiet machine
 
 ## Final results (build `fc18ad23ad8a011026bfd925812444f9d2e7ae8085e44ac5a2dd9911f75467d7`)
 
-Run dir: `bench-results/candidate-GtnsRgqi`. The main agent re-checked compare, semantics, edge cases and timing from these files.
+Run dir: `bench-results/candidate-GtnsRgqi` (local, gitignored). The main agent re-checked compare, semantics, edge cases and timing from these files. This build is the code of commit `2df0513`, produced in the original candidate copy.
+
+After commits `3ea4ce5` and `42d0657` the main agent reran build, `test:only`, `test:types:mysql`, `difftest` and `bench:gates` in this checkout. All results matched the table below. Timing was not rerun on the committed tree. The module split was checked only with a same-process A/B on the handled inputs (new/old 0.992).
 
 | Gate | Result |
 |---|---|
