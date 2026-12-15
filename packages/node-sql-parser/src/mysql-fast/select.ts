@@ -1,7 +1,7 @@
 import { NO_MATCH } from './ast'
 import type {
   ColumnNode, ColumnRefNode, ExprResult, Expr, FromNode, GroupByModifier, GroupByNode, LimitNode,
-  LimitSeparator, NoMatch, OrderByItem, SelectDecline, SelectParse, ColumnListEntry,
+  LimitSeparator, NoMatch, OrderByItem, SelectDecline, SelectDistinct, SelectParse, ColumnListEntry,
 } from './ast'
 import { ParseContext } from './context'
 import { TokenStream, isWord, isOp } from './tokens'
@@ -16,6 +16,8 @@ import type { Token } from './scanner'
 // table-list metadata. This module owns the per-call parser class.
 
 type AliasResult = string | null | NoMatch
+
+const SELECT_QUANTIFIERS: ReadonlySet<string> = new Set(['DISTINCT', 'DISTINCTROW', 'ALL'])
 
 // Per-call parser for one SELECT statement. The expression grammar lives in expressions.ts
 // and functions.ts, and reaches this class only through the abstract parseExpr.
@@ -78,7 +80,7 @@ function parseLimitNumber(p: ParseContext): Expr | NoMatch {
 
 // alias_clause. Returns NO_MATCH when the alias is outside the subset, null when
 // there is no alias, and the alias text otherwise.
-function parseAlias(p: ParseContext): AliasResult {
+export function parseAlias(p: ParseContext): AliasResult {
   const token = p.current()
   if (token?.kind === 'word' && token.upper === 'AS') {
     const name = p.peekAt(1)
@@ -224,6 +226,14 @@ function parseFrom(p: ParseContext): FromNode[] | NoMatch {
 function parseSelectStatement(p: FastSelectParser): SelectParse | NoMatch {
   if (!isWord(p.current(), 'SELECT')) return p.fail('not-select', p.current())
   p.index += 1
+  // The set quantifier (DISTINCT, DISTINCTROW, ALL) is recorded as the uppercase keyword, the
+  // same value the grammar's distinct action returns. Peggy reads it before the columns.
+  let distinct: SelectDistinct = null
+  const quantifier = p.current()
+  if (quantifier?.kind === 'word' && SELECT_QUANTIFIERS.has(quantifier.upper)) {
+    distinct = quantifier.upper as SelectDistinct
+    p.index += 1
+  }
   // Query options and modifiers (SQL_NO_CACHE, HIGH_PRIORITY, ...) sit between SELECT and the
   // columns. The fast path does not model them, and a column read would give a wrong AST.
   const headWord = p.current()
@@ -321,6 +331,7 @@ function parseSelectStatement(p: FastSelectParser): SelectParse | NoMatch {
   const finalList = finishColumnList(p, from)
   if (finalList === NO_MATCH) return NO_MATCH
   return {
+    distinct,
     columns,
     from,
     where,

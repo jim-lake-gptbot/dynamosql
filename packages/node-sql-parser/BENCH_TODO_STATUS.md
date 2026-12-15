@@ -54,7 +54,8 @@ npm run bench:time       # paired timing, 5 pairs; run on a quiet machine
 | B1 | Quoted forms, backticks, column refs, qualified names, `*` | done | No new corpus calls handled on its own. |
 | B2a | Lazy scanner, allocation-free decline | done | Driver: always-fallback build 0.996x vs baseline, so miss overhead is about 0.4%. |
 | B2b | SELECT with FROM, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT, aggregates, CASE, IF/IFNULL/COALESCE/NULLIF, narrow CAST | done | Final results below. |
-| 4 | CTAS, INSERT, DDL, DML, joins, subqueries | not started | Stopped by user. Required for 10x. |
+| 4a | SELECT DISTINCT/ALL/DISTINCTROW, DROP TABLE | done | Handled 6,760 of 25,610 (was 4,433). All gates green; new `difftest/b3.mts`, `src/mysql-fast/ddl.ts`. Timing not yet rerun. |
+| 4b | CTAS, INSERT, joins, subqueries, other DDL/DML | in progress | Required for 10x. |
 | Done | 10x on full corpus | not met | 1.26x. |
 
 ## Final results (build `fc18ad23ad8a011026bfd925812444f9d2e7ae8085e44ac5a2dd9911f75467d7`)

@@ -156,7 +156,7 @@
     "bench:mysql": "node bench/mysql.mjs",
     "bench:gates": "node bench/gates.mjs",
     "bench:time": "node bench/mysql.mjs --pairs 5",
-    "difftest": "tsx difftest/slice1.mts && tsx difftest/b1.mts && tsx difftest/b2.mts",
+    "difftest": "tsx difftest/slice1.mts && tsx difftest/b1.mts && tsx difftest/b2.mts && tsx difftest/b3.mts",
     "lint": "eslint src",
     "generate:guards:mysql": "ts-auto-guard --export-all --paths types/mysql.d.ts && mv types/mysql.guard.ts test/types/mysql/types.guard.ts",
     "coverLocal": "cross-env NODE_ENV=coverage nyc --reporter=lcov --reporter=text npm run test:only",

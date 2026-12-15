@@ -116,7 +116,11 @@ export interface LimitNode {
   value: Expr[]
 }
 
+// The set quantifier as Peggy stores it: the uppercase keyword, or null when absent.
+export type SelectDistinct = 'DISTINCT' | 'DISTINCTROW' | 'ALL' | null
+
 export interface SelectParse {
+  distinct: SelectDistinct
   columns: ColumnNode[]
   from: FromNode[] | null
   where: Expr | null

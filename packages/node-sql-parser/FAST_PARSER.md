@@ -19,7 +19,8 @@ The MySQL entry point tries a hand-written TypeScript parser first and falls bac
   | `constants.ts` | Keyword, function and CAST target tables |
   | `expressions.ts` | Operator precedence chain, predicates, primaries, column refs |
   | `functions.ts` | Ordinary functions, aggregates, CAST, CASE |
-  | `select.ts` | Projection, FROM, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT, list metadata, entry point |
+  | `select.ts` | Projection (with DISTINCT, DISTINCTROW and ALL), FROM, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT, list metadata, entry point |
+  | `ddl.ts` | `DROP TABLE [TEMPORARY] [IF EXISTS] name[, name...] [RESTRICT | CASCADE]` |
   | `number.ts`, `reserved-words.ts` | Numeric literal shapes, MySQL reserved words |
 
   Grammar functions take the `ParseContext` as their first argument. Keep all state on it: no module-level mutable state and no per-call closures, because this is a hot path. `expressions.ts` and `functions.ts` call back into each other through `ParseContext.parseExpr`, which avoids an import cycle.

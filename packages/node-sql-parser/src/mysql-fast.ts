@@ -11,9 +11,10 @@
 //   The release path passes undefined.
 // - The default export wrapMysql(peggyParse) keeps the public parse signature.
 
-import { parseSelectWithoutFrom } from './mysql-fast/parser'
+import { parseSelectWithoutFrom, parseDropTable } from './mysql-fast/parser'
+import type { DropParse } from './mysql-fast/parser'
 import type { GroupByNode, LimitNode, OrderByItem } from './mysql-fast/parser'
-import type { Expr, ColumnNode, FromNode, SelectDecline, SelectParse } from './mysql-fast/parser'
+import type { Expr, ColumnNode, FromNode, SelectDecline, SelectDistinct, SelectParse } from './mysql-fast/parser'
 
 export const UNSUPPORTED: unique symbol = Symbol('mysql-fast:unsupported')
 export type Unsupported = typeof UNSUPPORTED
@@ -40,7 +41,7 @@ export interface SelectResult {
     with: null
     type: 'select'
     options: null
-    distinct: null
+    distinct: SelectDistinct
     columns: ColumnNode[]
     into: { position: null }
     from: FromNode[] | null
@@ -55,6 +56,19 @@ export interface SelectResult {
   }
 }
 
+export interface DropResult {
+  tableList: string[]
+  columnList: string[]
+  ast: {
+    type: 'drop'
+    keyword: 'table'
+    prefix: 'if exists' | null
+    name: FromNode[]
+    temporary: 'temporary' | undefined
+    suffix: [{ type: 'origin', value: 'restrict' | 'cascade' }] | undefined
+  }
+}
+
 export type { Expr, SelectParse }
 
 function isDefaultOptions(parseOptions: unknown): boolean {
@@ -64,24 +78,33 @@ function isDefaultOptions(parseOptions: unknown): boolean {
   return keys.length === 1 && keys[0] === 'includeLocations' && options.includeLocations === false
 }
 
-// Records the first decline in diag. Later declines do not overwrite it.
-// O(1) statement-kind check. Reads at most the leading whitespace and six characters,
-// with no allocation and no whole-input work. Accepts only a leading SELECT keyword
-// that is followed by whitespace or the end of input. Anything else declines.
-function firstTokenIsSelect(input: string): boolean {
+// O(1) statement-kind check. Reads at most the leading whitespace and the first keyword, with
+// no allocation and no whole-input work. Returns 'SELECT' or 'DROP' when the input starts with
+// that keyword followed by whitespace, '(' (SELECT only), or the end of input. Otherwise null.
+type LeadKeyword = 'SELECT' | 'DROP'
+
+function leadingKeyword(input: string): LeadKeyword | null {
   let pos = 0
   while (pos < input.length && SPACE_CODES.has(input.charCodeAt(pos))) pos += 1
-  if (input.length - pos < 6) return false
-  // Case-insensitive match of S E L E C T without building a substring.
-  const word = 'SELECT'
-  for (let index = 0; index < 6; index += 1) {
+  const kind: LeadKeyword | null = matchesKeyword(input, pos, 'SELECT') ? 'SELECT'
+    : matchesKeyword(input, pos, 'DROP') ? 'DROP'
+    : null
+  if (kind === null) return null
+  const after = pos + kind.length
+  if (after === input.length) return kind
+  const next = input.charCodeAt(after)
+  if (SPACE_CODES.has(next)) return kind
+  return kind === 'SELECT' && next === 0x28 ? kind : null // '('
+}
+
+// Case-insensitive match of an uppercase ASCII word at pos, without building a substring.
+function matchesKeyword(input: string, pos: number, word: LeadKeyword): boolean {
+  if (input.length - pos < word.length) return false
+  for (let index = 0; index < word.length; index += 1) {
     const code = input.charCodeAt(pos + index) & 0xdf
     if (code !== word.charCodeAt(index)) return false
   }
-  const after = pos + 6
-  if (after === input.length) return true
-  const next = input.charCodeAt(after)
-  return SPACE_CODES.has(next) || next === 0x28 // '('
+  return true
 }
 
 // Declines with the reason the scanner and parser would report for this input.
@@ -97,10 +120,12 @@ function declineWith(diag: Diag | undefined, reason: string, pos: number | null,
   return UNSUPPORTED
 }
 
-export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): SelectResult | Unsupported {
+export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): SelectResult | DropResult | Unsupported {
   if (typeof input !== 'string') return declineWith(diag, 'not-string', null, null)
   if (!isDefaultOptions(parseOptions)) return declineWith(diag, 'options', null, null)
-  if (!firstTokenIsSelect(input)) return declineWith(diag, 'not-select', null, null)
+  const lead = leadingKeyword(input)
+  if (lead === 'DROP') return tryDrop(input, diag)
+  if (lead !== 'SELECT') return declineWith(diag, 'not-select', null, null)
   const parsed: SelectParse | SelectDecline = parseSelectWithoutFrom(input)
   if ('decline' in parsed) {
     const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
@@ -113,7 +138,7 @@ export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): Se
       with         : null,
       type         : 'select',
       options      : null,
-      distinct     : null,
+      distinct     : parsed.distinct,
       columns      : parsed.columns,
       into         : { position: null },
       from         : parsed.from,
@@ -125,6 +150,28 @@ export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): Se
       locking_read : null,
       window       : null,
       collate      : null,
+    },
+  }
+}
+
+// DROP TABLE. Peggy returns the statement node itself. Its temporary and suffix keys are always
+// present, holding undefined when the clause is absent.
+function tryDrop(input: string, diag?: Diag): DropResult | Unsupported {
+  const parsed: DropParse | SelectDecline = parseDropTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return {
+    tableList  : parsed.tableList,
+    columnList : parsed.columnList,
+    ast        : {
+      type      : 'drop',
+      keyword   : 'table',
+      prefix    : parsed.prefix,
+      name      : parsed.name,
+      temporary : parsed.temporary === 'temporary' ? 'temporary' : undefined,
+      suffix    : parsed.suffix === null ? undefined : [{ type: 'origin', value: parsed.suffix }],
     },
   }
 }
