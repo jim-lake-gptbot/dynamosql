@@ -153,6 +153,7 @@
     "test:only": "mocha --require tsx/cjs --require ./test/setup.js --reporter-option maxDiffSize=1000000 \"test/**/*.spec.js\"",
     "test:types:mysql": "npm run generate:guards:mysql && npx tsx --test test/types/mysql/*.spec.ts",
     "test:types:mysql:single": "npm run generate:guards:mysql && npx tsx --test",
+    "bench:mysql": "node bench/mysql.mjs",
     "lint": "eslint src",
     "generate:guards:mysql": "ts-auto-guard --export-all --paths types/mysql.d.ts && mv types/mysql.guard.ts test/types/mysql/types.guard.ts",
     "coverLocal": "cross-env NODE_ENV=coverage nyc --reporter=lcov --reporter=text npm run test:only",

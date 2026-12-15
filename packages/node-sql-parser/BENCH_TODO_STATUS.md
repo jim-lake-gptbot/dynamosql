@@ -1,0 +1,82 @@
+# BENCH_TODO.md execution status
+
+Plan: `BENCH_TODO.md`. Haiku subagents did the significant work. The main agent reviewed each result, re-dispatched on mistakes and checked the final gate files itself.
+
+**Current state (2026-12-15): stopped at the user's request after B2b with all gates green. The 10x target is not met: the measured speedup is 1.26x.**
+
+## Goals and decisions (from the user)
+
+- Only two goals count: output identical to the original parser, and faster. Frozen dependency and lockfile identity are not tracked.
+- New code is TypeScript. TypeScript tooling (esbuild via rollup, tsx, TypeScript 7.0.2) is installed in the candidate.
+- `types/mysql.d.ts` is a gating shape check. A fast-path result that violates it is wrong, or the type is wrong. Cases where Peggy's own output violates it are logged as types issues in `difftest/types-issues.json`.
+- Stop after B2b, update this file and report.
+
+## Locations
+
+- Driver and frozen baseline: this checkout. Baseline bundle `build/mysql.mjs` `10816231…4729`, oracle `5caa22d2…37b6`, manifest `bd3d81f3…7e53` (verified at start).
+- Candidate: `/home/jlake/sandbox/dynamosql-cand/packages/node-sql-parser` (from `git archive 8764fcb` plus the package's modified `.gitignore` and `package.json`). Nothing is committed.
+- Fast path: `src/mysql-fast.ts` (`wrapMysql`, `tryFast`, `UNSUPPORTED`), `src/mysql-fast/{scanner,parser,number,reserved-words}.ts`. Wired into `src/parser.all.js` and the rollup MySQL virtual module. `tsconfig.src.json` (strict) is checked by `npm run build`.
+- Differential and timing tools: `/home/jlake/sandbox/dynamosql-cand/difftest/` (`slice1.mts`, `b1.mts`, `b2.mts`, `reasons.mts`, `time-handled.mts`, `types-issue.mts`, `regressions/`). Run with the candidate's `node_modules/.bin/tsx`.
+
+## Steps
+
+| # | Step | Status | Notes |
+|---|------|--------|-------|
+| 1a | Verify frozen identities | done | All four hashes match. |
+| 1b | Candidate checkout, rebuild reproduces baseline | done | Rebuilt hash matched `10816231…4729` before any change. |
+| 2 | Always-fallback wrapper | done | Compare 0 diffs, semantics 115,990/115,990, edge cases pass. |
+| 3 | Scanner and expression slice (SELECT without FROM) | done | 1,145 calls handled, 37x on handled work. |
+| TS | Convert fast path and tools to TypeScript | done | Gates unchanged. Shape guard added. |
+| B1 | Quoted forms, backticks, column refs, qualified names, `*` | done | No new corpus calls handled on its own. |
+| B2a | Lazy scanner, allocation-free decline | done | Driver: always-fallback build 0.996x vs baseline, so miss overhead is about 0.4%. |
+| B2b | SELECT with FROM, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT, aggregates, CASE, IF/IFNULL/COALESCE/NULLIF, narrow CAST | done | Final results below. |
+| 4 | CTAS, INSERT, DDL, DML, joins, subqueries | not started | Stopped by user. Required for 10x. |
+| Done | 10x on full corpus | not met | 1.26x. |
+
+## Final results (build `fc18ad23ad8a011026bfd925812444f9d2e7ae8085e44ac5a2dd9911f75467d7`)
+
+Run dir: `bench-results/candidate-GtnsRgqi`. The main agent re-checked compare, semantics, edge cases and timing from these files.
+
+| Gate | Result |
+|---|---|
+| `npm run build` (lint, tsc, rollup) | pass |
+| `npm run test:only` | 1,756 passing, 1 pending |
+| `npm run test:types:mysql` | pass |
+| Oracle compare | passed: 25,610/25,610 identical IDs, 0 differing paths, 0 outcome changes, 25,603 ok and 7 errors |
+| Semantics (task 15) | 115,990/115,990 identical, 0 error-field differences |
+| Edge cases | both bundles: 10 cases, expectMismatches 0, reusedVsFreshDiffering 0, sharedState passed, 0 outcome differences |
+| Differential slice1 | 2,371 handled, 0 mismatches, 0 guard violations |
+| Differential b1 | 4,077 inputs, 579 handled, 0 failures, 0 guard violations |
+| Differential b2 | 7,867 inputs, 2,604 handled, 0 failures, 0 guard violations |
+| Types issues (Peggy output fails guard) | slice1 5, b1 225, b2 22; all backtick table/db qualifier objects |
+
+Coverage and speed:
+
+- Handled: 4,433 of 25,610 corpus calls (17.3%), 16.6% of baseline time.
+- Handled work: 26.9x faster (in-process, range 26.8 to 27.9).
+- Driver, 5 fresh paired workers: baseline 6,032 ms/pass (5,992.7 to 6,070.8), candidate 4,775.2 ms/pass (4,712.9 to 5,274). Paired ratios 1.26, 1.28, 1.265, 1.151, 1.265. Median 1.26x, 5,363 calls/s vs 4,246. `target.met` false. Load average about 1.4 on 2 CPUs. Frozen reference: 6,104.1 ms.
+- The gain is above the self-run noise floor (0.877 to 1.130) in 4 of 5 pairs.
+
+Remaining misses by baseline time:
+
+| Reason | Share |
+|---|---|
+| Non-SELECT statements (CTAS, INSERT, DROP, SHOW, UPDATE, DELETE, other DDL) | 50.5% |
+| COLLATION function | 2.8% |
+| DISTINCT | 2.0% |
+| Derived table `(` in FROM | 2.0% |
+| JOIN / LEFT / RIGHT | 4.4% |
+| CAST to DOUBLE | 0.8% |
+| JSON_EXTRACT, HEX | 1.4% |
+
+Declined on purpose: non-exact WITH ROLLUP, GROUP_CONCAT, window OVER, COUNT with several args, CAST with length/scale, CHARACTER SET or ARRAY, CAST types other than CHAR/SIGNED/UNSIGNED/DECIMAL/DATE/DATETIME, SELECT option words (SQL_*, HIGH_PRIORITY, STRAIGHT_JOIN), joins, subqueries, set operations, CTEs.
+
+## What 10x would take
+
+At 27x on handled work, the plan's model `r + (1-r)/s` allows about 6.6% of baseline time on Peggy. Today 83.4% stays there. Next work, by size: CTAS and INSERT reusing the SELECT and expression parser, joins and derived tables, then DROP/SHOW/UPDATE/DELETE and other CREATE TABLE forms, then DISTINCT, COLLATION and wider CAST.
+
+## Lessons
+
+- The in-process harness that loads both bundles is valid only for handled-vs-Peggy ratios. Its fallback overhead readings (+4.9%, +6.4%) were artifacts. Use the driver for whole-pass and miss-cost numbers.
+- Test suites caught one real fast-path regression the differentials missed (dropped `SQL_NO_CACHE`/`SQL_BUFFER_RESULT`). Keep running them every increment.
+- Haiku agents stopped to ask on long checklists. Small, fully specified increments with explicit "do not ask" instructions worked better.

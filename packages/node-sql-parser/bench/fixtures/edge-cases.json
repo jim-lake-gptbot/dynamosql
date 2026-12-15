@@ -1,0 +1,12 @@
+[
+  { "id": "seq-1-success", "category": "success", "sql": "SELECT 1", "expect": "ok" },
+  { "id": "seq-2-failure-line2", "category": "syntax error on line two", "sql": "SELECT id\nFRM t", "expect": "error" },
+  { "id": "seq-3-success", "category": "success", "sql": "SELECT 2 FROM t", "expect": "ok" },
+  { "id": "empty", "category": "empty input", "sql": "", "expect": "ok" },
+  { "id": "whitespace-only", "category": "whitespace", "sql": " \t\r\n  ", "expect": "ok" },
+  { "id": "trailing-semicolon", "category": "trailing separator", "sql": "SELECT 1;", "expect": "ok" },
+  { "id": "trailing-separators", "category": "trailing separator", "sql": "SELECT 1;;  ;", "expect": "ok" },
+  { "id": "multi-statement", "category": "multi-statement", "sql": "SELECT 1; SELECT 2", "expect": "ok" },
+  { "id": "quoted-semicolon", "category": "quoted semicolon", "sql": "SELECT 'a;b' FROM t", "expect": "ok" },
+  { "id": "nested-query", "category": "nested query", "sql": "SELECT * FROM (SELECT id FROM t WHERE id IN (SELECT id FROM u)) AS x", "expect": "ok" }
+]

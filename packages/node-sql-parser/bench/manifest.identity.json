@@ -1,0 +1,22 @@
+{
+  "schema": "node-sql-parser-bench-manifest/v1",
+  "identitySha256": "bd3d81f3f1c316db3a54b7801eba2d86a441fc5e25c0b7af4538e077e5cc7e53",
+  "identityDefinition": "SHA-256 over field(tag) then, per occurrence in order, field(id) and field(sql). field(x) = 8-byte big-endian UTF-8 byte length + UTF-8 bytes. Tag = schema name. SQL is the parser input after rewrites.",
+  "idFormat": "<corpus-relative POSIX path>#<one-based ordinal before rewrite>",
+  "rewrites": [
+    "setup/setup.sql and setup/setup_mvcc.sql: DynamoSQL-side ^INSERT IGNORE INTO -> INSERT INTO from test/setup/setup.js.",
+    "setup.js applies this rewrite only in the MVCC path, so it is a no-op for setup/setup.sql (no INSERT IGNORE in that file).",
+    "Not applied: MySQL-side ENGINE=mvcc -> ENGINE=InnoDB. Not modelled: runtime is_heap_insert skips.",
+    "IDs use the ordinal before rewrite."
+  ],
+  "totals": {
+    "files": 631,
+    "inputCalls": 25610,
+    "distinctSql": 23198,
+    "totalUtf8Bytes": 1532878,
+    "distinctUtf8Bytes": 1434524,
+    "rewrittenCalls": 143,
+    "zeroInputFiles": []
+  },
+  "corpusRoot": "../../apps/dynamosql/test"
+}
