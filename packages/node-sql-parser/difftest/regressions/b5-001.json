@@ -1,0 +1,7 @@
+{
+  "sql": "SELECT\tx.k, x.k\tFrom\t`my db`.x1AS y  inner  join dualas  b ON @v",
+  "messages": [
+    "peggy-threw-fast-handled: \"SELECT\\tx.k, x.k\\tFrom\\t`my db`.x1AS y  inner  join dualas  b ON @v\"",
+    "sequence-first-differs: \"SELECT\\tx.k, x.k\\tFrom\\t`my db`.x1AS y  inner  join dualas  b ON @v\""
+  ]
+}

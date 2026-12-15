@@ -4,7 +4,7 @@ import { ParseContext } from './context'
 import { TokenStream, isWord } from './tokens'
 import { OBJECT_PROTOTYPE_NAMES } from './constants'
 import { parseExpression } from './expressions'
-import { parseTableName } from './insert'
+import { isDualPrefix, parseTableName } from './insert'
 import { parseLimitClause, parseOrderByClause, parseWhere } from './select'
 import type { DeclineInfo } from './scanner'
 
@@ -61,6 +61,7 @@ function parseDeleteStatement(p: ParseContext): DeleteParse | NoMatch {
   }
   if (!isWord(p.current(), 'FROM')) return p.fail('delete-form', p.current())
   p.index += 1
+  if (isDualPrefix(p.current())) return p.fail('dual-prefix', p.current())
   const name = parseTableName(p)
   if (name === NO_MATCH) return NO_MATCH
   if (OBJECT_PROTOTYPE_NAMES.has(name.table)) return p.fail('prototype-name', null)

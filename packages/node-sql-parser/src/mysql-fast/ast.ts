@@ -1,4 +1,4 @@
-import type { Binary, Unary, Column, Function as FunctionAst } from '../../types/mysql'
+import type { Binary, Unary, Column, Function as FunctionAst, Var } from '../../types/mysql'
 import type { NumericLiteral } from './number'
 import type { DeclineInfo } from './scanner'
 
@@ -29,7 +29,8 @@ const assertBinary: Assignable<Omit<BinaryNode, 'left' | 'right'>, Omit<Binary, 
 const assertUnary: Assignable<Omit<UnaryNode, 'expr'>, Omit<Unary, 'expr'>> = true
 const assertColumn: Assignable<Omit<ColumnNode, 'expr'>, Omit<Column, 'expr'>> = true
 const assertFunction: Assignable<Omit<FunctionNode, 'name' | 'args'>, Omit<FunctionAst, 'name' | 'args'>> = true
-export const shapeChecks = [assertBinary, assertUnary, assertColumn, assertFunction]
+const assertVar: Assignable<VarNode, Var> = true
+export const shapeChecks = [assertBinary, assertUnary, assertColumn, assertFunction, assertVar]
 
 export interface UnaryNode {
   type: 'unary_expr'
@@ -48,6 +49,15 @@ export interface StringNode {
 export interface DoubleQuoteStringNode {
   type: 'double_quote_string'
   value: string
+  parentheses?: boolean
+}
+
+// A user or system variable: `@name` or `@@name`, with the dotted members. Peggy's var node.
+export interface VarNode {
+  type: 'var'
+  name: string
+  members: string[]
+  prefix: '@' | '@@'
   parentheses?: boolean
 }
 
@@ -93,6 +103,7 @@ export type Expr =
   | UnaryNode
   | StringNode
   | DoubleQuoteStringNode
+  | VarNode
   | BoolNode
   | NullNode
   | FunctionNode
@@ -200,10 +211,28 @@ export interface DerivedNode {
   on?: Expr | null
 }
 
-export type FromItem = FromNode | DerivedNode
+// A parenthesized join group used as a JOIN operand, `join_op (tbl [join_op tbl ...]) [ON expr | USING (cols)]`.
+// Peggy's shape: `expr` holds the group's tables in source order, then `parentheses`, then `joins`
+// (always empty here), then the outer join keyword and its ON or USING. The tables are plain: no
+// aliases, no nested groups and no derived tables.
+export interface GroupNode {
+  expr: FromNode[]
+  parentheses: { length: 1 }
+  joins: []
+  join: JoinKeyword
+  on?: Expr | null
+  using?: UsingColumn[]
+}
 
+export type FromItem = FromNode | DerivedNode | GroupNode
+
+// A derived table has an object `expr`. A join group has an array `expr`.
 export function isDerived(item: FromItem): item is DerivedNode {
-  return 'expr' in item
+  return 'expr' in item && !Array.isArray(item.expr)
+}
+
+export function isGroup(item: FromItem): item is GroupNode {
+  return 'expr' in item && Array.isArray(item.expr)
 }
 
 // Peggy's base table reference: `{ db, table, as }`. db is null when the name is undotted.

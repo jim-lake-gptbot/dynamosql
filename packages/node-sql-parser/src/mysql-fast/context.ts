@@ -12,12 +12,16 @@ export abstract class ParseContext {
   index: number
   readonly columnList: ColumnListEntry[]
   decline: DeclineInfo | null
+  // True only while an ODKU or INSERT ... SET value is parsed. It lets VALUES(col) parse as a
+  // function call there. Everywhere else VALUES is a reserved word and declines.
+  allowValuesCall: boolean
 
   constructor(stream: TokenStream) {
     this.stream = stream
     this.index = 0
     this.columnList = []
     this.decline = null
+    this.allowValuesCall = false
   }
 
   abstract parseExpr(): ExprResult

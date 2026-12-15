@@ -6,8 +6,8 @@ import { isWord, isOp } from './tokens'
 import RESERVED_WORDS from './reserved-words'
 import { numericLiteral } from './number'
 import { COMPARISON_OPS, UNARY_OPS, AGGREGATE_FUNCTIONS } from './constants'
-import { parseFunction, parseAggregate, parseCast, parseCase } from './functions'
-import type { WordToken, Token } from './scanner'
+import { parseFunction, parseAggregate, parseCast, parseCase, parseIntervalExpr } from './functions'
+import type { WordToken, Token, VariableToken, LiteralToken } from './scanner'
 
 type OperatorMatcher = (token: Token | undefined) => string | null
 
@@ -15,15 +15,115 @@ type OperatorMatcher = (token: Token | undefined) => string | null
 // context as its first argument and returns NO_MATCH when the input is outside the subset.
 
 // expr: or_expr.
+//
+// The nested levels below (parseOr down to parseUnary) are equivalent to parsing one unary
+// operand and then running each level's operator loop from the innermost level outward. That
+// unrolled form is used here, so a plain operand costs one parseUnary call instead of a call per
+// level. A leading NOT is the one case where an outer level does more than loop, so it takes the
+// nested path. Both forms build the same tree.
 export function parseExpression(p: ParseContext): ExprResult {
-  return parseOr(p)
+  if (isWord(p.current(), 'NOT')) return parseOr(p)
+  const first = parseUnary(p)
+  if (first === NO_MATCH) return NO_MATCH
+  if (!mayExtend(p.current())) return first
+  return climbFrom(p, first)
+}
+
+// Words that continue an expression at some level: the logical operators, the comparison
+// predicates, and DIV and MOD.
+const OPERATOR_WORDS: ReadonlySet<string> = new Set([
+  'OR', 'XOR', 'AND', 'NOT', 'IS', 'BETWEEN', 'IN', 'LIKE', 'DIV', 'MOD',
+])
+
+// False when no level's operator loop can take this token, so the operand is the whole
+// expression. Every operator test in the levels below is a word in OPERATOR_WORDS or an
+// operator token, so any other word, a comma, a closing parenthesis, any other token kind, or
+// the end of input stops every loop.
+function mayExtend(token: Token | undefined): boolean {
+  if (token === undefined) return false
+  if (token.kind === 'word') return OPERATOR_WORDS.has(token.upper)
+  if (token.kind === 'op') return token.text !== ',' && token.text !== ')'
+  return false
+}
+
+// The operator loops of every level, innermost first, continued from an operand that
+// parseUnary returned. This is the order in which the nested calls finish their loops.
+function climbFrom(p: ParseContext, first: Expr): ExprResult {
+  let e: ExprResult = chainFrom(p, first, parseUnary, matchBitXor)
+  if (e === NO_MATCH) return NO_MATCH
+  e = chainFrom(p, e, parseBitXor, matchMultiplicative)
+  if (e === NO_MATCH) return NO_MATCH
+  e = chainFrom(p, e, parseAdditiveOperand, matchAdditive)
+  if (e === NO_MATCH) return NO_MATCH
+  e = chainFrom(p, e, parseAdditive, matchShift)
+  if (e === NO_MATCH) return NO_MATCH
+  e = chainFrom(p, e, parseShift, matchBitAnd)
+  if (e === NO_MATCH) return NO_MATCH
+  e = chainFrom(p, e, parseBitAnd, matchBitOr)
+  if (e === NO_MATCH) return NO_MATCH
+  e = comparisonFrom(p, e)
+  if (e === NO_MATCH) return NO_MATCH
+  e = chainFrom(p, e, parseNot, matchAnd)
+  if (e === NO_MATCH) return NO_MATCH
+  e = chainFrom(p, e, parseAnd, matchXor)
+  if (e === NO_MATCH) return NO_MATCH
+  return chainFrom(p, e, parseXor, matchOr)
+}
+
+function matchOr(token: Token | undefined): string | null {
+  return isWord(token, 'OR') ? 'OR' : null
+}
+
+function matchXor(token: Token | undefined): string | null {
+  return isWord(token, 'XOR') ? 'XOR' : null
+}
+
+function matchAnd(token: Token | undefined): string | null {
+  if (isWord(token, 'AND')) return 'AND'
+  if (isOp(token, '&&')) return '&&'
+  return null
+}
+
+function matchBitOr(token: Token | undefined): string | null {
+  return isOp(token, '|') ? '|' : null
+}
+
+function matchBitAnd(token: Token | undefined): string | null {
+  return isOp(token, '&') ? '&' : null
+}
+
+function matchShift(token: Token | undefined): string | null {
+  if (isOp(token, '<<')) return '<<'
+  if (isOp(token, '>>')) return '>>'
+  return null
+}
+
+function matchAdditive(token: Token | undefined): string | null {
+  if (isOp(token, '+')) return '+'
+  if (isOp(token, '-')) return '-'
+  return null
+}
+
+function matchBitXor(token: Token | undefined): string | null {
+  return isOp(token, '^') ? '^' : null
 }
 
 // Left-associative chain: operand (op operand)*. matchOp returns the operator
 // text for the current token, or null when the token does not extend the chain.
 function chain(p: ParseContext, parseOperand: (p: ParseContext) => ExprResult, matchOp: OperatorMatcher): ExprResult {
-  let left = parseOperand(p)
-  if (left === NO_MATCH) return NO_MATCH
+  const first = parseOperand(p)
+  if (first === NO_MATCH) return NO_MATCH
+  return chainFrom(p, first, parseOperand, matchOp)
+}
+
+// The same chain, continued from an operand that is already parsed.
+function chainFrom(
+  p: ParseContext,
+  first: Expr,
+  parseOperand: (p: ParseContext) => ExprResult,
+  matchOp: OperatorMatcher,
+): ExprResult {
+  let left: Expr = first
   for (;;) {
     const operator = matchOp(p.current())
     if (operator === null) return left
@@ -36,21 +136,17 @@ function chain(p: ParseContext, parseOperand: (p: ParseContext) => ExprResult, m
 
 // or_expr: KW_OR.
 function parseOr(p: ParseContext): ExprResult {
-  return chain(p, parseXor, token => (isWord(token, 'OR') ? 'OR' : null))
+  return chain(p, parseXor, matchOr)
 }
 
 // xor_expr: OPERATOR_XOR.
 function parseXor(p: ParseContext): ExprResult {
-  return chain(p, parseAnd, token => (isWord(token, 'XOR') ? 'XOR' : null))
+  return chain(p, parseAnd, matchXor)
 }
 
 // and_expr: KW_AND or OPERATOR_AND (&&).
 function parseAnd(p: ParseContext): ExprResult {
-  return chain(p, parseNot, token => {
-    if (isWord(token, 'AND')) return 'AND'
-    if (isOp(token, '&&')) return '&&'
-    return null
-  })
+  return chain(p, parseNot, matchAnd)
 }
 
 // not_expr: KW_NOT not_expr, otherwise comparison_expr.
@@ -74,8 +170,14 @@ function parseNot(p: ParseContext): ExprResult {
 // [NOT] LIKE share one level and fold left. The grammar attaches a trailing IN to the whole
 // comparison chain, which is the same result as this left fold.
 function parseComparison(p: ParseContext): ExprResult {
-  let left = parseBitOr(p)
-  if (left === NO_MATCH) return NO_MATCH
+  const first = parseBitOr(p)
+  if (first === NO_MATCH) return NO_MATCH
+  return comparisonFrom(p, first)
+}
+
+// The comparison_expr loop, continued from an operand that is already parsed.
+function comparisonFrom(p: ParseContext, first: Expr): ExprResult {
+  let left: Expr = first
   for (;;) {
     const token = p.current()
     if (token && token.kind === 'op' && COMPARISON_OPS.has(token.text)) {
@@ -150,45 +252,58 @@ function parseExprList(p: ParseContext): Expr | NoMatch {
 }
 
 function parseBitOr(p: ParseContext): ExprResult {
-  return chain(p, parseBitAnd, token => (isOp(token, '|') ? '|' : null))
+  return chain(p, parseBitAnd, matchBitOr)
 }
 
 function parseBitAnd(p: ParseContext): ExprResult {
-  return chain(p, parseShift, token => (isOp(token, '&') ? '&' : null))
+  return chain(p, parseShift, matchBitAnd)
 }
 
 function parseShift(p: ParseContext): ExprResult {
-  return chain(p, parseAdditive, token => {
-    if (isOp(token, '<<')) return '<<'
-    if (isOp(token, '>>')) return '>>'
-    return null
-  })
+  return chain(p, parseAdditive, matchShift)
 }
 
+// additive_expr. Only the right operand may start with INTERVAL (see parseAdditiveOperand).
+// A leading INTERVAL reaches parsePrimary and declines as a reserved word.
 function parseAdditive(p: ParseContext): ExprResult {
-  return chain(p, parseMultiplicative, token => {
-    if (isOp(token, '+')) return '+'
-    if (isOp(token, '-')) return '-'
-    return null
-  })
+  const first = parseMultiplicative(p)
+  if (first === NO_MATCH) return NO_MATCH
+  return chainFrom(p, first, parseAdditiveOperand, matchAdditive)
+}
+
+// Right operand of + or -. Peggy's additive_operand starts with an optional INTERVAL
+// expression, which may take `^` operands, and then takes the multiplicative operators, so
+// `d + INTERVAL 1 DAY * 2` groups as d + (INTERVAL 1 DAY * 2). Without INTERVAL, this is a
+// plain multiplicative_expr.
+function parseAdditiveOperand(p: ParseContext): ExprResult {
+  if (!isWord(p.current(), 'INTERVAL')) return parseMultiplicative(p)
+  const interval = parseIntervalExpr(p)
+  if (interval === NO_MATCH) return NO_MATCH
+  // bit_xor_interval_expr: INTERVAL expr unit (^ unary_expr_or_primary)*
+  const caret = chainFrom(p, interval, parseUnary, matchBitXor)
+  if (caret === NO_MATCH) return NO_MATCH
+  return chainFrom(p, caret, parseBitXor, matchMultiplicative)
+}
+
+// The operator text for a multiplicative_expr token, or null.
+function matchMultiplicative(token: Token | undefined): string | null {
+  if (isOp(token, '*')) return '*'
+  if (isOp(token, '/')) return '/'
+  if (isOp(token, '%')) return '%'
+  if (isOp(token, '||')) return '||'
+  if (isWord(token, 'DIV')) return 'DIV'
+  if (isWord(token, 'MOD')) return 'MOD'
+  return null
 }
 
 // multiplicative_expr: `*`, `/`, `%`, DIV, MOD and `||`. The grammar puts `||`
 // at this level, not at the OR level.
 function parseMultiplicative(p: ParseContext): ExprResult {
-  return chain(p, parseBitXor, token => {
-    if (isOp(token, '*')) return '*'
-    if (isOp(token, '/')) return '/'
-    if (isOp(token, '%')) return '%'
-    if (isOp(token, '||')) return '||'
-    if (isWord(token, 'DIV')) return 'DIV'
-    if (isWord(token, 'MOD')) return 'MOD'
-    return null
-  })
+  return chain(p, parseBitXor, matchMultiplicative)
 }
 
 function parseBitXor(p: ParseContext): ExprResult {
-  return chain(p, parseUnary, token => (isOp(token, '^') ? '^' : null))
+  return chain(p, parseUnary, matchBitXor)
 }
 
 // unary_expr_or_primary. A sign directly before digits belongs to the literal.
@@ -220,7 +335,9 @@ function parsePrimary(p: ParseContext): ExprResult {
   }
   if (token.kind === 'string') return parseStringRun(p)
   if (token.kind === 'dq') return parseDoubleQuoteRun(p, token)
+  if (token.kind === 'lit') return parseHexOrBitLiteral(p, token)
   if (token.kind === 'qident') return parseColumnRef(p)
+  if (token.kind === 'var') return parseVariable(p, token)
   if (token.kind === 'word') return parseWordPrimary(p, token)
   if (isOp(token, '(')) return parseParenthesized(p)
   return p.fail('unexpected-token', token)
@@ -233,6 +350,36 @@ function parseDoubleQuoteRun(p: ParseContext, token: DoubleQuoteToken): ExprResu
   if (next && (next.kind === 'dq' || isWord(next, 'COLLATE'))) return p.fail('double-quote', next)
   p.index += 1
   return { type: 'double_quote_string', value: token.value }
+}
+
+// Hex or bit literal: 0x41, X'41', 0b1010 and b'1010'. Peggy gives the node type, a null prefix and
+// the digits as typed. A COLLATE suffix declines, because Peggy attaches a collate node to it.
+function parseHexOrBitLiteral(p: ParseContext, token: LiteralToken): ExprResult {
+  if (isWord(p.peekAt(1), 'COLLATE')) return p.fail('collate', p.peekAt(1))
+  p.index += 1
+  return { type: token.type, prefix: null, value: token.value } as unknown as Expr
+}
+
+// True for a variable form MySQL 8.4 rejects with a syntax error, though Peggy accepts it. A `@@`
+// name with two or more members (`@@a.b.c`), a `@@` name that is an unquoted reserved word
+// (`@@select`), and a bare `@@` scope word (`@@global`, `@@session`, `@@local`) all decline.
+const BARE_SCOPE_WORDS: ReadonlySet<string> = new Set(['GLOBAL', 'SESSION', 'LOCAL', 'PERSIST'])
+
+export function isRejectedSystemVariable(token: VariableToken): boolean {
+  if (token.prefix !== '@@') return false
+  if (token.members.length > 1) return true
+  const upper = token.name.toUpperCase()
+  if (token.members.length === 0 && BARE_SCOPE_WORDS.has(upper)) return true
+  return RESERVED_WORDS.has(upper)
+}
+
+// A user or system variable. Peggy's var node has the name and members as typed. A COLLATE
+// suffix after a variable declines, because Peggy attaches a collate node that is not in this subset.
+function parseVariable(p: ParseContext, token: VariableToken): ExprResult {
+  if (isWord(p.peekAt(1), 'COLLATE')) return p.fail('collate', p.peekAt(1))
+  if (isRejectedSystemVariable(token)) return p.fail('system-variable-form', token)
+  p.index += 1
+  return { type: 'var', name: token.name, members: token.members, prefix: token.prefix }
 }
 
 // Adjacent single-quoted literals concatenate.
@@ -249,6 +396,7 @@ function parseStringRun(p: ParseContext): StringNode {
 
 function parseWordPrimary(p: ParseContext, token: WordToken): ExprResult {
   if (token.upper === 'CAST' && isOp(p.peekAt(1), '(')) return parseCast(p)
+  if (token.upper === 'VALUES' && p.allowValuesCall && isOp(p.peekAt(1), '(')) return parseFunction(p, token, true)
   if (isOp(p.peekAt(1), '(')) {
     if (AGGREGATE_FUNCTIONS.has(token.upper)) return parseAggregate(p, token)
     return parseFunction(p, token)

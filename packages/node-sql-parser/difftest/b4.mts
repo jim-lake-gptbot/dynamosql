@@ -77,7 +77,7 @@ const isStringArray = (value: unknown): boolean => Array.isArray(value) && value
 // The guard for a handled result depends on its statement type.
 function guardFor(ast: any): boolean {
   if (ast && typeof ast === 'object' && ast.type === 'drop') return isDropTable(ast)
-  if (ast && typeof ast === 'object' && ast.type === 'insert') return isInsert_Replace(ast)
+  if (ast && typeof ast === 'object' && (ast.type === 'insert' || ast.type === 'replace')) return isInsert_Replace(ast)
   return isSelect(ast)
 }
 

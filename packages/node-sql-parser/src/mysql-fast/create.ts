@@ -1,4 +1,4 @@
-import { NO_MATCH, isDerived, selectAst } from './ast'
+import { NO_MATCH, isDerived, isGroup, selectAst } from './ast'
 import type { ExprResult, NoMatch, SelectAst, SelectParse } from './ast'
 import { ParseContext } from './context'
 import { TokenStream, isOp, isWord } from './tokens'
@@ -6,6 +6,8 @@ import { parseParenSelectAt, parseSelectAt } from './select'
 import { parseTableName } from './insert'
 import { parseCreateBody } from './create-table'
 import type { CreateNode } from './create-table'
+import { parseCreateDatabase, parseCreateIndex } from './create-db-index'
+import type { CreateDatabaseParse, CreateIndexParse } from './create-db-index'
 import type { DeclineInfo } from './scanner'
 
 // CREATE TABLE ... AS SELECT for the subset:
@@ -34,7 +36,9 @@ export interface CreateAst {
   table_options: CreateNode[] | null
 }
 
-export interface CreateParse {
+export type CreateParse = CreateTableParse | CreateDatabaseParse | CreateIndexParse
+
+export interface CreateTableParse {
   tableList: string[]
   columnList: string[]
   ast: CreateAst
@@ -50,6 +54,8 @@ class CreateParser extends ParseContext {
 function parseCreateStatement(p: ParseContext): CreateParse | NoMatch {
   if (!isWord(p.current(), 'CREATE')) return p.fail('not-create', p.current())
   p.index += 1
+  if (isWord(p.current(), 'DATABASE') || isWord(p.current(), 'SCHEMA')) return parseCreateDatabase(p)
+  if (isWord(p.current(), 'UNIQUE') || isWord(p.current(), 'INDEX')) return parseCreateIndex(p)
   let temporary: CreateAst['temporary'] = null
   if (isWord(p.current(), 'TEMPORARY')) {
     temporary = 'temporary'
@@ -107,7 +113,7 @@ function parseParenthesizedSelect(
   if (!p.atEnd()) return p.fail('create-paren-trailing', p.current())
   // Peggy orders the tableList of a parenthesized CTAS with a derived JOIN differently from the
   // AS SELECT form. That order is not pinned, so this shape declines.
-  if (body.from?.some((item) => isDerived(item))) return p.fail('create-paren-derived', p.peekAt(1))
+  if (body.from?.some((item) => isDerived(item) || isGroup(item))) return p.fail('create-paren-derived', p.peekAt(1))
   return buildCreate(body, name, temporary, ifNotExists, asKeyword, { ...selectAst(body), parentheses_symbol: true })
 }
 

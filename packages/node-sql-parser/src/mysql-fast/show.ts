@@ -4,7 +4,7 @@ import { ParseContext } from './context'
 import { TokenStream, isWord } from './tokens'
 import { OBJECT_PROTOTYPE_NAMES } from './constants'
 import { parseExpression } from './expressions'
-import { parseTableName } from './insert'
+import { isDualPrefix, parseTableName } from './insert'
 import type { DeclineInfo } from './scanner'
 
 // SHOW [FULL] {COLUMNS | FIELDS} FROM [db.]tbl [{FROM | IN} db] [LIKE 'pattern' | NOT LIKE 'pattern' | WHERE expr]
@@ -58,6 +58,7 @@ function parseShowStatement(p: ParseContext): ShowParse | NoMatch {
   p.index += 1
   if (!isWord(p.current(), 'FROM')) return p.fail('show-form', p.current())
   p.index += 1
+  if (isDualPrefix(p.current())) return p.fail('dual-prefix', p.current())
   const name = parseTableName(p)
   if (name === NO_MATCH) return NO_MATCH
   const from: FromNode[] = [{ db: name.db, table: name.table, as: null }]

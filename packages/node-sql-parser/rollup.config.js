@@ -72,7 +72,7 @@ const parserVariant = (dialect) => {
 const isExternal = (id) => Object.keys(pkg.dependencies || {})
   .some(dep => id === dep || id.startsWith(`${dep}/`))
 
-const createPlugins = (dialect) => [
+const createPlugins = (dialect, target) => [
   replace({
     preventAssignment: true,
     include: srcGlobs,
@@ -85,7 +85,7 @@ const createPlugins = (dialect) => [
   commonjs(),
   esbuild({
     include: srcGlobs,
-    target: 'es2017',
+    target,
   }),
 ]
 
@@ -93,7 +93,7 @@ const createPlugins = (dialect) => [
 const nodeConfig = (name, dialect) => ({
   input: 'index.js',
   external: isExternal,
-  plugins: createPlugins(dialect),
+  plugins: createPlugins(dialect, 'node24'),
   output: [
     { file: `build/${name}.js`, format: 'cjs', exports: 'named', sourcemap: true },
     { file: `build/${name}.mjs`, format: 'es', sourcemap: true },
@@ -103,7 +103,7 @@ const nodeConfig = (name, dialect) => ({
 // Browser bundles: UMD with dependencies inlined, exposed as a global.
 const umdConfig = (name, dialect) => ({
   input: 'index.js',
-  plugins: createPlugins(dialect),
+  plugins: createPlugins(dialect, 'es2017'),
   output: {
     file: `umd/${name}.umd.js`,
     format: 'umd',

@@ -211,6 +211,14 @@ const FIXED: string[] = [
   'SELECT * FROM a JOIN b ON 1;', 'SELECT * FROM a JOIN b ON 1 ;;', 'SELECT * FROM a JOIN b ON 1 GO SELECT 1',
   'SELECT 1; SELECT * FROM a JOIN b ON 1', 'SELECT * FROM a JOIN b ON 1 UNION SELECT 1', 'SELECT * FROM a JOIN b ON 1 FOR UPDATE',
   'SELECT * FROM a JOIN b ON 1 INTO @x', 'SELECT * FROM a JOIN b ON 1 LOCK IN SHARE MODE',
+  // Bare names starting with DUAL: the baseline rejects these in any table_ref (Peggy's KW_DUAL has no word boundary)
+  'SELECT * FROM t1 y JOIN dualas b ON a = 1', 'SELECT * FROM t1 JOIN dualx b ON 1', 'SELECT * FROM dualx',
+  'SELECT * FROM dualx.t', 'SELECT * FROM t1 JOIN DUAL_t ON 1', 'SELECT * FROM t1 JOIN duals ON 1',
+  'SELECT x.k FROM t1 y JOIN dualas b ON @v', 'SELECT * FROM db.dualx', 'SELECT * FROM t1 dualx',
+  'SELECT * FROM `dualx`', 'SELECT * FROM t1 JOIN `dualx` b ON 1',
+  'DELETE FROM dualx', 'UPDATE dualx SET a = 1', 'SHOW COLUMNS FROM dualx', 'DROP TABLE dualx',
+  'CREATE TABLE x1 AS SELECT * FROM dualx', 'DELETE FROM db.dualx', 'UPDATE db.dualx SET a = 1',
+  'SHOW COLUMNS FROM db.dualx', 'DROP TABLE db.dualx', 'INSERT INTO dualx VALUES (1)', 'CREATE TABLE dualx (a INT)',
 ]
 
 // Generated inputs: SELECT statements with a FROM clause built from joins, aliases and

@@ -1,0 +1,6 @@
+{
+  "sql": "DROP SCHEMA d",
+  "messages": [
+    "sequence-first-differs: \"DROP SCHEMA d\""
+  ]
+}

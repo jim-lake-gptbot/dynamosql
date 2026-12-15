@@ -21,7 +21,7 @@ export async function buildFastBundle(): Promise<string> {
     bundle: true,
     format: 'esm',
     platform: 'node',
-    target: 'es2017',
+    target: 'node24',
     outfile,
     logLevel: 'warning',
   });

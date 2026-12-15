@@ -4,7 +4,7 @@ import { ParseContext } from './context'
 import { TokenStream, isOp, isWord } from './tokens'
 import { OBJECT_PROTOTYPE_NAMES } from './constants'
 import { parseExpression } from './expressions'
-import { identAt, parseTableName } from './insert'
+import { identAt, isDualPrefix, parseTableName } from './insert'
 import { parseLimitClause, parseOrderByClause, parseWhere } from './select'
 import type { DeclineInfo } from './scanner'
 
@@ -77,6 +77,7 @@ function parseUpdateStatement(p: ParseContext): UpdateParse | NoMatch {
   if (isWord(modifier, 'LOW_PRIORITY') || isWord(modifier, 'IGNORE')) return p.fail('modifier', modifier)
   // Peggy's grammar reads QUICK as a keyword here and throws, but QUICK is not in RESERVED_WORDS.
   if (isWord(modifier, 'QUICK')) return p.fail('modifier', modifier)
+  if (isDualPrefix(p.current())) return p.fail('dual-prefix', p.current())
   const name = parseTableName(p)
   if (name === NO_MATCH) return NO_MATCH
   if (OBJECT_PROTOTYPE_NAMES.has(name.table)) return p.fail('prototype-name', null)

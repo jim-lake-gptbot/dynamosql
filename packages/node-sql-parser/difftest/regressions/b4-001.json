@@ -1,6 +1,6 @@
 {
-  "sql": "INSERT QUICK INTO t (a) VALUES (1)",
+  "sql": "REPLACE t VALUES (1)",
   "messages": [
-    "guard-violation: \"INSERT QUICK INTO t (a) VALUES (1)\""
+    "guard-violation: \"REPLACE t VALUES (1)\""
   ]
 }

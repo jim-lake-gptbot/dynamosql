@@ -17,7 +17,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
-import { isSelect, isDropTable } from '../test/types/mysql/types.guard.ts'
+import { isSelect, isDropTable, isDropDatabase } from '../test/types/mysql/types.guard.ts'
 import { recordTypesIssue } from './types-issue.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -77,7 +77,9 @@ const isStringArray = (value: unknown): boolean => Array.isArray(value) && value
 
 // The guard for a handled result depends on its statement type.
 function guardFor(ast: any): boolean {
-  if (ast && typeof ast === 'object' && ast.type === 'drop') return isDropTable(ast)
+  if (ast && typeof ast === 'object' && ast.type === 'drop') {
+    return typeof ast.name === 'string' ? isDropDatabase(ast) : isDropTable(ast)
+  }
   return isSelect(ast)
 }
 
