@@ -8,7 +8,7 @@ import {
 } from './helpers/column_default';
 import { resolveReferences } from './helpers/column_ref_helper';
 import { lowerKeys } from './helpers/duplicate_update';
-import { makeEngineGroups } from './helpers/engine_groups';
+import { beginWriteTables, makeEngineGroups } from './helpers/engine_groups';
 import { evaluateCell } from './helpers/run_value';
 import { runSelect } from './helpers/select_modify';
 import * as SchemaManager from './schema_manager';
@@ -58,6 +58,17 @@ async function _runUpdate(
   if (!isBaseFrom(firstFrom)) {
     throw new SQLError('Invalid from clause');
   }
+  const writeList = ast.table.flatMap((from) =>
+    isBaseFrom(from)
+      ? [
+          {
+            database: from.db ?? session.getCurrentDatabase() ?? '',
+            table: from.table,
+          },
+        ]
+      : []
+  );
+  await beginWriteTables({ dynamodb, session, transaction, signal }, writeList);
   const { db, table } = firstFrom;
   const engine = await SchemaManager.getEngine({
     dynamodb,

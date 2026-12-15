@@ -1,0 +1,14 @@
+SET SESSION lock_wait_timeout = 'abc';
+SET SESSION lock_wait_timeout = 1.5;
+SET SESSION lock_wait_timeout = '5';
+SET @@global.lock_wait_timeout = 'abc';
+SET @@global.lock_wait_timeout = 1.5;
+SET @@global.lock_wait_timeout = '0';
+SET SESSION sql_mode = 'STRICT_ALL_TABLES,NO_ENGINE_SUBSTITUTION';
+SET SESSION lock_wait_timeout = 0;
+SET SESSION lock_wait_timeout = 31536001;
+SET SESSION lock_wait_timeout = -5;
+SET @@global.lock_wait_timeout = 0;
+SET @@global.lock_wait_timeout = 31536001;
+SET @@global.lock_wait_timeout = -5;
+SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION';

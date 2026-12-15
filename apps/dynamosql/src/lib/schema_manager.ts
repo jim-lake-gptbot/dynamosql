@@ -65,7 +65,7 @@ interface SeenDatabase {
 
 async function syncSchema(params: SyncParams): Promise<void> {
   const { dynamodb, session, signal } = params;
-  for (let attempt = 0; attempt < SYNC_ATTEMPTS; attempt++) {
+  attempt: for (let attempt = 0; attempt < SYNC_ATTEMPTS; attempt++) {
     signal?.throwIfAborted();
     const startCounter = g_changeCounter;
     const seen = new Map<string, SeenDatabase>();
@@ -92,13 +92,21 @@ async function syncSchema(params: SyncParams): Promise<void> {
       const [first] = group.tables.values();
       if (!g_schemaMap.has(database_lc) && first !== undefined) {
         const engine = Engine.getEngineByName(first.tableEngine);
-        const info = await engine.getTableInfo({
-          dynamodb,
-          database: group.database,
-          table: first.table,
-          session,
-          signal,
-        });
+        let info;
+        try {
+          info = await engine.getTableInfo({
+            dynamodb,
+            database: group.database,
+            table: first.table,
+            session,
+            signal,
+          });
+        } catch (err) {
+          if (startCounter === g_changeCounter) {
+            throw err;
+          }
+          continue attempt;
+        }
         collations.set(
           database_lc,
           info.collation ?? COLLATIONS.UTF8MB4_0900_AI_CI
@@ -227,9 +235,10 @@ export async function createDatabase(
   return true;
 }
 
-interface DropDatabaseParams extends SyncParams {
+interface DropDatabaseParams extends Omit<SyncParams, 'signal'> {
   database: string;
   ifExists?: boolean;
+  signal: AbortSignal;
 }
 
 export async function dropDatabase(
@@ -312,10 +321,11 @@ export async function createTable(params: CreateTableParams): Promise<void> {
   }
 }
 
-interface DropTableParams extends SyncParams {
+interface DropTableParams extends Omit<SyncParams, 'signal'> {
   database: string;
   table: string;
   is_temp: boolean;
+  signal: AbortSignal;
 }
 
 export async function dropTable(params: DropTableParams): Promise<void> {
@@ -345,15 +355,20 @@ export async function dropTable(params: DropTableParams): Promise<void> {
     try {
       await Engine.getEngineByName(entry.tableEngine).dropTable(params);
     } catch (err) {
+      if (
+        signal.aborted ||
+        (err instanceof SQLError && err.code === 'ER_LOCK_WAIT_TIMEOUT')
+      ) {
+        throw err;
+      }
       logger.error(
         'SchemaManager.dropTable: drop error but deleting table anyway: err:',
         err,
         database,
         table
       );
-    } finally {
-      schema.tables.delete(table_lc);
     }
+    schema.tables.delete(table_lc);
   }
 }
 
@@ -376,6 +391,9 @@ export async function renameTable(params: RenameTableParams): Promise<void> {
   const newSchema = g_schemaMap.get(newDatabase_lc);
   const entry = schema?.tables.get(table_lc);
   if (!schema || !entry) {
+    if (newSchema?.tables.has(newTable_lc)) {
+      return;
+    }
     throw new SQLError('resource_not_found');
   }
   if (!newSchema) {

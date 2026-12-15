@@ -4,6 +4,7 @@ import { logger } from '@dynamosql/shared';
 import * as SqlString from 'sql-escaper';
 
 import { SERVER_STATUS } from './constants/mysql';
+import { toLockWaitTimeout } from './constants/system_variables';
 import { SQLError } from './error';
 import GlobalSettings from './global_settings';
 import * as DynamoDB from './lib/dynamodb';
@@ -11,6 +12,7 @@ import { collationName, getCollation } from './lib/helpers/collation';
 import { SQLMode } from './lib/helpers/sql_mode';
 import { offsetAtTime } from './lib/helpers/timezone';
 import * as Lock from './lib/lock';
+import * as TransactionManager from './lib/transaction_manager';
 import { Query } from './query';
 
 import type { COLLATIONS } from './constants/mysql';
@@ -85,6 +87,7 @@ export class Session extends SQLMode implements PoolConnection {
   private _collationConnection: COLLATIONS;
   private _divPrecisionIncrement: number;
   private _groupConcatMaxLen: number;
+  private _lockWaitTimeout: number;
   private _timeZone: string;
   private _lcMessages = 'en_US';
   private _timestamp = 0;
@@ -102,6 +105,9 @@ export class Session extends SQLMode implements PoolConnection {
   }
   public get groupConcatMaxLen() {
     return this._groupConcatMaxLen;
+  }
+  public get lockWaitTimeout() {
+    return this._lockWaitTimeout;
   }
   public get timeZone() {
     return this._timeZone;
@@ -155,6 +161,7 @@ export class Session extends SQLMode implements PoolConnection {
     this._collationConnection = GlobalSettings.collationConnection;
     this._divPrecisionIncrement = GlobalSettings.divPrecisionIncrement;
     this._groupConcatMaxLen = GlobalSettings.groupConcatMaxLen;
+    this._lockWaitTimeout = GlobalSettings.lockWaitTimeout;
     this._timeZone = GlobalSettings.timeZone;
 
     if (params?.dateStrings) {
@@ -185,6 +192,12 @@ export class Session extends SQLMode implements PoolConnection {
     this.emit('release');
     void Lock.releaseAll(this).catch((err: unknown) => {
       logger.error('session.release: releaseAll err:', err);
+    });
+    void TransactionManager.rollback({
+      dynamodb: this.dynamodb,
+      session: this,
+    }).catch((err: unknown) => {
+      logger.error('session.release: rollback err:', err);
     });
     done?.();
   }
@@ -218,6 +231,8 @@ export class Session extends SQLMode implements PoolConnection {
         return this.divPrecisionIncrement;
       case 'GROUP_CONCAT_MAX_LEN':
         return this.groupConcatMaxLen;
+      case 'LOCK_WAIT_TIMEOUT':
+        return this.lockWaitTimeout;
       case 'TIME_ZONE':
         return this.timeZone;
       case 'SQL_MODE':
@@ -290,6 +305,12 @@ export class Session extends SQLMode implements PoolConnection {
           });
         }
         this._groupConcatMaxLen = Number(value);
+        return;
+      case 'LOCK_WAIT_TIMEOUT':
+        this._lockWaitTimeout = toLockWaitTimeout(
+          value,
+          this.strictAllTablesMode
+        );
         return;
       case 'TIME_ZONE':
         if (offsetAtTime(String(value), Date.now() / 1000) === null) {

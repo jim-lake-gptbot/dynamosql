@@ -257,7 +257,7 @@ export async function modifyTable(
   const created: string[] = [];
   for (const create of creates) {
     try {
-      signal?.throwIfAborted();
+      signal.throwIfAborted();
       await dynamodb.createIndex({
         table,
         index_name: create.name,
@@ -295,7 +295,7 @@ export async function modifyTable(
 
   for (const name of drops) {
     try {
-      signal?.throwIfAborted();
+      signal.throwIfAborted();
       await dynamodb.deleteIndex({ table, index_name: name });
       await dynamodb.waitForTable(table, {
         index_name: name,

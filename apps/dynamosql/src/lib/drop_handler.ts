@@ -94,7 +94,7 @@ export async function query(
       signal,
     });
     removeIndex(definition, index_name);
-    const result = await engine.modifyTable(definition);
+    const result = await engine.modifyTable({ ...definition, signal });
     return { affectedRows: result.affectedRows ?? 0 };
   } else {
     logger.error('unsupported:', ast);

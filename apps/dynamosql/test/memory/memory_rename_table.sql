@@ -1,0 +1,16 @@
+DROP DATABASE IF EXISTS mem_rename_a;
+DROP DATABASE IF EXISTS mem_rename_b;
+CREATE DATABASE mem_rename_a;
+CREATE DATABASE mem_rename_b;
+CREATE TABLE mem_rename_a.t (id INT PRIMARY KEY, v INT) ENGINE=MEMORY;
+INSERT INTO mem_rename_a.t VALUES (1, 10), (2, 20);
+ALTER TABLE mem_rename_a.t RENAME TO mem_rename_a.t2;
+SELECT * FROM mem_rename_a.t2 ORDER BY id;
+ALTER TABLE mem_rename_a.t2 RENAME TO mem_rename_b.t3;
+SELECT * FROM mem_rename_b.t3 ORDER BY id;
+SHOW TABLES FROM mem_rename_a;
+SHOW TABLES FROM mem_rename_b;
+INSERT INTO mem_rename_b.t3 VALUES (3, 30);
+SELECT * FROM mem_rename_b.t3 ORDER BY id;
+DROP DATABASE mem_rename_a;
+DROP DATABASE mem_rename_b;

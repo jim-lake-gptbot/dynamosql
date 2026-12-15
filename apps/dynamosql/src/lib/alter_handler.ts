@@ -498,6 +498,7 @@ export async function query(
     ...definition,
     newTable: renameTarget?.table,
     newDatabase: renameTarget?.database ?? undefined,
+    signal,
   });
   if (renameTarget && !isTemp) {
     await SchemaManager.renameTable({
@@ -509,6 +510,12 @@ export async function query(
       newDatabase: renameTarget.database ?? database,
       newTable: renameTarget.table,
     });
+  }
+  const renameOnly =
+    renameTarget !== undefined &&
+    ast.expr.every((entry) => (entry as ParsedClause).resource === 'table');
+  if (renameOnly && !isTemp) {
+    return { affectedRows: 0 };
   }
   return result.affectedRows === undefined
     ? undefined

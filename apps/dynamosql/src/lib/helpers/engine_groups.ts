@@ -4,6 +4,7 @@ import * as SchemaManager from '../schema_manager';
 
 import type { Engine } from '../engine';
 import type { DynamoDBClient } from '../handler_types';
+import type { Transaction } from '../transaction_manager';
 
 interface DatabaseTableObject {
   database: string | null | undefined;
@@ -33,4 +34,18 @@ export async function makeEngineGroups<T extends DatabaseTableObject>(
     }
   }
   return ret;
+}
+export async function beginWriteTables(
+  params: {
+    dynamodb: DynamoDBClient;
+    session: Session;
+    transaction: Transaction;
+    signal: AbortSignal;
+  },
+  list: { database: string; table: string }[]
+): Promise<void> {
+  const groups = await makeEngineGroups(params, list);
+  for (const group of groups) {
+    await group.engine.beginWrite({ ...params, list: group.list });
+  }
 }

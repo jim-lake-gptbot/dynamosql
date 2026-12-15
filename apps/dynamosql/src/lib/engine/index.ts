@@ -147,6 +147,13 @@ export interface TableData<T = Row> {
   table: string;
   data: { row_map: Map<string, T> };
 }
+export interface BeginWriteParams {
+  dynamodb: DynamoDBClient;
+  session: Session;
+  transaction: Transaction;
+  list: { database: string; table: string }[];
+  signal: AbortSignal;
+}
 export interface CommitParams<T = Row> {
   engine: Engine;
   dynamodb: DynamoDBClient;
@@ -196,7 +203,7 @@ export interface DropTableParams {
   table: string;
   session: Session;
   database: string;
-  signal?: AbortSignal;
+  signal: AbortSignal;
 }
 export interface KeyDef {
   name: string;
@@ -206,10 +213,14 @@ export type SortDirection = 'ASC' | 'DESC';
 export type IndexKeyPart =
   | { column: string; prefixLength: number | null; direction: SortDirection }
   | { expression: ExpressionValue; direction: SortDirection };
-export type ModifyTableParams = Omit<CreateTableParams, 'column_list'> & {
+export type ModifyTableParams = Omit<
+  CreateTableParams,
+  'column_list' | 'signal'
+> & {
   column_list: ColumnDefUpdateParam[];
   newTable?: string;
   newDatabase?: string;
+  signal: AbortSignal;
 };
 export interface ModifyTableResult {
   affectedRows?: number;
@@ -293,6 +304,7 @@ export interface OptimizeMessage {
 export interface Engine {
   commit(params: CommitParams): Promise<void>;
   rollback(params: CommitParams): Promise<void>;
+  beginWrite(params: BeginWriteParams): Promise<void>;
   getTableList(params: TableListParams): Promise<TableListEntry[]>;
   createTable(params: CreateTableParams): Promise<void>;
   dropTable(params: DropTableParams): Promise<void>;
@@ -312,6 +324,9 @@ const NullEngine: Engine = {
     throw new Error('unsupported');
   },
   rollback: async () => {
+    throw new Error('unsupported');
+  },
+  beginWrite: async () => {
     throw new Error('unsupported');
   },
   getTableList: async () => {
@@ -374,6 +389,9 @@ export function getDatabaseError(database: string): Engine {
     rollback: async () => {
       throw error;
     },
+    beginWrite: async () => {
+      throw error;
+    },
     getTableList: async () => {
       throw error;
     },
@@ -420,6 +438,9 @@ export function getTableError(table: string): Engine {
       throw error;
     },
     rollback: async () => {
+      throw error;
+    },
+    beginWrite: async () => {
       throw error;
     },
     getTableList: async () => {

@@ -11,6 +11,7 @@ import { vacuum } from './vacuum';
 
 import type {
   AffectedResult,
+  BeginWriteParams,
   ChangedResult,
   CommitParams,
   CreateTableParams,
@@ -31,6 +32,8 @@ import type {
 export async function commit(_params: CommitParams): Promise<void> {}
 
 export async function rollback(_params: CommitParams): Promise<void> {}
+
+export async function beginWrite(_params: BeginWriteParams): Promise<void> {}
 
 export async function getTableList(
   params: TableListParams

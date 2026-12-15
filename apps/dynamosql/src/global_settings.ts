@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 
 import { COLLATIONS } from './constants/mysql';
-import { SYSTEM_VARIABLE_TYPES } from './constants/system_variables';
+import {
+  LOCK_WAIT_TIMEOUT_DEFAULT,
+  SYSTEM_VARIABLE_TYPES,
+  toLockWaitTimeout,
+} from './constants/system_variables';
 import { SQLError } from './error';
 import { collationName, getCollation } from './lib/helpers/collation';
 
@@ -16,6 +20,7 @@ class GlobalSettings {
   private _collationConnection = COLLATIONS.UTF8MB4_0900_AI_CI;
   private _divPrecisionIncrement = 4;
   private _groupConcatMaxLen = 1024;
+  private _lockWaitTimeout = LOCK_WAIT_TIMEOUT_DEFAULT;
   private _sqlMode = 'NO_ENGINE_SUBSTITUTION';
   private _timeZone = process.env.TZ ?? SYSTEM_TIME_ZONE;
 
@@ -27,6 +32,9 @@ class GlobalSettings {
   }
   public get groupConcatMaxLen() {
     return this._groupConcatMaxLen;
+  }
+  public get lockWaitTimeout() {
+    return this._lockWaitTimeout;
   }
   public get timeZone() {
     return this._timeZone;
@@ -55,6 +63,8 @@ class GlobalSettings {
         return this.divPrecisionIncrement;
       case 'GROUP_CONCAT_MAX_LEN':
         return this.groupConcatMaxLen;
+      case 'LOCK_WAIT_TIMEOUT':
+        return this.lockWaitTimeout;
       case 'TIME_ZONE':
         return this.timeZone;
       case 'SQL_MODE':
@@ -68,7 +78,11 @@ class GlobalSettings {
     }
     return undefined;
   }
-  public setGlobalVariable(name: string, value: unknown) {
+  public setGlobalVariable(
+    name: string,
+    value: unknown,
+    strictAllTables = false
+  ) {
     const name_uc = name.toUpperCase();
     switch (name_uc) {
       case 'COLLATION_CONNECTION':
@@ -79,6 +93,9 @@ class GlobalSettings {
         return;
       case 'GROUP_CONCAT_MAX_LEN':
         this._groupConcatMaxLen = Number(value);
+        return;
+      case 'LOCK_WAIT_TIMEOUT':
+        this._lockWaitTimeout = toLockWaitTimeout(value, strictAllTables);
         return;
       case 'TIME_ZONE':
         this._timeZone = String(value);

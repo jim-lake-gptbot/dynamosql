@@ -1,7 +1,7 @@
 import { SQLError, NoSingleOperationError } from '../error';
 
 import { resolveReferences } from './helpers/column_ref_helper';
-import { makeEngineGroups } from './helpers/engine_groups';
+import { beginWriteTables, makeEngineGroups } from './helpers/engine_groups';
 import { runSelect } from './helpers/select_modify';
 import * as SchemaManager from './schema_manager';
 import * as TransactionManager from './transaction_manager';
@@ -49,6 +49,17 @@ async function _runDelete(
   if (!firstFrom || !isBaseFrom(firstFrom)) {
     throw new SQLError('Invalid from clause');
   }
+  const writeList = ast.from.flatMap((from) =>
+    isBaseFrom(from)
+      ? [
+          {
+            database: from.db ?? session.getCurrentDatabase() ?? '',
+            table: from.table,
+          },
+        ]
+      : []
+  );
+  await beginWriteTables({ dynamodb, session, transaction, signal }, writeList);
   const database = firstFrom.db ?? undefined;
   const table = firstFrom.table;
   const engine = await SchemaManager.getEngine({

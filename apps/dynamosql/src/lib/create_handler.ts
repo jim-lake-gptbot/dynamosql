@@ -153,7 +153,7 @@ async function _createIndex(
     isMemory: engine === Engine.getEngineByName('memory'),
     unprefixedKeyNames: new Set(names.map((name) => name.toLowerCase())),
   });
-  const result = await engine.modifyTable(definition);
+  const result = await engine.modifyTable({ ...definition, signal });
   return { affectedRows: result.affectedRows ?? 0 };
 }
 async function _createDatabase(
@@ -727,6 +727,7 @@ async function _createTable(
         database,
         table,
         is_temp: false,
+        signal,
       });
       throw err;
     }

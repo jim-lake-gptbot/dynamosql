@@ -1,6 +1,8 @@
+import * as DdlLock from './ddl_lock';
 import * as Storage from './storage';
 
 import type {
+  BeginWriteParams,
   CommitParams,
   OptimizeMessage,
   OptimizeTableParams,
@@ -13,24 +15,41 @@ export * from './insert';
 export * from './select';
 export * from './update';
 
+export async function beginWrite(params: BeginWriteParams): Promise<void> {
+  const { session, transaction, list, signal } = params;
+  const keyList = list
+    .filter(({ database, table }) => !session.getTempTable(database, table))
+    .map(({ database, table }) => `${database}.${table}`);
+  if (keyList.length === 0) {
+    return;
+  }
+  transaction.setData('memory', transaction.getData('memory') ?? {});
+  await DdlLock.acquireRead(transaction, keyList, session, signal);
+}
 export async function commit(params: CommitParams): Promise<void> {
   const { session, transaction } = params;
-  const txMap = transaction.getData<Storage.TxMap>('memory') ?? {};
-  const pending: { table: Storage.TableData; delta: Storage.Delta }[] = [];
-  for (const { database, table: name, delta } of Object.values(txMap)) {
-    const table = Storage.getTable(database, name, session);
-    if (table) {
-      pending.push({ table, delta });
+  try {
+    const txMap = transaction.getData<Storage.TxMap>('memory') ?? {};
+    const pending: { table: Storage.TableData; delta: Storage.Delta }[] = [];
+    for (const { database, table: name, delta } of Object.values(txMap)) {
+      const table = Storage.getTable(database, name, session);
+      if (table) {
+        pending.push({ table, delta });
+      }
     }
-  }
-  for (const { table, delta } of pending) {
-    Storage.validateDelta(table, delta);
-  }
-  for (const { table, delta } of pending) {
-    Storage.applyDelta(table, delta);
+    for (const { table, delta } of pending) {
+      Storage.validateDelta(table, delta);
+    }
+    for (const { table, delta } of pending) {
+      Storage.applyDelta(table, delta);
+    }
+  } finally {
+    DdlLock.releaseTransaction(params.transaction);
   }
 }
-export async function rollback(_params: CommitParams): Promise<void> {}
+export async function rollback(params: CommitParams): Promise<void> {
+  DdlLock.releaseTransaction(params.transaction);
+}
 
 export async function optimizeTable(
   _params: OptimizeTableParams

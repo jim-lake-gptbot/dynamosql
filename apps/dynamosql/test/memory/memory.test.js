@@ -561,6 +561,7 @@ describe('Temp', function () {
     'memory_alter_modify.sql',
     'memory_alter_default.sql',
     'memory_alter_multi.sql',
+    'memory_rename_table.sql',
     'memory_alter_pk.sql',
     'memory_alter_drop.sql',
     'memory_alter_change.sql',

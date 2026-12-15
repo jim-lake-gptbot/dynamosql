@@ -26,4 +26,4 @@ A transaction records the rows it inserts, changes, and deletes. Its reads see t
 
 COMMIT applies those row changes to the table, so transactions that change different rows both keep their changes. The engine has no row locks yet. When two open transactions change the same row, or insert the same primary key or unique value, the result is not defined: the last COMMIT wins for a changed row, and a COMMIT that would create a duplicate unique value fails with a duplicate-entry error and applies none of its changes. InnoDB makes the second transaction wait instead.
 
-ALTER TABLE or DROP TABLE while another session has uncommitted changes to the same table is not defined. InnoDB waits for that session on a metadata lock.
+DDL on a table waits for every open transaction that has written to it, as InnoDB's metadata lock does. A transaction that has only run plain `SELECT` on a table does not block DDL on it; InnoDB blocks it. Lock state is not visible in `performance_schema.metadata_locks`.

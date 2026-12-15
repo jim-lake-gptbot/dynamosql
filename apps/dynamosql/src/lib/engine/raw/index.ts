@@ -1,4 +1,5 @@
 import type {
+  BeginWriteParams,
   CommitParams,
   OptimizeMessage,
   OptimizeTableParams,
@@ -13,6 +14,8 @@ export * from './update';
 export async function commit(_params: CommitParams): Promise<void> {}
 
 export async function rollback(_params: CommitParams): Promise<void> {}
+
+export async function beginWrite(_params: BeginWriteParams): Promise<void> {}
 
 export async function optimizeTable(
   _params: OptimizeTableParams

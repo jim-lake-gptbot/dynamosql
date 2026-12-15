@@ -11,6 +11,7 @@ import {
   MEMORY_ENGINE_COLLATIONS,
   toMemoryColumnDef,
 } from './ddl';
+import * as DdlLock from './ddl_lock';
 import * as Storage from './storage';
 
 import type { CellConvertFlags } from '../helpers/cell_convert';
@@ -67,6 +68,23 @@ const CHAR_TYPES = new Set([
 ]);
 
 export async function modifyTable(
+  params: ModifyTableParams
+): Promise<ModifyTableResult> {
+  const { session, database, table, signal } = params;
+  if (session.getTempTable(database, table)) {
+    return modifyTableLocked(params);
+  }
+  const newDatabase = params.newDatabase ?? database;
+  const newName = params.newTable ?? table;
+  const keys = [
+    ...new Set([`${database}.${table}`, `${newDatabase}.${newName}`]),
+  ];
+  return DdlLock.withWrite(keys, session, signal, () =>
+    modifyTableLocked(params)
+  );
+}
+
+async function modifyTableLocked(
   params: ModifyTableParams
 ): Promise<ModifyTableResult> {
   const { session, database, table, signal } = params;
@@ -129,7 +147,7 @@ export async function modifyTable(
   let nextAutoIncrement = BigInt(data.nextAutoIncrement);
 
   for (const { source, column } of entries) {
-    signal?.throwIfAborted();
+    signal.throwIfAborted();
     if (source) {
       const sameStorage = _sameStorage(source, column);
       const textToText =
@@ -170,7 +188,7 @@ export async function modifyTable(
       const filler = createColumnDefaultFiller({
         columns: column_list,
         session,
-        signal: signal ?? new AbortController().signal,
+        signal,
         convertFlags: fillFlags,
       });
       const targets = new Set([column.name_lc]);
@@ -348,6 +366,7 @@ export async function modifyTable(
   });
 
   Object.assign(data, {
+    database: newDatabase,
     table: newName,
     collation: params.collation,
     comment: params.comment ?? '',

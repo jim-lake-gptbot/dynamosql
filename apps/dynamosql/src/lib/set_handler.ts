@@ -110,7 +110,11 @@ async function _handleAssignment(
     );
   } else if (prefix === '@@' || prefix === null) {
     if (scope === 'global') {
-      GlobalSettings.setGlobalVariable(String(name), value);
+      GlobalSettings.setGlobalVariable(
+        String(name),
+        value,
+        session.strictAllTablesMode
+      );
     } else if (scope === 'session' || scope === 'local' || !scope) {
       const was_autocommit = session.autocommit;
       session.setSessionVariable(String(name), value);

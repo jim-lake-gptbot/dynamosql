@@ -49,6 +49,7 @@ free_specs=(
   test/memory/memory.test.js
   test/memory/memory_multi_commit.test.ts
 )
+lock_specs=( test/lock/ddl_lock.test.ts )
 raw_specs=(
   test/expression/expression_raw.test.js
   test/select/select.test.js
@@ -111,7 +112,7 @@ exclusive_specs=(
   test/unit_misc/unit_query.test.ts
 )
 
-assigned=" ${free_unit_specs[*]} ${free_specs[*]} ${raw_specs[*]} ${raw_unit_specs[*]} ${mvcc_specs[*]} ${slow_mvcc_specs[*]} ${slow_mvcc_misc_specs[*]} ${slow_raw_only_specs[*]} ${exclusive_specs[*]} ${globals_specs[*]} "
+assigned=" ${free_unit_specs[*]} ${free_specs[*]} ${lock_specs[*]} ${raw_specs[*]} ${raw_unit_specs[*]} ${mvcc_specs[*]} ${slow_mvcc_specs[*]} ${slow_mvcc_misc_specs[*]} ${slow_raw_only_specs[*]} ${exclusive_specs[*]} ${globals_specs[*]} "
 unassigned=()
 while IFS= read -r spec; do
   [[ "$assigned" == *" $spec "* ]] || unassigned+=("$spec")
@@ -162,6 +163,7 @@ if [ "${TEST_RUN_SLOW:-}" = "1" ]; then
   done
   launch raw TEST_SQL_EXCLUDE=insert_numeric_key_error.sql,insert_numeric_key_ignore.sql,join_right_raw.sql -- "${raw_specs[@]}" "${raw_unit_specs[@]}"
   launch free0 TEST_NAMESPACE_PREFIX=t_free_ -- "${free_specs[@]}" "${free_unit_specs[@]}"
+  launch lock TEST_NAMESPACE_PREFIX=t_lock_ -- "${lock_specs[@]}"
   launch mvcc -- "${mvcc_specs[@]}"
   exclusive_env=(TEST_REGISTRATION=fast)
 else
@@ -173,6 +175,7 @@ else
   for ((i = 0; i < shards; i++)); do
     launch "free$i" TEST_NAMESPACE_PREFIX=t_free_ TEST_MVCC_BOOTSTRAP=1 TEST_SHARD_COUNT=$shards TEST_SHARD_INDEX=$i -- --require test/shard_hooks.ts "${free_specs[@]}"
   done
+  launch lock TEST_NAMESPACE_PREFIX=t_lock_ -- "${lock_specs[@]}"
   launch mvcc -- "${mvcc_specs[@]}"
 fi
 

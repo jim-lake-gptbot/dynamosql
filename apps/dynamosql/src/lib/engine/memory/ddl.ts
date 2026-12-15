@@ -31,6 +31,7 @@ import type { MysqlValue } from '@/lib/types/value_type';
 
 import { cellConvert } from '../helpers/cell_convert';
 
+import * as DdlLock from './ddl_lock';
 import * as Storage from './storage';
 
 import type {
@@ -185,11 +186,18 @@ export async function createTable(params: CreateTableParams): Promise<void> {
   }
 }
 export async function dropTable(params: DropTableParams): Promise<void> {
-  const { session, database, table } = params;
+  const { session, database, table, signal } = params;
   if (session.getTempTable(database, table)) {
     session.deleteTempTable(database, table);
   } else {
-    Storage.deleteTable(database, table);
+    await DdlLock.withWrite(
+      [`${database}.${table}`],
+      session,
+      signal,
+      async () => {
+        Storage.deleteTable(database, table);
+      }
+    );
   }
 }
 

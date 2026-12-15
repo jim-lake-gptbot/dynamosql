@@ -115,6 +115,15 @@ async function _runInsert(
   const firstTable = tableArray[0];
   const table =
     firstTable && 'table' in firstTable ? firstTable.table : undefined;
+  if (params.database && table) {
+    await engine.beginWrite({
+      dynamodb,
+      session,
+      transaction,
+      list: [{ database: params.database, table }],
+      signal,
+    });
+  }
   let list: CellRow[];
   const subqueryValues: SubqueryValues = new Map();
   for (const item of ast.set ?? []) {
