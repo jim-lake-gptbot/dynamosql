@@ -19,3 +19,11 @@ Memory table columns support only these collations:
 - `binary` (binary strings, such as `VARBINARY` and `BLOB` columns)
 
 Any other column collation fails with `ER_UNKNOWN_COLLATION` and the message `Engine doesn't support collation '<name>'`. This applies to `CREATE TEMPORARY TABLE`, `ENGINE=MEMORY` tables, and `ALTER TABLE ... ADD COLUMN`. MySQL accepts the other collations, so this is a design choice, not a match to MySQL.
+
+## Concurrent transactions
+
+A transaction records the rows it inserts, changes, and deletes. Its reads see the latest committed rows of other sessions plus its own changes. There are no snapshot reads, so a plain `SELECT` inside a transaction sees rows that other sessions commit after the transaction started. InnoDB reads from a snapshot instead.
+
+COMMIT applies those row changes to the table, so transactions that change different rows both keep their changes. The engine has no row locks yet. When two open transactions change the same row, or insert the same primary key or unique value, the result is not defined: the last COMMIT wins for a changed row, and a COMMIT that would create a duplicate unique value fails with a duplicate-entry error and applies none of its changes. InnoDB makes the second transaction wait instead.
+
+ALTER TABLE or DROP TABLE while another session has uncommitted changes to the same table is not defined. InnoDB waits for that session on a metadata lock.

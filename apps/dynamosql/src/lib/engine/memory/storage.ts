@@ -88,10 +88,19 @@ export interface TableData extends TableState {
   primary_key: PrimaryKey;
   nextAutoIncrement: number | bigint;
 }
+export interface Delta {
+  rows: Map<HashUniqueMakeKeyResult, CellRow>;
+  removed: Set<HashUniqueMakeKeyResult>;
+  indexList: MemoryIndex[];
+}
+export interface TableView {
+  data: TableData;
+  delta: Delta;
+}
 export interface TxData {
   database: string;
   table: string;
-  data: Partial<TableData>;
+  delta: Delta;
 }
 export type TxMap = Record<string, TxData>;
 
@@ -100,22 +109,13 @@ export const g_tableMap = new Map<string, TableData>();
 export function getTable(
   database: string,
   table: string,
-  session: Session,
-  transaction: Transaction | null
+  session: Session
 ): TableData | null {
-  const data =
+  return (
     session.getTempTable<TableData>(database, table) ??
-    g_tableMap.get(`${database}.${table}`);
-  if (data) {
-    const updates =
-      transaction?.getData<TxMap>('memory')?.[`${database}.${table}`]?.data;
-    if (updates) {
-      return Object.assign({}, data, updates);
-    } else {
-      return data;
-    }
-  }
-  return null;
+    g_tableMap.get(`${database}.${table}`) ??
+    null
+  );
 }
 export function updateTableData(
   database: string,
@@ -123,22 +123,65 @@ export function updateTableData(
   session: Session,
   updates: Partial<TableData>
 ): void {
-  const data =
-    session.getTempTable<TableData>(database, table) ??
-    g_tableMap.get(`${database}.${table}`);
+  const data = getTable(database, table, session);
   if (data) {
     Object.assign(data, updates);
   }
 }
-export function txSaveData(
+export function emptyDelta(data: TableState): Delta {
+  return {
+    rows: new Map(),
+    removed: new Set(),
+    indexList: data.indexList.map((index) => ({
+      ...index,
+      map:
+        index.map instanceof BTree
+          ? new BTree<IndexKey, HashUniqueMakeKeyResult>(
+              undefined,
+              index.map._compare
+            )
+          : new Map(),
+    })),
+  };
+}
+export function getView(
+  database: string,
+  table: string,
+  session: Session,
+  transaction: Transaction | null
+): TableView | null {
+  const data = getTable(database, table, session);
+  if (!data) {
+    return null;
+  }
+  const delta =
+    transaction?.getData<TxMap>('memory')?.[`${database}.${table}`]?.delta;
+  return { data, delta: delta ?? emptyDelta(data) };
+}
+export function forkView(view: TableView): TableView {
+  const { data, delta } = view;
+  return {
+    data,
+    delta: {
+      rows: new Map(delta.rows),
+      removed: new Set(delta.removed),
+      indexList: delta.indexList.map((index) => ({
+        ...index,
+        map:
+          index.map instanceof BTree ? index.map.clone() : new Map(index.map),
+      })),
+    },
+  };
+}
+export function saveView(
   database: string,
   table: string,
   transaction: Transaction | null,
-  data: Partial<TableData>
+  view: TableView
 ): void {
   if (transaction) {
     const existing = transaction.getData<TxMap>('memory') ?? {};
-    existing[`${database}.${table}`] = { database, table, data };
+    existing[`${database}.${table}`] = { database, table, delta: view.delta };
     transaction.setData('memory', existing);
   }
 }
@@ -153,15 +196,6 @@ export function deleteTable(database: string, table: string): void {
   g_tableMap.delete(`${database}.${table}`);
 }
 
-export function cloneState(data: TableState): TableState {
-  return {
-    row_map: new Map(data.row_map),
-    indexList: data.indexList.map((index) => ({
-      ...index,
-      map: index.map instanceof BTree ? index.map.clone() : new Map(index.map),
-    })),
-  };
-}
 export function primaryKeyOf(
   primary_key: PrimaryKey,
   row: CellRow
@@ -219,22 +253,138 @@ export function indexAdd(
   map.set(key, [...(map.get(key) ?? []), primaryKey]);
 }
 
+export function viewGet(
+  view: TableView,
+  key: HashUniqueMakeKeyResult
+): CellRow | undefined {
+  const { data, delta } = view;
+  const row = delta.rows.get(key);
+  if (row) {
+    return row;
+  }
+  if (delta.removed.has(key)) {
+    return undefined;
+  }
+  return data.row_map.get(key);
+}
+export function viewSize(view: TableView): number {
+  const { data, delta } = view;
+  let size = data.row_map.size;
+  for (const key of delta.removed) {
+    if (data.row_map.has(key) && !delta.rows.has(key)) {
+      size--;
+    }
+  }
+  for (const key of delta.rows.keys()) {
+    if (!data.row_map.has(key)) {
+      size++;
+    }
+  }
+  return size;
+}
+export function* viewEntries(
+  view: TableView
+): Iterable<[HashUniqueMakeKeyResult, CellRow]> {
+  const { data, delta } = view;
+  for (const [key, row] of data.row_map) {
+    const own = delta.rows.get(key);
+    if (own) {
+      yield [key, own];
+    } else if (!delta.removed.has(key)) {
+      yield [key, row];
+    }
+  }
+  for (const [key, row] of delta.rows) {
+    if (!data.row_map.has(key)) {
+      yield [key, row];
+    }
+  }
+}
+export function viewIndexFind(
+  view: TableView,
+  index: MemoryIndex,
+  key: IndexKey
+): HashUniqueMakeKeyResult | undefined {
+  const { delta } = view;
+  const deltaIndex = delta.indexList.find((item) => item.name === index.name);
+  const own = deltaIndex ? indexFind(deltaIndex.map, key) : undefined;
+  if (own !== undefined) {
+    return own;
+  }
+  const shared = indexFind(index.map, key);
+  if (
+    shared !== undefined &&
+    !delta.rows.has(shared) &&
+    !delta.removed.has(shared)
+  ) {
+    return shared;
+  }
+  return undefined;
+}
+export function* viewOrderedEntries(
+  view: TableView,
+  index: MemoryIndex,
+  desc: boolean
+): Iterable<[HashUniqueMakeKeyResult, CellRow]> {
+  const { data, delta } = view;
+  const { map } = index;
+  if (!(map instanceof BTree)) {
+    return;
+  }
+  const deltaIndex = delta.indexList.find((item) => item.name === index.name);
+  const deltaMap = deltaIndex?.map;
+  const compare = map._compare;
+  const shared = desc ? map.entriesReversed() : map.entries();
+  let own: Iterator<[IndexKey, HashUniqueMakeKeyResult]> = [][
+    Symbol.iterator
+  ]();
+  if (deltaMap instanceof BTree) {
+    own = desc ? deltaMap.entriesReversed() : deltaMap.entries();
+  }
+  let sharedNext = shared.next();
+  let ownNext = own.next();
+  while (!sharedNext.done || !ownNext.done) {
+    let takeOwn = ownNext.done !== true;
+    if (!sharedNext.done && !ownNext.done) {
+      const order = compare(sharedNext.value[0], ownNext.value[0]);
+      takeOwn = desc ? order <= 0 : order >= 0;
+    } else if (!sharedNext.done) {
+      takeOwn = false;
+    }
+    if (takeOwn && !ownNext.done) {
+      const key = ownNext.value[1];
+      ownNext = own.next();
+      const row = delta.rows.get(key);
+      if (row) {
+        yield [key, row];
+      }
+    } else if (!sharedNext.done) {
+      const key = sharedNext.value[1];
+      sharedNext = shared.next();
+      const row = data.row_map.get(key);
+      if (row && !delta.rows.has(key) && !delta.removed.has(key)) {
+        yield [key, row];
+      }
+    }
+  }
+}
+
 export function findConflicts(
-  state: TableState,
+  view: TableView,
   row: CellRow,
   primary_key: PrimaryKey,
   self?: HashUniqueMakeKeyResult
 ): HashUniqueMakeKeyResult[] {
   const keys = new Set<HashUniqueMakeKeyResult>();
   const pk = primaryKeyOf(primary_key, row);
-  if (primary_key.columns.length > 0 && state.row_map.has(pk)) {
+  if (primary_key.columns.length > 0 && viewGet(view, pk) !== undefined) {
     keys.add(pk);
   }
-  for (const index of state.indexList) {
+  for (const index of view.data.indexList) {
     if (!index.unique) {
       continue;
     }
-    const found = indexFind(index.map, index.keyOf(row, pk));
+    const found = viewIndexFind(view, index, index.keyOf(row, pk));
     if (found !== undefined) {
       keys.add(found);
     }
@@ -242,17 +392,17 @@ export function findConflicts(
   return [...keys].filter((key) => key !== self);
 }
 export function duplicateEntryError(
-  state: TableState,
+  view: TableView,
   row: CellRow,
   primary_key: PrimaryKey
 ): SQLError {
   const pk = primaryKeyOf(primary_key, row);
-  if (primary_key.columns.length === 0 || !state.row_map.has(pk)) {
-    for (const index of state.indexList) {
+  if (primary_key.columns.length === 0 || viewGet(view, pk) === undefined) {
+    for (const index of view.data.indexList) {
       if (!index.unique) {
         continue;
       }
-      if (indexFind(index.map, index.keyOf(row, pk)) !== undefined) {
+      if (viewIndexFind(view, index, index.keyOf(row, pk)) !== undefined) {
         const values = index.column_list.map((name) => row[name]);
         return new SQLError({
           err: 'dup_primary_key_entry',
@@ -267,58 +417,97 @@ export function duplicateEntryError(
   });
 }
 export function appendRow(
-  state: TableState,
+  view: TableView,
   row: CellRow,
   primary_key: PrimaryKey,
   key: HashUniqueMakeKeyResult = primaryKeyOf(primary_key, row)
 ): void {
-  _setRow(state, key, row);
+  _setViewRow(view, key, row);
 }
 export function replaceRow(
-  state: TableState,
+  view: TableView,
   key: HashUniqueMakeKeyResult,
   row: CellRow,
   primary_key: PrimaryKey
 ): void {
-  const old_row = state.row_map.get(key);
-  if (!old_row) {
+  if (!viewGet(view, key)) {
     return;
   }
-  _unsetIndexes(state, old_row, key);
   const new_key =
     primary_key.columns.length === 0 ? key : primaryKeyOf(primary_key, row);
   if (new_key !== key) {
-    state.row_map.delete(key);
+    removeRow(view, key);
   }
-  _setRow(state, new_key, row);
+  _setViewRow(view, new_key, row);
 }
-export function removeRow(
-  state: TableState,
-  key: HashUniqueMakeKeyResult
-): void {
-  const old_row = state.row_map.get(key);
-  if (old_row) {
-    _unsetIndexes(state, old_row, key);
+export function removeRow(view: TableView, key: HashUniqueMakeKeyResult): void {
+  const { data, delta } = view;
+  const own = delta.rows.get(key);
+  if (own) {
+    _removeFromIndexes(delta.indexList, own, key);
+    delta.rows.delete(key);
   }
-  state.row_map.delete(key);
+  if (data.row_map.has(key)) {
+    delta.removed.add(key);
+  }
+}
+export function validateDelta(data: TableData, delta: Delta): void {
+  const view: TableView = { data, delta: emptyDelta(data) };
+  for (const [key, row] of delta.rows) {
+    const conflicts = findConflicts(view, row, data.primary_key, key).filter(
+      (other) => !delta.rows.has(other) && !delta.removed.has(other)
+    );
+    if (conflicts.length > 0) {
+      throw duplicateEntryError(view, row, data.primary_key);
+    }
+  }
+}
+export function applyDelta(data: TableData, delta: Delta): void {
+  for (const key of delta.removed) {
+    const old = data.row_map.get(key);
+    if (old && !delta.rows.has(key)) {
+      _removeFromIndexes(data.indexList, old, key);
+      data.row_map.delete(key);
+    }
+  }
+  for (const [key, row] of delta.rows) {
+    const old = data.row_map.get(key);
+    if (old) {
+      _removeFromIndexes(data.indexList, old, key);
+    }
+    data.row_map.set(key, row);
+    _addToIndexes(data.indexList, row, key);
+  }
 }
 
-function _setRow(
-  state: TableState,
+function _setViewRow(
+  view: TableView,
   key: HashUniqueMakeKeyResult,
   row: CellRow
 ): void {
-  state.row_map.set(key, row);
-  for (const index of state.indexList) {
-    indexAdd(index.map, index.keyOf(row, key), key);
+  const { delta } = view;
+  const old = delta.rows.get(key);
+  if (old) {
+    _removeFromIndexes(delta.indexList, old, key);
   }
+  delta.rows.set(key, row);
+  _addToIndexes(delta.indexList, row, key);
 }
-function _unsetIndexes(
-  state: TableState,
+function _addToIndexes(
+  indexList: MemoryIndex[],
   row: CellRow,
   key: HashUniqueMakeKeyResult
 ): void {
-  for (const index of state.indexList) {
+  for (const index of indexList) {
+    indexAdd(index.map, index.keyOf(row, key), key);
+  }
+}
+function _removeFromIndexes(
+  indexList: MemoryIndex[],
+  row: CellRow,
+  key: HashUniqueMakeKeyResult
+): void {
+  for (const index of indexList) {
     const index_key = index.keyOf(row, key);
     if (index.map instanceof BTree) {
       index.map.delete(index_key);

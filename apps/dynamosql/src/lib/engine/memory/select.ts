@@ -2,7 +2,6 @@ import BTree from 'sorted-btree';
 
 import { SQLError } from '@/error';
 import type { EvaluationState } from '@/lib/expression/evaluate';
-import type { HashUniqueMakeKeyResult } from '@/lib/helpers/hash_unique_index';
 import { staticCell } from '@/lib/helpers/run_value';
 
 import { cellConvert } from '../helpers/cell_convert';
@@ -20,7 +19,7 @@ import type {
   CellRow,
   CellValue,
 } from '..';
-import type { IndexKey, TableData } from './storage';
+import type { TableData } from './storage';
 import type { BaseFrom, ExpressionValue } from 'node-sql-parser/build/mysql';
 
 const BATCH_SIZE = 1000;
@@ -69,10 +68,11 @@ function _getFromTable(params: RowListParams & { from: BaseFrom }): {
 } {
   const { session, signal, from, list, where, orderBy, transaction } = params;
   const { db, table } = from;
-  const data = Storage.getTable(db ?? '', table, session, transaction);
-  if (!data) {
+  const view = Storage.getView(db ?? '', table, session, transaction);
+  if (!view) {
     throw new SQLError('table_not_found');
   }
+  const { data } = view;
   const tableInfo: QueryTableInfo = {
     isCaseSensitive: false,
     is_open: false,
@@ -94,7 +94,7 @@ function _getFromTable(params: RowListParams & { from: BaseFrom }): {
   if (pkRow) {
     const pkCells = pkNames.map((name) => pkRow[name] ?? null);
     const key = Storage.lookupKeyOf(data, pkCells, session.timeZone);
-    const row = data.row_map.get(key);
+    const row = Storage.viewGet(view, key);
     return { entries: row ? [[key, row]] : [], tableInfo };
   }
 
@@ -103,8 +103,8 @@ function _getFromTable(params: RowListParams & { from: BaseFrom }): {
       ? _probeRow(index.column_list, cells)
       : undefined;
     if (indexRow) {
-      const key = Storage.indexFind(index.map, index.keyOf(indexRow, ''));
-      const row = key === undefined ? undefined : data.row_map.get(key);
+      const key = Storage.viewIndexFind(view, index, index.keyOf(indexRow, ''));
+      const row = key === undefined ? undefined : Storage.viewGet(view, key);
       return {
         entries: row && key !== undefined ? [[key, row]] : [],
         tableInfo,
@@ -112,54 +112,36 @@ function _getFromTable(params: RowListParams & { from: BaseFrom }): {
     }
   }
   const orderSpec = orderBy?.get(from);
-  const orderedMap = orderSpec ? _orderedMap(data, orderSpec) : undefined;
-  if (orderSpec && orderedMap) {
+  const sameDirection =
+    orderSpec?.every((item) => item.direction === orderSpec[0]?.direction) ??
+    false;
+  const orderedIndex =
+    orderSpec && sameDirection
+      ? data.indexList.find(
+          (index) =>
+            index.map instanceof BTree &&
+            orderSpec.length <= index.column_list.length &&
+            orderSpec.every((item, i) => {
+              const name = index.column_list[i];
+              const column = data.column_list.find(
+                (col) => col.name_lc === name
+              );
+              return (
+                item.column.toLowerCase() === name &&
+                ORDERED_COLUMN_TYPES.includes(column?.mysqlType ?? '')
+              );
+            })
+        )
+      : undefined;
+  if (orderSpec && orderedIndex) {
     const desc = orderSpec[0]?.direction === 'DESC';
     return {
-      entries: _indexRows(data, orderedMap, desc),
+      entries: Storage.viewOrderedEntries(view, orderedIndex, desc),
       tableInfo,
       order: orderSpec,
     };
   }
-  return { entries: data.row_map.entries(), tableInfo };
-}
-function _orderedMap(
-  data: TableData,
-  spec: OrderBySpec
-): BTree<IndexKey, HashUniqueMakeKeyResult> | undefined {
-  if (spec.some((item) => item.direction !== spec[0]?.direction)) {
-    return undefined;
-  }
-  for (const index of data.indexList) {
-    if (
-      index.map instanceof BTree &&
-      spec.length <= index.column_list.length &&
-      spec.every((item, i) => {
-        const name = index.column_list[i];
-        const column = data.column_list.find((col) => col.name_lc === name);
-        return (
-          item.column.toLowerCase() === name &&
-          ORDERED_COLUMN_TYPES.includes(column?.mysqlType ?? '')
-        );
-      })
-    ) {
-      return index.map;
-    }
-  }
-  return undefined;
-}
-function* _indexRows(
-  data: TableData,
-  map: BTree<IndexKey, HashUniqueMakeKeyResult>,
-  desc: boolean
-): Iterable<[RowKey, CellRow]> {
-  const entries = desc ? map.entriesReversed() : map.entries();
-  for (const [, key] of entries) {
-    const row = data.row_map.get(key);
-    if (row) {
-      yield [key, row];
-    }
-  }
+  return { entries: Storage.viewEntries(view), tableInfo };
 }
 function _probeRow(
   names: string[],

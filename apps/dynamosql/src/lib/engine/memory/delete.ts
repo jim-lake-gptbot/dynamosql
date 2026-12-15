@@ -21,16 +21,16 @@ export async function multipleDelete(
 
   for (const changes of list) {
     const { database, table, delete_list } = changes;
-    const data = Storage.getTable(database, table, session, transaction);
+    const view = Storage.getView(database, table, session, transaction);
 
-    if (!data) {
+    if (!view) {
       throw new SQLError('table_not_found');
     }
 
-    const state = Storage.cloneState(data);
+    const state = Storage.forkView(view);
 
     for (const delete_key of delete_list) {
-      if (state.row_map.has(delete_key)) {
+      if (Storage.viewGet(state, delete_key) !== undefined) {
         Storage.removeRow(state, delete_key);
         affectedRows++;
       } else {
@@ -43,7 +43,7 @@ export async function multipleDelete(
       }
     }
 
-    Storage.txSaveData(database, table, transaction, state);
+    Storage.saveView(database, table, transaction, state);
   }
 
   return { affectedRows };

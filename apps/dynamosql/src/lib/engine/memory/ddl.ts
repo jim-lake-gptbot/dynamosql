@@ -58,13 +58,14 @@ export async function getTableInfo(
   params: TableInfoParams
 ): Promise<TableInfo> {
   const { session, database, table } = params;
-  const data = Storage.getTable(
+  const view = Storage.getView(
     database,
     table,
     session,
     session.getTransaction()
   );
-  if (data) {
+  if (view) {
+    const { data } = view;
     return {
       table,
       collation: data.collation,
@@ -82,7 +83,7 @@ export async function getTableInfo(
         type: index.type,
       })),
       is_open: false,
-      rowCount: BigInt(data.row_map.size),
+      rowCount: BigInt(Storage.viewSize(view)),
       tableSize: 0n,
     };
   }

@@ -47,6 +47,7 @@ free_specs=(
   test/expression/get_value_phase1.test.js
   test/ctas_types/ctas_types.test.js
   test/memory/memory.test.js
+  test/memory/memory_multi_commit.test.ts
 )
 raw_specs=(
   test/expression/expression_raw.test.js

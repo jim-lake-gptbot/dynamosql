@@ -117,10 +117,17 @@ interface InternalCommitParams {
   session: Session;
 }
 export async function commit(params: InternalCommitParams): Promise<void> {
-  await _txEach(params, async ({ engine, ...other }) => {
-    // Cast necessary: TypeScript doesn't track that destructuring removes 'engine'
-    await engine.commit(other as CommitParams);
-  });
+  try {
+    await _txEach(params, async ({ engine, ...other }) => {
+      // Cast necessary: TypeScript doesn't track that destructuring removes 'engine'
+      await engine.commit(other as CommitParams);
+    });
+  } catch (err) {
+    await rollback(params).catch(() => {
+      params.session.setTransaction(null);
+    });
+    throw err;
+  }
 }
 export async function rollback(params: InternalCommitParams): Promise<void> {
   await _txEach(params, async ({ engine, ...other }) => {

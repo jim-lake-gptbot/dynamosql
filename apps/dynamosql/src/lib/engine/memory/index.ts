@@ -14,12 +14,20 @@ export * from './select';
 export * from './update';
 
 export async function commit(params: CommitParams): Promise<void> {
-  const { session, data } = params;
-  for (const key in data) {
-    const entry = data[key];
-    if (entry) {
-      Storage.updateTableData(entry.database, entry.table, session, entry.data);
+  const { session, transaction } = params;
+  const txMap = transaction.getData<Storage.TxMap>('memory') ?? {};
+  const pending: { table: Storage.TableData; delta: Storage.Delta }[] = [];
+  for (const { database, table: name, delta } of Object.values(txMap)) {
+    const table = Storage.getTable(database, name, session);
+    if (table) {
+      pending.push({ table, delta });
     }
+  }
+  for (const { table, delta } of pending) {
+    Storage.validateDelta(table, delta);
+  }
+  for (const { table, delta } of pending) {
+    Storage.applyDelta(table, delta);
   }
 }
 export async function rollback(_params: CommitParams): Promise<void> {}

@@ -24,23 +24,23 @@ export async function multipleUpdate(
 
   for (const changes of list) {
     const { database, table, update_list } = changes;
-    const data = Storage.getTable(database, table, session, transaction);
-    if (!data) {
+    const view = Storage.getView(database, table, session, transaction);
+    if (!view) {
       throw new SQLError('table_not_found');
     }
-    const state = Storage.cloneState(data);
+    const state = Storage.forkView(view);
 
     for (const update of update_list) {
       const { set_list } = update;
       const update_key = update.key;
-      const old_row = state.row_map.get(update_key);
+      const old_row = Storage.viewGet(state, update_key);
 
       if (old_row) {
         const new_row = Object.assign({}, old_row);
         let changed = false;
 
         for (const set of set_list) {
-          const column = data.column_list.find(
+          const column = view.data.column_list.find(
             (col) => col.name_lc === set.column.toLowerCase()
           );
           if (!column) {
@@ -58,17 +58,25 @@ export async function multipleUpdate(
         }
 
         if (
-          Storage.findConflicts(state, new_row, data.primary_key, update_key)
-            .length
+          Storage.findConflicts(
+            state,
+            new_row,
+            view.data.primary_key,
+            update_key
+          ).length
         ) {
           if (!ignore) {
-            throw Storage.duplicateEntryError(state, new_row, data.primary_key);
+            throw Storage.duplicateEntryError(
+              state,
+              new_row,
+              view.data.primary_key
+            );
           }
           affectedRows++;
           continue;
         }
 
-        Storage.replaceRow(state, update_key, new_row, data.primary_key);
+        Storage.replaceRow(state, update_key, new_row, view.data.primary_key);
         affectedRows++;
         if (changed) {
           changedRows++;
@@ -83,7 +91,7 @@ export async function multipleUpdate(
       }
     }
 
-    Storage.txSaveData(database, table, transaction, state);
+    Storage.saveView(database, table, transaction, state);
   }
 
   return { affectedRows, changedRows };
