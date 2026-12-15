@@ -148,7 +148,7 @@
   },
   "scripts": {
     "start": "rollup -c -w",
-    "build": "npm run lint && node typegen.js && rollup -c",
+    "build": "npm run lint && npm run typecheck:src && node typegen.js && rollup -c",
     "test": "npm run lint && npm run test:only",
     "test:only": "mocha --require tsx/cjs --require ./test/setup.js --reporter-option maxDiffSize=1000000 \"test/**/*.spec.js\"",
     "test:types:mysql": "npm run generate:guards:mysql && npx tsx --test test/types/mysql/*.spec.ts",
@@ -159,7 +159,8 @@
     "coverLocal": "cross-env NODE_ENV=coverage nyc --reporter=lcov --reporter=text npm run test:only",
     "cover:run": "cross-env NODE_ENV=coverage nyc --reporter=text-lcov npm run test:only",
     "cover": "npm run cover:run && nyc report --reporter=text-lcov | coveralls",
-    "release": "npm run build && npm publish"
+    "release": "npm run build && npm publish",
+    "typecheck:src": "tsc --noEmit -p tsconfig.src.json"
   },
   "repository": {
     "type": "git",
@@ -216,7 +217,7 @@
     "rollup-plugin-peggy": "^6.2.0",
     "ts-auto-guard": "^5.1.3",
     "tsx": "^4.21.0",
-    "typescript": "^5.9.3"
+    "typescript": "^7.0.2"
   },
   "nyc": {
     "include": [

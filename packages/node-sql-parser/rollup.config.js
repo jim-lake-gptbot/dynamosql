@@ -53,6 +53,14 @@ const parserVariant = (dialect) => {
     load(id) {
       if (id !== virtualId) return null
       const grammarFile = path.join(GRAMMAR_DIR, `${dialect}.pegjs`)
+      if (dialect === 'mysql') {
+        const wrapperFile = path.join(root, 'src', 'mysql-fast.ts')
+        return [
+          `import grammar from ${JSON.stringify(grammarFile)}`,
+          `import wrapMysql from ${JSON.stringify(wrapperFile)}`,
+          `export default { mysql: wrapMysql(grammar.parse) }`,
+        ].join('\n')
+      }
       return [
         `import grammar from ${JSON.stringify(grammarFile)}`,
         `export default { ${dialect}: grammar.parse }`,
@@ -73,7 +81,7 @@ const createPlugins = (dialect) => [
   ...(dialect ? [parserVariant(dialect)] : []),
   pegjsImports(),
   cachedPeggy(),
-  nodeResolve({ extensions: ['.js'] }),
+  nodeResolve({ extensions: ['.js', '.ts'] }),
   commonjs(),
   esbuild({
     include: srcGlobs,

@@ -1,0 +1,6 @@
+{
+  "sql": "SELECT `a`.b",
+  "messages": [
+    "guard-violation: \"SELECT `a`.b\""
+  ]
+}

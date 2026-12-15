@@ -1,0 +1,49 @@
+{
+  "b1": {
+    "cases": 225,
+    "shapes": {
+      "table:backticks_quote_string": 157,
+      "db:backticks_quote_string": 97
+    },
+    "examples": {
+      "table:backticks_quote_string": "SELECT `a`.b",
+      "db:backticks_quote_string": "SELECT `a`.`b`.`c`"
+    }
+  },
+  "b2": {
+    "cases": 22,
+    "shapes": {
+      "where:number": 10,
+      "having:expr_list": 1,
+      "having:unary_expr": 4,
+      "(unclassified)": 1,
+      "where:expr_list": 1,
+      "where:case": 1,
+      "having:bool": 3,
+      "having:column_ref": 1
+    },
+    "examples": {
+      "where:number": "SELECT CAST(a AS CHAR) FROM t AS x WHERE 1",
+      "having:expr_list": "SELECT a FROM t HAVING a > 1, b < 2",
+      "having:unary_expr": "SELECT a FROM t HAVING NOT a",
+      "(unclassified)": "SELECT a FROM t LIMIT 1e3",
+      "where:expr_list": "SELECT a FROM t WHERE a = 1, b = 2",
+      "where:case": "SELECT id FROM js WHERE CASE WHEN doc IS NULL THEN 0 ELSE doc = alt END ORDER BY id",
+      "having:bool": "SELECT c, COUNT(*) AS cnt FROM having_mem.t GROUP BY c HAVING TRUE ORDER BY c",
+      "having:column_ref": "SELECT id FROM having_mem_err.s HAVING label ORDER BY id"
+    }
+  },
+  "slice1": {
+    "cases": 5,
+    "shapes": {
+      "where:number": 4,
+      "value:single_quote_string": 1,
+      "expr:single_quote_string": 1
+    },
+    "examples": {
+      "where:number": "SELECT\n(col) WHERE 1",
+      "value:single_quote_string": "SELECT  (GREATEST(CEILING(), 'a''b')) AS Total, 'x' 'y' zz WHERE 1",
+      "expr:single_quote_string": "SELECT  (GREATEST(CEILING(), 'a''b')) AS Total, 'x' 'y' zz WHERE 1"
+    }
+  }
+}

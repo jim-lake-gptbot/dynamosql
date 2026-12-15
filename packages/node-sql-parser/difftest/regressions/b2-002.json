@@ -1,0 +1,9 @@
+{
+  "sql": "SELECT id, CAST(other AS DECIMAL) FROM _dynamodb.foo WHERE CAST(id AS SIGNED) > 100 ORDER BY id",
+  "messages": [
+    "parse-mismatch at $.ast.columns.1.expr.target.0(keys): \"SELECT id, CAST(other AS DECIMAL) FROM _dynamodb.foo WHERE CAST(id AS SIGNED) > 100 ORDER BY id\"",
+    "astify-mismatch at $.columns.1.expr.target.0(keys): \"SELECT id, CAST(other AS DECIMAL) FROM _dynamodb.foo WHERE CAST(id AS SIGNED) > 100 ORDER BY id\"",
+    "sequence-first-differs: \"SELECT id, CAST(other AS DECIMAL) FROM _dynamodb.foo WHERE CAST(id AS SIGNED) > 100 ORDER BY id\"",
+    "reparse-after-mutation at $.ast.columns.1.expr.target.0(keys): \"SELECT id, CAST(other AS DECIMAL) FROM _dynamodb.foo WHERE CAST(id AS SIGNED) > 100 ORDER BY id\""
+  ]
+}
