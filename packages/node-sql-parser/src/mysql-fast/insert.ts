@@ -50,7 +50,7 @@ export interface InsertParse {
 
 // Bare non-reserved word, or backtick identifier. A name containing ':' declines, because the
 // column-list rewrite splits entries on '::'.
-function identAt(p: ParseContext, token: Token | undefined): string | NoMatch {
+export function identAt(p: ParseContext, token: Token | undefined): string | NoMatch {
   if (token?.kind === 'word') {
     if (RESERVED_WORDS.has(token.upper)) return p.fail('reserved-word', token)
     return token.text
@@ -63,7 +63,7 @@ function identAt(p: ParseContext, token: Token | undefined): string | NoMatch {
 }
 
 // `tbl` or `db.tbl`. Peggy also accepts a variable here, which declines.
-function parseTableName(p: ParseContext): { db: string | null, table: string } | NoMatch {
+export function parseTableName(p: ParseContext): { db: string | null, table: string } | NoMatch {
   const first = identAt(p, p.current())
   if (first === NO_MATCH) return NO_MATCH
   p.index += 1

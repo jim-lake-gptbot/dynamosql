@@ -3,7 +3,7 @@ import type { Expr, ExprResult } from './ast'
 import type { ParseContext } from './context'
 import { isWord, isOp } from './tokens'
 import { SIMPLE_FUNCTIONS, CAST_TARGETS } from './constants'
-import type { WordToken } from './scanner'
+import type { Token, WordToken } from './scanner'
 
 // Function-call forms: the generic function list, aggregates, CAST and CASE.
 // Each takes the per-call context. Expressions inside the call go through p.parseExpr(),
@@ -72,10 +72,10 @@ export function parseAggregate(p: ParseContext, nameToken: WordToken): ExprResul
   return { type: 'aggr_func', name, args, over: null } as unknown as Expr
 }
 
-// cast_expr for a narrow set of targets: CHAR, SIGNED, UNSIGNED, DECIMAL, DATE and DATETIME with
-// no length, scale or charset suffix. SIGNED INTEGER and UNSIGNED INTEGER give the bare type name
-// in the grammar's node. Any other target, a parenthesized length, an array suffix or a charset
-// suffix declines.
+// cast_expr for CHAR, SIGNED, UNSIGNED, DECIMAL, DATE, DATETIME and DOUBLE. DECIMAL(p[,s]) and
+// CHAR(n) take plain integer lengths. SIGNED INTEGER and UNSIGNED INTEGER give the bare type name
+// in the grammar's node. DOUBLE PRECISION gives the DOUBLE node. Any other target, a charset,
+// binary or ASCII suffix, or an array suffix declines.
 export function parseCast(p: ParseContext): ExprResult {
   p.index += 2
   const expr = p.parseExpr()
@@ -91,20 +91,58 @@ export function parseCast(p: ParseContext): ExprResult {
   if ((dataType === 'SIGNED' || dataType === 'UNSIGNED') && isWord(p.current(), 'INTEGER')) {
     p.index += 1
   }
-  if (isOp(p.current(), '(') || isWord(p.current(), 'CHARACTER') || isWord(p.current(), 'CHARSET')
-    || isWord(p.current(), 'ARRAY')) {
+  // DOUBLE PRECISION is the same node as DOUBLE in Peggy's output.
+  if (dataType === 'DOUBLE' && isWord(p.current(), 'PRECISION')) p.index += 1
+  // Length and scale. Only DECIMAL(p[,s]) and CHAR(n) are handled, with plain unsigned integers.
+  let length: number | null = null
+  let scale: number | null = null
+  if (isOp(p.current(), '(')) {
+    if (dataType !== 'DECIMAL' && dataType !== 'CHAR') return p.fail('cast-target', p.current())
+    const parsedLength = plainLength(p.peekAt(1))
+    if (parsedLength === null) return p.fail('cast-target', p.current())
+    length = parsedLength.value
+    p.index += 2
+    if (dataType === 'CHAR' && !isOp(p.current(), ')')) return p.fail('cast-target', p.current())
+    if (dataType === 'DECIMAL' && isOp(p.current(), ',')) {
+      const parsedScale = plainLength(p.peekAt(1))
+      if (parsedScale === null) return p.fail('cast-target', p.current())
+      scale = parsedScale.value
+      p.index += 2
+    }
+    if (!isOp(p.current(), ')')) return p.fail('cast-target', p.current())
+    p.index += 1
+  }
+  if (isWord(p.current(), 'CHARACTER') || isWord(p.current(), 'CHARSET') || isWord(p.current(), 'ARRAY')
+    || isWord(p.current(), 'BINARY') || isWord(p.current(), 'ASCII') || isWord(p.current(), 'UNICODE')) {
     return p.fail('cast-target', p.current())
   }
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
-  return {
-    type: 'cast',
-    keyword: 'cast',
-    expr,
-    symbol: 'as',
+  if (dataType === 'DOUBLE') return castNode(expr, [{ dataType, suffix: [] }])
+  if (dataType === 'DECIMAL') {
     // DECIMAL's grammar node always has a suffix key, empty when there is no suffix.
-    target: [dataType === 'DECIMAL' ? { dataType, suffix: [] } : { dataType }],
-  } as unknown as Expr
+    if (length === null) return castNode(expr, [{ dataType, suffix: [] }])
+    return castNode(expr, [{ dataType, length, scale, parentheses: true, suffix: [] }])
+  }
+  if (dataType === 'CHAR' && length !== null) {
+    return castNode(expr, [{ dataType, length, parentheses: true, suffix: null }])
+  }
+  return castNode(expr, [{ dataType }])
+}
+
+// Unsigned integer token of digits only, with no sign, dot or exponent. Leading zeros are
+// allowed, as Peggy reads them. The value must stay within the safe integer range.
+function plainLength(token: Token | undefined): { value: number } | null {
+  if (token?.kind !== 'number') return null
+  const { intDigits, dot, exp, fracDigits } = token.parts
+  if (dot || exp || fracDigits || intDigits === '' || !/^[0-9]+$/.test(intDigits)) return null
+  const value = Number(intDigits)
+  if (!Number.isSafeInteger(value)) return null
+  return { value }
+}
+
+function castNode(expr: Expr, target: Array<Record<string, unknown>>): Expr {
+  return { type: 'cast', keyword: 'cast', expr, symbol: 'as', target } as unknown as Expr
 }
 
 // case_expr. The simple form has an operand before the first WHEN, and the searched form starts

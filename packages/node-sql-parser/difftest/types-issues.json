@@ -1,19 +1,21 @@
 {
   "b1": {
-    "cases": 225,
+    "cases": 234,
     "shapes": {
-      "table:backticks_quote_string": 157,
-      "db:backticks_quote_string": 97
+      "table:backticks_quote_string": 165,
+      "db:backticks_quote_string": 98,
+      "expr:double_quote_string": 9
     },
     "examples": {
       "table:backticks_quote_string": "SELECT `a`.b",
-      "db:backticks_quote_string": "SELECT `a`.`b`.`c`"
+      "db:backticks_quote_string": "SELECT `a`.`b`.`c`",
+      "expr:double_quote_string": "SELECT \"q\", `a`.from.`a` x"
     }
   },
   "b2": {
-    "cases": 22,
+    "cases": 21,
     "shapes": {
-      "where:number": 10,
+      "where:number": 9,
       "having:expr_list": 1,
       "having:unary_expr": 4,
       "(unclassified)": 1,

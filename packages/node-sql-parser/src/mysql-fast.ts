@@ -11,10 +11,10 @@
 //   The release path passes undefined.
 // - The default export wrapMysql(peggyParse) keeps the public parse signature.
 
-import { parseSelectWithoutFrom, parseDropTable, parseInsertTable } from './mysql-fast/parser'
-import type { DropParse, InsertParse } from './mysql-fast/parser'
-import type { GroupByNode, LimitNode, OrderByItem } from './mysql-fast/parser'
-import type { Expr, ColumnNode, FromNode, SelectDecline, SelectDistinct, SelectParse } from './mysql-fast/parser'
+import { parseSelectWithoutFrom, parseDropTable, parseInsertTable, parseUpdateTable, parseDeleteTable, parseCreateTable, parseShowColumns, selectAst } from './mysql-fast/parser'
+import type { CreateParse, DeleteParse, DropParse, InsertParse, ShowParse, UpdateParse } from './mysql-fast/parser'
+
+import type { Expr, FromNode, SelectAst, SelectDecline, SelectParse } from './mysql-fast/parser'
 
 export const UNSUPPORTED: unique symbol = Symbol('mysql-fast:unsupported')
 export type Unsupported = typeof UNSUPPORTED
@@ -37,23 +37,7 @@ export interface ParseOptionsLike {
 export interface SelectResult {
   tableList: string[]
   columnList: string[]
-  ast: {
-    with: null
-    type: 'select'
-    options: null
-    distinct: SelectDistinct
-    columns: ColumnNode[]
-    into: { position: null }
-    from: FromNode[] | null
-    where: Expr | null
-    groupby: GroupByNode | null
-    having: Expr | null
-    orderby: OrderByItem[] | null
-    limit: LimitNode | null
-    locking_read: null
-    window: null
-    collate: null
-  }
+  ast: SelectAst
 }
 
 export interface DropResult {
@@ -75,6 +59,30 @@ export interface InsertResult {
   ast: InsertParse['ast']
 }
 
+export interface UpdateResult {
+  tableList: string[]
+  columnList: string[]
+  ast: UpdateParse['ast']
+}
+
+export interface DeleteResult {
+  tableList: string[]
+  columnList: string[]
+  ast: DeleteParse['ast']
+}
+
+export interface CreateResult {
+  tableList: string[]
+  columnList: string[]
+  ast: CreateParse['ast']
+}
+
+export interface ShowResult {
+  tableList: string[]
+  columnList: string[]
+  ast: ShowParse['ast']
+}
+
 export type { Expr, SelectParse }
 
 function isDefaultOptions(parseOptions: unknown): boolean {
@@ -85,10 +93,10 @@ function isDefaultOptions(parseOptions: unknown): boolean {
 }
 
 // O(1) statement-kind check. Reads at most the leading whitespace and the first keyword, with
-// no allocation and no whole-input work. Returns 'SELECT', 'DROP' or 'INSERT' when the input
+// no allocation and no whole-input work. Returns the leading keyword (SELECT, DROP, INSERT, UPDATE, DELETE, CREATE or SHOW) when the input
 // starts with that keyword followed by whitespace, '(' (SELECT only), or the end of input.
 // Otherwise null.
-type LeadKeyword = 'SELECT' | 'DROP' | 'INSERT'
+type LeadKeyword = 'SELECT' | 'DROP' | 'INSERT' | 'UPDATE' | 'DELETE' | 'CREATE' | 'SHOW'
 
 function leadingKeyword(input: string): LeadKeyword | null {
   let pos = 0
@@ -96,6 +104,10 @@ function leadingKeyword(input: string): LeadKeyword | null {
   const kind: LeadKeyword | null = matchesKeyword(input, pos, 'SELECT') ? 'SELECT'
     : matchesKeyword(input, pos, 'DROP') ? 'DROP'
     : matchesKeyword(input, pos, 'INSERT') ? 'INSERT'
+    : matchesKeyword(input, pos, 'UPDATE') ? 'UPDATE'
+    : matchesKeyword(input, pos, 'DELETE') ? 'DELETE'
+    : matchesKeyword(input, pos, 'CREATE') ? 'CREATE'
+    : matchesKeyword(input, pos, 'SHOW') ? 'SHOW'
     : null
   if (kind === null) return null
   const after = pos + kind.length
@@ -128,12 +140,16 @@ function declineWith(diag: Diag | undefined, reason: string, pos: number | null,
   return UNSUPPORTED
 }
 
-export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): SelectResult | DropResult | InsertResult | Unsupported {
+export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): SelectResult | DropResult | InsertResult | UpdateResult | DeleteResult | CreateResult | ShowResult | Unsupported {
   if (typeof input !== 'string') return declineWith(diag, 'not-string', null, null)
   if (!isDefaultOptions(parseOptions)) return declineWith(diag, 'options', null, null)
   const lead = leadingKeyword(input)
   if (lead === 'DROP') return tryDrop(input, diag)
   if (lead === 'INSERT') return tryInsert(input, diag)
+  if (lead === 'UPDATE') return tryUpdate(input, diag)
+  if (lead === 'DELETE') return tryDelete(input, diag)
+  if (lead === 'CREATE') return tryCreate(input, diag)
+  if (lead === 'SHOW') return tryShow(input, diag)
   if (lead !== 'SELECT') return declineWith(diag, 'not-select', null, null)
   const parsed: SelectParse | SelectDecline = parseSelectWithoutFrom(input)
   if ('decline' in parsed) {
@@ -143,23 +159,7 @@ export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): Se
   return {
     tableList  : parsed.tableList,
     columnList : parsed.columnList,
-    ast        : {
-      with         : null,
-      type         : 'select',
-      options      : null,
-      distinct     : parsed.distinct,
-      columns      : parsed.columns,
-      into         : { position: null },
-      from         : parsed.from,
-      where        : parsed.where,
-      groupby      : parsed.groupby,
-      having       : parsed.having,
-      orderby      : parsed.orderby,
-      limit        : parsed.limit,
-      locking_read : null,
-      window       : null,
-      collate      : null,
-    },
+    ast        : selectAst(parsed),
   }
 }
 
@@ -189,6 +189,46 @@ function tryDrop(input: string, diag?: Diag): DropResult | Unsupported {
 // prefix and on_duplicate_update keys, in that order. Declines are handled in insert.ts.
 function tryInsert(input: string, diag?: Diag): InsertResult | Unsupported {
   const parsed: InsertParse | SelectDecline = parseInsertTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// UPDATE for the subset. Declines are handled in update.ts.
+function tryUpdate(input: string, diag?: Diag): UpdateResult | Unsupported {
+  const parsed: UpdateParse | SelectDecline = parseUpdateTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// DELETE for the subset. Declines are handled in delete.ts.
+function tryDelete(input: string, diag?: Diag): DeleteResult | Unsupported {
+  const parsed: DeleteParse | SelectDecline = parseDeleteTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// CREATE TABLE ... AS SELECT. Declines are handled in create.ts.
+function tryCreate(input: string, diag?: Diag): CreateResult | Unsupported {
+  const parsed: CreateParse | SelectDecline = parseCreateTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// SHOW [FULL] COLUMNS | FIELDS. Declines are handled in show.ts.
+function tryShow(input: string, diag?: Diag): ShowResult | Unsupported {
+  const parsed: ShowParse | SelectDecline = parseShowColumns(input)
   if ('decline' in parsed) {
     const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
     return declineWith(diag, reason, pos, token)

@@ -1,0 +1,9 @@
+{
+  "sql": "CREATE TABLE t_x (SELECT a.id, x.b FROM a JOIN (SELECT id, b FROM u) x ON x.id = a.id)",
+  "messages": [
+    "parse-mismatch at $.ast.query_expr.from.1.expr.tableList(keys): \"CREATE TABLE t_x (SELECT a.id, x.b FROM a JOIN (SELECT id, b FROM u) x ON x.id = a.id)\"",
+    "astify-mismatch at $.query_expr.from.1.expr.tableList(keys): \"CREATE TABLE t_x (SELECT a.id, x.b FROM a JOIN (SELECT id, b FROM u) x ON x.id = a.id)\"",
+    "sequence-first-differs: \"CREATE TABLE t_x (SELECT a.id, x.b FROM a JOIN (SELECT id, b FROM u) x ON x.id = a.id)\"",
+    "reparse-after-mutation at $.ast.query_expr.from.1.expr.tableList(keys): \"CREATE TABLE t_x (SELECT a.id, x.b FROM a JOIN (SELECT id, b FROM u) x ON x.id = a.id)\""
+  ]
+}

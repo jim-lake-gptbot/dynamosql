@@ -1,6 +1,7 @@
 import { NO_MATCH, binaryNode, unaryNode, quotedOrPlain } from './ast'
 import type { Expr, ExprResult, NoMatch, StringNode } from './ast'
 import type { ParseContext } from './context'
+import type { DoubleQuoteToken } from './scanner'
 import { isWord, isOp } from './tokens'
 import RESERVED_WORDS from './reserved-words'
 import { numericLiteral } from './number'
@@ -218,13 +219,20 @@ function parsePrimary(p: ParseContext): ExprResult {
     return numericLiteral('', token.parts)
   }
   if (token.kind === 'string') return parseStringRun(p)
-  // Peggy also records double-quoted expressions in columnList, which this path does not
-  // reproduce yet, so they decline.
-  if (token.kind === 'dq') return p.fail('double-quote', token)
+  if (token.kind === 'dq') return parseDoubleQuoteRun(p, token)
   if (token.kind === 'qident') return parseColumnRef(p)
   if (token.kind === 'word') return parseWordPrimary(p, token)
   if (isOp(token, '(')) return parseParenthesized(p)
   return p.fail('unexpected-token', token)
+}
+
+// A double-quoted literal is a general primary. Peggy gives it type double_quote_string and keeps
+// the raw text between the quotes. A COLLATE suffix or an adjacent double-quoted literal declines.
+function parseDoubleQuoteRun(p: ParseContext, token: DoubleQuoteToken): ExprResult {
+  const next = p.peekAt(1)
+  if (next && (next.kind === 'dq' || isWord(next, 'COLLATE'))) return p.fail('double-quote', next)
+  p.index += 1
+  return { type: 'double_quote_string', value: token.value }
 }
 
 // Adjacent single-quoted literals concatenate.

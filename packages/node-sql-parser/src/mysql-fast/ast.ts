@@ -44,6 +44,13 @@ export interface StringNode {
   parentheses?: boolean
 }
 
+// A double-quoted literal. The value is the raw text between the quotes, as Peggy keeps it.
+export interface DoubleQuoteStringNode {
+  type: 'double_quote_string'
+  value: string
+  parentheses?: boolean
+}
+
 export interface BoolNode {
   type: 'bool'
   value: boolean
@@ -85,6 +92,7 @@ export type Expr =
   | BinaryNode
   | UnaryNode
   | StringNode
+  | DoubleQuoteStringNode
   | BoolNode
   | NullNode
   | FunctionNode
@@ -119,24 +127,102 @@ export interface LimitNode {
 // The set quantifier as Peggy stores it: the uppercase keyword, or null when absent.
 export type SelectDistinct = 'DISTINCT' | 'DISTINCTROW' | 'ALL' | null
 
-export interface SelectParse {
+// The clauses of one select. The top-level result and a derived table's inner select share it.
+export interface SelectBody {
   distinct: SelectDistinct
   columns: ColumnNode[]
-  from: FromNode[] | null
+  from: FromItem[] | null
   where: Expr | null
   groupby: GroupByNode | null
   having: Expr | null
   orderby: OrderByItem[] | null
   limit: LimitNode | null
+}
+
+export interface SelectParse extends SelectBody {
   columnList: ColumnListEntry[]
   tableList: string[]
 }
 
+// Peggy's select node. Keys are in the grammar's order.
+export interface SelectAst {
+  with: null
+  type: 'select'
+  options: null
+  distinct: SelectDistinct
+  columns: ColumnNode[]
+  into: { position: null }
+  from: FromItem[] | null
+  where: Expr | null
+  groupby: GroupByNode | null
+  having: Expr | null
+  orderby: OrderByItem[] | null
+  limit: LimitNode | null
+  locking_read: null
+  window: null
+  collate: null
+  // Set only on a select inside CREATE TABLE t (SELECT ...). Peggy adds it as the last key.
+  parentheses_symbol?: true
+}
+
+export function selectAst(parsed: SelectBody): SelectAst {
+  return {
+    with         : null,
+    type         : 'select',
+    options      : null,
+    distinct     : parsed.distinct,
+    columns      : parsed.columns,
+    into         : { position: null },
+    from         : parsed.from,
+    where        : parsed.where,
+    groupby      : parsed.groupby,
+    having       : parsed.having,
+    orderby      : parsed.orderby,
+    limit        : parsed.limit,
+    locking_read : null,
+    window       : null,
+    collate      : null,
+  }
+}
+
+// Derived table `(SELECT ...) alias`. It is the sole FROM item, or a JOIN operand with `join`
+// and `on` set as for a base table. Peggy gives the inner select's lists, its AST, and
+// parentheses true, with the alias in `as`.
+export interface DerivedNode {
+  expr: {
+    tableList: string[]
+    columnList: ColumnListEntry[]
+    ast: SelectAst
+    parentheses: true
+  }
+  as: string
+  join?: JoinKeyword
+  on?: Expr | null
+}
+
+export type FromItem = FromNode | DerivedNode
+
+export function isDerived(item: FromItem): item is DerivedNode {
+  return 'expr' in item
+}
+
 // Peggy's base table reference: `{ db, table, as }`. db is null when the name is undotted.
+// A joined table also has `join`, then `on` (ON clause or null) or `using` (column list).
+// Keys appear in the same order the grammar sets them.
 export interface FromNode {
   db: string | null
   table: string
   as: string | null
+  join?: JoinKeyword
+  on?: Expr | null
+  using?: UsingColumn[]
+}
+
+export type JoinKeyword = 'INNER JOIN' | 'LEFT JOIN' | 'RIGHT JOIN' | 'CROSS JOIN'
+
+export interface UsingColumn {
+  type: 'default' | 'backticks_quote_string'
+  value: string
 }
 
 export interface SelectDecline {
