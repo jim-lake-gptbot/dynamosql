@@ -11,8 +11,8 @@
 //   The release path passes undefined.
 // - The default export wrapMysql(peggyParse) keeps the public parse signature.
 
-import { parseSelectWithoutFrom, parseDropTable } from './mysql-fast/parser'
-import type { DropParse } from './mysql-fast/parser'
+import { parseSelectWithoutFrom, parseDropTable, parseInsertTable } from './mysql-fast/parser'
+import type { DropParse, InsertParse } from './mysql-fast/parser'
 import type { GroupByNode, LimitNode, OrderByItem } from './mysql-fast/parser'
 import type { Expr, ColumnNode, FromNode, SelectDecline, SelectDistinct, SelectParse } from './mysql-fast/parser'
 
@@ -69,6 +69,12 @@ export interface DropResult {
   }
 }
 
+export interface InsertResult {
+  tableList: string[]
+  columnList: string[]
+  ast: InsertParse['ast']
+}
+
 export type { Expr, SelectParse }
 
 function isDefaultOptions(parseOptions: unknown): boolean {
@@ -79,15 +85,17 @@ function isDefaultOptions(parseOptions: unknown): boolean {
 }
 
 // O(1) statement-kind check. Reads at most the leading whitespace and the first keyword, with
-// no allocation and no whole-input work. Returns 'SELECT' or 'DROP' when the input starts with
-// that keyword followed by whitespace, '(' (SELECT only), or the end of input. Otherwise null.
-type LeadKeyword = 'SELECT' | 'DROP'
+// no allocation and no whole-input work. Returns 'SELECT', 'DROP' or 'INSERT' when the input
+// starts with that keyword followed by whitespace, '(' (SELECT only), or the end of input.
+// Otherwise null.
+type LeadKeyword = 'SELECT' | 'DROP' | 'INSERT'
 
 function leadingKeyword(input: string): LeadKeyword | null {
   let pos = 0
   while (pos < input.length && SPACE_CODES.has(input.charCodeAt(pos))) pos += 1
   const kind: LeadKeyword | null = matchesKeyword(input, pos, 'SELECT') ? 'SELECT'
     : matchesKeyword(input, pos, 'DROP') ? 'DROP'
+    : matchesKeyword(input, pos, 'INSERT') ? 'INSERT'
     : null
   if (kind === null) return null
   const after = pos + kind.length
@@ -120,11 +128,12 @@ function declineWith(diag: Diag | undefined, reason: string, pos: number | null,
   return UNSUPPORTED
 }
 
-export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): SelectResult | DropResult | Unsupported {
+export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): SelectResult | DropResult | InsertResult | Unsupported {
   if (typeof input !== 'string') return declineWith(diag, 'not-string', null, null)
   if (!isDefaultOptions(parseOptions)) return declineWith(diag, 'options', null, null)
   const lead = leadingKeyword(input)
   if (lead === 'DROP') return tryDrop(input, diag)
+  if (lead === 'INSERT') return tryInsert(input, diag)
   if (lead !== 'SELECT') return declineWith(diag, 'not-select', null, null)
   const parsed: SelectParse | SelectDecline = parseSelectWithoutFrom(input)
   if ('decline' in parsed) {
@@ -174,6 +183,17 @@ function tryDrop(input: string, diag?: Diag): DropResult | Unsupported {
       suffix    : parsed.suffix === null ? undefined : [{ type: 'origin', value: parsed.suffix }],
     },
   }
+}
+
+// INSERT ... VALUES. Peggy returns the statement node with the table, columns, values, partition,
+// prefix and on_duplicate_update keys, in that order. Declines are handled in insert.ts.
+function tryInsert(input: string, diag?: Diag): InsertResult | Unsupported {
+  const parsed: InsertParse | SelectDecline = parseInsertTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
 }
 
 export default function wrapMysql(peggyParse: PeggyParser['parse']): PeggyParser['parse'] {

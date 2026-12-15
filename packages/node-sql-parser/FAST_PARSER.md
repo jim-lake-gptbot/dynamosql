@@ -21,6 +21,7 @@ The MySQL entry point tries a hand-written TypeScript parser first and falls bac
   | `functions.ts` | Ordinary functions, aggregates, CAST, CASE |
   | `select.ts` | Projection (with DISTINCT, DISTINCTROW and ALL), FROM, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT, list metadata, entry point |
   | `ddl.ts` | `DROP TABLE [TEMPORARY] [IF EXISTS] name[, name...] [RESTRICT | CASCADE]` |
+  | `insert.ts` | `INSERT [LOW_PRIORITY \| HIGH_PRIORITY \| DELAYED \| QUICK] [IGNORE] [INTO] tbl [(cols)] VALUES (expr, ...)[, (...)]`. Declines ODKU, SELECT, SET, REPLACE, PARTITION, VALUE, ROW(), table aliases, column refs in VALUES, and width mismatches |
   | `number.ts`, `reserved-words.ts` | Numeric literal shapes, MySQL reserved words |
 
   Grammar functions take the `ParseContext` as their first argument. Keep all state on it: no module-level mutable state and no per-call closures, because this is a hot path. `expressions.ts` and `functions.ts` call back into each other through `ParseContext.parseExpr`, which avoids an import cycle.
@@ -51,7 +52,7 @@ All five must pass before a change is committed. `npm run build` must come first
 
 ### Differential tests (`npm run difftest`)
 
-These run `difftest/slice1.mts`, `b1.mts` and `b2.mts` with tsx. Each script bundles the current `src/mysql-fast.ts` on the fly, so it never tests a stale build. Each one runs generated valid and near-miss inputs plus corpus statements through both the fast path and the baseline:
+These run `difftest/slice1.mts`, `b1.mts`, `b2.mts`, `b3.mts` and `b4.mts` with tsx. Each script bundles the current `src/mysql-fast.ts` on the fly, so it never tests a stale build. Each one runs generated valid and near-miss inputs plus corpus statements through both the fast path and the baseline:
 
 - A handled result must equal Peggy's result exactly, compared with an encoder that keeps key order and `undefined`.
 - An input Peggy rejects must be declined.
