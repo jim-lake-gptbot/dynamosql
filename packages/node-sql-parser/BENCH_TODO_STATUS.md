@@ -1,6 +1,30 @@
 # MySQL fast parser progress
 
-**The 10x target is met (T15). Resume with 4z in the [implementation plan](BENCH_TODO.md), or add margin.** 4w and most of 4x are done (see the history table). T15 on 2026-12-16 met the 10x target on two consecutive runs of the same build (10.20x and 10.03x, `target.met` true, 0 oracle differences), with a thin margin. Open: 4z (client SQL workload) and more margin (LATERAL, the remaining JSON_TABLE forms, UNION in derived tables, and handled-path speed, which is about 250 ms of the 600 ms pass). Use the [test guide](FAST_PARSER.md) from one checkout.
+**Resume with [the T15 compatibility fixes](BENCH_TODO.md#1-restore-peggy-compatibility).** T15 crossed 10× in two recorded runs. Review of `9bbdedb` found 41 regressions outside the corpus. Fix them before expanding coverage or claiming completion.
+
+## T15 review
+
+| Check | Result |
+| --- | --- |
+| Frozen corpus | 25,610 calls, 0 differing IDs, 115,990 matching variants |
+| [Standalone replay](difftest/replay-t15.mjs) | 41 differing SQL inputs on T15, 0 on the previous T7 build |
+| Breakdown by outcome | 8 unexpected acceptances, 32 changed ASTs, 1 metadata-only difference |
+| Fast hits on original SQL | 24,725 of 25,610 (96.5%), 885 fallbacks |
+| Fast hits after appending `;` or prepending `/* client */ ` separately | 0 of 25,610 for each transformation |
+| Recorded T15 speedups | 10.20× and 10.03× on the same build. Three of five pairs in the second run were below 10× |
+| Independent run | 9.73× (4,356.8 vs 447.8 ms/pass). All ten processes flagged drift |
+
+The replay is a targeted set of failures. It gives no estimate of the error rate in client traffic. The independent run used Node 24.24.0 on Linux, baseline `10816231…4729`, rebuilt candidate `ba29e89a…1dba`, five pairs and two passes per sample to meet the 500 ms minimum. Paired ratios were 11.891, 8.954, 9.023, 13.237 and 8.192. Repeat on an idle host after the fixes.
+
+## Milestones
+
+| Step | Work | Status |
+| --- | --- | --- |
+| 4w | Repair clean-checkout timing and add regression tests for Peggy compatibility | Done (T8) |
+| 4x | Group first declines by production, then tackle generic functions and double-quoted LIKE | Done |
+| 4y | Expand recursive queries and other high-cost grammar based on fresh measurements | Reached 10× at T15. LATERAL and UNION in derived tables still decline |
+| T15 regressions | Restore exact Peggy output on all 41 cases and add deterministic combinations | **Start here** |
+| 4z | Measure client SQL separately, including comments, placeholders and terminators | Open |
 
 ## T7 results
 
@@ -15,18 +39,9 @@
 | Target at this baseline | 605.1 ms/pass, a further 827.9 ms to remove |
 | Recorded checks | 0 differing corpus IDs, 115,990 matching variants, unit tests, type tests, differentials and edge cases passed |
 
-The recorded checks missed the keyword, literal, transaction and SET discrepancies listed in [4w](BENCH_TODO.md). The timing driver also fails on a fresh checkout when the unpacked oracle has null counts. Reproduce both issues before expanding coverage.
+The T7 checks missed keyword, literal, transaction and SET discrepancies. Step 4w added regression coverage and fixed the missing oracle counts on a clean checkout. See the history below.
 
-## Next milestones
-
-| Step | Work | Status |
-| --- | --- | --- |
-| 4w | Repair clean-checkout timing and add regression tests for Peggy compatibility | Done (T8) |
-| 4x | Group first declines by production, then tackle generic functions and double-quoted LIKE | Done |
-| 4y | Expand recursive queries and other high-cost grammar based on fresh measurements | Done to 10x (T15); LATERAL and UNION in derived tables still decline |
-| 4z | Measure client SQL separately, including comments, placeholders and terminators | Open |
-
-## Remaining work by first decline
+## T7 fallback costs by first decline
 
 A separate Node 24 x86-64 review of T7 grouped all 4,242 declines by reason. Shares estimate the fraction of **fallback time** using the median of seven baseline timings per occurrence. One statement can have more than one unsupported feature, so these estimates rank investigations and can overstate the savings from fixing one rule.
 
@@ -42,7 +57,7 @@ A separate Node 24 x86-64 review of T7 grouped all 4,242 declines by reason. Sha
 | `window` | 87 | 2.9% |
 | Other reasons | 1,200 | 24.2% |
 
-## Milestone history through T7
+## Milestone history through T15
 
 Build paths and timings below describe the original runs. Older checkout instructions and measurements apply only to their own milestones.
 

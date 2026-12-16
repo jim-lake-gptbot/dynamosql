@@ -5,7 +5,7 @@ The MySQL entry point tries a hand-written TypeScript parser first and falls bac
 1. **Output is identical** to the original parser, including ASTs, `tableList`, `columnList`, key order, `undefined` versus missing properties and every error field.
 2. **It is faster**, measured as a paired timing run against the original build.
 
-For the next implementation session, start with [the 4w regressions](BENCH_TODO.md). See [T7 and the remaining costs](BENCH_TODO_STATUS.md) for benchmark results.
+Start with [the T15 regressions](BENCH_TODO.md#1-restore-peggy-compatibility). See [the T15 review](BENCH_TODO_STATUS.md#t15-review) for the current measurements.
 
 ## How it works
 
@@ -60,7 +60,7 @@ npm run difftest         # differential tests, see below
 npm run bench:gates      # whole-corpus correctness gates, see below
 ```
 
-The build and all four test commands must pass for a change to be acceptable. `npm run build` must come first, because the gates test `build/mysql.mjs`.
+After building, also run `node difftest/replay-t15.mjs`. This standalone check exits 1 on `9bbdedb` with 41 differing inputs. Run it explicitly until the fixes add it to `npm run difftest`. The build, replay and all four test commands must pass for a parser change to be acceptable. `npm run build` must come first, because the gates test `build/mysql.mjs`.
 
 ### Differential tests (`npm run difftest`)
 
@@ -102,15 +102,13 @@ Every command must finish or time out. Nothing here takes more than a few minute
 
 ## Measuring speed
 
-**Known T7 issue.** On a clean checkout, the driver unpacks the baseline oracle with `counts: null` and timing fails before the first pass. The [4w checklist](BENCH_TODO.md) describes the pending repair and its verification.
-
 Time only on an otherwise idle machine. Do not build, test or profile at the same time.
 
 ```sh
 npm run bench:time       # 5 fresh paired worker processes, writes bench-results/timing-<timestamp>.json
 ```
 
-Report `speedup` (baseline median of process medians divided by candidate median of process medians) alongside the paired median and range. The driver uses `speedup` for the 10× threshold. On the 2-CPU development machine, running the baseline against itself gave ratios from 0.877 to 1.130, so a gain inside that band is not established. If a sample is shorter than 500 ms, add `--passes-per-sample` to the whole run. `target.met` in the timing JSON is true only at 10x with zero oracle differences.
+Report `speedup` (baseline median of process medians divided by candidate median of process medians) alongside the paired median and range. The driver uses `speedup` for the 10× threshold. On the 2-CPU development machine, running the baseline against itself gave ratios from 0.877 to 1.130, so a gain inside that band is not established. If a sample is shorter than 500 ms, rerun the whole benchmark with `npm run bench:time -- --passes-per-sample 2`. `target.met` in the timing JSON is true only at 10x with zero oracle differences.
 
 Use the driver for whole-pass speed. Loading both builds in one process can distort fallback timing. Use the following diagnostics for handled speed and for ranking unsupported work.
 
@@ -119,4 +117,4 @@ node_modules/.bin/tsx difftest/time-handled.mts   # speedup on the calls the fas
 node_modules/.bin/tsx difftest/reasons.mts        # first decline reason per call, weighted by baseline time
 ```
 
-At T7, `reasons.mts` splits counts by reason and token and prints the top 40. Group all declines by reason before choosing a production. Check [the milestone log](BENCH_TODO_STATUS.md) for the measured distribution.
+`reasons.mts` groups first declines by production, then token. A later unsupported feature can still force a fallback, so measure the full pass again after each change. See [the milestone log](BENCH_TODO_STATUS.md) for previous measurements.
