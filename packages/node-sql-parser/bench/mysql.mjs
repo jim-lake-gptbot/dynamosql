@@ -49,6 +49,7 @@ import {
   readFrozenIdentity,
 } from './manifest.mjs';
 import { compareOracles, outcomeCounts, parseRaw, readOracleFile, sweepToFile } from './oracle.mjs';
+import { familyOf } from './corpus.mjs';
 import { EDGE_FIXTURES_PATH, loadEdgeFixtures, runEdgeCases } from './edge-cases.mjs';
 
 const PACKAGE_DIR = realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
@@ -480,12 +481,57 @@ function oracleMode() {
   console.log(JSON.stringify(meta, null, 2));
 }
 
+// Derives the counts object that sweepToFile writes, from the raw oracle bytes. Runs outside any
+// timed loop. An array result counts its elements (an encoded array is either a plain JSON array or
+// {$t: 'arr', e} when it has extra own keys). Every other success counts one statement.
+function countsFromOracleBytes(bytes) {
+  const lines = bytes.toString('utf8').split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+  const counts = { calls: 0, ok: 0, error: 0, statements: 0, families: {} };
+  for (const text of lines.slice(1)) {
+    const line = JSON.parse(text);
+    const family = familyOf(line.id.slice(0, line.id.lastIndexOf('#')));
+    const row = counts.families[family] ?? (counts.families[family] = { calls: 0, ok: 0, error: 0, statements: 0 });
+    counts.calls += 1;
+    row.calls += 1;
+    if (line.ok) {
+      const result = line.result;
+      let statements = 1;
+      if (Array.isArray(result)) statements = result.length;
+      else if (result !== null && typeof result === 'object' && result.$t === 'arr') statements = result.e.length;
+      counts.ok += 1;
+      counts.statements += statements;
+      row.ok += 1;
+      row.statements += statements;
+    } else {
+      counts.error += 1;
+      row.error += 1;
+    }
+  }
+  return counts;
+}
+
+// Fills meta.counts when an existing meta file still has counts: null. It checks the oracle file
+// against meta.sha256 before it derives anything.
+function ensureBaselineCounts() {
+  const meta = JSON.parse(readFileSync(BASELINE_META_PATH, 'utf8'));
+  if (meta.counts !== null && meta.counts !== undefined) return;
+  const bytes = readFileSync(BASELINE_PATH);
+  if (sha256(bytes) !== meta.sha256) {
+    throw new Error(`${BASELINE_PATH}: sha256 ${sha256(bytes)} != meta sha256 ${meta.sha256}`);
+  }
+  writeJsonAtomic(BASELINE_META_PATH, { ...meta, counts: countsFromOracleBytes(bytes) });
+}
+
 // Ensures bench-results/oracle-baseline.jsonl and its meta exist. When either is missing, it
 // decompresses the committed bench/baseline/oracle-baseline.jsonl.gz, checks the gzip SHA-256,
 // the decompressed SHA-256 and the manifest identity against bench/baseline/identity.json, and
 // writes the pair. The copy is the same bytes as the committed gzip, so it needs no rebuild.
 function ensureBaselineOracle() {
-  if (existsSync(BASELINE_PATH) && existsSync(BASELINE_META_PATH)) return;
+  if (existsSync(BASELINE_PATH) && existsSync(BASELINE_META_PATH)) {
+    ensureBaselineCounts();
+    return;
+  }
   const identity = readBaselineIdentity();
   const gz = readFileSync(BASELINE_GZ_PATH);
   if (sha256(gz) !== identity.oracle.gzipSha256) {
@@ -516,7 +562,7 @@ function ensureBaselineOracle() {
     build: { ...header.build, path: BASELINE_BUILD_PATH },
     source: { note: 'materialized from bench/baseline/oracle-baseline.jsonl.gz; see bench/baseline/identity.json' },
     node: null,
-    counts: null,
+    counts: countsFromOracleBytes(bytes),
     command: 'materialized from bench/baseline/oracle-baseline.jsonl.gz',
   });
   process.stderr.write(`materialized ${path.relative(PACKAGE_DIR, BASELINE_PATH)} from the committed gzip\n`);

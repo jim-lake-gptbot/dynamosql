@@ -1,0 +1,20 @@
+{
+  "seed": 20260424,
+  "context": "window-frame",
+  "original": "seLECT AVg(X) OVER (ORdER By iD dESC ROws 1000 folLOWinG) FRom t",
+  "sql": "seLECT AVg(X)OVER(ORdER By d ROws 1 folLOWinG)",
+  "problems": [
+    {
+      "kind": "parse-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "astify-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "fast-handled-baseline-throws",
+      "detail": "tryFast returned a result"
+    }
+  ]
+}

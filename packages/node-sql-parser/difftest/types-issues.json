@@ -1,9 +1,9 @@
 {
   "b1": {
-    "cases": 234,
+    "cases": 237,
     "shapes": {
-      "table:backticks_quote_string": 165,
-      "db:backticks_quote_string": 98,
+      "table:backticks_quote_string": 167,
+      "db:backticks_quote_string": 99,
       "expr:double_quote_string": 9
     },
     "examples": {
@@ -13,17 +13,19 @@
     }
   },
   "b2": {
-    "cases": 26,
+    "cases": 29,
     "shapes": {
-      "where:number": 9,
+      "where:number": 8,
       "having:expr_list": 1,
       "having:unary_expr": 4,
-      "(unclassified)": 5,
+      "(unclassified)": 7,
       "where:expr_list": 1,
+      "value:single_quote_string": 1,
       "expr:single_quote_string": 1,
       "where:case": 1,
       "having:bool": 3,
-      "having:column_ref": 1
+      "having:column_ref": 1,
+      "having:function": 1
     },
     "examples": {
       "where:number": "SELECT CAST(a AS CHAR) FROM t AS x WHERE 1",
@@ -31,10 +33,12 @@
       "having:unary_expr": "SELECT a FROM t HAVING NOT a",
       "(unclassified)": "SELECT a FROM t LIMIT 1e3",
       "where:expr_list": "SELECT a FROM t WHERE a = 1, b = 2",
+      "value:single_quote_string": "SELECT id, IF(1, EXTRACT(HOUR FROM dt), 'other') AS pick FROM fn_extract.probe ORDER BY id",
       "expr:single_quote_string": "SELECT id, d - INTERVAL n DAY AS a, d - INTERVAL '1:30' MINUTE_SECOND AS b, d - INTERVAL 1.5 SECOND AS c FROM dt ORDER BY id",
       "where:case": "SELECT id FROM js WHERE CASE WHEN doc IS NULL THEN 0 ELSE doc = alt END ORDER BY id",
       "having:bool": "SELECT c, COUNT(*) AS cnt FROM having_mem.t GROUP BY c HAVING TRUE ORDER BY c",
-      "having:column_ref": "SELECT id FROM having_mem_err.s HAVING label ORDER BY id"
+      "having:column_ref": "SELECT id FROM having_mem_err.s HAVING label ORDER BY id",
+      "having:function": "SELECT id FROM sub_mem.t HAVING EXISTS (SELECT 1 FROM sub_mem.u WHERE c = 5) ORDER BY id"
     }
   },
   "slice1": {

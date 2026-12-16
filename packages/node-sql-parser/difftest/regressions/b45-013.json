@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "select-where-and",
+  "original": "SELECT a FROM t WHERE b = 1 AND A Regexp binary `b`",
+  "sql": "SELECT a WHERE b AND A Regexp binary`b`",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.where.right.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.where.right.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.where.right.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.where.right.operator"
+    }
+  ]
+}

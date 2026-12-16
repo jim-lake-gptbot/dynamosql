@@ -1,6 +1,8 @@
 import { NO_MATCH } from './ast'
-import type { ColumnListEntry, Expr, ExprResult, FromNode, NoMatch } from './ast'
+import type { ColumnListEntry, Expr, ExprResult, FromNode, NoMatch, SelectAst } from './ast'
+import { selectAst } from './ast'
 import { ParseContext } from './context'
+import { parseSelectAt } from './select'
 import { TokenStream, isOp, isWord } from './tokens'
 import RESERVED_WORDS from './reserved-words'
 import { OBJECT_PROTOTYPE_NAMES } from './constants'
@@ -95,7 +97,34 @@ export interface ReplaceSetAst {
   set: InsertSetItem[]
 }
 
-export type InsertAst = InsertValuesAst | InsertSetAst | ReplaceValuesAst | ReplaceSetAst
+// INSERT ... SELECT. `values` holds the select node as the SELECT parser builds it.
+export interface InsertSelectAst {
+  type: 'insert'
+  table: FromNode[]
+  columns: string[] | null
+  values: SelectAst
+  partition: null
+  prefix: string
+  on_duplicate_update: null
+}
+
+export interface ReplaceSelectAst {
+  type: 'replace'
+  table: FromNode[]
+  columns: string[] | null
+  partition: null
+  prefix: string
+  on_duplicate_update: null
+  values: SelectAst
+}
+
+export type InsertAst =
+  | InsertValuesAst
+  | InsertSetAst
+  | ReplaceValuesAst
+  | ReplaceSetAst
+  | InsertSelectAst
+  | ReplaceSelectAst
 
 export interface InsertParse {
   tableList: string[]
@@ -168,9 +197,16 @@ function parseRow(p: ParseContext): ExprListNode | NoMatch {
   const values: Expr[] = []
   if (!isOp(p.current(), ')')) {
     for (;;) {
-      const value = p.parseExpr()
-      if (value === NO_MATCH) return NO_MATCH
-      values.push(value)
+      // A bare DEFAULT item is the baseline's origin node. Other DEFAULT uses decline in parseExpr.
+      const next = p.peekAt(1)
+      if (isWord(p.current(), 'DEFAULT') && (isOp(next, ',') || isOp(next, ')'))) {
+        values.push({ type: 'origin', value: 'default' } as unknown as Expr)
+        p.index += 1
+      } else {
+        const value = p.parseExpr()
+        if (value === NO_MATCH) return NO_MATCH
+        values.push(value)
+      }
       if (!isOp(p.current(), ',')) break
       p.index += 1
     }
@@ -289,6 +325,37 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
       : { type: 'insert', table: from, columns: null, partition: null, prefix, set, on_duplicate_update: onDuplicate }
     return {
       tableList: [`insert::${name.db}::${table}`],
+      columnList: p.columnList,
+      ast,
+    }
+  }
+  if (isWord(p.current(), 'SELECT')) {
+    // The select reads to the end of the input, so the statement must end after it. A trailing
+    // ON DUPLICATE KEY UPDATE is not modeled here and declines, because parseSelectAt declines
+    // any unread tail.
+    const aliases: string[] = []
+    const body = parseSelectAt(p.stream, p.index, aliases)
+    if ('decline' in body) {
+      if (!p.decline) p.decline = body.decline
+      return NO_MATCH
+    }
+    if (OBJECT_PROTOTYPE_NAMES.has(table)) return p.fail('prototype-name', null)
+    // The baseline rewrites an insert entry's qualifier to the table of any select alias with the
+    // target's exact text (database ignored). The fast path does not model that rewrite, so it declines.
+    if (aliases.includes(table)) return p.fail('insert-select-alias-target', null)
+    // The select's entries come first in the baseline lists, then the insert's entries.
+    for (const entry of body.columnList) p.addColumnEntry(entry)
+    if (columns === null || columns.length === 0) {
+      p.addColumnEntry(`insert::${table}::(.*)`)
+    } else {
+      for (const column of columns) p.addColumnEntry(`insert::${table}::${column}`)
+    }
+    const values: SelectAst = selectAst(body)
+    const ast: InsertSelectAst | ReplaceSelectAst = isReplace
+      ? { type: 'replace', table: [{ db: name.db, table, as: null }], columns, partition: null, prefix, on_duplicate_update: null, values }
+      : { type: 'insert', table: [{ db: name.db, table, as: null }], columns, values, partition: null, prefix, on_duplicate_update: null }
+    return {
+      tableList: [...body.tableList, `insert::${name.db}::${table}`],
       columnList: p.columnList,
       ast,
     }

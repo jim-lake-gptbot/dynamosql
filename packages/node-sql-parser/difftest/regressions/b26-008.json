@@ -1,0 +1,6 @@
+{
+  "sql": "SET global1 = 1",
+  "messages": [
+    "frozen: GLOBAL scope, numeric target"
+  ]
+}

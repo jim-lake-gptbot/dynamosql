@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "update-set",
+  "original": "UPDATE t SET a = NAmE Not regexp binary '' WHERE b = 1",
+  "sql": "UPDATE t SET a=E regexp binary''WHERE b",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.set.0.value.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.set.0.value.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.set.0.value.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.set.0.value.operator"
+    }
+  ]
+}

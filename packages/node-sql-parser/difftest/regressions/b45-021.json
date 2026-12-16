@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "delete-where",
+  "original": "DELETE FROM t WHERE a regexp binary 'x' 'y' 'z'",
+  "sql": "DELETE FROM t WHERE a regexp binary''''''",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.where.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.where.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.where.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.where.operator"
+    }
+  ]
+}

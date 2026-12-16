@@ -1,0 +1,20 @@
+{
+  "seed": 20260424,
+  "context": "window-frame",
+  "original": "sElECT SuM(x) oVeR (OrDeR BY id rOws uNboUNdEd FollOwiNG) FROm T",
+  "sql": "sElECT SuM(x)oVeR(OrDeR BY d rOws uNboUNdEd FollOwiNG)",
+  "problems": [
+    {
+      "kind": "parse-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "astify-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "fast-handled-baseline-throws",
+      "detail": "tryFast returned a result"
+    }
+  ]
+}

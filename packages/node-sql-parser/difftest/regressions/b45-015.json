@@ -1,0 +1,36 @@
+{
+  "seed": 20260420,
+  "context": "group-by",
+  "original": "SELECT a FROM t GROUP BY t.a NOT REGEXp biNaRy d.t.a = 0",
+  "sql": "SELECT a GROUP BY t REGEXp biNaRyd",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.columnList.2"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.groupby.columns.0.operator"
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.columnList.2"
+    },
+    {
+      "kind": "fast-astify-value",
+      "detail": "ast.groupby.columns.0.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.columnList.2"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.columnList.2"
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.columnList.2"
+    }
+  ]
+}

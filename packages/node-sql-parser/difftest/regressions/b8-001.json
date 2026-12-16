@@ -1,0 +1,9 @@
+{
+  "sql": "CREATE TABLE t (a INT DEFAULT - 1)",
+  "messages": [
+    "parse-mismatch at $.ast.create_definitions.0.default_val.value(keys): \"CREATE TABLE t (a INT DEFAULT - 1)\"",
+    "astify-mismatch at $.create_definitions.0.default_val.value(keys): \"CREATE TABLE t (a INT DEFAULT - 1)\"",
+    "sequence-first-differs: \"CREATE TABLE t (a INT DEFAULT - 1)\"",
+    "reparse-after-mutation at $.ast.create_definitions.0.default_val.value(keys): \"CREATE TABLE t (a INT DEFAULT - 1)\""
+  ]
+}

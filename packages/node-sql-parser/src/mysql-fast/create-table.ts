@@ -4,23 +4,28 @@ import type { ParseContext } from './context'
 import { identAt } from './insert'
 import { numericLiteral } from './number'
 import RESERVED_WORDS from './reserved-words'
+import type { Token } from './scanner'
 import { isOp, isWord } from './tokens'
 
 // Column definitions for CREATE TABLE t (...) [ENGINE=name]. The subset:
 //   item  = PRIMARY KEY (col [, col]*)  |  col type [option]*
-//   type  = INT[(n)] | BIGINT | DOUBLE | TINYINT | SMALLINT | MEDIUMINT | INTEGER | FLOAT
-//         | DECIMAL[(p[, s])] | VARCHAR(n) | CHAR(n) | VARCHAR | CHAR | TEXT | DATETIME | DATE
-//         | JSON | BOOLEAN
-//   UNSIGNED follows INT, BIGINT, DOUBLE, DECIMAL and INT(n) or DECIMAL(p[, s]) directly.
+//   type  = INT[(n)] | BIGINT | DOUBLE | TINYINT | SMALLINT | MEDIUMINT | INTEGER | FLOAT | REAL
+//         | SERIAL | DECIMAL[(p[, s])] | DEC[(p[, s])] | NUMERIC[(p[, s])] | VARCHAR(n) | CHAR(n)
+//         | VARCHAR | CHAR | VARBINARY(n) | VARBINARY | BINARY[(n)] | BIT[(n)] | TIME[(n)]
+//         | TIMESTAMP[(n)] | YEAR[(n)] | TEXT | TINYTEXT | MEDIUMTEXT | LONGTEXT | BLOB | TINYBLOB
+//         | MEDIUMBLOB | LONGBLOB | ENUM(list) | SET(list) | DATETIME | DATE | JSON | BOOLEAN | BOOL
+//   list  = 'value' [, 'value']*, where a value has no quote or backslash in it
+//   UNSIGNED follows INT, BIGINT, DOUBLE, DECIMAL, DEC, NUMERIC, REAL, SERIAL and YEAR, with or
+//   without their size. The other types decline it.
 //   option = NOT NULL | NULL | DEFAULT <plain number or single-quoted string> | AUTO_INCREMENT
 //          | PRIMARY KEY | UNIQUE [KEY]
 // Table options: ENGINE [=] name, and nothing after it.
 //
 // Every other form declines, including a repeated option, a sized type that Peggy does not
-// shape the same way, a scale without a comma, a string adjacent to another string, and a
-// column name containing ':'. The output keys follow the order Peggy's grammar builds them.
-// Peggy's column entries are `select::null::<name>` and `create::null::<name>`, added for each
-// column in order. A table-level PRIMARY KEY adds no column entries.
+// shape the same way (BLOB(n) and TEXT(n) among them), a scale without a comma, a string adjacent
+// to another string, and a column name containing ':'. The output keys follow the order Peggy's
+// grammar builds them. Peggy's column entries are `select::null::<name>` and `create::null::<name>`,
+// added for each column in order. A table-level PRIMARY KEY adds no column entries.
 
 // Sizing rules for each type:
 //   int      bare, or (n). Suffix is [] or ['UNSIGNED'].
@@ -28,7 +33,12 @@ import { isOp, isWord } from './tokens'
 //   numeric  bare. Suffix is [] or ['UNSIGNED'] when `unsigned` is set.
 //   length   bare, or (n). No suffix.
 //   plain    bare only. No suffix.
-type Sizing = 'int' | 'decimal' | 'numeric' | 'length' | 'plain'
+//   binary   bare, or (n). The sized form has suffix [] and no scale key.
+//   bit      bare, or (n). Suffix is []. The sized form has scale null.
+//   time     bare, or (n). Suffix is null, and the sized form has no scale key.
+//   year     bare, or (n). Suffix is absent when bare and not unsigned, else ['UNSIGNED'] or [].
+//   list     (value, ...). Only ENUM and SET use it. No suffix.
+type Sizing = 'int' | 'decimal' | 'numeric' | 'length' | 'plain' | 'binary' | 'bit' | 'time' | 'year' | 'list' | 'fsp'
 
 interface TypeRule {
   sizing: Sizing
@@ -38,8 +48,12 @@ interface TypeRule {
 const TYPE_RULES: ReadonlyMap<string, TypeRule> = new Map<string, TypeRule>([
   ['INT', { sizing: 'int', unsigned: true }],
   ['DECIMAL', { sizing: 'decimal', unsigned: true }],
+  ['DEC', { sizing: 'decimal', unsigned: true }],
+  ['NUMERIC', { sizing: 'decimal', unsigned: true }],
   ['BIGINT', { sizing: 'numeric', unsigned: true }],
   ['DOUBLE', { sizing: 'numeric', unsigned: true }],
+  ['REAL', { sizing: 'numeric', unsigned: true }],
+  ['SERIAL', { sizing: 'numeric', unsigned: true }],
   ['TINYINT', { sizing: 'numeric', unsigned: false }],
   ['SMALLINT', { sizing: 'numeric', unsigned: false }],
   ['MEDIUMINT', { sizing: 'numeric', unsigned: false }],
@@ -47,11 +61,27 @@ const TYPE_RULES: ReadonlyMap<string, TypeRule> = new Map<string, TypeRule>([
   ['FLOAT', { sizing: 'numeric', unsigned: false }],
   ['VARCHAR', { sizing: 'length', unsigned: false }],
   ['CHAR', { sizing: 'length', unsigned: false }],
+  ['VARBINARY', { sizing: 'binary', unsigned: false }],
+  ['BINARY', { sizing: 'binary', unsigned: false }],
+  ['BIT', { sizing: 'bit', unsigned: false }],
+  ['TIME', { sizing: 'time', unsigned: false }],
+  ['TIMESTAMP', { sizing: 'time', unsigned: false }],
+  ['YEAR', { sizing: 'year', unsigned: true }],
+  ['ENUM', { sizing: 'list', unsigned: false }],
+  ['SET', { sizing: 'list', unsigned: false }],
   ['TEXT', { sizing: 'plain', unsigned: false }],
-  ['DATETIME', { sizing: 'plain', unsigned: false }],
+  ['TINYTEXT', { sizing: 'plain', unsigned: false }],
+  ['MEDIUMTEXT', { sizing: 'plain', unsigned: false }],
+  ['LONGTEXT', { sizing: 'plain', unsigned: false }],
+  ['BLOB', { sizing: 'plain', unsigned: false }],
+  ['TINYBLOB', { sizing: 'plain', unsigned: false }],
+  ['MEDIUMBLOB', { sizing: 'plain', unsigned: false }],
+  ['LONGBLOB', { sizing: 'plain', unsigned: false }],
+  ['DATETIME', { sizing: 'fsp', unsigned: false }],
   ['DATE', { sizing: 'plain', unsigned: false }],
   ['JSON', { sizing: 'plain', unsigned: false }],
   ['BOOLEAN', { sizing: 'plain', unsigned: false }],
+  ['BOOL', { sizing: 'plain', unsigned: false }],
 ])
 
 // Longer digit runs decline, so the length stays an exact JavaScript number.
@@ -83,6 +113,12 @@ function parseSize(
   if (!isOp(p.current(), '(')) return null
   if (rule.sizing === 'numeric' || rule.sizing === 'plain') return p.fail('type-size', p.current())
   p.index += 1
+  if (rule.sizing === 'fsp') {
+    // Fractional seconds precision is one digit, 0 through 6, as Peggy's [0-6] accepts.
+    const digit = p.current()
+    if (digit?.kind !== 'number' || digit.parts.dot || digit.parts.exp) return p.fail('type-size', digit)
+    if (digit.parts.intDigits.length !== 1 || digit.parts.intDigits > '6') return p.fail('type-size', digit)
+  }
   const length = sizeDigits(p)
   if (length === NO_MATCH) return NO_MATCH
   let scale: number | null = null
@@ -98,8 +134,31 @@ function parseSize(
   return { length, scale }
 }
 
+// The value list of ENUM or SET: ('a', 'b'). Each value is a single-quoted string with no quote
+// or backslash in it, and a string may not sit directly against another string.
+function parseValueList(p: ParseContext, upper: string): CreateNode | NoMatch {
+  if (!isOp(p.current(), '(')) return p.fail('type-size', p.current())
+  p.index += 1
+  const values: CreateNode[] = []
+  for (;;) {
+    const token = p.current()
+    if (token?.kind !== 'string' || !token.text.startsWith("'")) return p.fail('type-size', token)
+    const text = token.text.slice(1, -1)
+    if (text.includes("'") || text.includes('\\')) return p.fail('type-size', token)
+    p.index += 1
+    if (p.current()?.kind === 'string') return p.fail('type-size', p.current())
+    values.push({ type: 'single_quote_string', value: text })
+    if (!isOp(p.current(), ',')) break
+    p.index += 1
+  }
+  if (!isOp(p.current(), ')')) return p.fail('type-size', p.current())
+  p.index += 1
+  return { dataType: upper, expr: { type: 'expr_list', value: values, prefix: null, parentheses: true } }
+}
+
 // Builds the data type node for the keyword just read as `upper`.
 function parseDataType(p: ParseContext, upper: string, rule: TypeRule): CreateNode | NoMatch {
+  if (rule.sizing === 'list') return parseValueList(p, upper)
   const size = parseSize(p, rule)
   if (size === NO_MATCH) return NO_MATCH
   let unsigned = false
@@ -110,23 +169,57 @@ function parseDataType(p: ParseContext, upper: string, rule: TypeRule): CreateNo
   }
   const suffix = unsigned ? ['UNSIGNED'] : []
   if (size === null) {
-    if (rule.sizing === 'plain' || rule.sizing === 'length') return { dataType: upper }
+    if (rule.sizing === 'plain' || rule.sizing === 'length' || rule.sizing === 'binary' || rule.sizing === 'fsp') {
+      return { dataType: upper }
+    }
+    if (rule.sizing === 'time') return { dataType: upper, suffix: null }
+    if (rule.sizing === 'year' && !unsigned) return { dataType: upper }
     return { dataType: upper, suffix }
   }
   if (rule.sizing === 'length') {
     if (unsigned) return p.fail('type-suffix', p.current())
     return { dataType: upper, length: size.length, parentheses: true, suffix: null }
   }
+  if (rule.sizing === 'time') {
+    return { dataType: upper, length: size.length, parentheses: true, suffix: null }
+  }
+  if (rule.sizing === 'binary' || rule.sizing === 'fsp') {
+    return { dataType: upper, length: size.length, parentheses: true, suffix: [] }
+  }
+  if (rule.sizing === 'bit') {
+    return { dataType: upper, length: size.length, scale: null, parentheses: true, suffix: [] }
+  }
+  if (rule.sizing === 'year') {
+    return { dataType: upper, length: size.length, parentheses: true, suffix }
+  }
   return { dataType: upper, length: size.length, scale: size.scale, parentheses: true, suffix }
+}
+
+// A bare word that can name a character set or collation: not reserved, and kept in the case it
+// was written in, as Peggy keeps it. Returns null for anything else.
+function plainWordAt(token: Token | undefined): string | null {
+  if (token?.kind !== 'word' || RESERVED_WORDS.has(token.upper)) return null
+  return token.text
+}
+
+// A single-quoted string with no quote or backslash in it. Returns its text between the quotes.
+function plainStringAt(token: Token | undefined): string | null {
+  if (token?.kind !== 'string' || !token.text.startsWith("'")) return null
+  const text = token.text.slice(1, -1)
+  if (text.includes("'") || text.includes('\\')) return null
+  return text
 }
 
 // Reads the options after a column's type. Options are in any order, and each one appears at
 // most once. The object key order is the order the options appear in the source.
-function parseColumnOptions(p: ParseContext): CreateNode | NoMatch {
+// `inAlter` lets an ALTER ADD item stop at FIRST or AFTER, which its caller reads. CREATE TABLE
+// still declines both words.
+function parseColumnOptions(p: ParseContext, inAlter: boolean): CreateNode | NoMatch {
   const opts: CreateNode = {}
   for (;;) {
     const token = p.current()
     if (token === undefined || isOp(token, ',') || isOp(token, ')')) break
+    if (inAlter && (isWord(token, 'FIRST') || isWord(token, 'AFTER'))) break
     if (token.kind !== 'word') return p.fail('column-option', token)
     if (token.upper === 'NOT') {
       if (!isWord(p.peekAt(1), 'NULL')) return p.fail('column-option', p.peekAt(1))
@@ -139,7 +232,7 @@ function parseColumnOptions(p: ParseContext): CreateNode | NoMatch {
       p.index += 1
     } else if (token.upper === 'DEFAULT') {
       if ('default_val' in opts) return p.fail('column-option', token)
-      const value = parseDefaultValue(p)
+      const value = parseDefaultValue(p, !inAlter)
       if (value === NO_MATCH) return NO_MATCH
       opts.default_val = { type: 'default', value }
     } else if (token.upper === 'AUTO_INCREMENT') {
@@ -160,6 +253,45 @@ function parseColumnOptions(p: ParseContext): CreateNode | NoMatch {
         opts.unique = 'unique'
         p.index += 1
       }
+    } else if (token.upper === 'CHARACTER') {
+      if (!isWord(p.peekAt(1), 'SET')) return p.fail('column-option', p.peekAt(1))
+      if ('character_set' in opts) return p.fail('column-option', token)
+      const name = plainWordAt(p.peekAt(2))
+      if (name === null) return p.fail('column-option', p.peekAt(2))
+      opts.character_set = { type: 'CHARACTER SET', value: { type: 'default', value: name }, symbol: null }
+      p.index += 3
+    } else if (token.upper === 'COLLATE') {
+      if ('collate' in opts) return p.fail('column-option', token)
+      const name = plainWordAt(p.peekAt(1))
+      if (name === null) return p.fail('column-option', p.peekAt(1))
+      opts.collate = { type: 'collate', keyword: 'collate', collate: { name, symbol: null } }
+      p.index += 2
+    } else if (token.upper === 'COMMENT') {
+      if ('comment' in opts) return p.fail('column-option', token)
+      const text = plainStringAt(p.peekAt(1))
+      if (text === null) return p.fail('column-option', p.peekAt(1))
+      opts.comment = { type: 'comment', keyword: 'comment', symbol: null, value: { type: 'single_quote_string', value: text } }
+      p.index += 2
+    } else if (token.upper === 'ON') {
+      if (!isWord(p.peekAt(1), 'UPDATE')) return p.fail('column-option', p.peekAt(1))
+      if ('on_update' in opts) return p.fail('column-option', token)
+      const keyword = p.peekAt(2)
+      if (keyword?.kind !== 'word' || keyword.upper !== 'CURRENT_TIMESTAMP') return p.fail('column-option', keyword)
+      p.index += 3
+      if (!isOp(p.current(), '(')) {
+        opts.on_update = { type: 'on update', keyword: 'CURRENT_TIMESTAMP', parentheses: false, expr: null }
+      } else {
+        const digits = p.peekAt(1)
+        if (digits?.kind !== 'number' || digits.parts.dot || digits.parts.exp) return p.fail('column-option', digits)
+        if (!isOp(p.peekAt(2), ')')) return p.fail('column-option', p.peekAt(2))
+        p.index += 3
+        opts.on_update = {
+          type: 'on update',
+          keyword: 'CURRENT_TIMESTAMP',
+          parentheses: true,
+          expr: { type: 'expr_list', value: [numericLiteral('', digits.parts)] },
+        }
+      }
     } else {
       return p.fail('column-option', token)
     }
@@ -167,24 +299,65 @@ function parseColumnOptions(p: ParseContext): CreateNode | NoMatch {
   return opts
 }
 
-// A plain number, or a single-quoted string. The value of a string is its text between the
-// quotes, unchanged, as Peggy keeps it. A string followed directly by another string declines.
-function parseDefaultValue(p: ParseContext): CreateNode | NoMatch {
+// DEFAULT and its value. The value is a literal, or one literal inside a single pair of
+// parentheses, as in DEFAULT (1). The parenthesized form is accepted for CREATE TABLE only. ALTER
+// ADD declines it, since its shape is not verified there.
+function parseDefaultValue(p: ParseContext, parenAllowed: boolean): CreateNode | NoMatch {
   p.index += 1
+  if (!isOp(p.current(), '(')) return parseDefaultLiteral(p, false)
+  if (!parenAllowed) return p.fail('default-value', p.current())
+  p.index += 1
+  const value = parseDefaultLiteral(p, true)
+  if (value === NO_MATCH) return NO_MATCH
+  if (!isOp(p.current(), ')')) return p.fail('default-value', p.current())
+  p.index += 1
+  return { ...value, parentheses: true }
+}
+
+// NULL, CURRENT_TIMESTAMP (uppercase, no parentheses), a signed or unsigned number, or a
+// single-quoted string, read at the current token. Inside parentheses, CURRENT_TIMESTAMP declines
+// because its parenthesized shape is not verified. The value of a string is its text between the
+// quotes, unchanged, as Peggy keeps it. A string followed directly by another string declines.
+function parseDefaultLiteral(p: ParseContext, inParens: boolean): CreateNode | NoMatch {
   const token = p.current()
   if (token?.kind === 'string' && token.text.startsWith("'")) {
     p.index += 1
     return { type: 'single_quote_string', value: token.text.slice(1, -1) }
   }
-  if (token?.kind === 'number' && !token.parts.dot && !token.parts.exp) {
+  const word = token?.kind === 'word' ? token.text : null
+  if (word === 'NULL') {
+    p.index += 1
+    return { type: 'null', value: null }
+  }
+  if (word === 'CURRENT_TIMESTAMP') {
+    if (inParens) return p.fail('default-value', token)
+    if (isOp(p.peekAt(1), '(')) return p.fail('default-value', p.peekAt(1))
+    p.index += 1
+    return {
+      type: 'function',
+      name: { name: [{ type: 'origin', value: 'CURRENT_TIMESTAMP' }] },
+      over: null,
+    }
+  }
+  if (isOp(token, '-')) {
+    // Peggy reads `-1` as one signed number only when the digits touch the sign. `- 1` is a unary
+    // expression in the baseline, so a gap between the two tokens declines.
+    const digits = p.peekAt(1)
+    if (digits?.kind !== 'number' || digits.parts.exp) return p.fail('default-value', digits)
+    if (token.end !== digits.pos) return p.fail('default-value', digits)
+    p.index += 2
+    return { ...numericLiteral('-', digits.parts) }
+  }
+  if (token?.kind === 'number' && !token.parts.exp) {
     p.index += 1
     return { ...numericLiteral('', token.parts) }
   }
   return p.fail('default-value', token)
 }
 
+
 // One column: name, type, options. The caller has not read the name yet.
-function parseColumn(p: ParseContext): CreateNode | NoMatch {
+export function parseColumn(p: ParseContext, inAlter = false): CreateNode | NoMatch {
   const name = identAt(p, p.current())
   if (name === NO_MATCH) return NO_MATCH
   p.index += 1
@@ -195,7 +368,7 @@ function parseColumn(p: ParseContext): CreateNode | NoMatch {
   p.index += 1
   const definition = parseDataType(p, typeToken.upper, rule)
   if (definition === NO_MATCH) return NO_MATCH
-  const opts = parseColumnOptions(p)
+  const opts = parseColumnOptions(p, inAlter)
   if (opts === NO_MATCH) return NO_MATCH
   p.addColumnEntry(`select::null::${name}`)
   p.addColumnEntry(`create::null::${name}`)
@@ -237,28 +410,120 @@ function parseTablePrimaryKey(p: ParseContext): CreateNode | NoMatch {
 // One item in the parentheses. PRIMARY KEY is checked first, because it is reserved.
 function parseItem(p: ParseContext): CreateNode | NoMatch {
   if (isWord(p.current(), 'PRIMARY') && isWord(p.peekAt(1), 'KEY')) return parseTablePrimaryKey(p)
+  if (isWord(p.current(), 'KEY')) return parseTableKey(p)
+  if (isWord(p.current(), 'UNIQUE')) return parseTableUnique(p)
   return parseColumn(p)
 }
 
-// ENGINE [=] name, which must end the statement. The value is the word in uppercase.
-function parseTableOptions(p: ParseContext): CreateNode[] | NoMatch {
-  if (!isWord(p.current(), 'ENGINE')) return p.fail('table-option', p.current())
+// The optional index name before a key's column list. Returns null when the list follows at once.
+function optionalIndexName(p: ParseContext): string | null | NoMatch {
+  if (isOp(p.current(), '(')) return null
+  const name = identAt(p, p.current())
+  if (name === NO_MATCH) return NO_MATCH
+  p.index += 1
+  return name
+}
+
+// The parenthesized column list of an index, as plain column references with no ordering.
+function parseIndexColumns(p: ParseContext): CreateNode[] | NoMatch {
+  if (!isOp(p.current(), '(')) return p.fail('index-column', p.current())
+  p.index += 1
+  const parts: CreateNode[] = []
+  for (;;) {
+    const name = identAt(p, p.current())
+    if (name === NO_MATCH) return NO_MATCH
+    parts.push({ type: 'column_ref', column: name, order_by: null })
+    p.index += 1
+    if (!isOp(p.current(), ',')) break
+    p.index += 1
+  }
+  if (!isOp(p.current(), ')')) return p.fail('index-column', p.current())
+  p.index += 1
+  return parts
+}
+
+// KEY [name] (col [, col]*) as a table-level index.
+function parseTableKey(p: ParseContext): CreateNode | NoMatch {
+  p.index += 1
+  const name = optionalIndexName(p)
+  if (name === NO_MATCH) return NO_MATCH
+  const definition = parseIndexColumns(p)
+  if (definition === NO_MATCH) return NO_MATCH
+  return { index: name, definition, keyword: 'key', index_type: null, resource: 'index', index_options: null }
+}
+
+// UNIQUE [KEY] [name] (col [, col]*) as a table-level constraint. The constraint type is
+// `unique key` when the KEY word is present.
+function parseTableUnique(p: ParseContext): CreateNode | NoMatch {
+  p.index += 1
+  let constraintType = 'unique'
+  if (isWord(p.current(), 'KEY')) {
+    constraintType = 'unique key'
+    p.index += 1
+  }
+  const name = optionalIndexName(p)
+  if (name === NO_MATCH) return NO_MATCH
+  const definition = parseIndexColumns(p)
+  if (definition === NO_MATCH) return NO_MATCH
+  return {
+    constraint: null,
+    definition,
+    constraint_type: constraintType,
+    keyword: null,
+    index_type: null,
+    index: name,
+    resource: 'constraint',
+    index_options: null,
+  }
+}
+
+// One table option: ENGINE [=] name, or AUTO_INCREMENT [=] n. The engine value is the word in
+// uppercase. The auto-increment value is an unsigned integer with no leading zero.
+function parseTableOption(p: ParseContext): CreateNode | NoMatch {
+  const keyword = p.current()
+  if (!isWord(keyword, 'ENGINE') && !isWord(keyword, 'AUTO_INCREMENT')) return p.fail('table-option', keyword)
   p.index += 1
   let symbol: '=' | null = null
   if (isOp(p.current(), '=')) {
     symbol = '='
     p.index += 1
   }
-  const value = p.current()
-  if (value?.kind !== 'word' || RESERVED_WORDS.has(value.upper)) {
-    return p.fail('table-option', value)
+  if (isWord(keyword, 'ENGINE')) {
+    const value = p.current()
+    if (value?.kind !== 'word' || RESERVED_WORDS.has(value.upper)) return p.fail('table-option', value)
+    p.index += 1
+    return { keyword: 'engine', symbol, value: value.upper }
+  }
+  const digits = p.current()
+  if (digits?.kind !== 'number' || digits.parts.dot || digits.parts.exp) return p.fail('table-option', digits)
+  const text = digits.parts.intDigits
+  if (text.length > MAX_SIZE_DIGITS || (text.length > 1 && text.startsWith('0'))) {
+    return p.fail('table-option', digits)
   }
   p.index += 1
-  return [{ keyword: 'engine', symbol, value: value.upper }]
+  return { keyword: 'auto_increment', symbol, value: Number(text) }
+}
+
+// Table options separated by optional commas, read to the end of the statement.
+function parseTableOptions(p: ParseContext): CreateNode[] | NoMatch {
+  const options: CreateNode[] = []
+  for (;;) {
+    const option = parseTableOption(p)
+    if (option === NO_MATCH) return NO_MATCH
+    options.push(option)
+    if (p.atEnd()) break
+    if (isOp(p.current(), ',')) p.index += 1
+  }
+  return options
+}
+
+// IGNORE, REPLACE, AS or SELECT after the column list starts the select tail, which create.ts reads.
+function startsSelectTail(token: Token | undefined): boolean {
+  return isWord(token, 'IGNORE') || isWord(token, 'REPLACE') || isWord(token, 'AS') || isWord(token, 'SELECT')
 }
 
 // Reads `( item [, item]* ) [ENGINE ...]` from the current token, which must be '('. The
-// statement must end after the last token read.
+// statement must end after the last token read, or at a select tail, which the caller reads.
 export function parseCreateBody(p: ParseContext): CreateBody | NoMatch {
   p.index += 1
   const definitions: CreateNode[] = []
@@ -272,11 +537,11 @@ export function parseCreateBody(p: ParseContext): CreateBody | NoMatch {
   if (!isOp(p.current(), ')')) return p.fail('column-list-end', p.current())
   p.index += 1
   let tableOptions: CreateNode[] | null = null
-  if (!p.atEnd()) {
+  if (!p.atEnd() && !startsSelectTail(p.current())) {
     const options = parseTableOptions(p)
     if (options === NO_MATCH) return NO_MATCH
     tableOptions = options
   }
-  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  if (!p.atEnd() && !startsSelectTail(p.current())) return p.fail('trailing-token', p.current())
   return { definitions, tableOptions }
 }

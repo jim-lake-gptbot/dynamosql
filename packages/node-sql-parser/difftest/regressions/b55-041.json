@@ -1,0 +1,20 @@
+{
+  "seed": 20260424,
+  "context": "window-frame",
+  "original": "SELECT STDDEV(X) OVER (ORDER BY ID ROWS 1000 FOLLOWING) FROM T",
+  "sql": "SELECT STDDEV(X)OVER(ORDER BY D ROWS 1 FOLLOWING)",
+  "problems": [
+    {
+      "kind": "parse-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "astify-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "fast-handled-baseline-throws",
+      "detail": "tryFast returned a result"
+    }
+  ]
+}

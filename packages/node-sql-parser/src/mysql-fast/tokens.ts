@@ -26,7 +26,7 @@ export class TokenStream {
 
   at(index: number): Token | undefined {
     while (this.buffer.length <= index && !this.done) {
-      const next = lexToken(this.input, this.scanPos)
+      const next = lexToken(this.input, this.scanPos, this.buffer[this.buffer.length - 1])
       if (next === LEX_END) {
         this.done = true
       } else if (next === LEX_FAIL) {

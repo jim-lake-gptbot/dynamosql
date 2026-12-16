@@ -1,0 +1,20 @@
+{
+  "seed": 20260424,
+  "context": "window-frame",
+  "original": "Select Min(X) OVer (pArtitiOn bY A ORDer by A, Id RaNge uNbOUNDEd FoLlOwINg) frOm t",
+  "sql": "Select Min(X)OVer(pArtitiOn bY A ORDer by A RaNge uNbOUNDEd FoLlOwINg)",
+  "problems": [
+    {
+      "kind": "parse-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "astify-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "fast-handled-baseline-throws",
+      "detail": "tryFast returned a result"
+    }
+  ]
+}

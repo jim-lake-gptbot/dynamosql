@@ -1,0 +1,36 @@
+{
+  "seed": 20260424,
+  "context": "char-using",
+  "original": "SELECT CHaR(2, 1 USING utf8)",
+  "sql": "SELECT CHaR(2 USING f)",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"CHAR\" vs \"CHaR\""
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.columns.0.expr.name.name.0.value: \"CHAR\" vs \"CHaR\""
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"CHaR\" vs \"CHAR\""
+    },
+    {
+      "kind": "fast-astify-value",
+      "detail": "ast.columns.0.expr.name.name.0.value: \"CHaR\" vs \"CHAR\""
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"CHAR\" vs \"CHaR\""
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"CHAR\" vs \"CHaR\""
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"CHAR\" vs \"CHaR\""
+    }
+  ]
+}

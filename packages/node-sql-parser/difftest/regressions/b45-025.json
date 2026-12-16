@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "join-on",
+  "original": "SELECT a.id FROM ga a JOIN gb b ON id Not regexp binary '^a' RLIKE 'y'",
+  "sql": "SELECT a FROM a JOIN b ON d regexp binary''LIKE''",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.from.1.on.left.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.from.1.on.left.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.from.1.on.left.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.from.1.on.left.operator"
+    }
+  ]
+}

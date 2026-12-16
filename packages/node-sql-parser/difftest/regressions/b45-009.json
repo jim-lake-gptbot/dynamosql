@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "select-where",
+  "original": "SELECT a FROM t WHERE j Regexp binary 'a|b' REGEXP 'x'",
+  "sql": "SELECT a WHERE j Regexp binary''REGEXP''",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.where.left.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.where.left.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.where.left.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.where.left.operator"
+    }
+  ]
+}

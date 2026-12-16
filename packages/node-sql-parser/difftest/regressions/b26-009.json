@@ -1,0 +1,6 @@
+{
+  "sql": "SET session1 = 1",
+  "messages": [
+    "frozen: SESSION scope, numeric target"
+  ]
+}

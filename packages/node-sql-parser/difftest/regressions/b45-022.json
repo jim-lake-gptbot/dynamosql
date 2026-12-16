@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "function-arg",
+  "original": "SELECT ABS(NULL Not regexp binary 'x' 'y') FROM t",
+  "sql": "SELECT ABS(L regexp binary'''')",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.columns.0.expr.args.value.0.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.columns.0.expr.args.value.0.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.columns.0.expr.args.value.0.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.columns.0.expr.args.value.0.operator"
+    }
+  ]
+}

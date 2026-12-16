@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "update-set",
+  "original": "UPDATE t SET a = aI NOt REgEXP BiNARy '^a' REGEXP 'x' WHERE b = 1",
+  "sql": "UPDATE t SET a=I REgEXP BiNARy''REGEXP''WHERE b",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.set.0.value.left.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.set.0.value.left.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.set.0.value.left.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.set.0.value.left.operator"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "seed": 20260421,
+  "context": "suffix",
+  "original": "SELECT JSON_ARRAYAGG(v)OVERd FROM t",
+  "sql": "SELECT JSON_ARRAYAGG(v)OVERd FROM t",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.columns.0.expr.over"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.columns.0.expr.over"
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.ast.columns.0.expr.over"
+    },
+    {
+      "kind": "fast-astify-value",
+      "detail": "ast.columns.0.expr.over"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.columns.0.expr.over"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.columns.0.expr.over"
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.ast.columns.0.expr.over"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "seed": 20260424,
+  "context": "window-frame",
+  "original": "sELect SuM(X) oVEr (pARTitION by a ordEr By A, id rAnGe 2 FoLlowInG) frOm t",
+  "sql": "sELect SuM(X)oVEr(pARTitION by a ordEr By A rAnGe 2 FoLlowInG)",
+  "problems": [
+    {
+      "kind": "parse-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "astify-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "fast-handled-baseline-throws",
+      "detail": "tryFast returned a result"
+    }
+  ]
+}

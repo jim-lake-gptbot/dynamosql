@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "select-list-alias",
+  "original": "SELECT a, -1 regexp binary \"x\" AND b = 1 AS r FROM t",
+  "sql": "SELECT a regexp binary\"\"",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.columns.0.expr.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.columns.0.expr.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.columns.0.expr.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.columns.0.expr.operator"
+    }
+  ]
+}

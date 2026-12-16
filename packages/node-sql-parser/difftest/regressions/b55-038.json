@@ -1,0 +1,20 @@
+{
+  "seed": 20260424,
+  "context": "window-frame",
+  "original": "sELEcT aVg(x) oVER (oRDEr By iD DEsC rOWS 2 FoLLowInG) frOm t",
+  "sql": "sELEcT aVg(x)oVER(oRDEr By D rOWS 2 FoLLowInG)",
+  "problems": [
+    {
+      "kind": "parse-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "astify-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "fast-handled-baseline-throws",
+      "detail": "tryFast returned a result"
+    }
+  ]
+}

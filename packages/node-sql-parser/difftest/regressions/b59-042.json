@@ -1,0 +1,36 @@
+{
+  "seed": 20260424,
+  "context": "char-using",
+  "original": "SELECT Char(1, a USING ascii)",
+  "sql": "SELECT Char(1,a USING i)",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"CHAR\" vs \"Char\""
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.columns.0.expr.name.name.0.value: \"CHAR\" vs \"Char\""
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"Char\" vs \"CHAR\""
+    },
+    {
+      "kind": "fast-astify-value",
+      "detail": "ast.columns.0.expr.name.name.0.value: \"Char\" vs \"CHAR\""
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"CHAR\" vs \"Char\""
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"CHAR\" vs \"Char\""
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"CHAR\" vs \"Char\""
+    }
+  ]
+}

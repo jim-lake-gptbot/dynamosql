@@ -1,0 +1,28 @@
+{
+  "seed": 20260416,
+  "context": "projection",
+  "original": "SELECT\tcase$",
+  "sql": "SELECT\tcase$",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.columnList(keys)"
+    }
+  ]
+}

@@ -15,8 +15,10 @@ import type { DeclineInfo } from './scanner'
 //   CREATE [TEMPORARY] TABLE [IF NOT EXISTS] [db.]tbl [AS] (SELECT ...)
 // The select is the plain select the select parser accepts, and it must end the statement. In the
 // parenthesized form, one pair of parentheses wraps the plain select and ends the statement.
-// Peggy also accepts a bare `CREATE TABLE t`, column definitions, table options, IGNORE or
-// REPLACE, LIKE, unions, and nested parentheses. Those decline here, so Peggy handles them.
+// The column-definition form also takes an optional IGNORE or REPLACE, an optional AS, and then a
+// plain SELECT, read by parseColumnSelectTail. Peggy also accepts a bare `CREATE TABLE t`, table
+// options before a select, LIKE, unions, and nested parentheses. Those decline here, so Peggy
+// handles them.
 //
 // Peggy's shape for this form: temporary, if_not_exists, ignore_replace, as, create_definitions
 // and table_options are null when absent. The `as` value is the lowercase keyword. tableList is
@@ -29,7 +31,7 @@ export interface CreateAst {
   temporary: 'temporary' | null
   if_not_exists: 'IF NOT EXISTS' | null
   table: Array<{ db: string | null, table: string }>
-  ignore_replace: null
+  ignore_replace: 'ignore' | 'replace' | null
   as: 'as' | null
   query_expr: SelectAst | null
   create_definitions: CreateNode[] | null
@@ -117,8 +119,9 @@ function parseParenthesizedSelect(
   return buildCreate(body, name, temporary, ifNotExists, asKeyword, { ...selectAst(body), parentheses_symbol: true })
 }
 
-// CREATE TABLE t (column definitions) [ENGINE=name]. The column and constraint entries are read
-// by create-table.ts, which also declines any form it does not verify.
+// CREATE TABLE t (column definitions) [ENGINE=name], or CREATE TABLE t (column definitions)
+// [IGNORE | REPLACE] [AS] SELECT. The column and constraint entries are read by create-table.ts,
+// which also declines any form it does not verify.
 function parseColumnDefinitions(
   p: ParseContext,
   name: { db: string | null, table: string },
@@ -127,6 +130,7 @@ function parseColumnDefinitions(
 ): CreateParse | NoMatch {
   const body = parseCreateBody(p)
   if (body === NO_MATCH) return NO_MATCH
+  if (!p.atEnd()) return parseColumnSelectTail(p, name, temporary, ifNotExists, body.definitions)
   return {
     tableList: [`create::${name.db}::${name.table}`],
     columnList: p.columnList,
@@ -141,6 +145,64 @@ function parseColumnDefinitions(
       query_expr: null,
       create_definitions: body.definitions,
       table_options: body.tableOptions,
+    },
+  }
+}
+
+// The select tail after a column list: [IGNORE | REPLACE] [AS] SELECT ... The select reads to the
+// end of the input. Peggy lists the column entries of the definitions first, then the select's
+// entries, each kept once at its first position. tableList is the select's tables, then create.
+function parseColumnSelectTail(
+  p: ParseContext,
+  name: { db: string | null, table: string },
+  temporary: CreateAst['temporary'],
+  ifNotExists: CreateAst['if_not_exists'],
+  definitions: CreateNode[],
+): CreateParse | NoMatch {
+  let ignoreReplace: CreateAst['ignore_replace'] = null
+  if (isWord(p.current(), 'IGNORE')) {
+    ignoreReplace = 'ignore'
+    p.index += 1
+  } else if (isWord(p.current(), 'REPLACE')) {
+    ignoreReplace = 'replace'
+    p.index += 1
+  }
+  let asKeyword: CreateAst['as'] = null
+  if (isWord(p.current(), 'AS')) {
+    asKeyword = 'as'
+    p.index += 1
+  }
+  if (!isWord(p.current(), 'SELECT')) return p.fail('create-tail', p.current())
+  // Peggy's nested select sees the CREATE column entries, which this path does not reproduce. A
+  // subquery anywhere in the tail declines.
+  for (let i = p.index; ; i += 1) {
+    const token = p.stream.at(i)
+    if (token === undefined) break
+    if (isOp(token, '(') && isWord(p.stream.at(i + 1), 'SELECT')) return p.fail('create-tail-subquery', token)
+  }
+  const body = parseSelectAt(p.stream, p.index)
+  if ('decline' in body) {
+    if (!p.decline) p.decline = body.decline
+    return NO_MATCH
+  }
+  const columnList = [...p.columnList]
+  for (const entry of body.columnList) {
+    if (!columnList.includes(entry)) columnList.push(entry)
+  }
+  return {
+    tableList: [...body.tableList, `create::${name.db}::${name.table}`],
+    columnList,
+    ast: {
+      type: 'create',
+      keyword: 'table',
+      temporary,
+      if_not_exists: ifNotExists,
+      table: [{ db: name.db, table: name.table }],
+      ignore_replace: ignoreReplace,
+      as: asKeyword,
+      query_expr: selectAst(body),
+      create_definitions: definitions,
+      table_options: null,
     },
   }
 }

@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "select-where-not",
+  "original": "SELECT a FROM t WHERE NOT name Not regexp binary '^a' BETWEEN 1 AND 2",
+  "sql": "SELECT a WHERE e regexp binary''BETWEEN 1 AND 2",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.where.left.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.where.left.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.where.left.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.where.left.operator"
+    }
+  ]
+}

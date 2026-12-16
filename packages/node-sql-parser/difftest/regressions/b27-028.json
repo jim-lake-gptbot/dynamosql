@@ -1,0 +1,20 @@
+{
+  "seed": 20260416,
+  "context": "order-by",
+  "original": "SELECT a\tFrom t ORDER BY\nNull$",
+  "sql": "SELECT a ORDER BY\nNull$",
+  "problems": [
+    {
+      "kind": "parse-outcome",
+      "detail": "baseline throws, candidate returns"
+    },
+    {
+      "kind": "astify-outcome",
+      "detail": "baseline throws, candidate returns"
+    },
+    {
+      "kind": "fast-handled-baseline-throws",
+      "detail": "tryFast returned a result"
+    }
+  ]
+}

@@ -39,9 +39,18 @@ export interface UnaryNode {
   parentheses?: boolean
 }
 
+// `COLLATE name` after an operand, as Peggy's collate_expr gives it. The name is the bare word as typed.
+export interface CollateNode {
+  type: 'collate'
+  keyword: 'collate'
+  collate: { name: string, symbol: null }
+}
+
 export interface StringNode {
   type: 'single_quote_string'
   value: string
+  // Set only when COLLATE follows the literal. Peggy keeps it under `suffix`.
+  suffix?: { collate: CollateNode }
   parentheses?: boolean
 }
 
@@ -49,6 +58,7 @@ export interface StringNode {
 export interface DoubleQuoteStringNode {
   type: 'double_quote_string'
   value: string
+  suffix?: { collate: CollateNode }
   parentheses?: boolean
 }
 
@@ -88,7 +98,7 @@ export interface ColumnRefNode {
   db?: string | QuotedPart
   table: string | QuotedPart | null
   column: string
-  collate?: null
+  collate?: CollateNode | null
   parentheses?: boolean
 }
 
@@ -139,6 +149,7 @@ export interface LimitNode {
 export type SelectDistinct = 'DISTINCT' | 'DISTINCTROW' | 'ALL' | null
 
 // The clauses of one select. The top-level result and a derived table's inner select share it.
+// `next` is set on each branch of a top-level UNION chain, pointing at the following branch.
 export interface SelectBody {
   distinct: SelectDistinct
   columns: ColumnNode[]
@@ -148,6 +159,26 @@ export interface SelectBody {
   having: Expr | null
   orderby: OrderByItem[] | null
   limit: LimitNode | null
+  // Set when the select has INTO @var, at the position Peggy records for it.
+  into?: SelectInto
+  next?: SelectLink
+}
+
+// SELECT ... INTO @var [, @var]. `position` is where the INTO clause sat: after the columns
+// (column), directly after FROM (from), or after any later clause (end).
+export interface SelectInto {
+  keyword: 'var'
+  type: 'into'
+  expr: Expr[]
+  position: 'column' | 'from' | 'end'
+}
+
+// The set operator that joins a branch to the next one. The spelling is Peggy's set_op value.
+export type SetOp = 'union' | 'union all' | 'union distinct'
+
+export interface SelectLink {
+  op: SetOp
+  body: SelectBody
 }
 
 export interface SelectParse extends SelectBody {
@@ -162,7 +193,7 @@ export interface SelectAst {
   options: null
   distinct: SelectDistinct
   columns: ColumnNode[]
-  into: { position: null }
+  into: SelectInto | { position: null }
   from: FromItem[] | null
   where: Expr | null
   groupby: GroupByNode | null
@@ -174,6 +205,10 @@ export interface SelectAst {
   collate: null
   // Set only on a select inside CREATE TABLE t (SELECT ...). Peggy adds it as the last key.
   parentheses_symbol?: true
+  // Set on each branch of a UNION chain, after collate. `_next` is the following branch and
+  // `set_op` joins this branch to it.
+  _next?: SelectAst
+  set_op?: SetOp
 }
 
 export function selectAst(parsed: SelectBody): SelectAst {
@@ -183,7 +218,7 @@ export function selectAst(parsed: SelectBody): SelectAst {
     options      : null,
     distinct     : parsed.distinct,
     columns      : parsed.columns,
-    into         : { position: null },
+    into         : parsed.into ?? { position: null },
     from         : parsed.from,
     where        : parsed.where,
     groupby      : parsed.groupby,
@@ -193,6 +228,7 @@ export function selectAst(parsed: SelectBody): SelectAst {
     locking_read : null,
     window       : null,
     collate      : null,
+    ...(parsed.next ? { _next: selectAst(parsed.next.body), set_op: parsed.next.op } : {}),
   }
 }
 
@@ -212,23 +248,59 @@ export interface DerivedNode {
 }
 
 // A parenthesized join group used as a JOIN operand, `join_op (tbl [join_op tbl ...]) [ON expr | USING (cols)]`.
-// Peggy's shape: `expr` holds the group's tables in source order, then `parentheses`, then `joins`
-// (always empty here), then the outer join keyword and its ON or USING. The tables are plain: no
-// aliases, no nested groups and no derived tables.
+// Peggy's shape: `expr` holds the group's members in source order, then `parentheses`, then `joins`
+// (always empty here), then the outer join keyword and its ON or USING. A member is a plain table
+// or a nested group. The plain tables have no aliases, and the group has no derived tables. A
+// nested group that opens the list has no `join` key, as the first table of a group has none.
 export interface GroupNode {
-  expr: FromNode[]
-  parentheses: { length: 1 }
-  joins: []
-  join: JoinKeyword
+  expr: Array<FromNode | GroupNode>
+  // Set on an ODBC `{ OJ ... }` group in place of `parentheses` and `joins`. It is the only key
+  // that tells the two apart, and it follows `expr` in the baseline AST.
+  parentheses?: { length: 1 }
+  odbc_outer_join?: true
+  joins?: []
+  join?: JoinKeyword
   on?: Expr | null
   using?: UsingColumn[]
 }
 
-export type FromItem = FromNode | DerivedNode | GroupNode
+// JSON_TABLE as a FROM item. Peggy's `expr` is the json_table node itself, and `as` is the alias.
+// Joined, it also has `join` and `on`, in that order, as the derived operand does.
+export interface JsonTableNode {
+  expr: {
+    type: 'json_table'
+    json: { type: 'single_quote_string', value: string }
+    path: { type: 'single_quote_string', value: string }
+    columns: JsonTableColumn[]
+  }
+  as: string
+  join?: JoinKeyword
+  on?: Expr
+}
 
-// A derived table has an object `expr`. A join group has an array `expr`.
+// A column of JSON_TABLE. `name FOR ORDINALITY` is the ordinality form. `name type PATH 'p'` is the
+// plain column, with the DEFAULT-free `on_empty` and `on_error` both null and `exists` false.
+export type JsonTableColumn =
+  | { type: 'ordinality', name: string }
+  | {
+    type: 'column'
+    name: string
+    datatype: { dataType: 'INT', suffix: [] } | { dataType: 'VARCHAR', length: number, parentheses: true, suffix: null }
+    exists: false
+    path: { type: 'single_quote_string', value: string }
+    on_empty: null
+    on_error: null
+  }
+
+export type FromItem = FromNode | DerivedNode | GroupNode | JsonTableNode
+
+export function isJsonTable(item: FromItem): item is JsonTableNode {
+  return 'expr' in item && !Array.isArray(item.expr) && 'type' in item.expr && item.expr.type === 'json_table'
+}
+
+// A derived table has an object `expr` with no `type`. A join group has an array `expr`.
 export function isDerived(item: FromItem): item is DerivedNode {
-  return 'expr' in item && !Array.isArray(item.expr)
+  return 'expr' in item && !Array.isArray(item.expr) && !('type' in item.expr)
 }
 
 export function isGroup(item: FromItem): item is GroupNode {
@@ -247,7 +319,7 @@ export interface FromNode {
   using?: UsingColumn[]
 }
 
-export type JoinKeyword = 'INNER JOIN' | 'LEFT JOIN' | 'RIGHT JOIN' | 'CROSS JOIN'
+export type JoinKeyword = 'INNER JOIN' | 'LEFT JOIN' | 'RIGHT JOIN' | 'CROSS JOIN' | 'NATURAL JOIN' | 'NATURAL LEFT JOIN' | 'NATURAL RIGHT JOIN' | 'STRAIGHT_JOIN'
 
 export interface UsingColumn {
   type: 'default' | 'backticks_quote_string'

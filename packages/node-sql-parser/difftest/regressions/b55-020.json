@@ -1,0 +1,20 @@
+{
+  "seed": 20260424,
+  "context": "window-frame",
+  "original": "selEcT Avg(X) oVeR (PARtItIOn By A orDEr By id ROWs 1000 FoLLowing) fRoM T",
+  "sql": "selEcT Avg(X)oVeR(PARtItIOn By A orDEr By d ROWs 1 FoLLowing)",
+  "problems": [
+    {
+      "kind": "parse-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "astify-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "fast-handled-baseline-throws",
+      "detail": "tryFast returned a result"
+    }
+  ]
+}

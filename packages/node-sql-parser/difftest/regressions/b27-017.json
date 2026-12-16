@@ -1,0 +1,36 @@
+{
+  "seed": 20260416,
+  "context": "set-name",
+  "original": "SET persist$ =\t1",
+  "sql": "SET persist$=1",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.keyword"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.keyword"
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.ast.keyword"
+    },
+    {
+      "kind": "fast-astify-value",
+      "detail": "ast.keyword"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.keyword"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.keyword"
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.ast.keyword"
+    }
+  ]
+}

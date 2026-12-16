@@ -15,6 +15,10 @@ export abstract class ParseContext {
   // True only while an ODKU or INSERT ... SET value is parsed. It lets VALUES(col) parse as a
   // function call there. Everywhere else VALUES is a reserved word and declines.
   allowValuesCall: boolean
+  // Table aliases (FROM items, including subqueries) in parse order. INSERT ... SELECT reads
+  // them to decline when an alias equals the insert target, since the baseline rewrites that
+  // insert entry's qualifier to the aliased table.
+  tableAliases: string[]
 
   constructor(stream: TokenStream) {
     this.stream = stream
@@ -22,9 +26,22 @@ export abstract class ParseContext {
     this.columnList = []
     this.decline = null
     this.allowValuesCall = false
+    this.tableAliases = []
   }
 
   abstract parseExpr(): ExprResult
+
+  // Parses a `( SELECT ... )` operand, such as the right side of IN. Only the select parser
+  // handles it. Every other statement declines.
+  parseSubquery(): ExprResult {
+    return this.fail('subquery', this.current())
+  }
+
+  // Parses an additive_expr, the first argument of POSITION. Only the select parser handles it.
+  // Every other statement declines POSITION.
+  parseAdditiveExpr(): ExprResult {
+    return this.fail('position', this.current())
+  }
 
   tokenAt(index: number): Token | undefined {
     return this.stream.at(index)
@@ -38,9 +55,15 @@ export abstract class ParseContext {
     return this.tokenAt(this.index + offset)
   }
 
-  // Records the first decline. Later declines keep the first reason.
+  // Records the first decline. Later declines keep the first reason. When no token is available
+  // because the scanner stopped on bad input, the scan failure is the real reason, so it is recorded
+  // instead of `unexpected-end`.
   fail(reason: string, token: Token | undefined | null): NoMatch {
     if (!this.decline) {
+      if (!token && this.stream.failed) {
+        this.decline = this.stream.failed
+        return NO_MATCH
+      }
       this.decline = {
         reason,
         pos   : token ? token.pos : null,

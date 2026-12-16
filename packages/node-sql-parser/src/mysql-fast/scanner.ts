@@ -4,6 +4,7 @@
 // so the failure path builds no object.
 
 import type { NumericParts } from './number'
+import RESERVED_WORDS from './reserved-words'
 
 export interface StringToken {
   kind: 'string'
@@ -116,17 +117,63 @@ function isSpace(code: number): boolean {
   return code === 32 || code === 9 || code === 10 || code === 13
 }
 
-// Printable ASCII only. A backslash, a control character, or a non-ASCII character
-// declines, because the escape rules are not reproduced here.
+// Printable ASCII only. Used for backtick names, which keep the narrow rule.
 function isPlainCode(code: number): boolean {
   return code !== 92 && code >= 0x20 && code <= 0x7e
 }
 
-// DIV and MOD are operators only as whole words. A longer word that starts with
-// either one could parse differently in the grammar, so those words decline.
-function isAmbiguousOperatorPrefix(upper: string): boolean {
+// Reserved words that Peggy reads as complete operands, so an operator word can follow them.
+// Other reserved words, such as SELECT, AND or FROM, are followed by an identifier.
+const OPERAND_KEYWORDS: ReadonlySet<string> = new Set([
+  'NULL', 'TRUE', 'FALSE', 'CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP', 'CURRENT_USER',
+  'LOCALTIME', 'LOCALTIMESTAMP', 'UTC_DATE', 'UTC_TIME', 'UTC_TIMESTAMP', 'DEFAULT', 'COLUMN', 'IF',
+  'SYSTEM', 'SQL_CALC_FOUND_ROWS', 'SQL_SMALL_RESULT', 'END',
+])
+
+// True when the token before a word ends an operand, so an operator may follow it. Peggy
+// splits a DIV- or MOD-prefixed word in that position. A missing previous token (start of input)
+// counts as an operand, so the word declines.
+function endsOperand(prev: Token | undefined): boolean {
+  if (prev === undefined) return true
+  switch (prev.kind) {
+    case 'word': return !RESERVED_WORDS.has(prev.upper) || OPERAND_KEYWORDS.has(prev.upper)
+    case 'op': return prev.text === ')'
+    default: return true
+  }
+}
+
+// DIV and MOD are operators only as whole words. Peggy splits a longer word that starts with
+// DIV or MOD only where an operator can follow an operand: `1 DIVb`, `a MOD_x`, `a mod1`, `NULL mody`.
+// In an identifier position Peggy reads the whole word, as in `SELECT div_x`, `FROM div_t` or
+// `SET mod_a = 1`, so the word stays a word there.
+function isSplitDivModWord(upper: string, prev: Token | undefined): boolean {
   if (upper === 'DIV' || upper === 'MOD') return false
-  return upper.startsWith('DIV') || upper.startsWith('MOD')
+  if (!upper.startsWith('DIV') && !upper.startsWith('MOD')) return false
+  return endsOperand(prev)
+}
+
+// Keywords that Peggy's keyword rules match with no identifier-boundary check, so a digit right
+// after one splits the word: `TRUE1` is a syntax error and `DISTINCT1` is DISTINCT applied to 1.
+// Only the text before the first digit is compared. Words such as `TRUE_1` or `NOT1` are not listed
+// because Peggy reads them as one identifier or as NOT followed by 1.
+const DIGIT_SPLIT_KEYWORDS: ReadonlySet<string> = new Set([
+  'TRUE', 'FALSE', 'NULL', 'AND', 'OR', 'XOR', 'IS', 'LIKE', 'AS', 'ALL', 'DISTINCT', 'DISTINCTROW',
+  'BINARY', 'HIGH_PRIORITY', 'STRAIGHT_JOIN', 'SQL_CALC_FOUND_ROWS', 'SQL_NO_CACHE', 'SQL_BIG_RESULT',
+  'SQL_SMALL_RESULT', 'SQL_BUFFER_RESULT', 'CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP',
+  'CURRENT_USER', 'LOCALTIME', 'LOCALTIMESTAMP', 'GLOBAL', 'SESSION', 'LOCAL', 'PERSIST',
+  'PERSIST_ONLY', 'SAVEPOINT', 'CASE', 'INTERVAL',
+])
+
+// True when the letters before the word's first digit or `$` are one of the DIGIT_SPLIT_KEYWORDS. A word
+// with no digit returns false after reading its characters once, and no string is allocated for it.
+function isDigitSplitWord(upper: string): boolean {
+  let i = 0
+  while (i < upper.length) {
+    const c = upper.charCodeAt(i)
+    if (isDigit(c) || c === 36) return i > 0 && DIGIT_SPLIT_KEYWORDS.has(upper.slice(0, i))
+    i += 1
+  }
+  return false
 }
 
 // ident_name for a variable: the start set of ident_start (ASCII letters, `_`, U+00C0 to
@@ -189,7 +236,8 @@ function operatorAt(input: string, pos: number, code: number): string | null {
     case 38: // &
       return next === 38 ? '&&' : '&'
     case 45: // -
-      return next === 62 ? '->' : '-'
+      if (next === 62) return input.charCodeAt(pos + 2) === 62 ? '->>' : '->'
+      return '-'
     case 61: return '='
     case 43: return '+'
     case 42: return '*'
@@ -201,32 +249,73 @@ function operatorAt(input: string, pos: number, code: number): string | null {
     case 46: return '.'
     case 40: return '('
     case 41: return ')'
+    // Braces only open and close an ODBC `{ OJ ... }` group. The select parser accepts them there
+    // and declines them everywhere else.
+    case 123: return '{'
+    case 125: return '}'
     default: return null
   }
 }
 
-// Body of a single-quoted string. The grammar keeps `''` as two quote characters
-// in the value. Returns null for a backslash, a control character, a non-ASCII
-// character, or an unterminated string.
-function scanString(input: string, start: number): { value: string, end: number } | null {
+// Control code that a backslash escape maps to, or 0 when the escape is kept as two characters.
+// Verified against the baseline: \b \f \n \r \t map to their control code. Every other escape,
+// including \0, \Z, \%, \_, \\, \', \", \q and a backslash before a non-ASCII character, keeps
+// the backslash and the character as typed.
+function escapedControl(code: number): number {
+  switch (code) {
+    case 98: return 8 // \b
+    case 102: return 12 // \f
+    case 110: return 10 // \n
+    case 114: return 13 // \r
+    case 116: return 9 // \t
+    default: return 0
+  }
+}
+
+// Body of a single-quoted or double-quoted text, closed by `quote` (39 or 34). A doubled quote is kept
+// as two quote characters. A backslash escape follows escapedControl. A raw control character is kept for
+// a single-quoted text. For a double-quoted text, only a raw line feed is kept. Raw non-ASCII characters
+// (including surrogate pairs) are kept as typed. Returns null for a backslash at the end of the input, a
+// backslash before a control character, a control character that is not kept, or an unterminated text.
+function scanQuoted(input: string, start: number, quote: number): { value: string, end: number } | null {
+  const len = input.length
   let pos = start + 1
   let run = pos
   let value = ''
-  while (pos < input.length) {
+  while (pos < len) {
     const code = input.charCodeAt(pos)
-    if (code === 39) {
-      if (input.charCodeAt(pos + 1) === 39) {
-        value += input.slice(run, pos) + '\'\''
+    if (code === quote) {
+      if (input.charCodeAt(pos + 1) === quote) {
+        value += input.slice(run, pos) + (quote === 39 ? '\'\'' : '""')
         pos += 2
         run = pos
         continue
       }
       return { value: value + input.slice(run, pos), end: pos + 1 }
     }
-    if (!isPlainCode(code)) return null
+    if (code === 92) {
+      if (pos + 1 >= len) return null
+      const next = input.charCodeAt(pos + 1)
+      if (quote === 34 && (next < 0x20 || next === 0x7f) && next !== 10) return null
+      const mapped = escapedControl(next)
+      if (mapped === 0) {
+        pos += 2
+      } else {
+        value += input.slice(run, pos) + String.fromCharCode(mapped)
+        pos += 2
+        run = pos
+      }
+      continue
+    }
+    if ((code < 0x20 || code === 0x7f) && quote === 34 && code !== 10) return null
     pos += 1
   }
   return null
+}
+
+// Body of a single-quoted string. Returns null for a string that scanQuoted declines.
+function scanString(input: string, start: number): { value: string, end: number } | null {
+  return scanQuoted(input, start, 39)
 }
 
 // Digits of a numeric literal, following the `number` rule in pegjs/mysql.pegjs.
@@ -289,27 +378,9 @@ function scanQuotedIdent(input: string, start: number): { value: string, end: nu
   return null
 }
 
-// Body of a double-quoted text. Declines on backslash or a control or non-ASCII character,
-// as the single-quote string scanner does.
+// Body of a double-quoted text. Shares scanQuoted with the single-quote string scanner.
 function scanDoubleQuote(input: string, start: number): { value: string, end: number } | null {
-  let pos = start + 1
-  let run = pos
-  let value = ''
-  while (pos < input.length) {
-    const code = input.charCodeAt(pos)
-    if (code === 34) {
-      if (input.charCodeAt(pos + 1) === 34) {
-        value += input.slice(run, pos) + '""'
-        pos += 2
-        run = pos
-        continue
-      }
-      return { value: value + input.slice(run, pos), end: pos + 1 }
-    }
-    if (!isPlainCode(code)) return null
-    pos += 1
-  }
-  return null
+  return scanQuoted(input, start, 34)
 }
 
 // Hex or bit literal after its prefix. `X'..'` and `b'..'` take their digits between the quotes.
@@ -370,7 +441,8 @@ function scanPrefixedLiteral(input: string, pos: number): LexResult {
 
 // Returns the token that starts at or after `from`, LEX_END at the end of the input,
 // or LEX_FAIL with the details in lexError.
-export function lexToken(input: string, from: number): LexResult {
+// `prev` is the token read just before `from`, or undefined at the start of the input.
+export function lexToken(input: string, from: number, prev: Token | undefined): LexResult {
   const len = input.length
   let pos = from
   while (pos < len && isSpace(input.charCodeAt(pos))) pos += 1
@@ -424,11 +496,16 @@ export function lexToken(input: string, from: number): LexResult {
     }
     const text = input.slice(pos, end)
     const upper = lower ? text.toUpperCase() : text
-    if (isAmbiguousOperatorPrefix(upper)) return lexFail('ambiguous-word', pos, text)
+    if (isSplitDivModWord(upper, prev)) return lexFail('ambiguous-word', pos, text)
+    // `u&'..'` and `U&'..'` are unicode string literals in Peggy, not `u & '..'`. Without a space,
+    // a bare `u` or `U` followed by `&'` declines. The spaced forms and `u&"..."` match Peggy as AND.
+    if (upper === 'U' && end === pos + 1 && input.charCodeAt(end) === 38 && input.charCodeAt(end + 1) === 39) {
+      return lexFail('unicode-string', pos, text)
+    }
+    if (isDigitSplitWord(upper)) return lexFail('digit-split-word', pos, text)
     return { kind: 'word', text, upper, pos, end }
   }
   const operator = operatorAt(input, pos, code)
   if (operator === null) return lexFail('character', pos, input[pos])
-  if (operator === '->') return lexFail('arrow', pos, operator)
   return { kind: 'op', text: operator, pos, end: pos + operator.length }
 }

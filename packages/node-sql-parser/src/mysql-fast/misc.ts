@@ -129,10 +129,13 @@ function setScopeOf(token: Token | undefined): SetScope | null {
 }
 
 // A plain variable name. Peggy reads the name as ident_name, so reserved words are accepted.
+// A name that starts with NAMES or CHARSET and is longer also declines: Peggy splits it there.
 function parseSetName(p: MiscParser): string | NoMatch {
   const token = p.current()
   if (token?.kind !== 'word') return p.fail('set-name', token)
-  if (SET_OTHER_FORMS.has(token.upper)) return p.fail('set-form', token)
+  if (SET_OTHER_FORMS.has(token.upper) || token.upper.startsWith('NAMES') || token.upper.startsWith('CHARSET')) {
+    return p.fail('set-form', token)
+  }
   p.index += 1
   return token.text
 }
@@ -291,6 +294,10 @@ function parseEnd(p: MiscParser, action: Token): TransactionParse | NoMatch {
   if (isWord(p.current(), 'TO')) {
     p.index += 1
     if (isWord(p.current(), 'SAVEPOINT')) p.index += 1
+    // A savepoint name that starts with SAVEPOINT and is longer declines. Peggy splits it there,
+    // so `savepoint1` is a syntax error and `savepoint_foo` gives the name `_foo`.
+    const first = p.current()
+    if (first?.kind === 'word' && first.upper.startsWith('SAVEPOINT')) return p.fail('savepoint-name', first)
     const name = identAt(p, p.current())
     if (name === NO_MATCH) return NO_MATCH
     p.index += 1

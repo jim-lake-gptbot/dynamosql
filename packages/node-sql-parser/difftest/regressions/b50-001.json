@@ -1,0 +1,12 @@
+{
+  "seed": 20260424,
+  "context": "saved",
+  "original": "INSERT INTO t (a) SELECT t.a FROM u t",
+  "sql": "INSERT INTO t (a) SELECT t.a FROM u t",
+  "problems": [
+    {
+      "kind": "column-list-value",
+      "detail": "$.columnList.1"
+    }
+  ]
+}

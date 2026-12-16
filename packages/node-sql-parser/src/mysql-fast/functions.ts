@@ -1,8 +1,12 @@
 import { NO_MATCH } from './ast'
-import type { Expr, ExprResult } from './ast'
+import type { Expr, ExprResult, NoMatch } from './ast'
 import type { ParseContext } from './context'
 import { isWord, isOp } from './tokens'
+import RESERVED_WORDS from './reserved-words'
 import { SIMPLE_FUNCTIONS, CAST_TARGETS, INTERVAL_UNITS, DATE_INTERVAL_FUNCTIONS } from './constants'
+import { WINDOW_FUNCTIONS, parseOverClause, startsWithOver } from './window'
+import { parseOrderByClause } from './orderby'
+import { numericLiteral } from './number'
 import type { Token, WordToken } from './scanner'
 
 // Function-call forms: the generic function list, aggregates, CAST, CASE and INTERVAL.
@@ -15,29 +19,121 @@ import type { Token, WordToken } from './scanner'
 // arguments parse like any other function call.
 export function parseFunction(p: ParseContext, nameToken: WordToken, valuesCall = false): ExprResult {
   if (DATE_INTERVAL_FUNCTIONS.has(nameToken.upper)) return parseDateIntervalFunction(p, nameToken)
-  if (!valuesCall && !SIMPLE_FUNCTIONS.has(nameToken.upper)) return p.fail('function', nameToken)
+  if (nameToken.upper === 'CHAR' && !valuesCall) return parseCharFunction(p, nameToken)
+
+  const windowOnly = WINDOW_FUNCTIONS.has(nameToken.upper)
+  if (!valuesCall && !windowOnly && !SIMPLE_FUNCTIONS.has(nameToken.upper)) return p.fail('function', nameToken)
   p.index += 2
-  const args: Expr[] = []
-  if (!isOp(p.current(), ')')) {
-    const first = p.parseExpr()
-    if (first === NO_MATCH) return NO_MATCH
-    args.push(first)
-    while (isOp(p.current(), ',')) {
-      p.index += 1
-      const arg = p.parseExpr()
-      if (arg === NO_MATCH) return NO_MATCH
-      args.push(arg)
-    }
-  }
+  const args = parseArgList(p)
+  if (args === NO_MATCH) return NO_MATCH
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
-  if (isWord(p.current(), 'OVER')) return p.fail('window', p.current())
+  const over = parseOverClause(p)
+  if (over === NO_MATCH) return NO_MATCH
+  // A window-only name is a function only with OVER. Without it, Peggy's output is not reproduced.
+  if (windowOnly && over === null) return p.fail('function', nameToken)
   return {
     type : 'function',
     name : { name: [{ type: 'default', value: nameToken.text }] },
     args : { type: 'expr_list', value: args },
-    over : null,
+    over,
+  } as unknown as Expr
+}
+
+// The comma-separated expressions between a call's parentheses. Stops before the closing parenthesis.
+function parseArgList(p: ParseContext): Expr[] | NoMatch {
+  const args: Expr[] = []
+  if (isOp(p.current(), ')')) return args
+  const first = p.parseExpr()
+  if (first === NO_MATCH) return NO_MATCH
+  args.push(first)
+  while (isOp(p.current(), ',')) {
+    p.index += 1
+    const arg = p.parseExpr()
+    if (arg === NO_MATCH) return NO_MATCH
+    args.push(arg)
   }
+  return args
+}
+
+// CHAR(n [, n] [USING cs]). The USING charset applies to the last argument only. Peggy puts it on
+// that argument as `suffix: 'USING <CHARSET>'` with the charset uppercased. USING after any other
+// argument declines, and so does a charset that is missing or a reserved word. Only a number or a
+// column reference can carry the suffix. Any other last argument declines.
+function parseCharFunction(p: ParseContext, nameToken: WordToken): ExprResult {
+  p.index += 2
+  const args = parseArgList(p)
+  if (args === NO_MATCH) return NO_MATCH
+  // The Peggy rule for CHAR(... USING cs) hardcodes the name 'CHAR', so only the USING form
+  // uses the uppercase name. The plain call keeps the input spelling.
+  let usingForm = false
+  if (isWord(p.current(), 'USING')) {
+    const charset = p.peekAt(1)
+    if (!charset || charset.kind !== 'word' || RESERVED_WORDS.has(charset.upper)) return p.fail('char-charset', charset ?? p.current())
+    if (!isOp(p.peekAt(2), ')') || args.length === 0) return p.fail('char-charset', p.current())
+    const last = args[args.length - 1]
+    if (last.type !== 'number' && last.type !== 'column_ref') return p.fail('char-charset', p.current())
+    args[args.length - 1] = { ...last, suffix: 'USING ' + charset.upper } as unknown as Expr
+    p.index += 2
+    usingForm = true
+  }
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  const over = parseOverClause(p)
+  if (over === NO_MATCH) return NO_MATCH
+  return {
+    type: 'function',
+    name: { name: [{ type: 'default', value: usingForm ? nameToken.upper : nameToken.text }] },
+    args: { type: 'expr_list', value: args },
+    over,
+  } as unknown as Expr
+}
+
+// DEFAULT(col). Same shape as a function call, with the name type `default` and the input spelling.
+// Only the call form is handled. DEFAULT without parentheses declines at the reserved-word check.
+export function parseDefaultFunction(p: ParseContext, nameToken: WordToken): ExprResult {
+  p.index += 2
+  const args = parseArgList(p)
+  if (args === NO_MATCH) return NO_MATCH
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  const over = parseOverClause(p)
+  if (over === NO_MATCH) return NO_MATCH
+  return {
+    type: 'function',
+    name: { name: [{ type: 'default', value: nameToken.text }] },
+    args: { type: 'expr_list', value: args },
+    over,
+  } as unknown as Expr
+}
+
+// DEFAULT(col) and the UTC_DATE, UTC_TIME and UTC_TIMESTAMP functions. Peggy's name node has type
+// `origin` for the UTC names, uppercased, and type `default` for DEFAULT, keeping the input spelling.
+// Without parentheses, UTC_* gives a node with no `args` key, and it must not be followed by OVER.
+// A call with OVER declines. Only the plain call shape is handled here.
+export const UTC_FUNCTIONS: ReadonlySet<string> = new Set(['UTC_DATE', 'UTC_TIME', 'UTC_TIMESTAMP'])
+
+export function parseUtcFunction(p: ParseContext, nameToken: WordToken): ExprResult {
+  const name = { name: [{ type: 'origin', value: nameToken.upper }] }
+  if (!isOp(p.peekAt(1), '(')) {
+    if (isWord(p.peekAt(1), 'OVER')) return p.fail('function', p.peekAt(1) ?? nameToken)
+    p.index += 1
+    return { type: 'function', name, args: undefined, over: null } as unknown as Expr
+  }
+  p.index += 2
+  const args = parseArgList(p)
+  if (args === NO_MATCH) return NO_MATCH
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  const over = parseOverClause(p)
+  if (over === NO_MATCH) return NO_MATCH
+  if (over !== null) return p.fail('function', nameToken)
+  return {
+    type: 'function',
+    name,
+    args: { type: 'expr_list', value: args },
+    over,
+  } as unknown as Expr
 }
 
 // date_interval_func_call: DATE_ADD, DATE_SUB, ADDDATE or SUBDATE with two arguments, where
@@ -54,7 +150,7 @@ function parseDateIntervalFunction(p: ParseContext, nameToken: WordToken): ExprR
   if (interval === NO_MATCH) return NO_MATCH
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
-  if (isWord(p.current(), 'OVER')) return p.fail('window', p.current())
+  if (startsWithOver(p.current())) return p.fail('window', p.current())
   return {
     type : 'function',
     name : { name: [{ type: 'default', value: nameToken.text }] },
@@ -90,12 +186,13 @@ export function parseAggregate(p: ParseContext, nameToken: WordToken): ExprResul
     p.index += 1
     if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
     p.index += 1
-    if (isWord(p.current(), 'OVER')) return p.fail('window', p.current())
+    const starOver = parseOverClause(p)
+    if (starOver === NO_MATCH) return NO_MATCH
     return {
       type: 'aggr_func',
       name,
       args: { expr: { type: 'star', value: '*' } as unknown as Expr },
-      over: null,
+      over: starOver,
     } as unknown as Expr
   }
   let distinct: 'DISTINCT' | null = null
@@ -107,13 +204,89 @@ export function parseAggregate(p: ParseContext, nameToken: WordToken): ExprResul
   if (expr === NO_MATCH) return NO_MATCH
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
-  if (isWord(p.current(), 'OVER')) return p.fail('window', p.current())
+  const over = parseOverClause(p)
+  if (over === NO_MATCH) return NO_MATCH
   // COUNT keeps the orderby and separator keys that its grammar rule always sets. SUM, AVG,
   // MIN and MAX do not have them.
   const args = name === 'COUNT'
     ? { distinct, expr, orderby: null, separator: null }
     : (distinct ? { distinct, expr } : { expr })
-  return { type: 'aggr_func', name, args, over: null } as unknown as Expr
+  return { type: 'aggr_func', name, args, over } as unknown as Expr
+}
+
+// aggr_fun_stat for BIT_OR, BIT_AND and BIT_XOR, and aggr_fun_json for JSON_ARRAYAGG and
+// JSON_OBJECTAGG. A BIT form takes an optional DISTINCT and one expression. JSON_ARRAYAGG takes
+// one expression and JSON_OBJECTAGG takes two, with no DISTINCT. Star arguments, comma lists in
+// the BIT forms, other argument counts, and any other shape decline. The name is upper case, as
+// Peggy stores it. Each form may end with OVER.
+export function parseStatAggregate(p: ParseContext, nameToken: WordToken): ExprResult {
+  p.index += 2
+  const name = nameToken.upper
+  const isJson = name === 'JSON_ARRAYAGG' || name === 'JSON_OBJECTAGG'
+  let distinct: 'DISTINCT' | null = null
+  if (isWord(p.current(), 'DISTINCT')) {
+    if (isJson) return p.fail('aggregate-argument', p.current())
+    distinct = 'DISTINCT'
+    p.index += 1
+  }
+  const first = p.parseExpr()
+  if (first === NO_MATCH) return NO_MATCH
+  let args: Record<string, unknown>
+  if (name === 'JSON_OBJECTAGG') {
+    if (!isOp(p.current(), ',')) return p.fail('unexpected-token', p.current())
+    p.index += 1
+    const second = p.parseExpr()
+    if (second === NO_MATCH) return NO_MATCH
+    args = { expr: { type: 'expr_list', value: [first, second] } }
+  } else if (distinct) {
+    args = { distinct, expr: first }
+  } else {
+    args = { expr: first }
+  }
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  const over = parseOverClause(p)
+  if (over === NO_MATCH) return NO_MATCH
+  return { type: 'aggr_func', name, args, over } as unknown as Expr
+}
+
+// GROUP_CONCAT(... ) from aggr_fun_count. Shape: [DISTINCT] expr [ORDER BY items] [[SEPARATOR]
+// 'str' | "str"], then the closing paren and an optional OVER clause. The keyword keeps the
+// casing the statement used, or null when it is omitted. Only a plain string or double-quoted
+// separator is accepted. A comma list, `*`, a missing separator value after SEPARATOR, and any
+// other separator literal decline.
+export function parseGroupConcat(p: ParseContext): ExprResult {
+  p.index += 2
+  let distinct: 'DISTINCT' | null = null
+  if (isWord(p.current(), 'DISTINCT')) {
+    distinct = 'DISTINCT'
+    p.index += 1
+  }
+  const expr = p.parseExpr()
+  if (expr === NO_MATCH) return NO_MATCH
+  const orderby = parseOrderByClause(p)
+  if (orderby === NO_MATCH) return NO_MATCH
+  let separator: Record<string, unknown> | null = null
+  let keyword: string | null = null
+  const keywordTok = p.current()
+  if (isWord(keywordTok, 'SEPARATOR')) {
+    keyword = keywordTok.text
+    p.index += 1
+  }
+  const lit = p.current()
+  if (lit?.kind === 'string' || lit?.kind === 'dq') {
+    const type = lit.kind === 'string' ? 'single_quote_string' : 'double_quote_string'
+    separator = { keyword, value: { type, value: lit.value } }
+    p.index += 1
+  } else if (keyword !== null) {
+    return p.fail('group-concat-separator', lit ?? null)
+  }
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  const over = parseOverClause(p)
+  if (over === NO_MATCH) return NO_MATCH
+  const args = { distinct, expr, orderby, separator }
+  return { type: 'aggr_func', name: 'GROUP_CONCAT', args, over } as unknown as Expr
 }
 
 // cast_expr for CHAR, SIGNED, UNSIGNED, DECIMAL, DATE, DATETIME, DOUBLE, TIME and JSON. DECIMAL(p[,s]),
@@ -237,4 +410,482 @@ export function parseCase(p: ParseContext): ExprResult {
   p.index += 1
   if (isWord(p.current(), 'CASE')) return p.fail('case-end-case', p.current())
   return { type: 'case', expr: operand, args } as unknown as Expr
+}
+
+// json_value_func: JSON_VALUE with exactly two arguments, then an optional RETURNING type, then
+// ON EMPTY and ON ERROR in that order. The grammar's node always has returning, on_empty and
+// on_error keys. Other argument counts, a reversed or repeated ON clause, and OVER decline.
+export function parseJsonValue(p: ParseContext, nameToken: WordToken): ExprResult {
+  p.index += 2
+  const doc = p.parseExpr()
+  if (doc === NO_MATCH) return NO_MATCH
+  if (!isOp(p.current(), ',')) return p.fail('function', p.current())
+  p.index += 1
+  const path = p.parseExpr()
+  if (path === NO_MATCH) return NO_MATCH
+  let returning: Record<string, unknown> | null = null
+  if (isWord(p.current(), 'RETURNING')) {
+    p.index += 1
+    const parsed = parseReturningType(p)
+    if (parsed === NO_MATCH) return NO_MATCH
+    returning = parsed
+  }
+  let onEmpty: Record<string, unknown> | null = null
+  let onError: Record<string, unknown> | null = null
+  const first = parseJsonOnClause(p)
+  if (first === NO_MATCH) return NO_MATCH
+  if (first !== null) {
+    if (first.kind === 'EMPTY') {
+      onEmpty = first.node
+      // ON ERROR may follow ON EMPTY. Anything else falls through to the ')' check below.
+      const second = parseJsonOnClause(p)
+      if (second === NO_MATCH) return NO_MATCH
+      if (second !== null) {
+        if (second.kind !== 'ERROR') return p.fail('unexpected-token', p.current())
+        onError = second.node
+      }
+    } else {
+      onError = first.node
+    }
+  }
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  if (startsWithOver(p.current())) return p.fail('window', p.current())
+  return {
+    type : 'function',
+    name : { name: [{ type: 'default', value: nameToken.text }] },
+    args : { type: 'expr_list', value: [doc, path] },
+    returning,
+    on_empty: onEmpty,
+    on_error: onError,
+    over : null,
+  } as unknown as Expr
+}
+
+const TRIM_POSITIONS: ReadonlySet<string> = new Set(['BOTH', 'LEADING', 'TRAILING'])
+
+// trim_func_clause: TRIM([{BOTH | LEADING | TRAILING}] [remstr] FROM str) or TRIM(str). The
+// position keyword keeps the spelling it has in the input. The FROM keyword is always lowercase
+// in the output, as Peggy writes it. Peggy's position keyword has no word boundary, so a word
+// that starts with BOTH, LEADING or TRAILING and is not exactly that word declines
+// (TRIM(BOTHER FROM s) is BOTH with the column ER in Peggy). A position without FROM, a comma
+// argument, and an empty argument list decline. The node has no over key.
+export function parseTrim(p: ParseContext): ExprResult {
+  p.index += 2
+  const first = p.current()
+  if (first?.kind === 'word' && !TRIM_POSITIONS.has(first.upper)
+    && (first.upper.startsWith('BOTH') || first.upper.startsWith('LEADING') || first.upper.startsWith('TRAILING'))) {
+    return p.fail('trim-position', first)
+  }
+  const args: Expr[] = []
+  let position = false
+  if (first?.kind === 'word' && TRIM_POSITIONS.has(first.upper)) {
+    position = true
+    args.push({ type: 'origin', value: first.text } as unknown as Expr)
+    p.index += 1
+  }
+  // The remove string, or the string itself when no FROM follows.
+  let operand: Expr | null = null
+  if (!isWord(p.current(), 'FROM')) {
+    const parsed = p.parseExpr()
+    if (parsed === NO_MATCH) return NO_MATCH
+    operand = parsed
+  }
+  if (isWord(p.current(), 'FROM')) {
+    if (operand !== null) args.push(operand)
+    args.push({ type: 'origin', value: 'from' } as unknown as Expr)
+    p.index += 1
+    const str = p.parseExpr()
+    if (str === NO_MATCH) return NO_MATCH
+    args.push(str)
+  } else {
+    if (position || operand === null) return p.fail('trim-from', p.current())
+    args.push(operand)
+  }
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  return {
+    type : 'function',
+    name : { name: [{ type: 'origin', value: 'trim' }] },
+    args : { type: 'expr_list', value: args },
+  } as unknown as Expr
+}
+
+// position_func_clause: POSITION(substr IN str). The first argument is an additive_expr, so the
+// IN keyword is not read as a predicate. The node has separator ' IN ' and over null, and the
+// name is lowercase. The operands are parsed by parseAdditiveExpr and parseExpr, so a COLLATE name
+// on a column ref or string literal is attached by those primaries. Any other argument shape
+// declines. OVER declines, as Peggy has no such form.
+export function parsePosition(p: ParseContext): ExprResult {
+  p.index += 2
+  const sub = p.parseAdditiveExpr()
+  if (sub === NO_MATCH) return NO_MATCH
+  if (!isWord(p.current(), 'IN')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  const str = p.parseExpr()
+  if (str === NO_MATCH) return NO_MATCH
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  if (startsWithOver(p.current())) return p.fail('window', p.current())
+  return {
+    type : 'function',
+    name : { name: [{ type: 'origin', value: 'position' }] },
+    args : { type: 'expr_list', value: [sub, str] },
+    over : null,
+    separator : ' IN ',
+  } as unknown as Expr
+}
+
+// extract_func: EXTRACT(field FROM source) and EXTRACT(field FROM {TIME|DATE|TIMESTAMP} 'str').
+// The field must be one of the words in EXTRACT_FIELDS, matched as a whole word. TIMEZONE is
+// not in the set, because Peggy rejects it. The node has args.field with the input casing,
+// args.cast_type in uppercase (only for the typed form), and args.source. Typed form: the
+// keyword must be directly followed by a string. INTERVAL and every other keyword with no
+// string after it decline, because Peggy treats those as a column or a different form.
+const EXTRACT_FIELDS: ReadonlySet<string> = new Set([
+  'YEAR_MONTH', 'DAY_HOUR', 'DAY_MINUTE', 'DAY_SECOND', 'DAY_MICROSECOND', 'HOUR_MINUTE',
+  'HOUR_SECOND', 'HOUR_MICROSECOND', 'MINUTE_SECOND', 'MINUTE_MICROSECOND',
+  'SECOND_MICROSECOND', 'TIMEZONE_HOUR', 'TIMEZONE_MINUTE', 'CENTURY', 'DAY', 'DATE', 'DECADE',
+  'DOW', 'DOY', 'EPOCH', 'HOUR', 'ISODOW', 'ISOWEEK', 'ISOYEAR', 'MICROSECONDS', 'MICROSECOND',
+  'MILLENNIUM', 'MILLISECONDS', 'MINUTE', 'MONTH', 'QUARTER', 'SECOND', 'TIME', 'WEEK', 'YEAR',
+])
+const EXTRACT_CAST_TYPES: ReadonlySet<string> = new Set(['TIME', 'DATE', 'TIMESTAMP'])
+
+export function parseExtract(p: ParseContext): ExprResult {
+  p.index += 2
+  const field = p.current()
+  if (field?.kind !== 'word' || !EXTRACT_FIELDS.has(field.upper)) return p.fail('extract-field', field)
+  p.index += 1
+  if (!isWord(p.current(), 'FROM')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  let castType: string | null = null
+  const castTok = p.current()
+  if (castTok?.kind === 'word' && (EXTRACT_CAST_TYPES.has(castTok.upper) || castTok.upper === 'INTERVAL')) {
+    if (!EXTRACT_CAST_TYPES.has(castTok.upper) || p.peekAt(1)?.kind !== 'string') {
+      return p.fail('extract-cast', castTok)
+    }
+    castType = castTok.upper
+    p.index += 1
+  }
+  const source = p.parseExpr()
+  if (source === NO_MATCH) return NO_MATCH
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  const args = castType === null
+    ? { field: field.text, source }
+    : { field: field.text, cast_type: castType, source }
+  return { type: 'extract', args } as unknown as Expr
+}
+
+// convert_args: CONVERT(operand USING charset) and CONVERT(additive_expr, type). The USING form
+// puts the charset on the operand as a string suffix, "USING " plus the uppercase name. The
+// operand must be a string, number, NULL or column. Other operands decline, because Peggy
+// attaches the suffix to a different node for them. The type form takes the datatype shapes
+// probed on the baseline. Bounds follow MySQL's limits. Anything outside them declines.
+const CONVERT_USING_OPERANDS: ReadonlySet<string> = new Set(['column_ref', 'single_quote_string', 'number', 'null'])
+const CONVERT_SIZED: ReadonlySet<string> = new Set(['CHAR', 'DECIMAL', 'DATETIME', 'TIME'])
+
+export function parseConvert(p: ParseContext): ExprResult {
+  p.index += 2
+  const operand = p.parseAdditiveExpr()
+  if (operand === NO_MATCH) return NO_MATCH
+  // Baseline CONVERT leaves a function operand without the `over` key that the fast function
+  // node carries, so function operands decline in both forms.
+  if ((operand as { type: string }).type === 'function') return p.fail('convert-operand', p.current())
+  if (isWord(p.current(), 'USING')) {
+    p.index += 1
+    const charTok = p.current()
+    if (charTok?.kind !== 'word' || RESERVED_WORDS.has(charTok.upper)) return p.fail('convert-charset', charTok ?? null)
+    if (!CONVERT_USING_OPERANDS.has((operand as { type: string }).type)) return p.fail('convert-operand', p.current())
+    p.index += 1
+    if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+    p.index += 1
+    const suffixed = { ...(operand as object), suffix: `USING ${charTok.upper}` } as unknown as Expr
+    return convertNode([suffixed])
+  }
+  if (!isOp(p.current(), ',')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  const target = parseConvertTarget(p)
+  if (target === NO_MATCH) return NO_MATCH
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  return convertNode([operand, target as unknown as Expr])
+}
+
+function convertNode(args: Expr[]): Expr {
+  return {
+    type: 'function',
+    name: { name: [{ type: 'origin', value: 'convert' }] },
+    args: { type: 'expr_list', value: args },
+  } as unknown as Expr
+}
+
+// The datatype node for the second CONVERT argument. Returns NO_MATCH (after p.fail) for any
+// target not listed here.
+function parseConvertTarget(p: ParseContext): Record<string, unknown> | NoMatch {
+  const tok = p.current()
+  if (tok?.kind !== 'word') return p.fail('convert-target', tok ?? null)
+  let dataType = tok.upper
+  if (!CONVERT_TARGET_NAMES.has(dataType)) return p.fail('convert-target', tok)
+  p.index += 1
+  if ((dataType === 'SIGNED' || dataType === 'UNSIGNED') && isWord(p.current(), 'INTEGER')) p.index += 1
+  if (dataType === 'DOUBLE' && isWord(p.current(), 'PRECISION')) {
+    dataType = 'DOUBLE PRECISION'
+    p.index += 1
+  }
+  let length: number | null = null
+  let scale: number | null = null
+  if (isOp(p.current(), '(')) {
+    if (!CONVERT_SIZED.has(dataType)) return p.fail('convert-target', p.current())
+    const parsedLength = plainLength(p.peekAt(1))
+    if (parsedLength === null) return p.fail('convert-target', p.current())
+    length = parsedLength.value
+    p.index += 2
+    if (dataType === 'DECIMAL' && isOp(p.current(), ',')) {
+      const parsedScale = plainLength(p.peekAt(1))
+      if (parsedScale === null) return p.fail('convert-target', p.current())
+      scale = parsedScale.value
+      p.index += 2
+    }
+    if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+    p.index += 1
+  }
+  if (length !== null && !convertSizeInRange(dataType, length, scale)) return p.fail('convert-target', tok)
+  const datatype = (rest: Record<string, unknown>) => ({ type: 'datatype', dataType, ...rest })
+  switch (dataType) {
+    case 'SIGNED':
+    case 'UNSIGNED':
+    case 'DATE':
+    case 'DATETIME':
+    case 'JSON':
+    case 'BINARY':
+      if (length !== null && dataType !== 'DATETIME') return p.fail('convert-target', tok)
+      if (length !== null) return datatype({ length, parentheses: true, suffix: [] })
+      return datatype({})
+    case 'DOUBLE':
+    case 'DOUBLE PRECISION':
+      if (length !== null) return p.fail('convert-target', tok)
+      return datatype({ suffix: [] })
+    case 'DECIMAL':
+      if (length === null) return datatype({ suffix: [] })
+      return datatype({ length, scale, parentheses: true, suffix: [] })
+    case 'CHAR':
+      if (length === null) return datatype({})
+      return datatype({ length, parentheses: true, suffix: null })
+    case 'TIME':
+      if (length === null) return datatype({ suffix: null })
+      return datatype({ length, parentheses: true, suffix: null })
+    default:
+      return p.fail('convert-target', tok)
+  }
+}
+
+const CONVERT_TARGET_NAMES: ReadonlySet<string> = new Set([
+  'SIGNED', 'UNSIGNED', 'DATE', 'DATETIME', 'JSON', 'BINARY', 'DOUBLE', 'DOUBLE PRECISION',
+  'DECIMAL', 'CHAR', 'TIME',
+])
+
+// Sized targets: CHAR up to 255, DATETIME and TIME fractional precision up to 6,
+// DECIMAL precision up to 65 and scale up to 30 and at most the precision.
+function convertSizeInRange(dataType: string, length: number, scale: number | null): boolean {
+  if (dataType === 'CHAR') return length <= 255
+  if (dataType === 'DATETIME' || dataType === 'TIME') return length <= 6
+  if (dataType === 'DECIMAL') {
+    if (length > 65) return false
+    if (scale === null) return true
+    return scale <= 30 && scale <= length
+  }
+  return false
+}
+
+// TIMESTAMPDIFF or TIMESTAMPADD (unit, expr [, expr ...]). Peggy rewrites a first argument that is a bare
+// column name into { type: 'origin', value: <spelling as written> } and adds that name to
+// columnList ahead of the other arguments. This handler takes only a single-word unit from
+// INTERVAL_UNITS in that position. Quoted or backticked units, numbers, expressions, an
+// empty argument list and OVER all decline, because Peggy's output for them is not
+// reproduced here.
+export function parseTimestampDiff(p: ParseContext, nameToken: WordToken): ExprResult {
+  const unit = p.tokenAt(p.index + 2)
+  // Compound units such as HOUR_SECOND are syntax errors in Peggy's output, so they decline.
+  if (unit?.kind !== 'word' || !INTERVAL_UNITS.has(unit.upper) || unit.upper.includes('_')) {
+    return p.fail('timestampdiff-unit', unit)
+  }
+  const after = p.tokenAt(p.index + 3)
+  if (!isOp(after, ',') && !isOp(after, ')')) return p.fail('timestampdiff-unit', after)
+  p.index += 3
+  p.addColumnEntry(`select::null::${unit.text}`)
+  const args: Expr[] = [{ type: 'origin', value: unit.text } as unknown as Expr]
+  while (isOp(p.current(), ',')) {
+    p.index += 1
+    const arg = p.parseExpr()
+    if (arg === NO_MATCH) return NO_MATCH
+    args.push(arg)
+  }
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  if (startsWithOver(p.current())) return p.fail('window', p.current())
+  return {
+    type : 'function',
+    name : { name: [{ type: 'default', value: nameToken.text }] },
+    args : { type: 'expr_list', value: args },
+    over : null,
+  }
+}
+
+// INSERT(str, pos, len, newstr) and INTERVAL(n, a, b, ...). The baseline takes any number of
+// arguments here, so this takes one or more expressions and declines an empty list. The name keeps
+// its input spelling. OVER declines.
+export function parseArgFunction(p: ParseContext, nameToken: WordToken): ExprResult {
+  p.index += 2
+  if (isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  const args: Expr[] = []
+  for (;;) {
+    const arg = p.parseExpr()
+    if (arg === NO_MATCH) return NO_MATCH
+    args.push(arg)
+    if (!isOp(p.current(), ',')) break
+    p.index += 1
+  }
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  if (startsWithOver(p.current())) return p.fail('window', p.current())
+  return {
+    type : 'function',
+    name : { name: [{ type: 'default', value: nameToken.text }] },
+    args : { type: 'expr_list', value: args },
+    over : null,
+  } as unknown as Expr
+}
+
+const RETURNING_TYPES: ReadonlySet<string> = new Set([
+  'SIGNED', 'UNSIGNED', 'DATE', 'DATETIME', 'JSON', 'YEAR', 'TIME', 'DOUBLE', 'DECIMAL', 'CHAR',
+])
+
+// The datatype after RETURNING. Each form gives the same keys as the grammar's datatype node.
+// A charset or any other suffix is not consumed here, so the caller's ')' check declines it.
+function parseReturningType(p: ParseContext): Record<string, unknown> | NoMatch {
+  const typeToken = p.current()
+  if (typeToken?.kind !== 'word' || !RETURNING_TYPES.has(typeToken.upper)) {
+    return p.fail('cast-target', typeToken ?? null)
+  }
+  p.index += 1
+  let dataType = typeToken.upper
+  if ((dataType === 'SIGNED' || dataType === 'UNSIGNED') && isWord(p.current(), 'INTEGER')) {
+    p.index += 1
+  }
+  if (dataType === 'DOUBLE' && isWord(p.current(), 'PRECISION')) {
+    p.index += 1
+    dataType = 'DOUBLE PRECISION'
+  }
+  let length: number | null = null
+  let scale: number | null = null
+  if (isOp(p.current(), '(')) {
+    if (dataType !== 'DECIMAL' && dataType !== 'CHAR' && dataType !== 'TIME' && dataType !== 'DATETIME') {
+      return p.fail('cast-target', p.current())
+    }
+    const parsedLength = plainLength(p.peekAt(1))
+    if (parsedLength === null) return p.fail('cast-target', p.current())
+    // DATETIME takes a fractional precision from 0 to 6, as in CAST.
+    if (dataType === 'DATETIME' && parsedLength.value > 6) return p.fail('cast-target', p.peekAt(1))
+    length = parsedLength.value
+    p.index += 2
+    if (dataType === 'DECIMAL' && isOp(p.current(), ',')) {
+      const parsedScale = plainLength(p.peekAt(1))
+      if (parsedScale === null) return p.fail('cast-target', p.current())
+      scale = parsedScale.value
+      p.index += 2
+    }
+    if (!isOp(p.current(), ')')) return p.fail('cast-target', p.current())
+    p.index += 1
+  }
+  if (dataType === 'DOUBLE' || dataType === 'DOUBLE PRECISION') {
+    return { type: 'datatype', dataType, suffix: [] }
+  }
+  if (dataType === 'DECIMAL') {
+    if (length === null) return { type: 'datatype', dataType, suffix: [] }
+    return { type: 'datatype', dataType, length, scale, parentheses: true, suffix: [] }
+  }
+  if (dataType === 'TIME') {
+    if (length === null) return { type: 'datatype', dataType, suffix: null }
+    return { type: 'datatype', dataType, length, parentheses: true, suffix: null }
+  }
+  if (dataType === 'DATETIME' && length !== null) {
+    return { type: 'datatype', dataType, length, parentheses: true, suffix: [] }
+  }
+  if (dataType === 'CHAR' && length !== null) {
+    return { type: 'datatype', dataType, length, parentheses: true, suffix: null }
+  }
+  return { type: 'datatype', dataType }
+}
+
+// One ON EMPTY or ON ERROR clause, as { kind, node }. Returns null when the next token does
+// not start a behavior, and NO_MATCH when the clause is one this path does not handle.
+function parseJsonOnClause(p: ParseContext): { kind: 'EMPTY' | 'ERROR', node: Record<string, unknown> } | null | NoMatch {
+  const token = p.current()
+  let behavior: 'ERROR' | 'NULL' | 'DEFAULT'
+  let value: Expr | null = null
+  if (isWord(token, 'NULL')) {
+    behavior = 'NULL'
+    p.index += 1
+  } else if (isWord(token, 'ERROR')) {
+    behavior = 'ERROR'
+    p.index += 1
+  } else if (isWord(token, 'DEFAULT')) {
+    behavior = 'DEFAULT'
+    p.index += 1
+    const parsed = parseJsonDefaultValue(p)
+    if (parsed === NO_MATCH) return NO_MATCH
+    value = parsed
+  } else {
+    return null
+  }
+  if (!isWord(p.current(), 'ON')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  const which = p.current()
+  if (isWord(which, 'EMPTY')) {
+    p.index += 1
+    return { kind: 'EMPTY', node: { type: 'on empty', behavior, value } }
+  }
+  if (isWord(which, 'ERROR')) {
+    p.index += 1
+    return { kind: 'ERROR', node: { type: 'on error', behavior, value } }
+  }
+  return p.fail('unexpected-token', which ?? null)
+}
+
+// The DEFAULT value of an ON clause. Adjacent single-quoted strings concatenate. A sign counts
+// only when it touches the digits, as in parseUnary. NULL, expressions and other forms decline.
+function parseJsonDefaultValue(p: ParseContext): ExprResult {
+  const token = p.current()
+  if (token?.kind === 'string') {
+    let value = ''
+    let current: Token | undefined = token
+    while (current?.kind === 'string') {
+      value += current.value
+      p.index += 1
+      current = p.current()
+    }
+    return { type: 'single_quote_string', value } as unknown as Expr
+  }
+  if (token?.kind === 'dq') {
+    p.index += 1
+    return { type: 'double_quote_string', value: token.value } as unknown as Expr
+  }
+  if (token?.kind === 'number') {
+    p.index += 1
+    return numericLiteral('', token.parts) as unknown as Expr
+  }
+  if (token && isOp(token, '-')) {
+    const next = p.peekAt(1)
+    if (next?.kind === 'number' && next.pos === token.end && next.parts.intDigits !== '') {
+      p.index += 2
+      return numericLiteral(token.text, next.parts) as unknown as Expr
+    }
+    return p.fail('json-default', token)
+  }
+  if (isWord(token, 'TRUE') || isWord(token, 'FALSE')) {
+    p.index += 1
+    return { type: 'bool', value: token?.kind === 'word' && token.upper === 'TRUE' } as unknown as Expr
+  }
+  return p.fail('json-default', token ?? null)
 }

@@ -1,0 +1,6 @@
+{
+  "sql": "ROLLBACK TO savepoint_foo",
+  "messages": [
+    "frozen: savepoint `_foo`"
+  ]
+}

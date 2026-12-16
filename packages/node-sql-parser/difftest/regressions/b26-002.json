@@ -1,0 +1,6 @@
+{
+  "sql": "SELECT DISTINCT1 FROM t",
+  "messages": [
+    "frozen: DISTINCT applied to numeric literal 1"
+  ]
+}

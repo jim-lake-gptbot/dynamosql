@@ -11,7 +11,9 @@
 //   The release path passes undefined.
 // - The default export wrapMysql(peggyParse) keeps the public parse signature.
 
-import { parseSelectWithoutFrom, parseDropTable, parseInsertTable, parseUpdateTable, parseDeleteTable, parseCreateTable, parseShowColumns, parseUseText, parseSetText, parseTransactionText, selectAst } from './mysql-fast/parser'
+import { parseSelectWithoutFrom, parseDropTable, parseInsertTable, parseUpdateTable, parseDeleteTable, parseCreateTable, parseShow, parseUseText, parseSetText, parseTransactionText, selectAst } from './mysql-fast/parser'
+import { parseAlterTable, parseOptimizeTable, parseDescTable } from './mysql-fast/alter'
+import type { AlterTableParse, OptimizeParse, DescParse } from './mysql-fast/alter'
 import type { CreateParse, DeleteParse, DropDatabaseParse, DropParse, InsertParse, SetParse, ShowParse, TransactionParse, UpdateParse, UseParse } from './mysql-fast/parser'
 
 import type { Expr, FromNode, SelectAst, SelectDecline, SelectParse } from './mysql-fast/parser'
@@ -125,13 +127,17 @@ function isDefaultOptions(parseOptions: unknown): boolean {
 // no allocation and no whole-input work. Returns the leading keyword (SELECT, DROP, INSERT, UPDATE, DELETE, CREATE, SHOW, USE, SET, START, BEGIN, COMMIT or ROLLBACK) when the input
 // starts with that keyword followed by whitespace, '(' (SELECT only), or the end of input.
 // Otherwise null.
-type LeadKeyword = 'SELECT' | 'DROP' | 'INSERT' | 'REPLACE' | 'UPDATE' | 'DELETE' | 'CREATE' | 'SHOW' | 'USE' | 'SET' | 'START' | 'BEGIN' | 'COMMIT' | 'ROLLBACK'
+type LeadKeyword = 'SELECT' | 'DROP' | 'ALTER' | 'OPTIMIZE' | 'DESC' | 'DESCRIBE' | 'INSERT' | 'REPLACE' | 'UPDATE' | 'DELETE' | 'CREATE' | 'SHOW' | 'USE' | 'SET' | 'START' | 'BEGIN' | 'COMMIT' | 'ROLLBACK'
 
 function leadingKeyword(input: string): LeadKeyword | null {
   let pos = 0
   while (pos < input.length && SPACE_CODES.has(input.charCodeAt(pos))) pos += 1
   const kind: LeadKeyword | null = matchesKeyword(input, pos, 'SELECT') ? 'SELECT'
     : matchesKeyword(input, pos, 'DROP') ? 'DROP'
+    : matchesKeyword(input, pos, 'ALTER') ? 'ALTER'
+    : matchesKeyword(input, pos, 'OPTIMIZE') ? 'OPTIMIZE'
+    : matchesKeyword(input, pos, 'DESCRIBE') ? 'DESCRIBE'
+    : matchesKeyword(input, pos, 'DESC') ? 'DESC'
     : matchesKeyword(input, pos, 'INSERT') ? 'INSERT'
     : matchesKeyword(input, pos, 'REPLACE') ? 'REPLACE'
     : matchesKeyword(input, pos, 'UPDATE') ? 'UPDATE'
@@ -176,11 +182,14 @@ function declineWith(diag: Diag | undefined, reason: string, pos: number | null,
   return UNSUPPORTED
 }
 
-export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): SelectResult | DropResult | DropDatabaseResult | InsertResult | UpdateResult | DeleteResult | CreateResult | ShowResult | UseResult | SetResult | TransactionResult | Unsupported {
+export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): SelectResult | DropResult | DropDatabaseResult | InsertResult | UpdateResult | DeleteResult | CreateResult | ShowResult | UseResult | SetResult | TransactionResult | AlterTableParse | OptimizeParse | DescParse | Unsupported {
   if (typeof input !== 'string') return declineWith(diag, 'not-string', null, null)
   if (!isDefaultOptions(parseOptions)) return declineWith(diag, 'options', null, null)
   const lead = leadingKeyword(input)
   if (lead === 'DROP') return tryDrop(input, diag)
+  if (lead === 'ALTER') return tryAlter(input, diag)
+  if (lead === 'OPTIMIZE') return tryOptimize(input, diag)
+  if (lead === 'DESC' || lead === 'DESCRIBE') return tryDesc(input, diag)
   if (lead === 'INSERT' || lead === 'REPLACE') return tryInsert(input, diag)
   if (lead === 'UPDATE') return tryUpdate(input, diag)
   if (lead === 'DELETE') return tryDelete(input, diag)
@@ -200,6 +209,36 @@ export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): Se
     columnList : parsed.columnList,
     ast        : selectAst(parsed),
   }
+}
+
+// ALTER TABLE for the subset. Declines are handled in alter.ts.
+function tryAlter(input: string, diag?: Diag): AlterTableParse | Unsupported {
+  const parsed: AlterTableParse | SelectDecline = parseAlterTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// OPTIMIZE TABLE for the subset. Declines are handled in alter.ts.
+function tryOptimize(input: string, diag?: Diag): OptimizeParse | Unsupported {
+  const parsed: OptimizeParse | SelectDecline = parseOptimizeTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// DESC and DESCRIBE for the subset. Declines are handled in alter.ts.
+function tryDesc(input: string, diag?: Diag): DescParse | Unsupported {
+  const parsed: DescParse | SelectDecline = parseDescTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
 }
 
 // DROP TABLE. Peggy returns the statement node itself. Its temporary and suffix keys are always
@@ -268,9 +307,9 @@ function tryCreate(input: string, diag?: Diag): CreateResult | Unsupported {
   return parsed
 }
 
-// SHOW [FULL] COLUMNS | FIELDS. Declines are handled in show.ts.
+// The SHOW forms listed in show.ts. Declines are handled there.
 function tryShow(input: string, diag?: Diag): ShowResult | Unsupported {
-  const parsed: ShowParse | SelectDecline = parseShowColumns(input)
+  const parsed: ShowParse | SelectDecline = parseShow(input)
   if ('decline' in parsed) {
     const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
     return declineWith(diag, reason, pos, token)
