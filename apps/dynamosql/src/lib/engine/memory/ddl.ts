@@ -41,7 +41,7 @@ import type {
   TableInfoParams,
   TableInfo,
   TableListParams,
-  TableListEntry,
+  TableList,
   CreateTableParams,
   DropTableParams,
   IndexType,
@@ -92,11 +92,13 @@ export async function getTableInfo(
 }
 export async function getTableList(
   _params: TableListParams
-): Promise<TableListEntry[]> {
-  return [...Storage.g_tableMap.values()].map(({ database, table }) => ({
+): Promise<TableList> {
+  const version = Storage.g_schemaVersion;
+  const list = [...Storage.g_tableMap.values()].map(({ database, table }) => ({
     database,
     table,
   }));
+  return { version, list };
 }
 export const MEMORY_ENGINE_COLLATIONS: ReadonlySet<COLLATIONS> = new Set([
   COLLATIONS.UTF8MB4_0900_AI_CI,

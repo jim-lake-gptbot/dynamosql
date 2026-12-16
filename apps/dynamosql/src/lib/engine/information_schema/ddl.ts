@@ -11,7 +11,7 @@ import type {
   TableInfoParams,
   TableInfo,
   TableListParams,
-  TableListEntry,
+  TableList,
 } from '../index';
 
 export async function getTableInfo(
@@ -72,9 +72,10 @@ export async function getTableInfo(
 }
 export async function getTableList(
   _params: TableListParams
-): Promise<TableListEntry[]> {
-  return ['CATALOGS', 'SCHEMATA', 'TABLES', 'COLUMNS'].map((table) => ({
+): Promise<TableList> {
+  const list = ['CATALOGS', 'SCHEMATA', 'TABLES', 'COLUMNS'].map((table) => ({
     database: 'information_schema',
     table,
   }));
+  return { version: 0, list };
 }

@@ -9,7 +9,7 @@ import type {
   TableInfoParams,
   TableInfo,
   TableListParams,
-  TableListEntry,
+  TableList,
   CreateTableParams,
   DropTableParams,
   ModifyTableParams,
@@ -19,6 +19,8 @@ import type {
   UniqueDefParam,
 } from '../index';
 import type { TableDescription } from '@aws-sdk/client-dynamodb';
+
+let g_schemaVersion = 0;
 
 type KeyRole = 'HASH' | 'RANGE';
 const KEY_COLUMN_TYPE = {
@@ -120,12 +122,15 @@ export async function getTableInfo(
 }
 export async function getTableList(
   params: TableListParams
-): Promise<TableListEntry[]> {
+): Promise<TableList> {
   const { dynamodb } = params;
-
+  const version = ++g_schemaVersion;
   try {
     const tables = await dynamodb.getTableListCached();
-    return tables.map((table) => ({ database: '_dynamodb', table }));
+    return {
+      version,
+      list: tables.map((table) => ({ database: '_dynamodb', table })),
+    };
   } catch (err) {
     logger.error('raw_engine.getTableList: err:', err);
     throw err;
@@ -146,6 +151,7 @@ export async function createTable(params: CreateTableParams): Promise<void> {
   const opts = { ...other, table, primary_key };
   try {
     await dynamodb.createTable(opts);
+    g_schemaVersion++;
     await dynamodb.waitForTable(table, { signal: params.signal });
   } catch (err: unknown) {
     if (err instanceof Error && err.message === 'resource_in_use') {
@@ -161,6 +167,7 @@ export async function dropTable(params: DropTableParams): Promise<void> {
 
   try {
     await dynamodb.deleteTable(table);
+    g_schemaVersion++;
   } catch (delete_err: unknown) {
     if (
       delete_err instanceof Error &&

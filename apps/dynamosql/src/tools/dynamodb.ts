@@ -154,7 +154,7 @@ export interface UpdateItemParams {
 }
 export class DynamoDB {
   protected readonly client: DynamoDBClient;
-  protected readonly namespace: string;
+  public readonly namespace: string;
 
   constructor(params?: DynamoDBConstructorParams) {
     const region =

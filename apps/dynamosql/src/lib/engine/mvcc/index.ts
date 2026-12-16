@@ -24,7 +24,7 @@ import type {
   RowListParams,
   RowListResult,
   TableInfoParams,
-  TableListEntry,
+  TableList,
   TableListParams,
   UpdateParams,
 } from '../index';
@@ -37,7 +37,7 @@ export async function beginWrite(_params: BeginWriteParams): Promise<void> {}
 
 export async function getTableList(
   params: TableListParams
-): Promise<TableListEntry[]> {
+): Promise<TableList> {
   return ddl.getTableList(params);
 }
 

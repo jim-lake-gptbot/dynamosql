@@ -48,12 +48,29 @@ export interface Snapshot {
   catalog: SchemaCatalog;
 }
 
-const bootstrapped = new WeakMap<DynamoDBClient, Set<string>>();
-export const snapshotCache = new WeakMap<
-  DynamoDBClient,
-  Map<string, Snapshot>
->();
-export const txGuesses = new WeakMap<DynamoDBClient, Map<string, number>>();
+const bootstrapped = new Set<string>();
+const tips = new Map<string, Snapshot>();
+export const txGuesses = new Map<string, number>();
+const stateReads = new Map<string, StateReads>();
+const observers = new Map<string, Promise<unknown>>();
+const chains = new Map<string, CommittedChain>();
+const privateVisible = new WeakMap<Snapshot, Set<number>>();
+const schemaVersions = new Map<string, number>();
+const snapshotVersions = new WeakMap<Snapshot, number>();
+const MAX_CHAIN_LINKS = 4096;
+
+interface StateReads {
+  inFlight?: Promise<Snapshot | undefined>;
+  followUp?: Promise<Snapshot | undefined>;
+}
+
+export function domainKey(ctx: MvccContext): string {
+  return `${ctx.dynamodb.namespace}\u0000${ctx.session.transactionDomain}`;
+}
+
+export function cachedSnapshot(ctx: MvccContext): Snapshot | undefined {
+  return tips.get(domainKey(ctx));
+}
 
 export const MAX_COMMIT_ATTEMPTS = 20;
 export const MAX_COMMIT_CONFLICTS = MAX_COMMIT_ATTEMPTS * 10;
@@ -115,107 +132,173 @@ export interface TableEncoders {
 
 export const tableEncoders = new WeakMap<TableDef, TableEncoders>();
 
-export function rememberSnapshot(ctx: MvccContext, snapshot: Snapshot): void {
-  for (const db of snapshot.catalog.databases) {
-    for (const def of db.tables) {
-      if (tableEncoders.has(def)) {
-        continue;
+export function observe(
+  ctx: MvccContext,
+  snapshot: Snapshot,
+  commit?: ChainLink
+): Promise<Snapshot | undefined> {
+  const key = domainKey(ctx);
+  const detached: MvccContext = { ...ctx, signal: undefined };
+  const run = (observers.get(key) ?? Promise.resolve()).then(async () => {
+    const tip = tips.get(key);
+    const chain = chainFor(detached);
+    const headAt = chain.order.get(snapshot.head);
+    const tipAt = tip === undefined ? undefined : chain.order.get(tip.head);
+    const headBehindTip =
+      headAt !== undefined && tipAt !== undefined && headAt <= tipAt;
+    let accepted: Snapshot | undefined;
+    if (tip === undefined) {
+      appendLinks(
+        chain,
+        (await walkTxChain(detached, snapshot, undefined, snapshot.floor)) ?? []
+      );
+      chain.covered = Math.max(chain.covered, snapshot.highest);
+      accepted = snapshot;
+    } else if (
+      commit !== undefined &&
+      commit.parent_tx_id === tip.head &&
+      commit.tx_id === snapshot.head
+    ) {
+      appendLinks(chain, [commit]);
+      accepted = snapshot;
+    } else if (snapshot.head === tip.head) {
+      if (snapshot.floor > tip.floor) {
+        accepted = snapshot;
       }
-      const primaryColumns = primaryColumnsOf(def);
-      const primaryKey: KeyDefinition =
-        primaryColumns.length === 0
-          ? { name: 'DB_ROW_ID', type: 'N' }
-          : keyFor(primaryColumns, 'DB_ROW_KEY');
-      let primaryEncode: PrimaryEncode | undefined;
-      if (primaryColumns.length > 0) {
-        const [first, ...rest] = indexColumnsFor(primaryColumns);
-        primaryEncode = createIndexEncoder({
-          indexType: 'HASH',
-          unique: true,
-          columns: [
-            { ...first, nullable: false },
-            ...rest.map((col): NotNullColumn => ({ ...col, nullable: false })),
-          ],
-        });
+    } else if (snapshot.highest >= tip.highest && !headBehindTip) {
+      const newer = await walkTxChain(detached, snapshot, tip.head, tip.floor);
+      if (newer !== undefined) {
+        appendLinks(chain, newer);
+        chain.covered = Math.max(chain.covered, snapshot.highest);
+        accepted = snapshot;
       }
-      tableEncoders.set(def, {
-        primary: {
-          columns: primaryColumns,
-          key: primaryKey,
-          encode: primaryEncode,
-        },
-        secondary: def.indexes
-          .filter((index): index is SecondaryIndexDef => 'index_uuid' in index)
-          .map((index): SecondaryEncoder => {
-            const columns = resolveColumns(def.columns, index.columns);
-            const indexColumns = indexColumnsFor(columns);
-            if (index.index_type === 'BTREE') {
-              return {
-                index,
-                columns,
-                indexType: 'BTREE',
-                encode: createIndexEncoder({
+    }
+    if (accepted === undefined) {
+      return tip;
+    }
+    const catalog =
+      tip !== undefined && tip.schemaId === accepted.schemaId
+        ? tip.catalog
+        : accepted.catalog;
+    for (const db of catalog.databases) {
+      for (const def of db.tables) {
+        if (tableEncoders.has(def)) {
+          continue;
+        }
+        const primaryColumns = primaryColumnsOf(def);
+        const primaryKey: KeyDefinition =
+          primaryColumns.length === 0
+            ? { name: 'DB_ROW_ID', type: 'N' }
+            : keyFor(primaryColumns, 'DB_ROW_KEY');
+        let primaryEncode: PrimaryEncode | undefined;
+        if (primaryColumns.length > 0) {
+          const [first, ...rest] = indexColumnsFor(primaryColumns);
+          primaryEncode = createIndexEncoder({
+            indexType: 'HASH',
+            unique: true,
+            columns: [
+              { ...first, nullable: false },
+              ...rest.map((col): NotNullColumn => ({
+                ...col,
+                nullable: false,
+              })),
+            ],
+          });
+        }
+        tableEncoders.set(def, {
+          primary: {
+            columns: primaryColumns,
+            key: primaryKey,
+            encode: primaryEncode,
+          },
+          secondary: def.indexes
+            .filter(
+              (index): index is SecondaryIndexDef => 'index_uuid' in index
+            )
+            .map((index): SecondaryEncoder => {
+              const columns = resolveColumns(def.columns, index.columns);
+              const indexColumns = indexColumnsFor(columns);
+              if (index.index_type === 'BTREE') {
+                return {
+                  index,
+                  columns,
                   indexType: 'BTREE',
-                  columns: indexColumns,
-                }),
-              };
-            }
-            const base: HashEncoderBase = {
-              index,
-              columns,
-              indexType: 'HASH',
-              key: keyFor(columns, 'INDEX_KEY'),
-            };
-            return index.unique
-              ? {
-                  ...base,
-                  unique: true,
                   encode: createIndexEncoder({
-                    indexType: 'HASH',
-                    unique: true,
-                    columns: indexColumns,
-                  }),
-                }
-              : {
-                  ...base,
-                  unique: false,
-                  encode: createIndexEncoder({
-                    indexType: 'HASH',
-                    unique: false,
+                    indexType: 'BTREE',
                     columns: indexColumns,
                   }),
                 };
-          }),
-      });
+              }
+              const base: HashEncoderBase = {
+                index,
+                columns,
+                indexType: 'HASH',
+                key: keyFor(columns, 'INDEX_KEY'),
+              };
+              return index.unique
+                ? {
+                    ...base,
+                    unique: true,
+                    encode: createIndexEncoder({
+                      indexType: 'HASH',
+                      unique: true,
+                      columns: indexColumns,
+                    }),
+                  }
+                : {
+                    ...base,
+                    unique: false,
+                    encode: createIndexEncoder({
+                      indexType: 'HASH',
+                      unique: false,
+                      columns: indexColumns,
+                    }),
+                  };
+            }),
+        });
+      }
     }
-  }
-  let domains = snapshotCache.get(ctx.dynamodb);
-  if (domains === undefined) {
-    domains = new Map<string, Snapshot>();
-    snapshotCache.set(ctx.dynamodb, domains);
-  }
-  domains.set(ctx.session.transactionDomain, snapshot);
+    const result: Snapshot = { ...accepted, catalog };
+    if (tip?.schemaId !== result.schemaId) {
+      schemaVersions.set(key, (schemaVersions.get(key) ?? 0) + 1);
+    }
+    snapshotVersions.set(result, schemaVersions.get(key) ?? 0);
+    tips.set(key, result);
+    chain.floor = Math.max(chain.floor, result.floor);
+    if (chain.links.size > MAX_CHAIN_LINKS) {
+      const oldestFirst = [...chain.order].sort((a, b) => a[1] - b[1]);
+      for (const [txId] of oldestFirst.slice(
+        0,
+        chain.links.size - MAX_CHAIN_LINKS
+      )) {
+        chain.floor = Math.max(chain.floor, txId + 1);
+      }
+    }
+    for (const txId of [...chain.links.keys()]) {
+      if (txId < chain.floor) {
+        chain.links.delete(txId);
+        chain.order.delete(txId);
+      }
+    }
+    return result;
+  });
+  observers.set(
+    key,
+    run.catch(() => undefined)
+  );
+  return run;
 }
 
 export function rememberTxGuess(ctx: MvccContext, tx: number): void {
-  let guesses = txGuesses.get(ctx.dynamodb);
-  if (guesses === undefined) {
-    guesses = new Map<string, number>();
-    txGuesses.set(ctx.dynamodb, guesses);
-  }
-  guesses.set(ctx.session.transactionDomain, tx + 1);
+  txGuesses.set(domainKey(ctx), tx + 1);
 }
 
 export async function bootstrap(ctx: MvccContext): Promise<void> {
-  let domains = bootstrapped.get(ctx.dynamodb);
-  if (domains === undefined) {
-    domains = new Set<string>();
-    bootstrapped.set(ctx.dynamodb, domains);
-  }
-  const domain = ctx.session.transactionDomain;
-  if (domains.has(domain)) {
+  const key = domainKey(ctx);
+  if (bootstrapped.has(key)) {
     return;
   }
+  const domain = ctx.session.transactionDomain;
   await Promise.all([
     createTableAndWait(ctx, MVCC_TABLES.state, [
       { name: 'tx_domain', type: 'S' },
@@ -254,7 +337,7 @@ export async function bootstrap(ctx: MvccContext): Promise<void> {
       throw err;
     }
   }
-  domains.add(domain);
+  bootstrapped.add(key);
 }
 
 export async function createTableAndWait(
@@ -315,48 +398,100 @@ export function readAttr(
   return value;
 }
 
-export async function readSnapshot(
-  ctx: MvccContext
+export function snapshotVersion(snapshot: Snapshot): number | undefined {
+  return snapshotVersions.get(snapshot);
+}
+export function readSnapshot(
+  ctx: MvccContext,
+  fresh = false
 ): Promise<Snapshot | undefined> {
-  const domain = ctx.session.transactionDomain;
-  let state: ItemRecord | undefined;
-  try {
-    [state] = await ctx.dynamodb.queryQL({
-      sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.state)} WHERE tx_domain = ${escapeValue(domain)}`,
-      consistent: true,
-      limit: 1,
-    });
-  } catch (err) {
-    if (err instanceof Error && err.message === 'resource_not_found') {
-      return undefined;
+  const key = domainKey(ctx);
+  const detached: MvccContext = { ...ctx, signal: undefined };
+  const reads: StateReads = stateReads.get(key) ?? {};
+  stateReads.set(key, reads);
+  const inFlight = reads.inFlight;
+  let shared: Promise<Snapshot | undefined>;
+  if (inFlight === undefined) {
+    shared = (async (): Promise<Snapshot | undefined> => {
+      const domain = detached.session.transactionDomain;
+      let state: ItemRecord | undefined;
+      try {
+        [state] = await detached.dynamodb.queryQL({
+          sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.state)} WHERE tx_domain = ${escapeValue(domain)}`,
+          consistent: true,
+          limit: 1,
+        });
+      } catch (err) {
+        if (err instanceof Error && err.message === 'resource_not_found') {
+          return undefined;
+        }
+        throw err;
+      }
+      if (state === undefined) {
+        return undefined;
+      }
+      const schemaId = readAttr(state, MVCC_TABLES.state, 'schema_id', 'N');
+      const cached = cachedSnapshot(detached);
+      const catalog =
+        cached !== undefined && cached.schemaId === schemaId
+          ? cached.catalog
+          : await loadSchema(detached, schemaId);
+      return observe(detached, {
+        head: readAttr(state, MVCC_TABLES.state, 'head_tx_id', 'N'),
+        highest: readAttr(
+          state,
+          MVCC_TABLES.state,
+          'highest_committed_tx_id',
+          'N'
+        ),
+        floor: readAttr(
+          state,
+          MVCC_TABLES.state,
+          'none_uncommitted_below_tx_id',
+          'N'
+        ),
+        schemaId,
+        catalog,
+      });
+    })();
+    reads.inFlight = shared;
+    function settle(): void {
+      reads.inFlight = undefined;
     }
-    throw err;
-  }
-  if (state === undefined) {
-    return undefined;
-  }
-  const schemaId = readAttr(state, MVCC_TABLES.state, 'schema_id', 'N');
-  const cached = snapshotCache.get(ctx.dynamodb)?.get(domain);
-  let catalog: SchemaCatalog;
-  if (cached !== undefined && cached.schemaId === schemaId) {
-    catalog = cached.catalog;
+    shared.then(settle, settle);
+  } else if (!fresh) {
+    shared = inFlight;
   } else {
-    catalog = await loadSchema(ctx, schemaId);
+    reads.followUp ??= inFlight
+      .then(
+        () => undefined,
+        () => undefined
+      )
+      .then(() => {
+        reads.followUp = undefined;
+        return readSnapshot(detached);
+      });
+    shared = reads.followUp;
   }
-  const snapshot: Snapshot = {
-    head: readAttr(state, MVCC_TABLES.state, 'head_tx_id', 'N'),
-    highest: readAttr(state, MVCC_TABLES.state, 'highest_committed_tx_id', 'N'),
-    floor: readAttr(
-      state,
-      MVCC_TABLES.state,
-      'none_uncommitted_below_tx_id',
-      'N'
-    ),
-    schemaId,
-    catalog,
-  };
-  rememberSnapshot(ctx, snapshot);
-  return snapshot;
+  const { signal } = ctx;
+  if (signal === undefined) {
+    return shared;
+  }
+  const callerSignal: AbortSignal = signal;
+  return new Promise((resolve, reject) => {
+    callerSignal.throwIfAborted();
+    function onAbort(): void {
+      reject(
+        callerSignal.reason instanceof Error
+          ? callerSignal.reason
+          : new Error('aborted', { cause: callerSignal.reason })
+      );
+    }
+    callerSignal.addEventListener('abort', onAbort, { once: true });
+    shared.then(resolve, reject).finally(() => {
+      callerSignal.removeEventListener('abort', onAbort);
+    });
+  });
 }
 
 export async function loadSchema(
@@ -394,159 +529,134 @@ export interface ChainLink {
 interface CommittedChain {
   links: Map<number, ChainLink>;
   order: Map<number, number>;
+  next: number;
   floor: number;
-  high: number;
-  pending: Promise<void>;
+  covered: number;
 }
 
-const committedChains = new WeakMap<
-  DynamoDBClient,
-  Map<string, CommittedChain>
->();
-
 function chainFor(ctx: MvccContext): CommittedChain {
-  const domain = ctx.session.transactionDomain;
-  let domains = committedChains.get(ctx.dynamodb);
-  if (domains === undefined) {
-    domains = new Map();
-    committedChains.set(ctx.dynamodb, domains);
-  }
-  let chain = domains.get(domain);
+  const key = domainKey(ctx);
+  let chain = chains.get(key);
   if (chain === undefined) {
     chain = {
       links: new Map(),
       order: new Map(),
-      floor: Number.POSITIVE_INFINITY,
-      high: -1,
-      pending: Promise.resolve(),
+      next: 0,
+      floor: 0,
+      covered: -1,
     };
-    domains.set(domain, chain);
+    chains.set(key, chain);
   }
   return chain;
 }
 
-async function loadChain(
+function appendLinks(chain: CommittedChain, newestFirst: ChainLink[]): void {
+  for (const link of newestFirst.reverse()) {
+    chain.links.set(link.tx_id, link);
+    chain.order.set(link.tx_id, chain.next++);
+  }
+}
+
+type OptionalLink = Omit<ChainLink, 'schema_id'> & { schema_id?: number };
+
+async function loadTxRange(
   ctx: MvccContext,
-  chain: CommittedChain,
-  head: number,
-  floor: number,
-  highest: number
+  into: Map<number, OptionalLink>,
+  low: number,
+  high: number
 ): Promise<void> {
+  if (low > high) {
+    return;
+  }
   const domain = ctx.session.transactionDomain;
-  async function extend(): Promise<void> {
-    if (floor < chain.floor) {
-      chain.links.clear();
-      chain.order.clear();
-      chain.high = -1;
-    } else if (head === 0 || chain.order.has(head)) {
-      return;
-    }
-    const fetched = new Map<number, ItemRecord>();
-    const segment: ChainLink[] = [];
-    const seen = new Set<number>();
-    let ranged = false;
-    let connected: number | undefined;
-    let cursor = head;
-    while (cursor !== 0 && !seen.has(cursor)) {
-      ctx.signal?.throwIfAborted();
-      connected = chain.order.get(cursor);
-      if (connected !== undefined) {
-        break;
-      }
-      seen.add(cursor);
-      if (!fetched.has(cursor) && !ranged && cursor >= floor) {
-        ranged = true;
-        const low = Math.max(floor, chain.high + 1);
-        if (low <= highest) {
-          for await (const page of ctx.dynamodb.queryQLIter({
-            sql: `SELECT tx_id, parent_tx_id, schema_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id BETWEEN ${low} AND ${highest}`,
-            consistent: true,
-            signal: ctx.signal,
-          })) {
-            for (const row of page) {
-              fetched.set(
-                readAttr(row, MVCC_TABLES.transaction, 'tx_id', 'N'),
-                row
-              );
-            }
-          }
-          chain.high = Math.max(chain.high, highest);
-        }
-      }
-      let row = fetched.get(cursor);
-      if (row === undefined) {
-        if (cursor < floor) {
-          break;
-        }
-        [row] = await ctx.dynamodb.queryQL({
-          sql: `SELECT parent_tx_id, schema_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${cursor}`,
-          consistent: true,
-          limit: 1,
-          signal: ctx.signal,
-        });
-        if (row === undefined) {
-          throw new Error(
-            `mvcc ${MVCC_TABLES.transaction} has no row for tx ${cursor}`
-          );
-        }
-      }
-      const link: ChainLink = {
-        tx_id: cursor,
+  for await (const page of ctx.dynamodb.queryQLIter({
+    sql: `SELECT tx_id, parent_tx_id, schema_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id BETWEEN ${low} AND ${high}`,
+    consistent: true,
+    signal: ctx.signal,
+  })) {
+    for (const row of page) {
+      const txId = readAttr(row, MVCC_TABLES.transaction, 'tx_id', 'N');
+      into.set(txId, {
+        tx_id: txId,
         parent_tx_id: readAttr(
           row,
           MVCC_TABLES.transaction,
           'parent_tx_id',
           'N'
         ),
-        schema_id: readAttr(row, MVCC_TABLES.transaction, 'schema_id', 'N'),
-      };
-      segment.push(link);
-      cursor = link.parent_tx_id;
+        schema_id:
+          row.schema_id?.N === undefined ? undefined : Number(row.schema_id.N),
+      });
     }
-    if (connected === undefined) {
-      chain.links.clear();
-      chain.order.clear();
-      chain.floor = floor;
-    }
-    const base = connected === undefined ? 0 : connected + 1;
-    segment.reverse();
-    for (const [i, link] of segment.entries()) {
-      chain.links.set(link.tx_id, link);
-      chain.order.set(link.tx_id, base + i);
-    }
-  }
-  if (floor < chain.floor || (head !== 0 && !chain.order.has(head))) {
-    const run = chain.pending.then(extend);
-    chain.pending = run.catch(() => undefined);
-    await run;
   }
 }
 
-// Committed parent links from `snapshot.head` down to `stop`, exclusive; undefined when `stop` is not on that chain.
+// Links from snapshot.head down to stop (exclusive). With stop undefined, every link at or above low.
 export async function walkTxChain(
   ctx: MvccContext,
   snapshot: Snapshot,
-  stop: number
+  stop: number | undefined,
+  low: number
 ): Promise<ChainLink[] | undefined> {
   const chain = chainFor(ctx);
-  await loadChain(
-    ctx,
-    chain,
-    snapshot.head,
-    Math.min(snapshot.floor, stop),
-    snapshot.highest
-  );
+  const domain = ctx.session.transactionDomain;
   const links: ChainLink[] = [];
+  const prefetched = new Map<number, OptionalLink>();
+  let loadedAbove = false;
+  let loadedPruned = false;
   let cursor = snapshot.head;
-  while (cursor !== stop) {
-    const link = chain.links.get(cursor);
+  while (cursor !== stop && cursor !== 0 && cursor >= low) {
+    ctx.signal?.throwIfAborted();
+    let link = chain.links.get(cursor);
+    if (link === undefined && !loadedAbove && cursor > chain.covered) {
+      loadedAbove = true;
+      await loadTxRange(
+        ctx,
+        prefetched,
+        Math.max(low - 1, chain.covered) + 1,
+        snapshot.highest
+      );
+    } else if (link === undefined && !loadedPruned && cursor < chain.floor) {
+      loadedPruned = true;
+      await loadTxRange(ctx, prefetched, low, chain.floor - 1);
+    }
     if (link === undefined) {
-      return undefined;
+      const found = prefetched.get(cursor);
+      if (found !== undefined && found.schema_id !== undefined) {
+        link = { ...found, schema_id: found.schema_id };
+      } else {
+        const [row] = await ctx.dynamodb.queryQL({
+          sql: `SELECT tx_id, parent_tx_id, schema_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${cursor}`,
+          consistent: true,
+          limit: 1,
+        });
+        if (row === undefined) {
+          throw new Error(
+            `mvcc ${MVCC_TABLES.transaction} has no row for tx ${cursor}`
+          );
+        }
+        const schemaId = row.schema_id?.N;
+        if (schemaId === undefined) {
+          throw new Error(
+            `mvcc ${MVCC_TABLES.transaction} has no committed row for tx ${cursor}`
+          );
+        }
+        link = {
+          tx_id: cursor,
+          parent_tx_id: readAttr(
+            row,
+            MVCC_TABLES.transaction,
+            'parent_tx_id',
+            'N'
+          ),
+          schema_id: Number(schemaId),
+        };
+      }
     }
     links.push(link);
     cursor = link.parent_tx_id;
   }
-  return links;
+  return stop === undefined || cursor === stop ? links : undefined;
 }
 
 export async function isVisible(
@@ -561,10 +671,19 @@ export async function isVisible(
     return true;
   }
   const chain = chainFor(ctx);
-  await loadChain(ctx, chain, snapshot.head, snapshot.floor, snapshot.highest);
-  const position = chain.order.get(txId);
   const top = chain.order.get(snapshot.head);
-  return position !== undefined && top !== undefined && position <= top;
+  if (top !== undefined && snapshot.floor >= chain.floor) {
+    const position = chain.order.get(txId);
+    return position !== undefined && position <= top;
+  }
+  let visible = privateVisible.get(snapshot);
+  if (visible === undefined) {
+    const links =
+      (await walkTxChain(ctx, snapshot, undefined, snapshot.floor)) ?? [];
+    visible = new Set(links.map((link) => link.tx_id));
+    privateVisible.set(snapshot, visible);
+  }
+  return visible.has(txId);
 }
 
 export async function firstVisibleVersion(

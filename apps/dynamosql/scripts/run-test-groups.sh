@@ -76,6 +76,7 @@ mvcc_specs=(
 slow_mvcc_specs=(
   test/mvcc/mvcc.test.ts
   test/mvcc/mvcc_ddl_concurrent.test.ts
+  test/mvcc/mvcc_out_of_order_vacuum.test.ts
   test/mvcc/mvcc_insert.test.ts
   test/mvcc/mvcc_spec_storage.test.ts
   test/mvcc/mvcc_vacuum.test.ts
@@ -155,6 +156,7 @@ if [ "${TEST_RUN_SLOW:-}" = "1" ]; then
     "storage 2 test/mvcc/mvcc_spec_storage.test.ts"
     "insert 2 test/mvcc/mvcc_insert.test.ts"
     "ddl_concurrent 1 test/mvcc/mvcc_ddl_concurrent.test.ts"
+    "ooo_vacuum 1 test/mvcc/mvcc_out_of_order_vacuum.test.ts"
     "lifecycle 2 test/mvcc/mvcc.test.ts ${slow_mvcc_misc_specs[*]}"
     "vacuum 1 test/mvcc/mvcc_vacuum.test.ts"
     "rawonly 2 ${slow_raw_only_specs[*]}"

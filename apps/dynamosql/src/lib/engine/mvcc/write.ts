@@ -11,13 +11,14 @@ import { findTable, toTableInfo } from './catalog';
 import {
   MAX_COMMIT_ATTEMPTS,
   MVCC_TABLES,
+  cachedSnapshot,
   cancellationCodes,
+  domainKey,
   isConditionFailed,
+  observe,
   readAttr,
   readSnapshot,
-  rememberSnapshot,
   rememberTxGuess,
-  snapshotCache,
   txGuesses,
   walkTxChain,
 } from './storage';
@@ -110,16 +111,11 @@ export async function startWrite(
   ctx: MvccContext,
   table: string
 ): Promise<WriteStart> {
-  const domain = ctx.session.transactionDomain;
-  const snapshot =
-    snapshotCache.get(ctx.dynamodb)?.get(domain) ?? (await readSnapshot(ctx));
+  const snapshot = cachedSnapshot(ctx) ?? (await readSnapshot(ctx));
   if (snapshot === undefined) {
     throw new SQLError({ err: 'table_not_found', args: [table] });
   }
-  const tx = Math.max(
-    txGuesses.get(ctx.dynamodb)?.get(domain) ?? 0,
-    snapshot.highest + 1
-  );
+  const tx = Math.max(txGuesses.get(domainKey(ctx)) ?? 0, snapshot.highest + 1);
   return { snapshot, tx };
 }
 
@@ -163,7 +159,11 @@ export async function commitWithRetry(
           },
         ],
       });
-      rememberSnapshot(ctx, { ...snapshot, head: tx, highest });
+      await observe(
+        ctx,
+        { ...snapshot, head: tx, highest },
+        { tx_id: tx, parent_tx_id: snapshot.head, schema_id: snapshot.schemaId }
+      ).catch(() => undefined);
       rememberTxGuess(ctx, tx);
       return true;
     } catch (err) {
@@ -184,21 +184,21 @@ export async function commitWithRetry(
         if (typeof status === 'number' && status >= 400 && status < 500) {
           throw err;
         }
-        const state = await readSnapshot(ctx);
+        const state = await readSnapshot(ctx, true);
         if (state === undefined) {
           throw new Error(
             `mvcc ${MVCC_TABLES.state} has no row for ${domain}`,
             { cause: err }
           );
         }
-        if ((await walkTxChain(ctx, state, tx)) === undefined) {
+        if ((await walkTxChain(ctx, state, tx, snapshot.floor)) === undefined) {
           throw new Error(messages.unresolved, { cause: err });
         }
         rememberTxGuess(ctx, tx);
         return true;
       }
       const [reloaded, [latest]] = await Promise.all([
-        readSnapshot(ctx),
+        readSnapshot(ctx, true),
         ctx.dynamodb.queryQL({
           sql: `SELECT tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} ORDER BY tx_id DESC`,
           consistent: true,
@@ -242,7 +242,7 @@ export async function findCurrentTable(
   let current = snapshot;
   let table = findTable(current.catalog, database, name);
   if (table === undefined && attempt === 0) {
-    const reloaded = await readSnapshot(ctx);
+    const reloaded = await readSnapshot(ctx, true);
     if (reloaded === undefined) {
       throw new SQLError({ err: 'table_not_found', args: [name] });
     }

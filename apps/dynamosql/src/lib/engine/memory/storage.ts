@@ -105,6 +105,7 @@ export interface TxData {
 export type TxMap = Record<string, TxData>;
 
 export const g_tableMap = new Map<string, TableData>();
+export let g_schemaVersion = 0;
 
 export function getTable(
   database: string,
@@ -191,9 +192,11 @@ export function saveTable(
   data: TableData
 ): void {
   g_tableMap.set(`${database}.${table}`, data);
+  g_schemaVersion++;
 }
 export function deleteTable(database: string, table: string): void {
   g_tableMap.delete(`${database}.${table}`);
+  g_schemaVersion++;
 }
 
 export function primaryKeyOf(

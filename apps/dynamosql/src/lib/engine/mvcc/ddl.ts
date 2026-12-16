@@ -24,10 +24,11 @@ import {
   encodePayload,
   isConditionFailed,
   loadSchema,
+  cachedSnapshot,
+  observe,
   readSnapshot,
-  rememberSnapshot,
   rememberTxGuess,
-  snapshotCache,
+  snapshotVersion,
   walkTxChain,
 } from './storage';
 
@@ -36,7 +37,7 @@ import type {
   DropTableParams,
   TableInfo,
   TableInfoParams,
-  TableListEntry,
+  TableList,
   TableListParams,
 } from '../index';
 import type { MvccContext, Snapshot } from './storage';
@@ -121,22 +122,28 @@ export async function dropTable(params: DropTableParams): Promise<void> {
 
 export async function getTableList(
   params: TableListParams
-): Promise<TableListEntry[]> {
+): Promise<TableList> {
   const snapshot = await readSnapshot(params);
   if (snapshot === undefined) {
-    return [];
+    return { version: 0, list: [] };
   }
-  return snapshot.catalog.databases.flatMap((db) =>
+  const version = snapshotVersion(snapshot);
+  if (version === undefined) {
+    throw new Error('mvcc getTableList: snapshot has no schema version');
+  }
+  const list = snapshot.catalog.databases.flatMap((db) =>
     db.tables.map((table) => ({ database: db.name, table: table.name }))
   );
+  return { version, list };
 }
-
 export async function getTableInfo(
   params: TableInfoParams
 ): Promise<TableInfo> {
-  const cached = snapshotCache
-    .get(params.dynamodb)
-    ?.get(params.session.transactionDomain);
+  const cached = cachedSnapshot({
+    dynamodb: params.dynamodb,
+    session: params.session,
+    signal: params.signal,
+  });
   let table =
     cached && findTable(cached.catalog, params.database, params.table);
   if (table === undefined) {
@@ -202,6 +209,17 @@ async function runDdl(
     if (!(err instanceof UnresolvedCommit)) {
       deleteTables(ctx, provisioned);
     }
+    if (err instanceof DdlConflict) {
+      void ctx.dynamodb
+        .transactionQL([
+          `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET invalidated = true WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${tx} AND tx_uuid = ${escapeValue(txUuid)} AND invalidated IS MISSING`,
+        ])
+        .catch((fenceErr: unknown) => {
+          if (!isConditionFailed(fenceErr)) {
+            logger.error('mvcc DDL self-fence failed:', tx, fenceErr);
+          }
+        });
+    }
     throw err;
   }
   rememberTxGuess(ctx, tx);
@@ -231,16 +249,16 @@ async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
   let contention = 0;
   for (;;) {
     ctx.signal?.throwIfAborted();
-    const current = await readSnapshot(ctx);
+    const current = await readSnapshot(ctx, true);
     if (current === undefined) {
       throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`);
     }
-    if ((await walkTxChain(ctx, current, tx)) !== undefined) {
+    if ((await walkTxChain(ctx, current, tx, start.floor)) !== undefined) {
       return;
     }
     let catalog = next.catalog;
     if (current.head !== start.head) {
-      const chain = await walkTxChain(ctx, current, start.head);
+      const chain = await walkTxChain(ctx, current, start.head, start.floor);
       if (chain === undefined) {
         throw new DdlConflict(CHAIN_MESSAGE);
       }
@@ -312,11 +330,11 @@ async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
         if (typeof status === 'number' && status >= 400 && status < 500) {
           throw err;
         }
-        const state = await readSnapshot(ctx);
+        const state = await readSnapshot(ctx, true);
         if (state === undefined) {
           throw new UnresolvedCommit(UNRESOLVED_MESSAGE, { cause: err });
         }
-        if ((await walkTxChain(ctx, state, tx)) === undefined) {
+        if ((await walkTxChain(ctx, state, tx, start.floor)) === undefined) {
           throw new UnresolvedCommit(UNRESOLVED_MESSAGE, { cause: err });
         }
         return;
@@ -335,7 +353,11 @@ async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
       schemaId,
       catalog,
     };
-    rememberSnapshot(ctx, committed);
+    await observe(ctx, committed, {
+      tx_id: tx,
+      parent_tx_id: current.head,
+      schema_id: schemaId,
+    }).catch(() => undefined);
     return;
   }
 }

@@ -1,12 +1,12 @@
 import { zstdDecompressSync } from 'node:zlib';
 
-import type { DynamoDBClient } from '@/lib/handler_types';
 import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { parallelLimit } from '@/tools/parallel_limit';
 
 import {
   MVCC_TABLES,
+  domainKey,
   isConditionFailed,
   readAttr,
   readSnapshot,
@@ -26,7 +26,7 @@ const MAX_RUN_ATTEMPTS = 10;
 const BTREE_SUFFIX_BYTES = 12;
 const MAX_ORDINAL = 0xffffffff;
 
-const runs = new WeakMap<DynamoDBClient, Map<string, Promise<void>>>();
+const runs = new Map<string, Promise<void>>();
 
 interface Change {
   txId: number;
@@ -83,21 +83,15 @@ interface PhysicalKey {
 }
 
 export function vacuum(ctx: MvccContext): Promise<void> {
-  const domain = ctx.session.transactionDomain;
-  let domains = runs.get(ctx.dynamodb);
-  if (domains === undefined) {
-    domains = new Map();
-    runs.set(ctx.dynamodb, domains);
-  }
-  const active = domains;
-  const existing = active.get(domain);
+  const key = domainKey(ctx);
+  const existing = runs.get(key);
   if (existing !== undefined) {
     return existing;
   }
   const run = runVacuum(ctx).finally(() => {
-    active.delete(domain);
+    runs.delete(key);
   });
-  active.set(domain, run);
+  runs.set(key, run);
   return run;
 }
 
@@ -114,7 +108,7 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
     if (attempt > MAX_RUN_ATTEMPTS) {
       throw new Error('mvcc vacuum could not complete against a stable head');
     }
-    const snapshot = await readSnapshot(ctx);
+    const snapshot = await readSnapshot(ctx, true);
     if (snapshot === undefined) {
       return;
     }
@@ -318,6 +312,28 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
       protectedPosition = Math.max(protectedPosition, leasePosition);
       cutoff = Math.min(cutoff, leaseHead);
     }
+    const chain = [...position.keys()];
+    const suffixMax: number[] = [];
+    let runningMax = floor - 1;
+    for (const id of [...chain].reverse()) {
+      runningMax = Math.max(runningMax, id);
+      suffixMax.push(runningMax);
+    }
+    suffixMax.reverse();
+    let advance = floor;
+    if (cutoff >= Math.max(floor, (suffixMax[0] ?? floor - 1) + 1)) {
+      advance = cutoff;
+    }
+    let prefixMin = Number.POSITIVE_INFINITY;
+    for (const [index, id] of chain.entries()) {
+      prefixMin = Math.min(prefixMin, id);
+      const upper = Math.min(prefixMin, cutoff);
+      const lower = Math.max(floor, (suffixMax[index + 1] ?? floor - 1) + 1);
+      if (upper >= lower) {
+        advance = Math.max(advance, upper);
+      }
+    }
+    cutoff = advance;
     if (cutoff <= floor) {
       return;
     }

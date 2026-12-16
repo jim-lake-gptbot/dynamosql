@@ -11,11 +11,11 @@ import { parallelLimit } from '@/tools/parallel_limit';
 
 import { findTable, primaryColumnsOf, toTableInfo } from './catalog';
 import {
+  cachedSnapshot,
   firstVisibleVersion,
   isVisible,
   readAttr,
   readSnapshot,
-  snapshotCache,
   tableEncoders,
 } from './storage';
 import {
@@ -68,9 +68,7 @@ export async function getRowList(
     session: params.session,
     signal: params.signal,
   };
-  const cached = snapshotCache
-    .get(ctx.dynamodb)
-    ?.get(ctx.session.transactionDomain);
+  const cached = cachedSnapshot(ctx);
   const fresh = readSnapshot(ctx);
   fresh.catch(() => undefined);
   let launch = cached ?? (await fresh);
@@ -339,7 +337,7 @@ async function* rowBatches(
     ? await speculative
     : await planRead(ctx, from, launchDef.table_uuid, current, equalities);
   for (let attempt = 1; read.plan.kind === 'rows'; attempt++) {
-    const after = await readSnapshot(ctx);
+    const after = await readSnapshot(ctx, true);
     if (after === undefined) {
       throw new SQLError({ err: 'table_not_found', args: [from.table] });
     }
@@ -417,7 +415,7 @@ async function* rowBatches(
   if (batch.length > 0) {
     yield batch;
   }
-  const after = await readSnapshot(ctx);
+  const after = await readSnapshot(ctx, true);
   if (after === undefined || after.floor !== current.floor) {
     throw new Error(SCHEMA_CHANGED_MESSAGE);
   }

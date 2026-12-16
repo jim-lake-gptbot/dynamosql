@@ -170,6 +170,10 @@ export interface TableListEntry {
   database: string;
   table: string;
 }
+export interface TableList {
+  version: number;
+  list: TableListEntry[];
+}
 export interface TableInfoParams {
   dynamodb: DynamoDBClient;
   database: string;
@@ -305,7 +309,7 @@ export interface Engine {
   commit(params: CommitParams): Promise<void>;
   rollback(params: CommitParams): Promise<void>;
   beginWrite(params: BeginWriteParams): Promise<void>;
-  getTableList(params: TableListParams): Promise<TableListEntry[]>;
+  getTableList(params: TableListParams): Promise<TableList>;
   createTable(params: CreateTableParams): Promise<void>;
   dropTable(params: DropTableParams): Promise<void>;
   modifyTable(params: ModifyTableParams): Promise<ModifyTableResult>;

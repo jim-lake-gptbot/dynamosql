@@ -38,16 +38,16 @@ Genesis values are zero; schema 0 is an empty catalog. M and F are monotonic, wi
 
 ## `P__mvcc_transaction`
 
-| Column         | Type | Purpose                                                                  |
-| -------------- | ---- | ------------------------------------------------------------------------ |
-| `tx_domain`    | S    | Partition key                                                            |
-| `tx_id`        | N    | Sort key                                                                 |
-| `tx_uuid`      | S    | Stable UUID for allocation retries                                       |
-| `last_alive`   | N    | Last writer heartbeat in Unix epoch seconds, for vacuum only             |
-| `invalidated`  | BOOL | Vacuum sets this to true to permanently fence an uncommitted transaction |
-| `parent_tx_id` | N    | Validated head; finalized as the committed predecessor at publication    |
-| `schema_id`    | N    | Resulting schema                                                         |
-| `payload_zstd` | B    | Compressed JSON changes                                                  |
+| Column         | Type | Purpose                                                                                                                                                         |
+| -------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tx_domain`    | S    | Partition key                                                                                                                                                   |
+| `tx_id`        | N    | Sort key                                                                                                                                                        |
+| `tx_uuid`      | S    | Stable UUID for allocation retries                                                                                                                              |
+| `last_alive`   | N    | Last writer heartbeat in Unix epoch seconds, for vacuum only                                                                                                    |
+| `invalidated`  | BOOL | Permanently fences an uncommitted transaction. Vacuum sets it on stale transactions; a writer sets it on its own transaction if it gives up trying to commit it |
+| `parent_tx_id` | N    | Validated head; finalized as the committed predecessor at publication                                                                                           |
+| `schema_id`    | N    | Resulting schema                                                                                                                                                |
+| `payload_zstd` | B    | Compressed JSON changes                                                                                                                                         |
 
 Create the record before writing table data. DML carries forward the parent's schema; DDL names its new schema. Commitment is determined exclusively by the state head and ancestor chain. Retain transaction records for ancestry and retry resolution.
 

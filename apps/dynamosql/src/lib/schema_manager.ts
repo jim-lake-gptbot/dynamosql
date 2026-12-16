@@ -10,7 +10,7 @@ import type { Session } from '../session';
 import type {
   Engine as EngineType,
   CreateTableParams as EngineCreateTableParams,
-  TableListEntry,
+  TableList,
 } from './engine';
 import type { DynamoDBClient } from './handler_types';
 
@@ -35,7 +35,6 @@ interface DatabaseParams extends SyncParams {
 
 const BUILT_IN_DATABASES = new Set(['_dynamodb', 'information_schema']);
 const ENGINE_NAMES = ['raw', 'information_schema', 'memory', 'mvcc'];
-const SYNC_ATTEMPTS = 5;
 const g_schemaMap = new Map<string, SchemaEntry>([
   [
     '_dynamodb',
@@ -56,87 +55,97 @@ const g_schemaMap = new Map<string, SchemaEntry>([
     },
   ],
 ]);
-let g_changeCounter = 0;
+const g_engineVersion = new Map<string, number>();
 
-interface SeenDatabase {
-  database: string;
-  tables: Map<string, TableEntry>;
-}
-
-async function syncSchema(params: SyncParams): Promise<void> {
+async function syncEngines(
+  params: SyncParams,
+  engineNames: string[]
+): Promise<void> {
   const { dynamodb, session, signal } = params;
-  attempt: for (let attempt = 0; attempt < SYNC_ATTEMPTS; attempt++) {
-    signal?.throwIfAborted();
-    const startCounter = g_changeCounter;
-    const seen = new Map<string, SeenDatabase>();
-    for (const engineName of ENGINE_NAMES) {
-      const entries: TableListEntry[] = await Engine.getEngineByName(
-        engineName
-      ).getTableList({ dynamodb, session, signal });
-      for (const { database, table } of entries) {
-        const database_lc = database.toLowerCase();
-        let group = seen.get(database_lc);
-        if (group === undefined) {
-          group = { database, tables: new Map() };
-          seen.set(database_lc, group);
-        }
-        group.tables.set(table.toLowerCase(), {
-          table,
-          tableEngine: engineName,
-        });
-      }
-    }
+  signal?.throwIfAborted();
+  const lists = new Map<string, TableList>();
+  for (const engineName of engineNames) {
+    const engine = Engine.getEngineByName(engineName);
+    const tableList = await engine.getTableList({ dynamodb, session, signal });
+    lists.set(engineName, tableList);
+  }
 
-    const collations = new Map<string, COLLATIONS>();
-    for (const [database_lc, group] of seen) {
-      const [first] = group.tables.values();
-      if (!g_schemaMap.has(database_lc) && first !== undefined) {
-        const engine = Engine.getEngineByName(first.tableEngine);
-        let info;
-        try {
-          info = await engine.getTableInfo({
-            dynamodb,
-            database: group.database,
-            table: first.table,
-            session,
-            signal,
-          });
-        } catch (err) {
-          if (startCounter === g_changeCounter) {
-            throw err;
-          }
-          continue attempt;
-        }
+  const collations = new Map<string, COLLATIONS>();
+  for (const [engineName, tableList] of lists) {
+    if (tableList.version <= (g_engineVersion.get(engineName) ?? -1)) {
+      continue;
+    }
+    for (const { database, table } of tableList.list) {
+      const database_lc = database.toLowerCase();
+      if (g_schemaMap.has(database_lc) || collations.has(database_lc)) {
+        continue;
+      }
+      try {
+        const info = await Engine.getEngineByName(engineName).getTableInfo({
+          dynamodb,
+          database,
+          table,
+          session,
+          signal,
+        });
         collations.set(
           database_lc,
           info.collation ?? COLLATIONS.UTF8MB4_0900_AI_CI
         );
+      } catch (err) {
+        if (!(err instanceof SQLError && err.code === 'ER_NO_SUCH_TABLE')) {
+          throw err;
+        }
+        collations.set(database_lc, COLLATIONS.UTF8MB4_0900_AI_CI);
       }
     }
+  }
 
-    if (startCounter !== g_changeCounter) {
+  for (const [engineName, tableList] of lists) {
+    if (tableList.version <= (g_engineVersion.get(engineName) ?? -1)) {
       continue;
     }
-    for (const [database_lc, schema] of g_schemaMap) {
-      schema.tables = seen.get(database_lc)?.tables ?? new Map();
-      if (schema.tables.size === 0 && !schema.createdLocal) {
-        g_schemaMap.delete(database_lc);
+    for (const schema of g_schemaMap.values()) {
+      for (const [table_lc, entry] of schema.tables) {
+        if (entry.tableEngine === engineName) {
+          schema.tables.delete(table_lc);
+        }
       }
     }
-    for (const [database_lc, group] of seen) {
-      if (!g_schemaMap.has(database_lc)) {
-        g_schemaMap.set(database_lc, {
-          database: group.database,
+    for (const { database, table } of tableList.list) {
+      const database_lc = database.toLowerCase();
+      let schema = g_schemaMap.get(database_lc);
+      if (!schema) {
+        schema = {
+          database,
           collation:
             collations.get(database_lc) ?? COLLATIONS.UTF8MB4_0900_AI_CI,
           createdLocal: false,
-          tables: group.tables,
-        });
+          tables: new Map(),
+        };
+        g_schemaMap.set(database_lc, schema);
       }
+      schema.tables.set(table.toLowerCase(), {
+        table,
+        tableEngine: engineName,
+      });
     }
-    return;
+    g_engineVersion.set(engineName, tableList.version);
   }
-  throw new Error('schema sync kept racing with local schema changes');
+  for (const [database_lc, schema] of g_schemaMap) {
+    if (schema.tables.size === 0 && !schema.createdLocal) {
+      g_schemaMap.delete(database_lc);
+    }
+  }
+}
+
+async function syncAfterDdl(
+  params: SyncParams,
+  engineName: string
+): Promise<void> {
+  await syncEngines(params, [engineName]).catch((err: unknown) => {
+    logger.error('SchemaManager: post-DDL sync err:', err);
+  });
 }
 
 interface GetEngineParams extends SyncParams {
@@ -170,7 +179,7 @@ export async function getEngine(params: GetEngineParams): Promise<EngineType> {
     .get(database_lc ?? '')
     ?.tables.get(table_lc ?? '');
   if (schema_table === undefined) {
-    await syncSchema({ dynamodb, session, signal });
+    await syncEngines({ dynamodb, session, signal }, ENGINE_NAMES);
     schema_table = g_schemaMap
       .get(database_lc ?? '')
       ?.tables.get(table_lc ?? '');
@@ -184,14 +193,14 @@ export async function getEngine(params: GetEngineParams): Promise<EngineType> {
 }
 
 export async function getDatabaseList(params: SyncParams): Promise<string[]> {
-  await syncSchema(params);
+  await syncEngines(params, ENGINE_NAMES);
   return [...g_schemaMap.values()].map((d) => d.database);
 }
 
 export async function getDatabase(params: DatabaseParams) {
   const database_lc = params.database.toLowerCase();
   if (!g_schemaMap.has(database_lc)) {
-    await syncSchema(params);
+    await syncEngines(params, ENGINE_NAMES);
   }
   const schema = g_schemaMap.get(database_lc);
   if (schema) {
@@ -201,7 +210,7 @@ export async function getDatabase(params: DatabaseParams) {
 }
 
 export async function getTableList(params: DatabaseParams): Promise<string[]> {
-  await syncSchema(params);
+  await syncEngines(params, ENGINE_NAMES);
   const schema = g_schemaMap.get(params.database.toLowerCase());
   if (!schema) {
     throw new SQLError({ err: 'db_not_found', args: [params.database] });
@@ -220,12 +229,11 @@ export async function createDatabase(
   const { database, collation, dynamodb, session, signal } = params;
   const database_lc = database.toLowerCase();
   if (!g_schemaMap.has(database_lc)) {
-    await syncSchema({ dynamodb, session, signal });
+    await syncEngines({ dynamodb, session, signal }, ENGINE_NAMES);
   }
   if (g_schemaMap.has(database_lc)) {
     return false;
   }
-  g_changeCounter++;
   g_schemaMap.set(database_lc, {
     database,
     collation,
@@ -249,7 +257,7 @@ export async function dropDatabase(
   if (BUILT_IN_DATABASES.has(database_lc)) {
     throw new SQLError('database_no_drop_builtin');
   }
-  await syncSchema({ dynamodb, session, signal });
+  await syncEngines({ dynamodb, session, signal }, ENGINE_NAMES);
   const schema = g_schemaMap.get(database_lc);
   if (!schema) {
     if (ifExists) {
@@ -259,21 +267,27 @@ export async function dropDatabase(
   }
   session.deleteTempTablesForDatabase(database_lc);
   const table_count = schema.tables.size;
-  for (const [table_lc, entry] of schema.tables) {
-    try {
-      await Engine.getEngineByName(entry.tableEngine).dropTable({
-        ...params,
-        table: entry.table,
-      });
-      g_changeCounter++;
+  const dropped = new Set<string>();
+  try {
+    for (const [table_lc, entry] of [...schema.tables]) {
+      try {
+        await Engine.getEngineByName(entry.tableEngine).dropTable({
+          ...params,
+          table: entry.table,
+        });
+      } catch (err) {
+        logger.error('dropDatabase: table:', table_lc, 'drop err:', err);
+        throw err;
+      }
+      dropped.add(entry.tableEngine);
       schema.tables.delete(table_lc);
-    } catch (err) {
-      logger.error('dropDatabase: table:', table_lc, 'drop err:', err);
-      throw err;
+    }
+    g_schemaMap.delete(database_lc);
+  } finally {
+    for (const engineName of dropped) {
+      await syncAfterDdl(params, engineName);
     }
   }
-  g_changeCounter++;
-  g_schemaMap.delete(database_lc);
   return table_count;
 }
 
@@ -289,7 +303,7 @@ export async function createTable(params: CreateTableParams): Promise<void> {
   const table_lc = table.toLowerCase();
   const tableEngine = params.table_engine?.toLowerCase();
 
-  await syncSchema({ dynamodb, session, signal });
+  await syncEngines({ dynamodb, session, signal }, ENGINE_NAMES);
   const schema = g_schemaMap.get(database_lc);
 
   if (!schema) {
@@ -308,14 +322,16 @@ export async function createTable(params: CreateTableParams): Promise<void> {
   ) {
     throw new SQLError('access_denied');
   } else if (database_lc === '_dynamodb') {
-    await Engine.getEngineByName('raw').createTable(params);
-    g_changeCounter++;
+    const raw = Engine.getEngineByName('raw');
+    await raw.createTable(params);
+    await syncAfterDdl(params, 'raw');
   } else if (tableEngine === 'raw') {
     throw new SQLError('access_denied');
   } else if (tableEngine) {
-    await Engine.getEngineByName(tableEngine).createTable(params);
-    g_changeCounter++;
+    const engine = Engine.getEngineByName(tableEngine);
+    await engine.createTable(params);
     schema.tables.set(table_lc, { tableEngine, table });
+    await syncAfterDdl(params, tableEngine);
   } else {
     throw new SQLError('access_denied');
   }
@@ -339,21 +355,22 @@ export async function dropTable(params: DropTableParams): Promise<void> {
   } else if (is_temp) {
     throw new SQLError('resource_not_found');
   } else if (database_lc === '_dynamodb') {
-    await Engine.getEngineByName('raw').dropTable(params);
-    g_changeCounter++;
+    const raw = Engine.getEngineByName('raw');
+    await raw.dropTable(params);
+    await syncAfterDdl(params, 'raw');
   } else {
     let schema = g_schemaMap.get(database_lc);
     if (!schema?.tables.has(table_lc)) {
-      await syncSchema({ dynamodb, session, signal });
+      await syncEngines({ dynamodb, session, signal }, ENGINE_NAMES);
       schema = g_schemaMap.get(database_lc);
     }
     const entry = schema?.tables.get(table_lc);
     if (!schema || !entry) {
       throw new SQLError('resource_not_found');
     }
-    g_changeCounter++;
+    const engine = Engine.getEngineByName(entry.tableEngine);
     try {
-      await Engine.getEngineByName(entry.tableEngine).dropTable(params);
+      await engine.dropTable(params);
     } catch (err) {
       if (
         signal.aborted ||
@@ -370,6 +387,7 @@ export async function dropTable(params: DropTableParams): Promise<void> {
       );
     }
     schema.tables.delete(table_lc);
+    await syncAfterDdl(params, entry.tableEngine);
   }
 }
 
@@ -387,14 +405,16 @@ export async function renameTable(params: RenameTableParams): Promise<void> {
   const table_lc = table.toLowerCase();
   const newDatabase_lc = newDatabase.toLowerCase();
   const newTable_lc = newTable.toLowerCase();
-  await syncSchema({ dynamodb, session, signal });
-  const schema = g_schemaMap.get(database_lc);
-  const newSchema = g_schemaMap.get(newDatabase_lc);
-  const entry = schema?.tables.get(table_lc);
+  let schema = g_schemaMap.get(database_lc);
+  let entry = schema?.tables.get(table_lc);
+  let newSchema = g_schemaMap.get(newDatabase_lc);
+  if (!entry || !newSchema) {
+    await syncEngines({ dynamodb, session, signal }, ENGINE_NAMES);
+    schema = g_schemaMap.get(database_lc);
+    entry = schema?.tables.get(table_lc);
+    newSchema = g_schemaMap.get(newDatabase_lc);
+  }
   if (!schema || !entry) {
-    if (newSchema?.tables.has(newTable_lc)) {
-      return;
-    }
     throw new SQLError('resource_not_found');
   }
   if (!newSchema) {
@@ -406,10 +426,10 @@ export async function renameTable(params: RenameTableParams): Promise<void> {
   ) {
     throw new SQLError({ err: 'table_exists', args: [newTable] });
   }
-  g_changeCounter++;
   schema.tables.delete(table_lc);
   newSchema.tables.set(newTable_lc, {
     tableEngine: entry.tableEngine,
     table: newTable,
   });
+  await syncAfterDdl(params, entry.tableEngine);
 }
