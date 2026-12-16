@@ -18,6 +18,7 @@ export async function query(
   const rows: unknown[][] = [];
   const engineMessages = new Map<Engine, OptimizeMessage[]>();
   for (const { db, table } of ast.tables) {
+    signal.throwIfAborted();
     const database = db ?? session.getCurrentDatabase();
     if (!database) {
       throw new SQLError('no_current_database');

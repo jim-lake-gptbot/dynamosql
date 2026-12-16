@@ -46,6 +46,7 @@ describe('mvcc out-of-order chain vacuum', function () {
   this.timeout(120000);
   const namespace = testNamespace();
   const dynamo = createDynamoDB({ namespace, region: process.env.AWS_REGION });
+  const signal = new AbortController().signal;
   let conn: Conn;
 
   before(async function () {
@@ -75,6 +76,7 @@ describe('mvcc out-of-order chain vacuum', function () {
         sql: `SELECT * FROM "__mvcc_state" WHERE tx_domain = '${DOMAIN}'`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       'state'
     );
@@ -86,6 +88,7 @@ describe('mvcc out-of-order chain vacuum', function () {
         sql: `SELECT * FROM "__mvcc_transaction" WHERE tx_domain = '${DOMAIN}' AND tx_id = ${tx}`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       `transaction ${tx}`
     );

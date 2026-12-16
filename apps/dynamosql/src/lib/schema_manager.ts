@@ -27,7 +27,7 @@ interface SchemaEntry {
 interface SyncParams {
   dynamodb: DynamoDBClient;
   session: Session;
-  signal?: AbortSignal;
+  signal: AbortSignal;
 }
 interface DatabaseParams extends SyncParams {
   database: string;
@@ -81,9 +81,9 @@ async function syncEngines(
   engineNames: string[]
 ): Promise<void> {
   const { dynamodb, session, signal } = params;
-  signal?.throwIfAborted();
   const lists = new Map<string, TableList>();
   for (const engineName of engineNames) {
+    signal.throwIfAborted();
     const engine = Engine.getEngineByName(engineName);
     const tableList = await engine.getTableList({ dynamodb, session, signal });
     lists.set(engineName, tableList);
@@ -95,6 +95,7 @@ async function syncEngines(
       continue;
     }
     for (const { database, table } of tableList.list) {
+      signal.throwIfAborted();
       const database_lc = database.toLowerCase();
       if (g_schemaMap.has(database_lc) || collations.has(database_lc)) {
         continue;
@@ -291,6 +292,7 @@ export async function dropDatabase(
   const dropped = new Set<string>();
   try {
     for (const [table_lc, entry] of [...schema.tables]) {
+      signal.throwIfAborted();
       try {
         await Engine.getEngineByName(entry.tableEngine).dropTable({
           ...params,
@@ -305,8 +307,10 @@ export async function dropDatabase(
     }
     g_schemaMap.delete(database_lc);
   } finally {
-    for (const engineName of dropped) {
-      await syncAfterDdl(params, engineName);
+    if (!signal.aborted) {
+      for (const engineName of dropped) {
+        await syncAfterDdl(params, engineName);
+      }
     }
   }
   return table_count;

@@ -37,7 +37,7 @@ export interface LoadTableDefinitionParams {
   session: Session;
   database: string;
   table: string;
-  signal?: AbortSignal;
+  signal: AbortSignal;
 }
 
 export function toKeyList(

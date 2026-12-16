@@ -127,6 +127,7 @@ async function* _lateralJoin(
   const on = 'on' in from ? from.on : undefined;
   const onFilter = on ? compileAsync(on, state) : null;
   for await (const batch of upstream) {
+    signal.throwIfAborted();
     const outputs: SourceRow[] = [];
     for (const parent of batch) {
       const bindings = bindingsFor(lateral.refs, (ref) => {

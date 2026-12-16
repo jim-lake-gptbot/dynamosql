@@ -305,7 +305,8 @@ async function planRead(
         firstVisibleVersion(ctx, snapshot, {
           sql: `SELECT * FROM ${dataTable} WHERE ${escapeIdentifier(keyName)} = ? AND TX_ID <= ${snapshot.highest} ORDER BY TX_ID DESC`,
           bound: [target],
-        })
+        }),
+      ctx.signal
     );
     const rows = versions
       .filter(
@@ -355,7 +356,7 @@ async function* rowBatches(
     if (attempt >= MAX_READ_ATTEMPTS) {
       throw new Error(SCHEMA_CHANGED_MESSAGE);
     }
-    ctx.signal?.throwIfAborted();
+    ctx.signal.throwIfAborted();
     current = after;
     read = await planRead(ctx, from, launchDef.table_uuid, current, equalities);
   }
@@ -405,7 +406,7 @@ async function* rowBatches(
     page !== undefined && page.done !== true;
     page = await plan.pages.next()
   ) {
-    ctx.signal?.throwIfAborted();
+    ctx.signal.throwIfAborted();
     for (const item of page.value) {
       const key = keyText(item[keyName]);
       if (key !== groupKey) {

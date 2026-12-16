@@ -127,6 +127,7 @@ describe('mvcc vacuum', function () {
   this.timeout(120000);
   const namespace = testNamespace();
   const dynamo = createDynamoDB({ namespace, region: process.env.AWS_REGION });
+  const signal = new AbortController().signal;
   let conn: Session;
   let ctx: MvccContext;
 
@@ -135,7 +136,7 @@ describe('mvcc vacuum', function () {
       return this.skip();
     }
     conn = DynamoSQL.createConnection({ namespace }) as Session;
-    ctx = { dynamodb: dynamo, session: conn };
+    ctx = { dynamodb: dynamo, session: conn, signal };
     await runQuery(conn, `DROP DATABASE IF EXISTS ${DB}`);
     await runQuery(conn, `DROP DATABASE IF EXISTS ${OTHER_DB}`);
     await runQuery(conn, `CREATE DATABASE IF NOT EXISTS ${DB}`);
@@ -161,6 +162,7 @@ describe('mvcc vacuum', function () {
         sql: `SELECT * FROM "__mvcc_state" WHERE tx_domain = '${DOMAIN}'`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       'state'
     );
@@ -184,6 +186,7 @@ describe('mvcc vacuum', function () {
         sql: `SELECT * FROM "__mvcc_transaction" WHERE tx_domain = '${DOMAIN}' AND tx_id = ${tx}`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       `transaction ${tx}`
     );
@@ -196,6 +199,7 @@ describe('mvcc vacuum', function () {
         sql: `SELECT * FROM "__mvcc_schema" WHERE tx_domain = '${DOMAIN}' AND schema_id = ${schemaId}`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       `schema ${schemaId}`
     );
@@ -217,6 +221,7 @@ describe('mvcc vacuum', function () {
     return dynamo.queryQL({
       sql: `SELECT * FROM "_${physicalName}"`,
       consistent: true,
+      signal,
     });
   }
 
@@ -231,23 +236,26 @@ describe('mvcc vacuum', function () {
 
   async function existingPhysical(table: CatalogTable): Promise<string[]> {
     const names = identityFields(table).map((part) => part.table);
-    const existing = new Set(await dynamo.getTableList());
+    const existing = new Set(await dynamo.getTableList(signal));
     return names.filter((name) => existing.has(`_${name}`));
   }
 
   async function putItem(table: string, item: ItemRecord): Promise<void> {
-    await dynamo.transactionQL({
-      list: [
-        {
-          sql: `INSERT INTO ${escapeIdentifier(table)} VALUE {${Object.keys(
-            item
-          )
-            .map((name) => `${escapeValue(name)}: ?`)
-            .join(', ')}}`,
-          bound: Object.values(item),
-        },
-      ],
-    });
+    await dynamo.transactionQL(
+      {
+        list: [
+          {
+            sql: `INSERT INTO ${escapeIdentifier(table)} VALUE {${Object.keys(
+              item
+            )
+              .map((name) => `${escapeValue(name)}: ?`)
+              .join(', ')}}`,
+            bound: Object.values(item),
+          },
+        ],
+      },
+      signal
+    );
   }
 
   async function createTable(
@@ -297,13 +305,16 @@ describe('mvcc vacuum', function () {
   }
 
   async function deleteLease(key: string): Promise<void> {
-    await dynamo.transactionQL({
-      list: [
-        {
-          sql: `DELETE FROM "__mvcc_reader_lease" WHERE tx_domain = ${escapeValue(DOMAIN)} AND lease_key = ${escapeValue(key)}`,
-        },
-      ],
-    });
+    await dynamo.transactionQL(
+      {
+        list: [
+          {
+            sql: `DELETE FROM "__mvcc_reader_lease" WHERE tx_domain = ${escapeValue(DOMAIN)} AND lease_key = ${escapeValue(key)}`,
+          },
+        ],
+      },
+      signal
+    );
   }
 
   async function leaseExists(key: string): Promise<boolean> {
@@ -311,25 +322,29 @@ describe('mvcc vacuum', function () {
       sql: `SELECT * FROM "__mvcc_reader_lease" WHERE tx_domain = '${DOMAIN}' AND lease_key = '${key}'`,
       consistent: true,
       limit: 1,
+      signal,
     });
     return rows.length > 0;
   }
 
   async function setLastAlive(tx: number, lastAlive: number): Promise<void> {
-    await dynamo.transactionQL({
-      list: [
-        {
-          sql: `UPDATE "__mvcc_transaction" SET last_alive = ${lastAlive} WHERE tx_domain = ${escapeValue(DOMAIN)} AND tx_id = ${tx}`,
-        },
-      ],
-    });
+    await dynamo.transactionQL(
+      {
+        list: [
+          {
+            sql: `UPDATE "__mvcc_transaction" SET last_alive = ${lastAlive} WHERE tx_domain = ${escapeValue(DOMAIN)} AND tx_id = ${tx}`,
+          },
+        ],
+      },
+      signal
+    );
   }
 
   async function tablesExist(names: string[]): Promise<string[]> {
     const found: string[] = [];
     for (const name of names) {
       try {
-        const desc = await dynamo.getTable(`_${name}`);
+        const desc = await dynamo.getTable(`_${name}`, signal);
         if (desc.Table?.TableStatus !== 'DELETING') {
           found.push(name);
         }

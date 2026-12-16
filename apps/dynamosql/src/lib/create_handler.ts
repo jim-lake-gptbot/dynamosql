@@ -721,14 +721,18 @@ async function _createTable(
         params
       );
     } catch (err) {
-      await SchemaManager.dropTable({
-        dynamodb,
-        session,
-        database,
-        table,
-        is_temp: false,
-        signal,
-      });
+      if (!signal.aborted) {
+        await SchemaManager.dropTable({
+          dynamodb,
+          session,
+          database,
+          table,
+          is_temp: false,
+          signal,
+        }).catch((dropErr: unknown) => {
+          logger.error('create select: drop table after err:', dropErr);
+        });
+      }
       throw err;
     }
   }

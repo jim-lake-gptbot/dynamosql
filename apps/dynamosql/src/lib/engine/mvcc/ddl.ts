@@ -7,6 +7,7 @@ import { DdlConflict, SQLError } from '@/error';
 import { ddlCommitsByDomain, dropTableIo } from '@/lib/perf';
 import type { KeyDefinition } from '@/tools/dynamodb';
 import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
+import { NEVER_ABORT } from '@/tools/never_abort';
 
 import {
   addTable,
@@ -164,7 +165,7 @@ async function runDdl(
   plan: (catalog: SchemaCatalog) => DdlPlan
 ): Promise<void> {
   const domain = ctx.session.transactionDomain;
-  ctx.signal?.throwIfAborted();
+  ctx.signal.throwIfAborted();
   const start = await readSnapshot(ctx);
   if (start === undefined) {
     throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`);
@@ -201,39 +202,37 @@ async function runDdl(
       throw failure.reason;
     }
   } catch (err) {
-    deleteTables(ctx, provisioned);
+    if (!ctx.signal.aborted) {
+      void abandonDdl(ctx, { tx, txUuid, provisioned });
+    }
     throw err;
   }
 
   try {
     await commitDdl(ctx, { tx, txUuid, start, next });
   } catch (err) {
-    if (!(err instanceof UnresolvedCommit)) {
-      deleteTables(ctx, provisioned);
-    }
-    if (err instanceof DdlConflict) {
-      void ctx.dynamodb
-        .transactionQL([
-          `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET invalidated = true WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${tx} AND tx_uuid = ${escapeValue(txUuid)} AND invalidated IS MISSING`,
-        ])
-        .catch((fenceErr: unknown) => {
-          if (!isConditionFailed(fenceErr)) {
-            logger.error('mvcc DDL self-fence failed:', tx, fenceErr);
-          }
-        });
+    if (!(err instanceof UnresolvedCommit) && !ctx.signal.aborted) {
+      void abandonDdl(ctx, { tx, txUuid, provisioned });
     }
     throw err;
   }
   rememberTxGuess(ctx, tx);
   if (next.retire.length > 0) {
-    const readers = await ctx.dynamodb.queryQL({
-      sql: `SELECT lease_key FROM ${escapeIdentifier(MVCC_TABLES.readerLease)} WHERE tx_domain = ${escapeValue(domain)} AND expires_at > ${Math.floor(Date.now() / 1000)}`,
-      consistent: true,
-      limit: 1,
-    });
-    if (readers.length === 0) {
-      deleteTables(ctx, next.retire);
-    }
+    void (async () => {
+      try {
+        const readers = await ctx.dynamodb.queryQL({
+          sql: `SELECT lease_key FROM ${escapeIdentifier(MVCC_TABLES.readerLease)} WHERE tx_domain = ${escapeValue(domain)} AND expires_at > ${Math.floor(Date.now() / 1000)}`,
+          consistent: true,
+          limit: 1,
+          signal: NEVER_ABORT,
+        });
+        if (readers.length === 0) {
+          await deleteTables(ctx, next.retire, NEVER_ABORT);
+        }
+      } catch (err) {
+        logger.error('mvcc DDL retire failed:', tx, err);
+      }
+    })();
   }
 }
 
@@ -255,7 +254,7 @@ async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
   let stateChanges = 0;
   let contention = 0;
   for (;;) {
-    ctx.signal?.throwIfAborted();
+    ctx.signal.throwIfAborted();
     const current = await readSnapshot(ctx, true);
     if (current === undefined) {
       throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`);
@@ -314,11 +313,17 @@ async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
     );
     const highest = Math.max(current.highest, tx);
     try {
-      await ctx.dynamodb.transactionQL([
-        `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${current.head}, highest_committed_tx_id = ${highest}, schema_id = ${schemaId} WHERE tx_domain = ${escapeValue(domain)} AND head_tx_id = ${current.head} AND highest_committed_tx_id = ${current.highest} AND none_uncommitted_below_tx_id = ${current.floor} AND schema_id = ${current.schemaId} AND ${tx} >= none_uncommitted_below_tx_id`,
-        `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET parent_tx_id = ${current.head}, schema_id = ${schemaId} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${tx} AND tx_uuid = ${escapeValue(txUuid)} AND invalidated IS MISSING`,
-      ]);
+      await ctx.dynamodb.transactionQL(
+        [
+          `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${current.head}, highest_committed_tx_id = ${highest}, schema_id = ${schemaId} WHERE tx_domain = ${escapeValue(domain)} AND head_tx_id = ${current.head} AND highest_committed_tx_id = ${current.highest} AND none_uncommitted_below_tx_id = ${current.floor} AND schema_id = ${current.schemaId} AND ${tx} >= none_uncommitted_below_tx_id`,
+          `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET parent_tx_id = ${current.head}, schema_id = ${schemaId} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${tx} AND tx_uuid = ${escapeValue(txUuid)} AND invalidated IS MISSING`,
+        ],
+        ctx.signal
+      );
     } catch (err) {
+      if (ctx.signal.aborted) {
+        throw new UnresolvedCommit(UNRESOLVED_MESSAGE, { cause: err });
+      }
       const codes = cancellationCodes(err);
       if (isConditionFailed(err)) {
         stateChanges++;
@@ -388,16 +393,39 @@ function tableNames(schema: SchemaCatalog): string[] {
   );
 }
 
-function deleteTables(ctx: MvccContext, names: string[]): void {
-  for (const name of names) {
-    void (async () => {
+async function abandonDdl(
+  ctx: MvccContext,
+  input: { tx: number; txUuid: string; provisioned: string[] }
+): Promise<void> {
+  const { tx, txUuid, provisioned } = input;
+  const domain = ctx.session.transactionDomain;
+  try {
+    await ctx.dynamodb.transactionQL(
+      [
+        `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET invalidated = true WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${tx} AND tx_uuid = ${escapeValue(txUuid)} AND invalidated IS MISSING`,
+      ],
+      NEVER_ABORT
+    );
+    await deleteTables(ctx, provisioned, NEVER_ABORT);
+  } catch (err) {
+    logger.error('mvcc DDL abandon failed:', tx, err);
+  }
+}
+
+async function deleteTables(
+  ctx: MvccContext,
+  names: string[],
+  signal: AbortSignal
+): Promise<void> {
+  await Promise.allSettled(
+    names.map(async (name) => {
       try {
-        await ctx.dynamodb.deleteTable(name);
+        await ctx.dynamodb.deleteTable(name, signal);
       } catch (err) {
         if (!(err instanceof Error && err.message === 'resource_not_found')) {
           logger.error('mvcc deleteTable failed:', name, err);
         }
       }
-    })();
-  }
+    })
+  );
 }

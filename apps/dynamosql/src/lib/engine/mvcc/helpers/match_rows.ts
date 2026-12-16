@@ -60,7 +60,8 @@ export async function matchingRows(params: {
         sql: `SELECT * FROM ${dataTable} WHERE ${escapeIdentifier(lookup.name)} = ? AND TX_ID <= ${snapshot.highest} ORDER BY TX_ID DESC`,
         bound: [lookup.attr],
       });
-    }
+    },
+    signal
   );
   const columns = toTableInfo(table).column_list.map((column) => ({
     ...column,

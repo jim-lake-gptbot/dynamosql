@@ -181,17 +181,20 @@ describe('Lock contention between sessions', () => {
       await scalar(a, "SELECT GET_LOCK('ct_warmup', 0) AS g", 'g');
       await run(a, "SELECT RELEASE_LOCK('ct_warmup') AS r");
       const stale = Math.floor(Date.now() / 1000) - 1;
-      await (a as Session).dynamodb.updateItem({
-        table: LOCK_TABLE,
-        key: {
-          lock_key: { S: `${(a as Session).transactionDomain}_ct_expired` },
+      await (a as Session).dynamodb.updateItem(
+        {
+          table: LOCK_TABLE,
+          key: {
+            lock_key: { S: `${(a as Session).transactionDomain}_ct_expired` },
+          },
+          expression: 'SET owner_id = :owner, expires_at = :expires',
+          values: {
+            ':owner': { S: 'stale-owner' },
+            ':expires': { N: String(stale) },
+          },
         },
-        expression: 'SET owner_id = :owner, expires_at = :expires',
-        values: {
-          ':owner': { S: 'stale-owner' },
-          ':expires': { N: String(stale) },
-        },
-      });
+        new AbortController().signal
+      );
       assert.equal(
         await scalar(b, "SELECT GET_LOCK('ct_expired', 0) AS g", 'g'),
         1

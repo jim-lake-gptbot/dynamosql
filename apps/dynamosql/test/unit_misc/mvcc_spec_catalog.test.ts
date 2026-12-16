@@ -53,6 +53,7 @@ function params(extra: Partial<CreateTableParams> = {}): CreateTableParams {
     primaryType: null,
     session: undefined as unknown as CreateTableParams['session'],
     database: DB,
+    signal: new AbortController().signal,
     ...extra,
   };
 }

@@ -153,12 +153,14 @@ async function _getFromTable(
             session,
             database,
             table,
+            signal,
           });
           const data = await engine.getTableInfo({
             dynamodb,
             database,
             table,
             session,
+            signal,
           });
           const isMemory = engine === getEngineByName('memory');
           results.push(
@@ -186,13 +188,13 @@ async function _tableToTable(
   table: string,
   params: RowListParams
 ): Promise<Row> {
-  const { dynamodb, session } = params;
+  const { dynamodb, session, signal } = params;
   const tableInfo =
     database.toLowerCase() === '_dynamodb'
       ? undefined
       : await (
-          await getEngine({ dynamodb, session, database, table })
-        ).getTableInfo({ dynamodb, database, table, session });
+          await getEngine({ dynamodb, session, database, table, signal })
+        ).getTableInfo({ dynamodb, database, table, session, signal });
   const table_comment = tableInfo?.comment;
   return {
     table_catalog: 'def',

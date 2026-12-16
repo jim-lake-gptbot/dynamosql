@@ -86,6 +86,7 @@ describe('mvcc spec storage', function () {
   this.timeout(120000);
   const namespace = testNamespace();
   const dynamo = createDynamoDB({ namespace, region: process.env.AWS_REGION });
+  const signal = new AbortController().signal;
   let conn: Conn;
 
   before(async function () {
@@ -114,6 +115,7 @@ describe('mvcc spec storage', function () {
         sql: `SELECT * FROM "${MVCC_TABLES.state}" WHERE tx_domain = '${DOMAIN}'`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       'state'
     );
@@ -129,6 +131,7 @@ describe('mvcc spec storage', function () {
         sql: `SELECT * FROM "${MVCC_TABLES.schema}" WHERE tx_domain = '${DOMAIN}' AND schema_id = ${schemaId}`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       `schema ${schemaId}`
     );
@@ -165,6 +168,7 @@ describe('mvcc spec storage', function () {
         sql: `SELECT * FROM "${MVCC_TABLES.transaction}" WHERE tx_domain = '${DOMAIN}' AND tx_id = ${tx}`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       `transaction ${tx}`
     );
@@ -180,13 +184,14 @@ describe('mvcc spec storage', function () {
     return dynamo.queryQL({
       sql: `SELECT * FROM "${physical}"`,
       consistent: true,
+      signal,
     });
   }
 
   async function physicalKeyTypes(
     physical: string
   ): Promise<Record<string, string>> {
-    const described = await dynamo.getTable(physical);
+    const described = await dynamo.getTable(physical, signal);
     return keyTypes(
       described.Table?.KeySchema ?? [],
       described.Table?.AttributeDefinitions ?? []
@@ -354,7 +359,7 @@ describe('mvcc spec storage', function () {
     );
     const table = await tableDef('keyed');
     const physical = `_${table.dynamodb_table}`;
-    const described = await dynamo.getTable(physical);
+    const described = await dynamo.getTable(physical, signal);
     assert.equal(described.Table?.TableName, `${namespace}${physical}`);
     const types = await physicalKeyTypes(physical);
     assert.equal(types['HASH:id'], 'N');
@@ -613,6 +618,7 @@ describe('mvcc spec storage', function () {
         sql: `SELECT * FROM "${MVCC_TABLES.autoIncrement}" WHERE table_uuid = '${table.table_uuid}'`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       'auto increment counter'
     );

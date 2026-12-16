@@ -7,6 +7,7 @@ import type { Session } from '@/session';
 import type { KeyDefinition } from '@/tools/dynamodb';
 import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
+import { NEVER_ABORT } from '@/tools/never_abort';
 
 import {
   indexColumnsFor,
@@ -28,7 +29,7 @@ const VERSION_PAGE_SIZE = 2;
 export interface MvccContext {
   dynamodb: DynamoDBClient;
   session: Session;
-  signal?: AbortSignal;
+  signal: AbortSignal;
 }
 
 export const MVCC_TABLES = {
@@ -138,7 +139,7 @@ export function observe(
   commit?: ChainLink
 ): Promise<Snapshot | undefined> {
   const key = domainKey(ctx);
-  const detached: MvccContext = { ...ctx, signal: undefined };
+  const detached: MvccContext = { ...ctx, signal: NEVER_ABORT };
   const run = (observers.get(key) ?? Promise.resolve()).then(async () => {
     const tip = tips.get(key);
     const chain = chainFor(detached);
@@ -346,7 +347,7 @@ export async function createTableAndWait(
   keys: KeyDefinition[]
 ): Promise<void> {
   try {
-    await ctx.dynamodb.createTable({ table, primary_key: keys });
+    await ctx.dynamodb.createTable({ table, primary_key: keys }, ctx.signal);
   } catch (err) {
     if (!(err instanceof Error && err.message === 'resource_in_use')) {
       throw err;
@@ -406,7 +407,7 @@ export function readSnapshot(
   fresh = false
 ): Promise<Snapshot | undefined> {
   const key = domainKey(ctx);
-  const detached: MvccContext = { ...ctx, signal: undefined };
+  const detached: MvccContext = { ...ctx, signal: NEVER_ABORT };
   const reads: StateReads = stateReads.get(key) ?? {};
   stateReads.set(key, reads);
   const inFlight = reads.inFlight;
@@ -420,6 +421,7 @@ export function readSnapshot(
           sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.state)} WHERE tx_domain = ${escapeValue(domain)}`,
           consistent: true,
           limit: 1,
+          signal: detached.signal,
         });
       } catch (err) {
         if (err instanceof Error && err.message === 'resource_not_found') {
@@ -473,11 +475,7 @@ export function readSnapshot(
       });
     shared = reads.followUp;
   }
-  const { signal } = ctx;
-  if (signal === undefined) {
-    return shared;
-  }
-  const callerSignal: AbortSignal = signal;
+  const callerSignal = ctx.signal;
   return new Promise((resolve, reject) => {
     callerSignal.throwIfAborted();
     function onAbort(): void {
@@ -506,6 +504,7 @@ export async function loadSchema(
     sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.schema)} WHERE tx_domain = ${escapeValue(domain)} AND schema_id = ${schemaId}`,
     consistent: true,
     limit: 1,
+    signal: ctx.signal,
   });
   if (schema === undefined) {
     throw new Error(
@@ -606,7 +605,7 @@ export async function walkTxChain(
   let loadedPruned = false;
   let cursor = snapshot.head;
   while (cursor !== stop && cursor !== 0 && cursor >= low) {
-    ctx.signal?.throwIfAborted();
+    ctx.signal.throwIfAborted();
     let link = chain.links.get(cursor);
     if (link === undefined && !loadedAbove && cursor > chain.covered) {
       loadedAbove = true;
@@ -629,6 +628,7 @@ export async function walkTxChain(
           sql: `SELECT tx_id, parent_tx_id, schema_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${cursor}`,
           consistent: true,
           limit: 1,
+          signal: ctx.signal,
         });
         if (row === undefined) {
           throw new Error(
@@ -700,6 +700,7 @@ export async function firstVisibleVersion(
   });
   const [resolved, first] = await Promise.all([snapshot, pages.next()]);
   for (let page = first; page.done !== true; page = await pages.next()) {
+    ctx.signal.throwIfAborted();
     for (const item of page.value) {
       const txId = readAttr(item, 'version', 'TX_ID', 'N');
       if (await isVisible(ctx, resolved, txId)) {
@@ -763,16 +764,19 @@ export async function insertIfAbsent(
   const [keyName = ''] = keyNames;
   names[`#${keyName}`] = keyName;
   for (let attempt = 1; ; attempt++) {
-    ctx.signal?.throwIfAborted();
+    ctx.signal.throwIfAborted();
     try {
-      await ctx.dynamodb.updateItem({
-        table,
-        key,
-        expression: `SET ${assignments.join(', ')}`,
-        names,
-        values,
-        condition: `attribute_not_exists(#${keyName})`,
-      });
+      await ctx.dynamodb.updateItem(
+        {
+          table,
+          key,
+          expression: `SET ${assignments.join(', ')}`,
+          names,
+          values,
+          condition: `attribute_not_exists(#${keyName})`,
+        },
+        ctx.signal
+      );
       return;
     } catch (err) {
       const conflict =
@@ -793,11 +797,12 @@ export async function allocateId(
 ): Promise<number> {
   const domain = ctx.session.transactionDomain;
   for (;;) {
-    ctx.signal?.throwIfAborted();
+    ctx.signal.throwIfAborted();
     const [latest] = await ctx.dynamodb.queryQL({
       sql: `SELECT ${escapeIdentifier(sortKey)} FROM ${escapeIdentifier(table)} WHERE tx_domain = ${escapeValue(domain)} ORDER BY ${escapeIdentifier(sortKey)} DESC`,
       consistent: true,
       limit: 1,
+      signal: ctx.signal,
     });
     const id =
       (latest === undefined ? 0 : readAttr(latest, table, sortKey, 'N')) + 1;
@@ -815,6 +820,7 @@ export async function allocateId(
         sql: `SELECT * FROM ${escapeIdentifier(table)} WHERE tx_domain = ${escapeValue(domain)} AND ${escapeIdentifier(sortKey)} = ${id}`,
         consistent: true,
         limit: 1,
+        signal: ctx.signal,
       });
       if (existing === undefined) {
         throw err;

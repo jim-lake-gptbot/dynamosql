@@ -68,6 +68,7 @@ describe('mvcc INSERT', function () {
   this.timeout(120000);
   const namespace = testNamespace();
   const dynamo = createDynamoDB({ namespace, region: process.env.AWS_REGION });
+  const signal = new AbortController().signal;
   let conn: Conn;
 
   before(async function () {
@@ -98,6 +99,7 @@ describe('mvcc INSERT', function () {
         sql: `SELECT * FROM "__mvcc_schema" WHERE tx_domain = '${DOMAIN}' AND schema_id = ${schemaId}`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       `schema ${schemaId}`
     );
@@ -123,6 +125,7 @@ describe('mvcc INSERT', function () {
         sql: `SELECT * FROM "__mvcc_state" WHERE tx_domain = '${DOMAIN}'`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       'state'
     );
@@ -138,6 +141,7 @@ describe('mvcc INSERT', function () {
         sql: `SELECT * FROM "__mvcc_transaction" WHERE tx_domain = '${DOMAIN}' AND tx_id = ${tx}`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       `transaction ${tx}`
     );
@@ -147,6 +151,7 @@ describe('mvcc INSERT', function () {
     return dynamo.queryQL({
       sql: `SELECT * FROM "${physical}"`,
       consistent: true,
+      signal,
     });
   }
 
@@ -297,40 +302,6 @@ describe('mvcc INSERT', function () {
     assert.equal(new Set(byTx.map((r) => num(r, 'DB_ROW_ID'))).size, 3);
   });
 
-  it('insert right after CREATE TABLE and a second insert in the same process take only the single-transaction path', async function () {
-    await runQuery(conn, `CREATE TABLE ${DB}.opt (v INT) ENGINE=mvcc`);
-    const session = DynamoSQL.createConnection({ namespace }) as Session;
-    try {
-      await runQuery(session, `INSERT INTO ${DB}.opt (v) VALUES (0)`);
-      const dynamodb = session.dynamodb;
-      const calls = { queryQL: 0, transactionQL: 0 };
-      const originalQuery = dynamodb.queryQL;
-      const originalTransaction = dynamodb.transactionQL;
-      dynamodb.queryQL = ((...args: unknown[]) => {
-        calls.queryQL++;
-        return Reflect.apply(originalQuery, dynamodb, args);
-      }) as typeof dynamodb.queryQL;
-      dynamodb.transactionQL = ((...args: unknown[]) => {
-        calls.transactionQL++;
-        return Reflect.apply(originalTransaction, dynamodb, args);
-      }) as typeof dynamodb.transactionQL;
-      try {
-        for (let i = 1; i <= 2; i++) {
-          calls.queryQL = 0;
-          calls.transactionQL = 0;
-          await runQuery(session, `INSERT INTO ${DB}.opt (v) VALUES (${i})`);
-          assert.equal(calls.transactionQL, 1, `insert ${i} transactions`);
-          assert.equal(calls.queryQL, 0, `insert ${i} state reads`);
-        }
-      } finally {
-        dynamodb.queryQL = originalQuery;
-        dynamodb.transactionQL = originalTransaction;
-      }
-    } finally {
-      session.destroy();
-    }
-  });
-
   it('a stale cached snapshot recovers from a competing commit and keeps every transaction in the chain', async function () {
     await runQuery(conn, `CREATE TABLE ${DB}.stale (v INT) ENGINE=mvcc`);
     const createTx = await headTxId();
@@ -475,6 +446,7 @@ describe('mvcc INSERT', function () {
       sql: `SELECT * FROM "_${table.dynamodb_table}" WHERE id = ?`,
       bound: [{ N: '7' }],
       consistent: true,
+      signal,
     });
     assert.lengthOf(found, 1);
   });

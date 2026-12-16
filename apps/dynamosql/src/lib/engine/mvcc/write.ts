@@ -130,7 +130,7 @@ export async function commitWithRetry(
   let { snapshot, tx } = start;
 
   for (let attempt = 0; attempt < MAX_COMMIT_ATTEMPTS; attempt++) {
-    ctx.signal?.throwIfAborted();
+    ctx.signal.throwIfAborted();
     const plan = await planner(snapshot, tx, attempt);
     if (plan === undefined) {
       return false;
@@ -140,25 +140,28 @@ export async function commitWithRetry(
     const highest = Math.max(snapshot.highest, tx);
 
     try {
-      await ctx.dynamodb.transactionQL({
-        list: [
-          {
-            sql: `INSERT INTO ${escapeIdentifier(MVCC_TABLES.transaction)} VALUE {'tx_domain': ${escapeValue(domain)}, 'tx_id': ${tx}, 'tx_uuid': ${escapeValue(txUuid)}, 'last_alive': ${Math.floor(Date.now() / 1000)}, 'parent_tx_id': ${snapshot.head}, 'schema_id': ${snapshot.schemaId}, 'payload_zstd': ?}`,
-            bound: [{ B: zstdCompressSync(Buffer.from(payload)) }],
-          },
-          ...plan.rows.map(({ table, item }) => ({
-            sql: `INSERT INTO ${escapeIdentifier(table)} VALUE {${Object.keys(
-              item
-            )
-              .map((name) => `${escapeValue(name)}: ?`)
-              .join(', ')}}`,
-            bound: Object.values(item),
-          })),
-          {
-            sql: `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${snapshot.head}, highest_committed_tx_id = ${highest}, schema_id = ${snapshot.schemaId} WHERE tx_domain = ${escapeValue(domain)} AND head_tx_id = ${snapshot.head} AND highest_committed_tx_id = ${snapshot.highest} AND none_uncommitted_below_tx_id = ${snapshot.floor} AND schema_id = ${snapshot.schemaId} AND ${tx} >= none_uncommitted_below_tx_id`,
-          },
-        ],
-      });
+      await ctx.dynamodb.transactionQL(
+        {
+          list: [
+            {
+              sql: `INSERT INTO ${escapeIdentifier(MVCC_TABLES.transaction)} VALUE {'tx_domain': ${escapeValue(domain)}, 'tx_id': ${tx}, 'tx_uuid': ${escapeValue(txUuid)}, 'last_alive': ${Math.floor(Date.now() / 1000)}, 'parent_tx_id': ${snapshot.head}, 'schema_id': ${snapshot.schemaId}, 'payload_zstd': ?}`,
+              bound: [{ B: zstdCompressSync(Buffer.from(payload)) }],
+            },
+            ...plan.rows.map(({ table, item }) => ({
+              sql: `INSERT INTO ${escapeIdentifier(table)} VALUE {${Object.keys(
+                item
+              )
+                .map((name) => `${escapeValue(name)}: ?`)
+                .join(', ')}}`,
+              bound: Object.values(item),
+            })),
+            {
+              sql: `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${snapshot.head}, highest_committed_tx_id = ${highest}, schema_id = ${snapshot.schemaId} WHERE tx_domain = ${escapeValue(domain)} AND head_tx_id = ${snapshot.head} AND highest_committed_tx_id = ${snapshot.highest} AND none_uncommitted_below_tx_id = ${snapshot.floor} AND schema_id = ${snapshot.schemaId} AND ${tx} >= none_uncommitted_below_tx_id`,
+            },
+          ],
+        },
+        ctx.signal
+      );
       await observe(
         ctx,
         { ...snapshot, head: tx, highest },
@@ -167,6 +170,9 @@ export async function commitWithRetry(
       rememberTxGuess(ctx, tx);
       return true;
     } catch (err) {
+      if (ctx.signal.aborted) {
+        throw err;
+      }
       const codes = cancellationCodes(err);
       const retryable =
         isConditionFailed(err) ||
@@ -203,6 +209,7 @@ export async function commitWithRetry(
           sql: `SELECT tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} ORDER BY tx_id DESC`,
           consistent: true,
           limit: 1,
+          signal: ctx.signal,
         }),
       ]);
       if (reloaded === undefined) {

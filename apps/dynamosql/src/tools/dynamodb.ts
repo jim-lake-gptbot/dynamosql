@@ -98,7 +98,7 @@ export interface DynamoDBConstructorParams {
 export interface QueryQLParams {
   sql: string;
   return?: ReturnValuesOnConditionCheckFailure;
-  signal?: AbortSignal;
+  signal: AbortSignal;
   consistent?: boolean;
   limit?: number;
   pageSize?: number;
@@ -108,7 +108,7 @@ export interface WaitForTableParams {
   index_name?: string;
   index_deleted?: boolean;
   max_ms?: number;
-  signal?: AbortSignal;
+  signal: AbortSignal;
 }
 export interface BatchQLParams {
   list: string[];
@@ -209,42 +209,41 @@ export class DynamoDB {
     return this._iterSend({ command, signal: params.signal });
   }
 
-  async queryQL(list: string | QueryQLParams): Promise<ItemRecord[]>;
-  async queryQL(list: (string | QueryQLParams)[]): Promise<ItemRecord[][]>;
+  async queryQL(params: QueryQLParams): Promise<ItemRecord[]>;
+  async queryQL(list: QueryQLParams[]): Promise<ItemRecord[][]>;
   async queryQL(
-    list: string | QueryQLParams | (string | QueryQLParams)[]
+    list: QueryQLParams | QueryQLParams[]
   ): Promise<ItemRecord[] | ItemRecord[][]> {
     if (!Array.isArray(list)) {
       return this._queryQL(list);
     } else {
-      return parallelLimit(list, QUERY_LIMIT, async (item) => {
-        return this._queryQL(item);
-      });
+      const signal = AbortSignal.any(list.map((item) => item.signal));
+      return parallelLimit(
+        list,
+        QUERY_LIMIT,
+        async (item) => {
+          return this._queryQL(item);
+        },
+        signal
+      );
     }
   }
-  private async _queryQL(
-    params: string | QueryQLParams
-  ): Promise<ItemRecord[]> {
-    const sql = namespacePartiQL(
-      typeof params === 'string' ? params : params.sql,
-      this.namespace
-    );
-    const returnVal =
-      typeof params === 'string'
-        ? ReturnValuesOnConditionCheckFailure.NONE
-        : (params.return ?? ReturnValuesOnConditionCheckFailure.NONE);
-    const options = typeof params === 'string' ? undefined : params;
+  private async _queryQL(params: QueryQLParams): Promise<ItemRecord[]> {
     const command = new ExecuteStatementCommand({
-      Statement: sql,
-      Parameters: options?.bound,
-      ReturnValuesOnConditionCheckFailure: returnVal,
-      ConsistentRead: options?.consistent,
-      Limit: options?.limit,
+      Statement: namespacePartiQL(params.sql, this.namespace),
+      Parameters: params.bound,
+      ReturnValuesOnConditionCheckFailure:
+        params.return ?? ReturnValuesOnConditionCheckFailure.NONE,
+      ConsistentRead: params.consistent,
+      Limit: params.limit,
       ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
     });
-    return this._pagedSend(command, options?.limit);
+    return this._pagedSend(command, params.signal, params.limit);
   }
-  async batchQL(params: string[] | BatchQLParams): Promise<ItemRecord[]> {
+  async batchQL(
+    params: string[] | BatchQLParams,
+    signal: AbortSignal
+  ): Promise<ItemRecord[]> {
     const list = Array.isArray(params) ? params : params.list;
     const returnVal = Array.isArray(params)
       ? ReturnValuesOnConditionCheckFailure.NONE
@@ -259,7 +258,7 @@ export class DynamoDB {
     const command = new BatchExecuteStatementCommand(input);
     try {
       const result = await this._measure(command, () =>
-        this.client.send(command)
+        this.client.send(command, { abortSignal: signal })
       );
       const [err, ret] = convertSuccess(result);
       if (err) {
@@ -279,7 +278,8 @@ export class DynamoDB {
   }
 
   async transactionQL(
-    params: (string | BoundStatement)[] | TransactionQLParams
+    params: (string | BoundStatement)[] | TransactionQLParams,
+    signal: AbortSignal
   ): Promise<ItemRecord[]> {
     const list = Array.isArray(params) ? params : params.list;
     const returnVal = Array.isArray(params)
@@ -302,7 +302,7 @@ export class DynamoDB {
     const command = new ExecuteTransactionCommand(input);
     try {
       const result = await this._measure(command, () =>
-        this.client.send(command)
+        this.client.send(command, { abortSignal: signal })
       );
       const [err, ret] = convertSuccess(result);
       if (err) {
@@ -320,30 +320,39 @@ export class DynamoDB {
       throw safeConvertError(err);
     }
   }
-  async deleteItems(params: DeleteItemsParams): Promise<ItemRecord[]> {
+  async deleteItems(
+    params: DeleteItemsParams,
+    signal: AbortSignal
+  ): Promise<ItemRecord[]> {
     const { table, key_list, list } = params;
     const prefix = `DELETE FROM ${escapeIdentifier(table)} WHERE `;
-    return parallelBatch(list, BATCH_LIMIT, QUERY_LIMIT, async (batch) => {
-      const sql_list: string[] = [];
-      for (const item of batch) {
-        const cond = key_list
-          .map((key: string, j: number) => {
-            const value = item[j];
-            if (value === undefined) {
-              throw TypeError('missing value for key ' + key);
-            }
-            return `${escapeIdentifier(key)} = ${convertValueToPQL(value)}`;
-          })
-          .join(' AND ');
-        sql_list.push(prefix + cond);
-      }
-      return this.transactionQL(sql_list);
-    });
+    return parallelBatch(
+      list,
+      BATCH_LIMIT,
+      QUERY_LIMIT,
+      async (batch) => {
+        const sql_list: string[] = [];
+        for (const item of batch) {
+          const cond = key_list
+            .map((key: string, j: number) => {
+              const value = item[j];
+              if (value === undefined) {
+                throw TypeError('missing value for key ' + key);
+              }
+              return `${escapeIdentifier(key)} = ${convertValueToPQL(value)}`;
+            })
+            .join(' AND ');
+          sql_list.push(prefix + cond);
+        }
+        return this.transactionQL(sql_list, signal);
+      },
+      signal
+    );
   }
   async batchDeleteKeys(params: {
     table: string;
     keys: ItemRecord[];
-    signal?: AbortSignal;
+    signal: AbortSignal;
   }): Promise<void> {
     const { keys, signal } = params;
     if (keys.length > BATCH_WRITE_MAX_KEYS) {
@@ -359,7 +368,7 @@ export class DynamoDB {
       DeleteRequest: { Key: key },
     }));
     for (let attempt = 1; ; attempt++) {
-      signal?.throwIfAborted();
+      signal.throwIfAborted();
       let pending: WriteRequest[];
       try {
         const command = new BatchWriteItemCommand({
@@ -367,7 +376,7 @@ export class DynamoDB {
           ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
         });
         const result = await this._measure(command, () =>
-          this.client.send(command)
+          this.client.send(command, { abortSignal: signal })
         );
         pending = result.UnprocessedItems?.[table] ?? [];
         if (pending.length > 0) {
@@ -403,80 +412,100 @@ export class DynamoDB {
       );
     }
   }
-  async updateItems(params: UpdateItemsParams): Promise<ItemRecord[]> {
+  async updateItems(
+    params: UpdateItemsParams,
+    signal: AbortSignal
+  ): Promise<ItemRecord[]> {
     const { table, key_list, list } = params;
     const prefix = `UPDATE ${escapeIdentifier(table)} SET `;
-    return parallelBatch(list, BATCH_LIMIT, QUERY_LIMIT, async (batch) => {
-      const sql_list: string[] = [];
-      for (const item of batch) {
-        const sets = item.set_list
-          .map((object) => {
-            const { column, value } = object;
-            return `${escapeIdentifier(column)} = ${escapeValue(value)}`;
-          })
-          .join(', ');
-        const cond =
-          ' WHERE ' +
-          key_list
-            .map((key: string, j: number) => {
-              const value = item.key[j];
-              if (value === undefined) {
-                throw TypeError('missing value for key ' + key);
-              }
-              return `${escapeIdentifier(key)} = ${convertValueToPQL(value)}`;
+    return parallelBatch(
+      list,
+      BATCH_LIMIT,
+      QUERY_LIMIT,
+      async (batch) => {
+        const sql_list: string[] = [];
+        for (const item of batch) {
+          const sets = item.set_list
+            .map((object) => {
+              const { column, value } = object;
+              return `${escapeIdentifier(column)} = ${escapeValue(value)}`;
             })
-            .join(' AND ');
-        sql_list.push(prefix + sets + cond);
-      }
-      return this.transactionQL(sql_list);
-    });
+            .join(', ');
+          const cond =
+            ' WHERE ' +
+            key_list
+              .map((key: string, j: number) => {
+                const value = item.key[j];
+                if (value === undefined) {
+                  throw TypeError('missing value for key ' + key);
+                }
+                return `${escapeIdentifier(key)} = ${convertValueToPQL(value)}`;
+              })
+              .join(' AND ');
+          sql_list.push(prefix + sets + cond);
+        }
+        return this.transactionQL(sql_list, signal);
+      },
+      signal
+    );
   }
-  async putItems(params: PutItemsParams): Promise<void> {
+  async putItems(params: PutItemsParams, signal: AbortSignal): Promise<void> {
     const { list } = params;
     const table = `${this.namespace}${params.table}`;
     const err_list: ErrorEntry[] = [];
     try {
-      await parallelBatch(list, BATCH_LIMIT, QUERY_LIMIT, async (batch, i) => {
-        const input = {
-          TransactItems: batch.map((item) => {
-            const value = nativeToValue(item);
-            return {
-              Put: { TableName: table, Item: 'M' in value ? value.M : {} },
-            };
-          }),
-        };
-        const command = new TransactWriteItemsCommand(input);
-        try {
-          await this._measure(command, () => this.client.send(command));
-        } catch (err: unknown) {
-          const start = i * BATCH_LIMIT;
-          if (
-            err &&
-            typeof err === 'object' &&
-            'name' in err &&
-            err.name === 'TransactionCanceledException' &&
-            'CancellationReasons' in err &&
-            Array.isArray(err.CancellationReasons)
-          ) {
-            err.CancellationReasons.forEach(
-              (cancel_err: unknown, j: number) => {
-                err_list[start + j] = {
-                  err: safeConvertError(cancel_err),
-                  parent: cancel_err,
-                };
-              }
+      await parallelBatch(
+        list,
+        BATCH_LIMIT,
+        QUERY_LIMIT,
+        async (batch, i) => {
+          const input = {
+            TransactItems: batch.map((item) => {
+              const value = nativeToValue(item);
+              return {
+                Put: { TableName: table, Item: 'M' in value ? value.M : {} },
+              };
+            }),
+          };
+          const command = new TransactWriteItemsCommand(input);
+          try {
+            await this._measure(command, () =>
+              this.client.send(command, { abortSignal: signal })
             );
-          } else {
-            err_list[start] = { err: safeConvertError(err), parent: err };
+          } catch (err: unknown) {
+            const start = i * BATCH_LIMIT;
+            if (
+              err &&
+              typeof err === 'object' &&
+              'name' in err &&
+              err.name === 'TransactionCanceledException' &&
+              'CancellationReasons' in err &&
+              Array.isArray(err.CancellationReasons)
+            ) {
+              err.CancellationReasons.forEach(
+                (cancel_err: unknown, j: number) => {
+                  err_list[start + j] = {
+                    err: safeConvertError(cancel_err),
+                    parent: cancel_err,
+                  };
+                }
+              );
+            } else {
+              err_list[start] = { err: safeConvertError(err), parent: err };
+            }
+            throw err;
           }
-          throw err;
-        }
-      });
+        },
+        signal
+      );
     } catch {
       throw err_list;
     }
   }
-  async updateItem(params: UpdateItemParams): Promise<ItemRecord | undefined> {
+  async updateItem(
+    params: UpdateItemParams,
+    signal: AbortSignal
+  ): Promise<ItemRecord | undefined> {
     const command = new UpdateItemCommand({
       TableName: `${this.namespace}${params.table}`,
       Key: params.key,
@@ -492,14 +521,14 @@ export class DynamoDB {
     });
     try {
       const result = await this._measure(command, () =>
-        this.client.send(command)
+        this.client.send(command, { abortSignal: signal })
       );
       return result.Attributes;
     } catch (err) {
       throw safeConvertError(err);
     }
   }
-  async getTableList(): Promise<string[]> {
+  async getTableList(signal: AbortSignal): Promise<string[]> {
     const namespace_len = this.namespace.length;
     const command = new ListTablesCommand({ Limit: 100 });
     // Names come back sorted, so the namespace's tables are one contiguous run.
@@ -508,8 +537,9 @@ export class DynamoDB {
     }
     const results: string[] = [];
     for (;;) {
+      signal.throwIfAborted();
       const result = await this._measure(command, () =>
-        this.client.send(command)
+        this.client.send(command, { abortSignal: signal })
       );
       for (const table of result.TableNames ?? []) {
         if (namespace_len === 0) {
@@ -528,17 +558,25 @@ export class DynamoDB {
     return results;
   }
 
-  async getTable(raw_table: string): Promise<DescribeTableCommandOutput> {
+  async getTable(
+    raw_table: string,
+    signal: AbortSignal
+  ): Promise<DescribeTableCommandOutput> {
     const table = `${this.namespace}${raw_table}`;
     const command = new DescribeTableCommand({ TableName: table });
     try {
-      return await this._measure(command, () => this.client.send(command));
+      return await this._measure(command, () =>
+        this.client.send(command, { abortSignal: signal })
+      );
     } catch (err) {
       throw safeConvertError(err);
     }
   }
 
-  async createTable(params: CreateTableParams): Promise<void> {
+  async createTable(
+    params: CreateTableParams,
+    signal: AbortSignal
+  ): Promise<void> {
     const { billing_mode, primary_key } = params;
     const table = `${this.namespace}${params.table}`;
     const defs = primary_key.map((column) => ({
@@ -562,17 +600,21 @@ export class DynamoDB {
     };
     const command = new CreateTableCommand(input);
     try {
-      await this._measure(command, () => this.client.send(command));
+      await this._measure(command, () =>
+        this.client.send(command, { abortSignal: signal })
+      );
     } catch (err) {
       throw safeConvertError(err);
     }
   }
 
-  async deleteTable(raw_table: string): Promise<void> {
+  async deleteTable(raw_table: string, signal: AbortSignal): Promise<void> {
     const table = `${this.namespace}${raw_table}`;
     const command = new DeleteTableCommand({ TableName: table });
     try {
-      await this._measure(command, () => this.client.send(command));
+      await this._measure(command, () =>
+        this.client.send(command, { abortSignal: signal })
+      );
     } catch (err) {
       throw safeConvertError(err);
     }
@@ -580,20 +622,26 @@ export class DynamoDB {
 
   async enableTimeToLive(
     raw_table: string,
-    attribute_name: string
+    attribute_name: string,
+    signal: AbortSignal
   ): Promise<void> {
     const command = new UpdateTimeToLiveCommand({
       TableName: `${this.namespace}${raw_table}`,
       TimeToLiveSpecification: { AttributeName: attribute_name, Enabled: true },
     });
     try {
-      await this._measure(command, () => this.client.send(command));
+      await this._measure(command, () =>
+        this.client.send(command, { abortSignal: signal })
+      );
     } catch (err) {
       throw safeConvertError(err);
     }
   }
 
-  async createIndex(params: CreateIndexParams): Promise<void> {
+  async createIndex(
+    params: CreateIndexParams,
+    signal: AbortSignal
+  ): Promise<void> {
     const { index_name, key_list, projection_type } = params;
     const table = `${this.namespace}${params.table}`;
     const defs = key_list.map((item) => ({
@@ -623,13 +671,18 @@ export class DynamoDB {
     };
     const command = new UpdateTableCommand(input);
     try {
-      await this._measure(command, () => this.client.send(command));
+      await this._measure(command, () =>
+        this.client.send(command, { abortSignal: signal })
+      );
     } catch (err) {
       throw safeConvertError(err);
     }
   }
 
-  async deleteIndex(params: DeleteIndexParams): Promise<void> {
+  async deleteIndex(
+    params: DeleteIndexParams,
+    signal: AbortSignal
+  ): Promise<void> {
     const { index_name } = params;
     const table = `${this.namespace}${params.table}`;
     const input = {
@@ -638,23 +691,23 @@ export class DynamoDB {
     };
     const command = new UpdateTableCommand(input);
     try {
-      await this._measure(command, () => this.client.send(command));
+      await this._measure(command, () =>
+        this.client.send(command, { abortSignal: signal })
+      );
     } catch (err) {
       throw safeConvertError(err);
     }
   }
 
-  async waitForTable(
-    table: string,
-    params?: WaitForTableParams
-  ): Promise<void> {
+  async waitForTable(table: string, params: WaitForTableParams): Promise<void> {
+    const { signal } = params;
     const deadline =
-      params?.max_ms === undefined ? undefined : Date.now() + params.max_ms;
+      params.max_ms === undefined ? undefined : Date.now() + params.max_ms;
     for (;;) {
-      params?.signal?.throwIfAborted();
-      const tableData = (await this.getTable(table)).Table;
+      signal.throwIfAborted();
+      const tableData = (await this.getTable(table, signal)).Table;
       const status = tableData?.TableStatus;
-      const index_name = params?.index_name;
+      const index_name = params.index_name;
       const transitional =
         status === 'CREATING' || status === 'UPDATING' || status === 'DELETING';
       const index = tableData?.GlobalSecondaryIndexes?.find(
@@ -662,7 +715,7 @@ export class DynamoDB {
       );
       const index_ready =
         index_name === undefined ||
-        (params?.index_deleted
+        (params.index_deleted
           ? index === undefined
           : index?.IndexStatus === 'ACTIVE');
       if (tableData && !transitional && index_ready) {
@@ -671,12 +724,12 @@ export class DynamoDB {
       if (deadline !== undefined && Date.now() >= deadline) {
         throw new Error(`timed out waiting for table ${table}`);
       }
-      await setTimeout(TABLE_POLL_MS, undefined, {
-        signal: params?.signal,
-      }).catch((err: unknown) => {
-        params?.signal?.throwIfAborted();
-        throw err;
-      });
+      await setTimeout(TABLE_POLL_MS, undefined, { signal }).catch(
+        (err: unknown) => {
+          signal.throwIfAborted();
+          throw err;
+        }
+      );
     }
   }
 
@@ -787,13 +840,15 @@ export class DynamoDB {
 
   private async _pagedSend(
     command: ExecuteStatementCommand,
+    signal: AbortSignal,
     limit?: number
   ): Promise<ItemRecord[]> {
     const results: ItemRecord[] = [];
     for (;;) {
+      signal.throwIfAborted();
       try {
         const result = await this._measure(command, () =>
-          this.client.send(command)
+          this.client.send(command, { abortSignal: signal })
         );
         const list = convertSuccess(result)[1];
         list?.forEach((item) => {
@@ -817,10 +872,10 @@ export class DynamoDB {
     params: IterSendParams
   ): AsyncIterableIterator<ItemRecord[]> {
     for (;;) {
-      params.signal?.throwIfAborted();
+      params.signal.throwIfAborted();
       try {
         const result = await this._measure(params.command, () =>
-          this.client.send(params.command)
+          this.client.send(params.command, { abortSignal: params.signal })
         );
         const list = convertSuccess(result)[1];
         if (list) {
@@ -838,5 +893,5 @@ export class DynamoDB {
 }
 interface IterSendParams {
   command: ExecuteStatementCommand;
-  signal?: AbortSignal;
+  signal: AbortSignal;
 }

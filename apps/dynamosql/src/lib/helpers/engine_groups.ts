@@ -20,6 +20,7 @@ export async function makeEngineGroups<T extends DatabaseTableObject>(
 ): Promise<EngineGroup<T>[]> {
   const ret: EngineGroup<T>[] = [];
   for (const obj of list) {
+    params.signal.throwIfAborted();
     const { database, table } = obj;
     const engine = await SchemaManager.getEngine({
       ...params,
@@ -46,6 +47,7 @@ export async function beginWriteTables(
 ): Promise<void> {
   const groups = await makeEngineGroups(params, list);
   for (const group of groups) {
+    params.signal.throwIfAborted();
     await group.engine.beginWrite({ ...params, list: group.list });
   }
 }

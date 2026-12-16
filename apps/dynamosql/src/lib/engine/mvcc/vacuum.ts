@@ -131,7 +131,7 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
   const leaseTable = escapeIdentifier(leaseName);
 
   for (let attempt = 1; ; attempt++) {
-    ctx.signal?.throwIfAborted();
+    ctx.signal.throwIfAborted();
     if (attempt > MAX_RUN_ATTEMPTS) {
       throw new Error('mvcc vacuum could not complete against a stable head');
     }
@@ -167,15 +167,18 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
             let expires = lease.expires;
             let live = expires > now;
             while (!live) {
-              ctx.signal?.throwIfAborted();
+              ctx.signal.throwIfAborted();
               try {
-                await ctx.dynamodb.transactionQL({
-                  list: [
-                    {
-                      sql: `DELETE FROM ${leaseTable} WHERE ${keyCond} AND expires_at = ${expires}`,
-                    },
-                  ],
-                });
+                await ctx.dynamodb.transactionQL(
+                  {
+                    list: [
+                      {
+                        sql: `DELETE FROM ${leaseTable} WHERE ${keyCond} AND expires_at = ${expires}`,
+                      },
+                    ],
+                  },
+                  ctx.signal
+                );
                 break;
               } catch (err) {
                 if (!isConditionFailed(err)) {
@@ -195,7 +198,8 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
               live = expires > now;
             }
             return live ? lease.head : undefined;
-          }
+          },
+          ctx.signal
         );
         return heads.filter((leaseHead) => leaseHead !== undefined);
       })(),
@@ -262,7 +266,8 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
                 }
               }
             }
-          }
+          },
+          ctx.signal
         );
         return rows;
       })(),
@@ -289,18 +294,21 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
     let fenced = true;
     for (let start = 0; start < stale.length && fenced; start += FENCE_BATCH) {
       const batch = stale.slice(start, start + FENCE_BATCH);
-      ctx.signal?.throwIfAborted();
+      ctx.signal.throwIfAborted();
       try {
-        await ctx.dynamodb.transactionQL({
-          list: [
-            {
-              sql: `UPDATE ${stateTable} SET none_uncommitted_below_tx_id = ${floor} WHERE tx_domain = ${dom} AND head_tx_id = ${head} AND highest_committed_tx_id = ${highest} AND none_uncommitted_below_tx_id = ${floor}`,
-            },
-            ...batch.map(([id, row]) => ({
-              sql: `UPDATE ${txTable} SET invalidated = true WHERE tx_domain = ${dom} AND tx_id = ${id} AND last_alive = ${row.lastAlive} AND invalidated IS MISSING`,
-            })),
-          ],
-        });
+        await ctx.dynamodb.transactionQL(
+          {
+            list: [
+              {
+                sql: `UPDATE ${stateTable} SET none_uncommitted_below_tx_id = ${floor} WHERE tx_domain = ${dom} AND head_tx_id = ${head} AND highest_committed_tx_id = ${highest} AND none_uncommitted_below_tx_id = ${floor}`,
+              },
+              ...batch.map(([id, row]) => ({
+                sql: `UPDATE ${txTable} SET invalidated = true WHERE tx_domain = ${dom} AND tx_id = ${id} AND last_alive = ${row.lastAlive} AND invalidated IS MISSING`,
+              })),
+            ],
+          },
+          ctx.signal
+        );
       } catch (err) {
         if (!isConditionFailed(err)) {
           throw err;
@@ -549,26 +557,34 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
 
     const [fencedRemoved] = await Promise.all([
       deleteKeys(ctx, fencedKeys),
-      parallelLimit([...obsolete], VACUUM_CONCURRENCY, async (name) => {
-        ctx.signal?.throwIfAborted();
-        try {
-          await ctx.dynamodb.deleteTable(`_${name}`);
-        } catch (err) {
-          if (!isMissingTable(err)) {
-            throw err;
+      parallelLimit(
+        [...obsolete],
+        VACUUM_CONCURRENCY,
+        async (name) => {
+          ctx.signal.throwIfAborted();
+          try {
+            await ctx.dynamodb.deleteTable(`_${name}`, ctx.signal);
+          } catch (err) {
+            if (!isMissingTable(err)) {
+              throw err;
+            }
           }
-        }
-      }),
+        },
+        ctx.signal
+      ),
     ]);
 
     try {
-      await ctx.dynamodb.transactionQL({
-        list: [
-          {
-            sql: `UPDATE ${stateTable} SET none_uncommitted_below_tx_id = ${cutoff} WHERE tx_domain = ${dom} AND none_uncommitted_below_tx_id < ${cutoff}`,
-          },
-        ],
-      });
+      await ctx.dynamodb.transactionQL(
+        {
+          list: [
+            {
+              sql: `UPDATE ${stateTable} SET none_uncommitted_below_tx_id = ${cutoff} WHERE tx_domain = ${dom} AND none_uncommitted_below_tx_id < ${cutoff}`,
+            },
+          ],
+        },
+        ctx.signal
+      );
     } catch (err) {
       if (!isConditionFailed(err)) {
         throw err;
@@ -638,7 +654,8 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
             throw err;
           }
         }
-      }
+      },
+      ctx.signal
     );
     stats.lastVersionsRemoved += fencedRemoved;
     stats.lastVersionsRemoved += await deleteKeys(ctx, doomed);
@@ -829,19 +846,24 @@ async function deleteKeys(
     }
   }
   let removed = 0;
-  await parallelLimit(chunks, VACUUM_CONCURRENCY, async (chunk) => {
-    try {
-      await ctx.dynamodb.batchDeleteKeys({
-        table: chunk.table,
-        keys: chunk.keys,
-        signal: ctx.signal,
-      });
-      removed += chunk.keys.length;
-    } catch (err) {
-      if (!isMissingTable(err)) {
-        throw err;
+  await parallelLimit(
+    chunks,
+    VACUUM_CONCURRENCY,
+    async (chunk) => {
+      try {
+        await ctx.dynamodb.batchDeleteKeys({
+          table: chunk.table,
+          keys: chunk.keys,
+          signal: ctx.signal,
+        });
+        removed += chunk.keys.length;
+      } catch (err) {
+        if (!isMissingTable(err)) {
+          throw err;
+        }
       }
-    }
-  });
+    },
+    ctx.signal
+  );
   return removed;
 }

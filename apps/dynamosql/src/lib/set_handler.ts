@@ -40,6 +40,7 @@ export async function query(
   const { ast } = params;
   const expr = ast.expr;
   for (const e of expr) {
+    params.signal.throwIfAborted();
     await _handleAssignment(e, params, ast.keyword);
   }
 }
@@ -120,7 +121,11 @@ async function _handleAssignment(
       session.setSessionVariable(String(name), value);
       const is_autocommit = session.autocommit;
       if (isAutocommit && !was_autocommit && is_autocommit) {
-        await TransactionManager.commit({ dynamodb: params.dynamodb, session });
+        await TransactionManager.commit({
+          dynamodb: params.dynamodb,
+          session,
+          signal: params.signal,
+        });
       }
     }
   } else {

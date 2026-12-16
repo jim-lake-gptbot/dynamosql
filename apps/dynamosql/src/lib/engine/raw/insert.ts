@@ -58,7 +58,10 @@ export async function insertRowList(
 ): Promise<AffectedResult> {
   const params = { ...input };
   if (params.list.length > 0) {
-    const table_info = await params.dynamodb.getTableCached(params.table);
+    const table_info = await params.dynamodb.getTableCached(
+      params.table,
+      params.signal
+    );
     const numeric_keys = getKeyColumns(table_info.Table ?? {}).filter(
       (column) => column.mysqlType === 'DOUBLE'
     );
@@ -103,6 +106,7 @@ export async function insertRowList(
       database,
       table,
       session,
+      signal,
     });
     const from = { db: database, table, as: null } as unknown as BaseFrom;
     const unique_rows = [
@@ -157,6 +161,7 @@ export async function insertRowList(
       { cur: CellRow; changed: CellRow; key: RowKey | null }
     >();
     for await (const batch of sourceMap.get(from) ?? []) {
+      signal.throwIfAborted();
       for (const item of batch) {
         const { [ROW_KEY]: row_key, ...cur } = item;
         state.set(_keyOf(cur, primary_key), {
@@ -169,6 +174,7 @@ export async function insertRowList(
 
     let affectedRows = 0;
     for (const row of list) {
+      signal.throwIfAborted();
       const entry = state.get(_keyOf(row, primary_key));
       if (!entry) {
         state.set(_keyOf(row, primary_key), {
@@ -218,6 +224,7 @@ export async function insertRowList(
         session,
         transaction,
         list: [{ database, table, update_list }],
+        signal,
       });
     }
     const insert_list = [...state.values()]
@@ -244,7 +251,10 @@ async function _insertRowList(params: InsertParams): Promise<AffectedResult> {
   if (params.list.length === 0) {
     return { affectedRows: 0 };
   }
-  const table_info = await params.dynamodb.getTableCached(params.table);
+  const table_info = await params.dynamodb.getTableCached(
+    params.table,
+    params.signal
+  );
   const key_names = (table_info.Table?.KeySchema ?? []).map((k) =>
     (k.AttributeName ?? '').toLowerCase()
   );
@@ -319,6 +329,7 @@ async function _insertRowList(params: InsertParams): Promise<AffectedResult> {
     if (plans.every((plan) => plan.every((item) => item !== undefined))) {
       let affectedRows = 0;
       for (let i = 0; i < list.length; i++) {
+        signal.throwIfAborted();
         const row = list[i] ?? {};
         const plan = plans[i] ?? [];
         const key: ItemRecord = {};
@@ -362,13 +373,16 @@ async function _insertRowList(params: InsertParams): Promise<AffectedResult> {
           sets.length > 0 ? `SET ${sets.join(', ')}` : '',
           adds.length > 0 ? `ADD ${adds.join(', ')}` : '',
         ];
-        const old = await dynamodb.updateItem({
-          table,
-          key,
-          expression: clauses.filter(Boolean).join(' '),
-          names: attr_names,
-          values: attr_values,
-        });
+        const old = await dynamodb.updateItem(
+          {
+            table,
+            key,
+            expression: clauses.filter(Boolean).join(' '),
+            names: attr_names,
+            values: attr_values,
+          },
+          signal
+        );
         if (!old) {
           affectedRows += 1;
           continue;
@@ -421,7 +435,7 @@ async function _insertRowList(params: InsertParams): Promise<AffectedResult> {
     });
     const missing_rows: CellRow[] = [];
     try {
-      await dynamodb.batchQL(update_sql);
+      await dynamodb.batchQL(update_sql, signal);
     } catch (err: unknown) {
       if (!Array.isArray(err)) {
         throw err;
@@ -441,7 +455,8 @@ async function _insertRowList(params: InsertParams): Promise<AffectedResult> {
         missing_rows.map(
           (row) =>
             `INSERT INTO ${escapeIdentifier(table)} VALUE ${_escapeItem(row, key_names)}`
-        )
+        ),
+        signal
       );
     }
     const updated = list.length - missing_rows.length;
@@ -502,14 +517,16 @@ async function _insertIgnoreReplace(
   params: InsertParams,
   key_names: string[]
 ): Promise<AffectedResult> {
-  const { dynamodb, duplicate_mode, table } = params;
+  const { dynamodb, duplicate_mode, table, signal } = params;
   let list = params.list;
   let affectedRows: number;
 
   if (list.length > 1) {
     try {
-      const result: DescribeTableCommandOutput =
-        await dynamodb.getTableCached(table);
+      const result: DescribeTableCommandOutput = await dynamodb.getTableCached(
+        table,
+        signal
+      );
       if (!result.Table?.KeySchema) {
         throw new Error('Invalid table schema');
       }
@@ -553,7 +570,7 @@ async function _insertIgnoreReplace(
     );
 
     try {
-      await dynamodb.batchQL(sql_list);
+      await dynamodb.batchQL(sql_list, signal);
     } catch (err: unknown) {
       if (err instanceof Error) {
         if (
@@ -594,7 +611,7 @@ async function _insertIgnoreReplace(
   } else {
     const nativeList = list.map((row) => _fixupItem(row, key_names));
     const opts = { table, list: nativeList };
-    await dynamodb.putItems(opts);
+    await dynamodb.putItems(opts, signal);
     affectedRows = list.length;
   }
   return { affectedRows };
@@ -622,14 +639,14 @@ async function _insertNoIgnore(
   params: InsertParams,
   key_names: string[]
 ): Promise<AffectedResult> {
-  const { dynamodb, table, list } = params;
+  const { dynamodb, table, list, signal } = params;
   const sql_list = list.map(
     (item) =>
       `INSERT INTO ${escapeIdentifier(table)} VALUE ${_escapeItem(item, key_names)}`
   );
 
   try {
-    await dynamodb.transactionQL(sql_list);
+    await dynamodb.transactionQL(sql_list, signal);
     return { affectedRows: list.length };
   } catch (err: unknown) {
     if (err instanceof Error) {

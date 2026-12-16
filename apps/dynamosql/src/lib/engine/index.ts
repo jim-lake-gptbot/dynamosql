@@ -161,11 +161,12 @@ export interface CommitParams<T = Row> {
   session: Session;
   transaction: Transaction;
   data: Record<string, TableData<T>>;
+  signal: AbortSignal;
 }
 export interface TableListParams {
   dynamodb: DynamoDBClient;
   session: Session;
-  signal?: AbortSignal;
+  signal: AbortSignal;
 }
 export interface TableListEntry {
   database: string;
@@ -180,7 +181,7 @@ export interface TableInfoParams {
   database: string;
   table: string;
   session: Session;
-  signal?: AbortSignal;
+  signal: AbortSignal;
 }
 export interface CreateTableParams {
   dynamodb: DynamoDBClient;
@@ -194,7 +195,7 @@ export interface CreateTableParams {
   session: Session;
   database: string;
   is_temp?: boolean;
-  signal?: AbortSignal;
+  signal: AbortSignal;
   comment?: string;
   autoIncrementStart?: bigint;
 }
@@ -249,6 +250,7 @@ export interface MultiDeleteParams {
   session: Session;
   transaction: Transaction;
   list: DeleteChange[];
+  signal: AbortSignal;
 }
 export interface SetClause {
   column: string;
@@ -279,6 +281,7 @@ export interface MultiUpdateParams {
   transaction: Transaction;
   list: UpdateChange[];
   ignore?: boolean;
+  signal: AbortSignal;
 }
 export interface InsertParams {
   dynamodb: DynamoDBClient;

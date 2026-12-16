@@ -139,7 +139,7 @@ async function _multipleDelete(
     );
     for (const group of groups) {
       const { engine, list } = group;
-      const opts = { dynamodb, session, transaction, list };
+      const opts = { dynamodb, session, transaction, list, signal };
       const result = await engine.multipleDelete(opts);
       affectedRows += result.affectedRows;
     }

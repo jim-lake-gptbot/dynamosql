@@ -11,18 +11,18 @@ import type { Transaction as TransactionAST } from 'node-sql-parser/build/mysql'
 export async function query(
   params: HandlerParams<TransactionAST>
 ): Promise<void> {
-  const { dynamodb, session, ast } = params;
+  const { dynamodb, session, ast, signal } = params;
   const action = ast.expr.action.value.toLowerCase();
   if (action === 'begin' || action === 'start') {
-    await commit({ dynamodb, session });
+    await commit({ dynamodb, session, signal });
     const isReadOnly = Boolean(
       ast.expr.modes?.some((mode) => mode.value.toLowerCase() === 'read only')
     );
     startTransaction({ session, auto_commit: false, read_only: isReadOnly });
   } else if (action === 'commit') {
-    await commit({ dynamodb, session });
+    await commit({ dynamodb, session, signal });
   } else if (action === 'rollback') {
-    await rollback({ dynamodb, session });
+    await rollback({ dynamodb, session, signal });
   }
 }
 
@@ -63,7 +63,7 @@ export async function run<R, S extends HandlerParams<R>, T>(
   func: TransactionRunFunction<R, S, T>,
   params: S
 ): Promise<T> {
-  const { dynamodb, session } = params;
+  const { dynamodb, session, signal } = params;
   const transaction = startTransaction({
     session,
     auto_commit: session.autocommit,
@@ -72,12 +72,12 @@ export async function run<R, S extends HandlerParams<R>, T>(
   try {
     const result = await func({ ...params, transaction });
     if (transaction.isAutoCommit()) {
-      await commit({ dynamodb, session });
+      await commit({ dynamodb, session, signal });
     }
     return result;
   } catch (err) {
-    if (transaction.isAutoCommit()) {
-      await rollback({ dynamodb, session });
+    if (transaction.isAutoCommit() && !signal.aborted) {
+      await rollback({ dynamodb, session, signal });
     }
     throw err;
   }
@@ -115,6 +115,7 @@ export function startTransaction(params: StartTransactionParams): Transaction {
 interface InternalCommitParams {
   dynamodb: DynamoDBWithCache;
   session: Session;
+  signal: AbortSignal;
 }
 export async function commit(params: InternalCommitParams): Promise<void> {
   try {
@@ -123,9 +124,11 @@ export async function commit(params: InternalCommitParams): Promise<void> {
       await engine.commit(other as CommitParams);
     });
   } catch (err) {
-    await rollback(params).catch(() => {
-      params.session.setTransaction(null);
-    });
+    if (!params.signal.aborted) {
+      await rollback(params).catch(() => {
+        params.session.setTransaction(null);
+      });
+    }
     throw err;
   }
 }
@@ -140,13 +143,13 @@ async function _txEach<T>(
   params: InternalCommitParams,
   callback: TxEachCallback<T>
 ) {
-  const { dynamodb, session } = params;
+  const { dynamodb, session, signal } = params;
   const transaction = session.getTransaction();
   if (transaction) {
     for (const name of transaction.getEngineNameList()) {
       const engine = Engine.getEngineByName(name);
       const data = transaction.getData<T>(name) ?? {};
-      await callback({ engine, dynamodb, session, transaction, data });
+      await callback({ engine, dynamodb, session, transaction, data, signal });
     }
     session.setTransaction(null);
   }

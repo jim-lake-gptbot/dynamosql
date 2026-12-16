@@ -35,6 +35,7 @@ export const mochaHooks = {
             region: process.env.AWS_REGION,
           }),
           session,
+          signal: new AbortController().signal,
         });
       } finally {
         session.destroy();

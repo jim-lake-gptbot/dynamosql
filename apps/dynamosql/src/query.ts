@@ -3,6 +3,8 @@ import { EventEmitter } from 'node:events';
 import { logger } from '@dynamosql/shared';
 import { Parser } from 'node-sql-parser/build/mysql';
 
+import { NEVER_ABORT } from '@/tools/never_abort';
+
 import { SQLError } from './error';
 import * as AlterHandler from './lib/alter_handler';
 import * as CreateHandler from './lib/create_handler';
@@ -72,6 +74,8 @@ type SingleQueryResult =
 export class Query extends EventEmitter {
   private readonly _collectResults: boolean;
   private readonly _session: Session;
+  private readonly _userSignal: AbortSignal | undefined;
+  private readonly _timeout: number | undefined;
 
   readonly sql: string;
   readonly values: string[] | undefined;
@@ -82,6 +86,8 @@ export class Query extends EventEmitter {
     super();
     this._collectResults = params.collectResults ?? false;
     this._session = params.session;
+    this._userSignal = params.signal;
+    this._timeout = params.timeout;
 
     this.sql = params.sql;
     this.values = params.values;
@@ -94,17 +100,66 @@ export class Query extends EventEmitter {
   }
 
   async run(): Promise<QueryListResult> {
+    const timeoutMs = this._timeout ?? this._session.config.queryTimeout;
+    const signal = AbortSignal.any(
+      [
+        this._session.releaseSignal,
+        this._userSignal,
+        timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
+      ].filter((source): source is AbortSignal => source !== undefined)
+    );
+    let stopListening: (() => void) | undefined;
+    let settled: Promise<void> | undefined;
     try {
-      const result = await this._run();
+      if (signal.aborted) {
+        throw _abortError(signal);
+      }
+      const interrupted = new Promise<never>((_, reject) => {
+        function onAbort(): void {
+          reject(_abortError(signal));
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+        stopListening = () => {
+          signal.removeEventListener('abort', onAbort);
+        };
+      });
+      const worker = this._run(signal);
+      const workerSettled = worker.then(
+        () => undefined,
+        () => undefined
+      );
+      settled = workerSettled;
+      this._session.workerSettled = workerSettled;
+      void workerSettled.then(() => {
+        if (this._session.workerSettled === workerSettled) {
+          this._session.workerSettled = undefined;
+        }
+      });
+      const result = await Promise.race([worker, interrupted]);
       this.emit('end');
       return result;
     } catch (e) {
+      if (settled && signal.aborted && !this._session.releaseSignal.aborted) {
+        void settled
+          .then(() =>
+            TransactionManager.rollback({
+              dynamodb: this._session.dynamodb,
+              session: this._session,
+              signal: NEVER_ABORT,
+            })
+          )
+          .catch((err: unknown) => {
+            logger.error('query: rollback after abort err:', err);
+          });
+      }
       this.emit('error', e);
       this.emit('end');
       throw e;
+    } finally {
+      stopListening?.();
     }
   }
-  private async _run(): Promise<QueryListResult> {
+  private async _run(signal: AbortSignal): Promise<QueryListResult> {
     const list = _astify(this.sql);
     if (list.length === 0) {
       throw new SQLError('ER_EMPTY_QUERY', this.sql);
@@ -115,15 +170,10 @@ export class Query extends EventEmitter {
 
     const result_list: unknown[] = [];
     const schema_list: (FieldInfo[] | undefined)[] = [];
-    let controller = new AbortController();
-    function abort() {
-      controller.abort(new SQLError({ err: 'ER_QUERY_INTERRUPTED' }));
-    }
-    this._session.on('release', abort);
     try {
       for (const ast of list) {
+        signal.throwIfAborted();
         this._session.startStatement();
-        controller = new AbortController();
         this._session.markRunning();
         try {
           const keyword =
@@ -140,7 +190,7 @@ export class Query extends EventEmitter {
           }
           const { result, resultIter, columns } = await sessionContext.run(
             this._session,
-            () => this._singleQuery(ast, controller.signal)
+            () => this._singleQuery(ast, signal)
           );
           schema_list.push(columns);
           if (columns) {
@@ -151,6 +201,7 @@ export class Query extends EventEmitter {
             if (this._collectResults || has_listener) {
               let transformed_list: unknown[] = [];
               for await (const batch of resultIter) {
+                signal.throwIfAborted();
                 const transformed_batch = this._session.resultObjects
                   ? this._transformResultObject(batch, columns)
                   : this._transformResultArray(batch, columns);
@@ -208,13 +259,14 @@ export class Query extends EventEmitter {
         return [result_list, schema_list] as QueryListResult;
       }
     } catch (err: unknown) {
-      const sql_err =
-        err instanceof SQLError ? err : new SQLError(err as Error, this.sql);
+      const sql_err = signal.aborted
+        ? _abortError(signal)
+        : err instanceof SQLError
+          ? err
+          : new SQLError(err as Error, this.sql);
       sql_err.sql = this.sql;
       sql_err.index = result_list.length;
       throw sql_err;
-    } finally {
-      this._session.off('release', abort);
     }
   }
 
@@ -241,6 +293,7 @@ export class Query extends EventEmitter {
       await TransactionManager.commit({
         dynamodb: this._session.dynamodb,
         session: this._session,
+        signal,
       });
     }
     switch (type) {
@@ -320,6 +373,7 @@ export class Query extends EventEmitter {
           }
           let rowCount = 0;
           for await (const batch of resultIter) {
+            signal.throwIfAborted();
             for (const row of batch) {
               if (rowCount > 0) {
                 throw new SQLError({
@@ -464,6 +518,17 @@ export class Query extends EventEmitter {
         ? Buffer.from(value.toString())
         : value;
   }
+}
+
+function _abortError(signal: AbortSignal): SQLError {
+  const reason: unknown = signal.reason;
+  if (reason instanceof SQLError) {
+    return new SQLError(reason);
+  }
+  if (reason instanceof Error && reason.name === 'TimeoutError') {
+    return new SQLError({ err: 'ER_QUERY_TIMEOUT' });
+  }
+  return new SQLError({ err: 'ER_QUERY_INTERRUPTED' });
 }
 
 interface PegError {

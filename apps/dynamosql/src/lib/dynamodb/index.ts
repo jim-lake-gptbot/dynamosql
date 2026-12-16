@@ -25,9 +25,12 @@ export class DynamoDBWithCache extends DynamoDB {
   private readonly _tableCache = new Map<string, TableCacheEntry>();
   private _tableListCache: TableListCacheEntry | undefined;
 
-  override async getTable(table: string): Promise<DescribeTableCommandOutput> {
+  override async getTable(
+    table: string,
+    signal: AbortSignal
+  ): Promise<DescribeTableCommandOutput> {
     try {
-      const result = await super.getTable(table);
+      const result = await super.getTable(table, signal);
       if (result.Table?.TableStatus === 'DELETING') {
         this._tableCache.delete(table);
       } else {
@@ -41,56 +44,71 @@ export class DynamoDBWithCache extends DynamoDB {
       throw err;
     }
   }
-  async getTableCached(table: string): Promise<DescribeTableCommandOutput> {
+  async getTableCached(
+    table: string,
+    signal: AbortSignal
+  ): Promise<DescribeTableCommandOutput> {
     const entry = this._tableCache.get(table);
     if (entry && Date.now() - entry.last_updated < TABLE_CACHE_TTL_MS) {
       return entry.result;
     }
-    return this.getTable(table);
+    return this.getTable(table, signal);
   }
-  override async getTableList(): Promise<string[]> {
-    const result = await super.getTableList();
+  override async getTableList(signal: AbortSignal): Promise<string[]> {
+    const result = await super.getTableList(signal);
     this._tableListCache = { last_updated: Date.now(), result };
     return result;
   }
-  async getTableListCached(): Promise<string[]> {
+  async getTableListCached(signal: AbortSignal): Promise<string[]> {
     const entry = this._tableListCache;
     if (entry && Date.now() - entry.last_updated < TABLE_LIST_CACHE_TTL_MS) {
       return entry.result;
     }
-    return this.getTableList();
+    return this.getTableList(signal);
   }
-  override async createTable(params: CreateTableParams): Promise<void> {
+  override async createTable(
+    params: CreateTableParams,
+    signal: AbortSignal
+  ): Promise<void> {
     this._tableCache.delete(params.table);
     this._tableListCache = undefined;
     try {
-      await super.createTable(params);
+      await super.createTable(params, signal);
     } finally {
       this._tableCache.delete(params.table);
       this._tableListCache = undefined;
     }
   }
-  override async createIndex(params: CreateIndexParams): Promise<void> {
+  override async createIndex(
+    params: CreateIndexParams,
+    signal: AbortSignal
+  ): Promise<void> {
     this._tableCache.delete(params.table);
     try {
-      await super.createIndex(params);
+      await super.createIndex(params, signal);
     } finally {
       this._tableCache.delete(params.table);
     }
   }
-  override async deleteIndex(params: DeleteIndexParams): Promise<void> {
+  override async deleteIndex(
+    params: DeleteIndexParams,
+    signal: AbortSignal
+  ): Promise<void> {
     this._tableCache.delete(params.table);
     try {
-      await super.deleteIndex(params);
+      await super.deleteIndex(params, signal);
     } finally {
       this._tableCache.delete(params.table);
     }
   }
-  override async deleteTable(table: string): Promise<void> {
+  override async deleteTable(
+    table: string,
+    signal: AbortSignal
+  ): Promise<void> {
     this._tableCache.delete(table);
     this._tableListCache = undefined;
     try {
-      await super.deleteTable(table);
+      await super.deleteTable(table, signal);
     } finally {
       this._tableCache.delete(table);
       this._tableListCache = undefined;

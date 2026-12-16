@@ -68,7 +68,8 @@ async function _getFromTable(
   const is_row_key = rowKeyFroms?.has(from) === true;
   let sql = '';
   try {
-    const table_info = (await dynamodb.getTableCached(table)).Table ?? {};
+    const table_info =
+      (await dynamodb.getTableCached(table, signal)).Table ?? {};
     const key_names = is_row_key ? baseKeyNames(table_info) : [];
     const requestSet = new Set(requestSets.get(from) ?? []);
     if (requestSet.size > 0) {
@@ -100,7 +101,7 @@ async function _getFromTable(
     if (!where_result?.err && where_result?.value && where_result.value !== 1) {
       sql += ' WHERE ' + where_result.value;
     }
-    const iter = dynamodb.queryQLIter({ sql });
+    const iter = dynamodb.queryQLIter({ sql, signal });
     const key_columns = getKeyColumns(table_info);
     let columns: QueryColumnInfo[] = [];
     let first_values: ItemRecord[] | undefined;
@@ -145,6 +146,7 @@ async function _getFromTable(
           );
         }
         for await (const batch of iter) {
+          signal.throwIfAborted();
           yield _toRows(batch, key_columns, is_row_key ? key_names : undefined);
         }
       } catch (err: unknown) {

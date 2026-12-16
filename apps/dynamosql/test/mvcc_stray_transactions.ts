@@ -7,12 +7,14 @@ export async function invalidateStrayTransactions(
   dynamo: DynamoDBWithCache,
   domain: string
 ): Promise<void> {
+  const signal = new AbortController().signal;
   const dom = escapeValue(domain);
   const txTable = escapeIdentifier(MVCC_TABLES.transaction);
   const [state] = await dynamo.queryQL({
     sql: `SELECT head_tx_id, highest_committed_tx_id, none_uncommitted_below_tx_id FROM ${escapeIdentifier(MVCC_TABLES.state)} WHERE tx_domain = ${dom}`,
     consistent: true,
     limit: 1,
+    signal,
   });
   if (state === undefined) {
     return;
@@ -22,6 +24,7 @@ export async function invalidateStrayTransactions(
   const rows = await dynamo.queryQL({
     sql: `SELECT tx_id, parent_tx_id, invalidated FROM ${txTable} WHERE tx_domain = ${dom} AND tx_id >= ${floor}`,
     consistent: true,
+    signal,
   });
   const parents = new Map<number, number>();
   for (const row of rows) {
@@ -42,9 +45,12 @@ export async function invalidateStrayTransactions(
   await Promise.all(
     strays.map(async ({ tx }) => {
       try {
-        await dynamo.transactionQL([
-          `UPDATE ${txTable} SET invalidated = true WHERE tx_domain = ${dom} AND tx_id = ${tx} AND invalidated IS MISSING`,
-        ]);
+        await dynamo.transactionQL(
+          [
+            `UPDATE ${txTable} SET invalidated = true WHERE tx_domain = ${dom} AND tx_id = ${tx} AND invalidated IS MISSING`,
+          ],
+          signal
+        );
       } catch (err) {
         if (!isConditionFailed(err)) {
           throw err;

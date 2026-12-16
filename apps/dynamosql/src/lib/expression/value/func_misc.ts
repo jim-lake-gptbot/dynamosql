@@ -339,9 +339,9 @@ function releaseLockHandler(
   expr: FunctionExpr,
   state: CompileState
 ): GetValueResult {
-  return lockHandler(expr, state, 1, async (session, args) => {
+  return lockHandler(expr, state, 1, async (session, args, signal) => {
     const name = Lock.normalizeLockName(String(args[0]));
-    const released = await Lock.release(session, name);
+    const released = await Lock.release(session, name, signal);
     return released === null ? null : released ? 1 : 0;
   });
 }
@@ -350,9 +350,9 @@ function isFreeLockHandler(
   expr: FunctionExpr,
   state: CompileState
 ): GetValueResult {
-  return lockHandler(expr, state, 1, async (session, args) => {
+  return lockHandler(expr, state, 1, async (session, args, signal) => {
     const name = Lock.normalizeLockName(String(args[0]));
-    return (await Lock.holder(session, name)) === null ? 1 : 0;
+    return (await Lock.holder(session, name, signal)) === null ? 1 : 0;
   });
 }
 
@@ -360,9 +360,9 @@ function isUsedLockHandler(
   expr: FunctionExpr,
   state: CompileState
 ): GetValueResult {
-  return lockHandler(expr, state, 1, async (session, args) => {
+  return lockHandler(expr, state, 1, async (session, args, signal) => {
     const name = Lock.normalizeLockName(String(args[0]));
-    const owner = await Lock.holder(session, name);
+    const owner = await Lock.holder(session, name, signal);
     return owner === null ? null : Number(owner.split('-').pop());
   });
 }
@@ -371,7 +371,9 @@ function releaseAllLocksHandler(
   expr: FunctionExpr,
   state: CompileState
 ): GetValueResult {
-  return lockHandler(expr, state, 0, (session) => Lock.releaseAll(session));
+  return lockHandler(expr, state, 0, (session, _args, signal) =>
+    Lock.releaseAll(session, signal)
+  );
 }
 
 function greatestLeastHandler(

@@ -97,18 +97,21 @@ export async function insertRowList(
           }
           ctx.signal.throwIfAborted();
           const increment = Math.max(count - rowIds.length, ROW_ID_RESERVE);
-          const counter = await params.dynamodb.updateItem({
-            table: MVCC_TABLES.autoIncrement,
-            key: { table_uuid: { S: table.table_uuid } },
-            expression:
-              'SET #next_id = if_not_exists(#next_id, :start) + :increment',
-            names: { '#next_id': 'next_id' },
-            values: {
-              ':start': { N: '1' },
-              ':increment': { N: String(increment) },
+          const counter = await params.dynamodb.updateItem(
+            {
+              table: MVCC_TABLES.autoIncrement,
+              key: { table_uuid: { S: table.table_uuid } },
+              expression:
+                'SET #next_id = if_not_exists(#next_id, :start) + :increment',
+              names: { '#next_id': 'next_id' },
+              values: {
+                ':start': { N: '1' },
+                ':increment': { N: String(increment) },
+              },
+              returnValues: 'ALL_NEW',
             },
-            returnValues: 'ALL_NEW',
-          });
+            ctx.signal
+          );
           const high = readAttr(
             counter,
             MVCC_TABLES.autoIncrement,

@@ -4,6 +4,7 @@ import { COLLATIONS } from '@/constants/mysql';
 import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
 import { SQLError } from '@/error';
 import type { MysqlType } from '@/lib/types/value_type';
+import { NEVER_ABORT } from '@/tools/never_abort';
 
 import type {
   TableInfoParams,
@@ -79,9 +80,9 @@ export function getKeyColumns(table: TableDescription): ColumnDef[] {
 export async function getTableInfo(
   params: TableInfoParams
 ): Promise<TableInfo> {
-  const { dynamodb, table } = params;
+  const { dynamodb, table, signal } = params;
   try {
-    const data = await dynamodb.getTableCached(table);
+    const data = await dynamodb.getTableCached(table, signal);
     if (!data.Table?.AttributeDefinitions || !data.Table.KeySchema) {
       throw new Error('bad_data');
     }
@@ -123,10 +124,10 @@ export async function getTableInfo(
 export async function getTableList(
   params: TableListParams
 ): Promise<TableList> {
-  const { dynamodb } = params;
+  const { dynamodb, signal } = params;
   const version = ++g_schemaVersion;
   try {
-    const tables = await dynamodb.getTableListCached();
+    const tables = await dynamodb.getTableListCached(signal);
     return {
       version,
       list: tables.map((table) => ({ database: '_dynamodb', table })),
@@ -137,7 +138,7 @@ export async function getTableList(
   }
 }
 export async function createTable(params: CreateTableParams): Promise<void> {
-  const { dynamodb, table, ...other } = params;
+  const { dynamodb, table, signal, ...other } = params;
   if (params.primary_key.length === 0) {
     throw new SQLError('ER_REQUIRES_PRIMARY_KEY');
   }
@@ -150,9 +151,7 @@ export async function createTable(params: CreateTableParams): Promise<void> {
   });
   const opts = { ...other, table, primary_key };
   try {
-    await dynamodb.createTable(opts);
-    g_schemaVersion++;
-    await dynamodb.waitForTable(table, { signal: params.signal });
+    await dynamodb.createTable(opts, signal);
   } catch (err: unknown) {
     if (err instanceof Error && err.message === 'resource_in_use') {
       throw new SQLError('table_exists');
@@ -160,13 +159,15 @@ export async function createTable(params: CreateTableParams): Promise<void> {
     logger.error('raw_engine.createTable: err:', err);
     throw err;
   }
+  g_schemaVersion++;
+  await dynamodb.waitForTable(table, { signal });
 }
 
 export async function dropTable(params: DropTableParams): Promise<void> {
   const { dynamodb, table, signal } = params;
 
   try {
-    await dynamodb.deleteTable(table);
+    await dynamodb.deleteTable(table, signal);
     g_schemaVersion++;
   } catch (delete_err: unknown) {
     if (
@@ -265,29 +266,40 @@ export async function modifyTable(
   for (const create of creates) {
     try {
       signal.throwIfAborted();
-      await dynamodb.createIndex({
-        table,
-        index_name: create.name,
-        key_list: create.key_list.map((key) => ({
-          name: key.name,
-          type: _dynamoKeyType(key.mysqlType),
-        })),
-      });
+      await dynamodb.createIndex(
+        {
+          table,
+          index_name: create.name,
+          key_list: create.key_list.map((key) => ({
+            name: key.name,
+            type: _dynamoKeyType(key.mysqlType),
+          })),
+        },
+        signal
+      );
       created.push(create.name);
       await dynamodb.waitForTable(table, { index_name: create.name, signal });
     } catch (err: unknown) {
-      for (const name of created.reverse()) {
-        try {
-          await dynamodb.deleteIndex({ table, index_name: name });
-          await dynamodb.waitForTable(table, {
-            index_name: name,
-            index_deleted: true,
-            signal,
-          });
-        } catch (cleanup_err: unknown) {
-          logger.error('raw_engine.modifyTable: cleanup err:', cleanup_err);
-        }
+      if (signal.aborted) {
+        throw err;
       }
+      void Promise.allSettled(
+        created.map(async (name) => {
+          try {
+            await dynamodb.deleteIndex(
+              { table, index_name: name },
+              NEVER_ABORT
+            );
+            await dynamodb.waitForTable(table, {
+              index_name: name,
+              index_deleted: true,
+              signal: NEVER_ABORT,
+            });
+          } catch (cleanup_err: unknown) {
+            logger.error('raw_engine.modifyTable: cleanup err:', cleanup_err);
+          }
+        })
+      );
       if (
         err instanceof Error &&
         (err.message === 'resource_in_use' ||
@@ -303,7 +315,7 @@ export async function modifyTable(
   for (const name of drops) {
     try {
       signal.throwIfAborted();
-      await dynamodb.deleteIndex({ table, index_name: name });
+      await dynamodb.deleteIndex({ table, index_name: name }, signal);
       await dynamodb.waitForTable(table, {
         index_name: name,
         index_deleted: true,

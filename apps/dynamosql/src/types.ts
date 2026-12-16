@@ -76,6 +76,7 @@ export interface QueryOptions {
   sql: string;
   values?: any;
   timeout?: number;
+  signal?: AbortSignal;
   nestTables?: boolean | string;
   typeCast?: TypeCast | undefined;
 }

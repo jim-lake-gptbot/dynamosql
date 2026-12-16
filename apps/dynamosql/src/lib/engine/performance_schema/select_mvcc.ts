@@ -26,6 +26,7 @@ async function* scanTable(
       pageSize: PAGE_SIZE,
       signal: ctx.signal,
     })) {
+      ctx.signal.throwIfAborted();
       yield page;
     }
   } catch (err: unknown) {

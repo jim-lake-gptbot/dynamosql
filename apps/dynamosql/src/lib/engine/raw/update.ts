@@ -68,7 +68,7 @@ WHERE ${where_result.value}
 RETURNING MODIFIED OLD *
 `;
   try {
-    const results = await dynamodb.queryQL(sql);
+    const results = await dynamodb.queryQL({ sql, signal });
     const resultArray = (
       Array.isArray(results[0]) ? results[0] : results
     ) as ItemRecord[];
@@ -104,15 +104,16 @@ RETURNING MODIFIED OLD *
 export async function multipleUpdate(
   params: MultiUpdateParams
 ): Promise<ChangedResult> {
-  const { dynamodb, list } = params;
+  const { dynamodb, list, signal } = params;
 
   let affectedRows = 0;
   let changedRows = 0;
 
   for (const object of list) {
+    signal.throwIfAborted();
     const { database, table, update_list } = object;
     const key_list = baseKeyNames(
-      (await dynamodb.getTableCached(table)).Table ?? {}
+      (await dynamodb.getTableCached(table, signal)).Table ?? {}
     );
 
     const transformedList: SetRowByKeys[] = update_list.map((item) => ({
@@ -124,7 +125,10 @@ export async function multipleUpdate(
     }));
 
     try {
-      await dynamodb.updateItems({ table, key_list, list: transformedList });
+      await dynamodb.updateItems(
+        { table, key_list, list: transformedList },
+        signal
+      );
       affectedRows += update_list.length;
       changedRows += update_list.length;
       tableIoFor(database, table, 'RAW').update += update_list.length;

@@ -72,6 +72,11 @@ const ERROR_MAP: Record<string, ErrorMapEntry> = {
     code: 'ER_QUERY_INTERRUPTED',
     sqlMessage: 'Query execution was interrupted',
   },
+  ER_QUERY_TIMEOUT: {
+    code: 'ER_QUERY_TIMEOUT',
+    sqlMessage:
+      'Query execution was interrupted, maximum statement execution time exceeded',
+  },
   ER_NOT_SUPPORTED_YET: {
     code: 'ER_NOT_SUPPORTED_YET',
     sqlMessage: "This version of MySQL doesn't yet support this feature",

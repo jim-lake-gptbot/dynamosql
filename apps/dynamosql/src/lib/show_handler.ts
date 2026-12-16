@@ -745,7 +745,7 @@ async function _tableInfo(
   target: { db: string | null; table: string },
   implicit_transaction: SchemaManager.ImplicitTransaction = 'open_unless_temp'
 ): Promise<{ database: string; info: TableInfo }> {
-  const { session, dynamodb } = params;
+  const { session, dynamodb, signal } = params;
   const database = target.db ?? session.getCurrentDatabase();
   if (!database) {
     throw new SQLError('no_current_database');
@@ -756,12 +756,14 @@ async function _tableInfo(
     database,
     table: target.table,
     implicit_transaction,
+    signal,
   });
   const info = await engine.getTableInfo({
     dynamodb,
     session,
     database,
     table: target.table,
+    signal,
   });
   return { database, info };
 }

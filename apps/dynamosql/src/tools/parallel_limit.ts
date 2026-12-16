@@ -4,8 +4,12 @@ export type ParallelIter<S, T> = (item: S, i: number) => Promise<T>;
 export async function timesLimit(
   length: number,
   limit: number,
-  iter: TimesIter
+  iter: TimesIter,
+  signal: AbortSignal
 ): Promise<void> {
+  if (limit < 1) {
+    throw new RangeError('limit must be >= 1');
+  }
   if (length <= 0) {
     return;
   }
@@ -32,6 +36,12 @@ export async function timesLimit(
     }
     function _loopLaunch() {
       while (!stop && i < length && running < limit) {
+        try {
+          signal.throwIfAborted();
+        } catch (err: unknown) {
+          _catch(err);
+          return;
+        }
         running++;
         const index = i++;
         _launch(index);
@@ -43,11 +53,17 @@ export async function timesLimit(
 export async function parallelLimit<S, T>(
   list: S[],
   limit: number,
-  iter: ParallelIter<S, T>
+  iter: ParallelIter<S, T>,
+  signal: AbortSignal
 ): Promise<T[]> {
   const results: T[] = [];
-  await timesLimit(list.length, limit, async (i: number) => {
-    results[i] = await iter(list[i] as S, i);
-  });
+  await timesLimit(
+    list.length,
+    limit,
+    async (i: number) => {
+      results[i] = await iter(list[i] as S, i);
+    },
+    signal
+  );
   return results;
 }

@@ -287,6 +287,7 @@ async function _multipleUpdate(
         transaction,
         list,
         ignore: Boolean(ast.ignore),
+        signal,
       };
       const result = await engine.multipleUpdate(opts);
       affectedRows += result.affectedRows;

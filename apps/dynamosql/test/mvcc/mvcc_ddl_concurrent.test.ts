@@ -66,6 +66,7 @@ describe('mvcc concurrent DDL', function () {
   this.timeout(120000);
   const namespace = testNamespace();
   const dynamo = createDynamoDB({ namespace, region: process.env.AWS_REGION });
+  const signal = new AbortController().signal;
   let conn: Conn;
 
   before(async function () {
@@ -99,6 +100,7 @@ describe('mvcc concurrent DDL', function () {
         sql: `SELECT * FROM "__mvcc_schema" WHERE tx_domain = '${DOMAIN}' AND schema_id = ${schemaId}`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       `schema ${schemaId}`
     );
@@ -113,6 +115,7 @@ describe('mvcc concurrent DDL', function () {
         sql: `SELECT * FROM "__mvcc_state" WHERE tx_domain = '${DOMAIN}'`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       'state'
     );
@@ -128,6 +131,7 @@ describe('mvcc concurrent DDL', function () {
         sql: `SELECT * FROM "__mvcc_transaction" WHERE tx_domain = '${DOMAIN}' AND tx_id = ${tx}`,
         consistent: true,
         limit: 1,
+        signal,
       }),
       `transaction ${tx}`
     );
@@ -171,11 +175,11 @@ describe('mvcc concurrent DDL', function () {
 
   async function orphanPhysicalTables(before: Set<string>): Promise<string[]> {
     const referenced = await catalogPhysicalNames();
-    const current = await dynamo.getTableList();
+    const current = await dynamo.getTableList(signal);
     const orphans: string[] = [];
     for (const name of current) {
       if (name.startsWith('_') && !before.has(name) && !referenced.has(name)) {
-        const desc = await dynamo.getTable(name);
+        const desc = await dynamo.getTable(name, signal);
         if (desc.Table?.TableStatus !== 'DELETING') {
           orphans.push(name);
         }
@@ -197,7 +201,7 @@ describe('mvcc concurrent DDL', function () {
   }
 
   async function namespaceTables(): Promise<Set<string>> {
-    return new Set(await dynamo.getTableList());
+    return new Set(await dynamo.getTableList(signal));
   }
 
   async function freshCount(sql: string): Promise<unknown> {

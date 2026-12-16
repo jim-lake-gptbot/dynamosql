@@ -26,7 +26,7 @@ RETURNING ALL OLD *
 `;
 
   try {
-    const results = await dynamodb.queryQL(sql);
+    const results = await dynamodb.queryQL({ sql, signal });
     const resultArray = Array.isArray(results[0]) ? results[0] : results;
     tableIoFor(
       from.db ?? session.getCurrentDatabase(),
@@ -50,19 +50,19 @@ RETURNING ALL OLD *
 export async function multipleDelete(
   params: MultiDeleteParams
 ): Promise<AffectedResult> {
-  const { dynamodb, list } = params;
+  const { dynamodb, list, signal } = params;
   let affectedRows = 0;
   for (const object of list) {
+    signal.throwIfAborted();
     const { database, table, delete_list } = object;
     try {
       const key_list = baseKeyNames(
-        (await dynamodb.getTableCached(table)).Table ?? {}
+        (await dynamodb.getTableCached(table, signal)).Table ?? {}
       );
-      await dynamodb.deleteItems({
-        table,
-        key_list,
-        list: delete_list.map(decodeRowKey),
-      });
+      await dynamodb.deleteItems(
+        { table, key_list, list: delete_list.map(decodeRowKey) },
+        signal
+      );
       affectedRows += delete_list.length;
       tableIoFor(database, table, 'RAW').delete += delete_list.length;
     } catch (err) {

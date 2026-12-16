@@ -199,7 +199,9 @@ export async function iterUnion(
     iters: AsyncIterable<SourceRow[]>[]
   ): AsyncIterable<SourceRow[]> {
     for (const iter of iters) {
-      yield* iter;
+      for await (const batch of iter) {
+        yield batch;
+      }
     }
   }
   let resultIter: AsyncIterable<SourceRow[]> = concatIters(

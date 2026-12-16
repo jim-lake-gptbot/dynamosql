@@ -3,6 +3,8 @@ import { hostname } from 'node:os';
 import { logger } from '@dynamosql/shared';
 import * as SqlString from 'sql-escaper';
 
+import { NEVER_ABORT } from '@/tools/never_abort';
+
 import { SERVER_STATUS } from './constants/mysql';
 import { toLockWaitTimeout } from './constants/system_variables';
 import { SQLError } from './error';
@@ -54,6 +56,7 @@ export interface SessionConfig extends DynamoDBWithCacheConstructorParams {
   bigNumberStrings?: boolean | undefined;
   bigintNative?: boolean | undefined;
   transactionDomain?: string | undefined;
+  queryTimeout?: number | undefined;
 }
 
 export interface SqlValue {
@@ -80,6 +83,8 @@ export class Session extends SQLMode implements PoolConnection {
   public readonly transactionDomain: string;
   public readonly startTime = Date.now();
   public readonly counters: Counters = createCounters();
+  private readonly _releaseController = new AbortController();
+  public readonly releaseSignal: AbortSignal = this._releaseController.signal;
 
   private _currentDatabase: string | null = null;
   private readonly _localVariables = new Map<string, UserVariable>();
@@ -87,6 +92,7 @@ export class Session extends SQLMode implements PoolConnection {
   private _isReleased = false;
   private readonly _tempTableMap = new Map<string, Map<string, unknown>>();
   private _isTimestampFixed = false;
+  public workerSettled: Promise<void> | undefined = undefined;
 
   private _collationConnection: COLLATIONS;
   private _divPrecisionIncrement: number;
@@ -215,16 +221,29 @@ export class Session extends SQLMode implements PoolConnection {
   release(done?: () => void) {
     this._isReleased = true;
     sessionRegistry.delete(this);
+    this._releaseController.abort(
+      new SQLError({ err: 'ER_QUERY_INTERRUPTED' })
+    );
     this.emit('release');
-    void Lock.releaseAll(this).catch((err: unknown) => {
-      logger.error('session.release: releaseAll err:', err);
-    });
-    void TransactionManager.rollback({
-      dynamodb: this.dynamodb,
-      session: this,
-    }).catch((err: unknown) => {
-      logger.error('session.release: rollback err:', err);
-    });
+    const workerSettled = this.workerSettled ?? Promise.resolve();
+    void workerSettled
+      .then(() =>
+        Promise.allSettled([
+          Lock.releaseAll(this, NEVER_ABORT),
+          TransactionManager.rollback({
+            dynamodb: this.dynamodb,
+            session: this,
+            signal: NEVER_ABORT,
+          }),
+        ])
+      )
+      .then((results) => {
+        for (const result of results) {
+          if (result.status === 'rejected') {
+            logger.error('session.release err:', result.reason);
+          }
+        }
+      });
     done?.();
   }
   end(done?: () => void) {

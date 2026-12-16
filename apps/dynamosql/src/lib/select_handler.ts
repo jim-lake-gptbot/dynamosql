@@ -703,9 +703,6 @@ async function _evaluateReturn(
   const projected = group_iter;
   group_iter = (async function* () {
     for await (const batch of projected) {
-      if (state.signal.aborted) {
-        throw new SQLError({ err: 'ER_QUERY_INTERRUPTED' });
-      }
       for (const row of batch) {
         const output: MysqlValue[] = [];
         for (const compiled of compiledColumns) {

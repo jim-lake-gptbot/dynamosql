@@ -1,6 +1,4 @@
-import type { DynamoDBClient } from '@/lib/handler_types';
 import { tableIoFor } from '@/lib/perf';
-import type { Session } from '@/session';
 
 import * as ddl from './ddl';
 import * as delete_ from './delete';
@@ -22,6 +20,7 @@ import type {
   MultiDeleteParams,
   ModifyTableParams,
   MultiUpdateParams,
+  OptimizeTableParams,
   RowListParams,
   RowListResult,
   TableInfoParams,
@@ -106,11 +105,9 @@ export async function insertRowList(
   return result;
 }
 
-export async function optimizeTable(params: {
-  dynamodb: DynamoDBClient;
-  session: Session;
-  signal?: AbortSignal;
-}): Promise<{ msgType: string; msgText: string }[]> {
+export async function optimizeTable(
+  params: OptimizeTableParams
+): Promise<{ msgType: string; msgText: string }[]> {
   await vacuum(params);
   return [{ msgType: 'status', msgText: 'OK' }];
 }
