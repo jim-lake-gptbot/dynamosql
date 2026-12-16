@@ -1,24 +1,34 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleepMs } from 'node:timers/promises';
 
 import { logger } from '@dynamosql/shared';
 
-import { SQLError } from '@/error';
+import { DdlConflict, SQLError } from '@/error';
 import type { KeyDefinition } from '@/tools/dynamodb';
 import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 
-import { buildTable, findTable, removeTable, toTableInfo } from './catalog';
 import {
+  addTable,
+  buildTable,
+  findTable,
+  removeTable,
+  toTableInfo,
+} from './catalog';
+import {
+  MAX_COMMIT_ATTEMPTS,
+  MAX_COMMIT_CONFLICTS,
   MVCC_TABLES,
   allocateId,
   cancellationCodes,
   createTableAndWait,
   encodePayload,
   isConditionFailed,
-  readAttr,
+  loadSchema,
   readSnapshot,
-  snapshotCache,
   rememberSnapshot,
   rememberTxGuess,
+  snapshotCache,
+  walkTxChain,
 } from './storage';
 
 import type {
@@ -29,21 +39,26 @@ import type {
   TableListEntry,
   TableListParams,
 } from '../index';
-import type { MvccContext } from './storage';
+import type { MvccContext, Snapshot } from './storage';
 import type { DdlChange, SchemaCatalog } from '@dynamodb/mvcc-types';
 
 interface DdlPlan {
   intents: DdlChange[];
   catalog: SchemaCatalog;
+  apply: (catalog: SchemaCatalog) => SchemaCatalog;
+  names: string[];
   provision: { name: string; keys: KeyDefinition[] }[];
   retire: string[];
 }
 
 class UnresolvedCommit extends Error {}
 
-const MAX_ATTEMPTS = 20;
-const CONFLICT_MESSAGE =
-  'mvcc DDL kept conflicting with other commits; retry the statement';
+const GAVE_UP_MESSAGE =
+  'mvcc DDL gave up after repeated concurrent commits; retry the statement';
+const CHAIN_MESSAGE =
+  'mvcc DDL could not reconcile with the commits made since it started; retry the statement';
+const SAME_TABLE_MESSAGE =
+  'mvcc DDL conflicts with a concurrent commit on the same table; retry the statement';
 const UNRESOLVED_MESSAGE =
   'mvcc DDL commit outcome is unresolved; the table may still be published';
 
@@ -63,6 +78,8 @@ export async function createTable(params: CreateTableParams): Promise<void> {
         dynamodb_table: table.dynamodb_table,
       })),
       catalog: plan.catalog,
+      apply: (current) => addTable(current, params.database, plan.def),
+      names: [`${params.database}.${params.table}`],
       provision: plan.tables.map((table) => ({
         name: `_${table.dynamodb_table}`,
         keys: table.keys,
@@ -94,6 +111,8 @@ export async function dropTable(params: DropTableParams): Promise<void> {
     return {
       intents: retiring.map((table) => ({ kind: 'retire_table', ...table })),
       catalog: removeTable(catalog, params.database, target),
+      apply: (current) => removeTable(current, params.database, target),
+      names: [`${params.database}.${params.table}`],
       provision: [],
       retire: retiring.map((table) => `_${table.dynamodb_table}`),
     };
@@ -136,172 +155,200 @@ async function runDdl(
   plan: (catalog: SchemaCatalog) => DdlPlan
 ): Promise<void> {
   const domain = ctx.session.transactionDomain;
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    ctx.signal?.throwIfAborted();
-    const snapshot = await readSnapshot(ctx);
-    if (snapshot === undefined) {
-      throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`);
-    }
-    const next = plan(snapshot.catalog);
-    const txUuid = randomUUID();
-    const tx = await allocateId(
-      ctx,
-      MVCC_TABLES.transaction,
-      'tx_id',
-      (id) => ({
-        tx_domain: { S: domain },
-        tx_id: { N: String(id) },
-        tx_uuid: { S: txUuid },
-        last_alive: { N: String(Math.floor(Date.now() / 1000)) },
-        parent_tx_id: { N: String(snapshot.head) },
-        payload_zstd: {
-          B: encodePayload({ overflow: false, changes: next.intents }),
-        },
-      }),
-      txUuid
-    );
-    const provisioned = next.provision.map((table) => table.name);
-    let schemaId: number;
-    try {
-      const created = await Promise.allSettled(
-        next.provision.map((table) =>
-          createTableAndWait(ctx, table.name, table.keys)
-        )
-      );
-      const failure = created.find(
-        (result): result is PromiseRejectedResult =>
-          result.status === 'rejected'
-      );
-      if (failure !== undefined) {
-        throw failure.reason;
-      }
-      schemaId = await allocateId(
-        ctx,
-        MVCC_TABLES.schema,
-        'schema_id',
-        (id) => ({
-          tx_domain: { S: domain },
-          schema_id: { N: String(id) },
-          payload_zstd: {
-            B: encodePayload({ ...next.catalog, schema_id: id }),
-          },
-        })
-      );
-    } catch (err) {
-      await deleteTables(ctx, provisioned);
-      throw err;
-    }
-
-    let committed: { highest: number; floor: number } | undefined;
-    try {
-      for (let publishAttempt = 0; ; publishAttempt++) {
-        if (publishAttempt === MAX_ATTEMPTS) {
-          throw new Error(CONFLICT_MESSAGE);
-        }
-        ctx.signal?.throwIfAborted();
-        const current = await readSnapshot(ctx);
-        if (current === undefined) {
-          throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`);
-        }
-        if (current.schemaId !== snapshot.schemaId || tx < current.floor) {
-          break;
-        }
-        const highest = Math.max(current.highest, tx);
-        try {
-          await ctx.dynamodb.transactionQL([
-            `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${current.head}, highest_committed_tx_id = ${highest}, schema_id = ${schemaId} WHERE tx_domain = ${escapeValue(domain)} AND head_tx_id = ${current.head} AND highest_committed_tx_id = ${current.highest} AND none_uncommitted_below_tx_id = ${current.floor} AND schema_id = ${current.schemaId} AND ${tx} >= none_uncommitted_below_tx_id`,
-            `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET parent_tx_id = ${current.head}, schema_id = ${schemaId} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${tx} AND tx_uuid = ${escapeValue(txUuid)} AND invalidated IS MISSING`,
-          ]);
-          committed = { highest, floor: current.floor };
-          break;
-        } catch (err) {
-          if (
-            isConditionFailed(err) ||
-            cancellationCodes(err).includes('TransactionConflict')
-          ) {
-            continue;
-          }
-          const metadata =
-            err instanceof Object && '$metadata' in err
-              ? err.$metadata
-              : undefined;
-          const status =
-            metadata instanceof Object && 'httpStatusCode' in metadata
-              ? metadata.httpStatusCode
-              : undefined;
-          if (typeof status === 'number' && status >= 400 && status < 500) {
-            throw err;
-          }
-          let cursor: number;
-          try {
-            const head = await readSnapshot(ctx);
-            if (head === undefined) {
-              throw new Error(
-                `mvcc ${MVCC_TABLES.state} has no row for ${domain}`,
-                { cause: err }
-              );
-            }
-            cursor = head.head;
-            while (cursor !== 0 && cursor !== tx) {
-              ctx.signal?.throwIfAborted();
-              const [link] = await ctx.dynamodb.queryQL({
-                sql: `SELECT parent_tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${cursor}`,
-                consistent: true,
-                limit: 1,
-              });
-              cursor = readAttr(
-                link,
-                MVCC_TABLES.transaction,
-                'parent_tx_id',
-                'N'
-              );
-            }
-          } catch (walkErr: unknown) {
-            throw new UnresolvedCommit(UNRESOLVED_MESSAGE, { cause: walkErr });
-          }
-          if (cursor !== tx) {
-            throw new UnresolvedCommit(UNRESOLVED_MESSAGE, { cause: err });
-          }
-          committed = { highest, floor: current.floor };
-          break;
-        }
-      }
-    } catch (err) {
-      if (!(err instanceof UnresolvedCommit)) {
-        await deleteTables(ctx, provisioned);
-      }
-      throw err;
-    }
-    if (committed === undefined) {
-      await deleteTables(ctx, provisioned);
-      continue;
-    }
-    rememberSnapshot(ctx, {
-      head: tx,
-      highest: committed.highest,
-      floor: committed.floor,
-      schemaId,
-      catalog: next.catalog,
-    });
-    rememberTxGuess(ctx, tx);
-    if (next.retire.length > 0) {
-      const readers = await ctx.dynamodb.queryQL({
-        sql: `SELECT lease_key FROM ${escapeIdentifier(MVCC_TABLES.readerLease)} WHERE tx_domain = ${escapeValue(domain)} AND head_tx_id < ${tx} AND expires_at > ${Math.floor(Date.now() / 1000)}`,
-        consistent: true,
-        limit: 1,
-      });
-      if (readers.length === 0) {
-        await deleteTables(ctx, next.retire);
-      }
-    }
-    return;
+  ctx.signal?.throwIfAborted();
+  const start = await readSnapshot(ctx);
+  if (start === undefined) {
+    throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`);
   }
-  throw new Error(CONFLICT_MESSAGE);
+  const next = plan(start.catalog);
+  const txUuid = randomUUID();
+  const tx = await allocateId(
+    ctx,
+    MVCC_TABLES.transaction,
+    'tx_id',
+    (id) => ({
+      tx_domain: { S: domain },
+      tx_id: { N: String(id) },
+      tx_uuid: { S: txUuid },
+      last_alive: { N: String(Math.floor(Date.now() / 1000)) },
+      parent_tx_id: { N: String(start.head) },
+      payload_zstd: {
+        B: encodePayload({ overflow: false, changes: next.intents }),
+      },
+    }),
+    txUuid
+  );
+  const provisioned = next.provision.map((table) => table.name);
+  try {
+    const created = await Promise.allSettled(
+      next.provision.map((table) =>
+        createTableAndWait(ctx, table.name, table.keys)
+      )
+    );
+    const failure = created.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected'
+    );
+    if (failure !== undefined) {
+      throw failure.reason;
+    }
+  } catch (err) {
+    deleteTables(ctx, provisioned);
+    throw err;
+  }
+
+  try {
+    await commitDdl(ctx, { tx, txUuid, start, next });
+  } catch (err) {
+    if (!(err instanceof UnresolvedCommit)) {
+      deleteTables(ctx, provisioned);
+    }
+    throw err;
+  }
+  rememberTxGuess(ctx, tx);
+  if (next.retire.length > 0) {
+    const readers = await ctx.dynamodb.queryQL({
+      sql: `SELECT lease_key FROM ${escapeIdentifier(MVCC_TABLES.readerLease)} WHERE tx_domain = ${escapeValue(domain)} AND expires_at > ${Math.floor(Date.now() / 1000)}`,
+      consistent: true,
+      limit: 1,
+    });
+    if (readers.length === 0) {
+      deleteTables(ctx, next.retire);
+    }
+  }
 }
 
-async function deleteTables(ctx: MvccContext, names: string[]): Promise<void> {
-  await Promise.all(
-    names.map(async (name) => {
+interface CommitInput {
+  tx: number;
+  txUuid: string;
+  start: Snapshot;
+  next: DdlPlan;
+}
+
+async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
+  const domain = ctx.session.transactionDomain;
+  const { tx, txUuid, start, next } = input;
+  let stateChanges = 0;
+  let contention = 0;
+  for (;;) {
+    ctx.signal?.throwIfAborted();
+    const current = await readSnapshot(ctx);
+    if (current === undefined) {
+      throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`);
+    }
+    if ((await walkTxChain(ctx, current, tx)) !== undefined) {
+      return;
+    }
+    let catalog = next.catalog;
+    if (current.head !== start.head) {
+      const chain = await walkTxChain(ctx, current, start.head);
+      if (chain === undefined) {
+        throw new DdlConflict(CHAIN_MESSAGE);
+      }
+      const changed = new Set<string>();
+      for (const [i, link] of chain.entries()) {
+        const parentSchemaId = chain[i + 1]?.schema_id ?? start.schemaId;
+        if (link.schema_id === parentSchemaId) {
+          continue;
+        }
+        const before = new Set(
+          tableNames(await loadSchema(ctx, parentSchemaId))
+        );
+        const after = new Set(
+          tableNames(await loadSchema(ctx, link.schema_id))
+        );
+        for (const name of before) {
+          if (!after.has(name)) {
+            changed.add(name);
+          }
+        }
+        for (const name of after) {
+          if (!before.has(name)) {
+            changed.add(name);
+          }
+        }
+      }
+      if (next.names.some((name) => changed.has(name.toLowerCase()))) {
+        throw new DdlConflict(SAME_TABLE_MESSAGE);
+      }
+      catalog = next.apply(current.catalog);
+    }
+    const schemaId = await allocateId(
+      ctx,
+      MVCC_TABLES.schema,
+      'schema_id',
+      (id) => ({
+        tx_domain: { S: domain },
+        schema_id: { N: String(id) },
+        payload_zstd: { B: encodePayload({ ...catalog, schema_id: id }) },
+      })
+    );
+    const highest = Math.max(current.highest, tx);
+    try {
+      await ctx.dynamodb.transactionQL([
+        `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${current.head}, highest_committed_tx_id = ${highest}, schema_id = ${schemaId} WHERE tx_domain = ${escapeValue(domain)} AND head_tx_id = ${current.head} AND highest_committed_tx_id = ${current.highest} AND none_uncommitted_below_tx_id = ${current.floor} AND schema_id = ${current.schemaId} AND ${tx} >= none_uncommitted_below_tx_id`,
+        `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET parent_tx_id = ${current.head}, schema_id = ${schemaId} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${tx} AND tx_uuid = ${escapeValue(txUuid)} AND invalidated IS MISSING`,
+      ]);
+    } catch (err) {
+      const codes = cancellationCodes(err);
+      if (isConditionFailed(err)) {
+        stateChanges++;
+        if (stateChanges >= MAX_COMMIT_ATTEMPTS) {
+          throw new DdlConflict(GAVE_UP_MESSAGE);
+        }
+      } else if (codes.includes('TransactionConflict')) {
+        contention++;
+        if (contention >= MAX_COMMIT_CONFLICTS) {
+          throw new DdlConflict(GAVE_UP_MESSAGE);
+        }
+      } else {
+        const metadata =
+          err instanceof Object && '$metadata' in err
+            ? err.$metadata
+            : undefined;
+        const status =
+          metadata instanceof Object && 'httpStatusCode' in metadata
+            ? metadata.httpStatusCode
+            : undefined;
+        if (typeof status === 'number' && status >= 400 && status < 500) {
+          throw err;
+        }
+        const state = await readSnapshot(ctx);
+        if (state === undefined) {
+          throw new UnresolvedCommit(UNRESOLVED_MESSAGE, { cause: err });
+        }
+        if ((await walkTxChain(ctx, state, tx)) === undefined) {
+          throw new UnresolvedCommit(UNRESOLVED_MESSAGE, { cause: err });
+        }
+        return;
+      }
+      await sleepMs(
+        25 + Math.random() * 25 * Math.min(stateChanges + contention, 4),
+        undefined,
+        { signal: ctx.signal }
+      );
+      continue;
+    }
+    const committed: Snapshot = {
+      head: tx,
+      highest,
+      floor: current.floor,
+      schemaId,
+      catalog,
+    };
+    rememberSnapshot(ctx, committed);
+    return;
+  }
+}
+
+function tableNames(schema: SchemaCatalog): string[] {
+  return schema.databases.flatMap((db) =>
+    db.tables.map((table) => `${db.name}.${table.name}`.toLowerCase())
+  );
+}
+
+function deleteTables(ctx: MvccContext, names: string[]): void {
+  for (const name of names) {
+    void (async () => {
       try {
         await ctx.dynamodb.deleteTable(name);
       } catch (err) {
@@ -309,6 +356,6 @@ async function deleteTables(ctx: MvccContext, names: string[]): Promise<void> {
           logger.error('mvcc deleteTable failed:', name, err);
         }
       }
-    })
-  );
+    })();
+  }
 }

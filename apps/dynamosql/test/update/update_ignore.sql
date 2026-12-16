@@ -19,6 +19,7 @@ SELECT id, v FROM a ORDER BY id;
 UPDATE IGNORE a SET v = 0 WHERE id = 100;
 SELECT id, v FROM a ORDER BY id;
 
+DELETE FROM _dynamodb.foo WHERE id LIKE "upd_ign_%";
 INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("upd_ign_1", '1', '"a"'), ("upd_ign_2", '2', '"b"');
 UPDATE IGNORE _dynamodb.foo SET comment = '"changed"' WHERE id IN ("upd_ign_1", "upd_ign_2");
 SELECT id, other, comment FROM _dynamodb.foo WHERE id LIKE "upd_ign_%" ORDER BY id;

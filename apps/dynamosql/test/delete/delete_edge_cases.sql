@@ -1,4 +1,5 @@
 -- Setup test data
+DELETE FROM _dynamodb.foo WHERE id LIKE "del%";
 INSERT IGNORE INTO _dynamodb.foo (id, other, comment) VALUES
   ("del1", '100', '"delete test 1"'),
   ("del2", '200', '"delete test 2"'),

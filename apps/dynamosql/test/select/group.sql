@@ -1,3 +1,4 @@
+DELETE FROM _dynamodb.foo WHERE id IN ("123", "333", "667", "777", "999", "668", "669");
 SELECT id, other, comment FROM _dynamodb.foo ORDER BY id;
 INSERT INTO _dynamodb.foo SET id = "123", other = '999', comment = '"inserted 123"';
 INSERT INTO _dynamodb.foo SET id = "333", other = '999', comment = '"Assigned"';

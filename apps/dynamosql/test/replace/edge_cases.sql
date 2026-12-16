@@ -1,4 +1,5 @@
 -- Setup
+DELETE FROM _dynamodb.foo WHERE id IN ("rep1", "rep2", "rep3", "rep4", "rep5", "rep6");
 SELECT id, other, comment FROM _dynamodb.foo ORDER BY id;
 
 -- REPLACE with VALUES syntax

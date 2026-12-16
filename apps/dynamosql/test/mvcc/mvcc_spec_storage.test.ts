@@ -93,6 +93,7 @@ describe('mvcc spec storage', function () {
       return this.skip();
     }
     conn = DynamoSQL.createConnection({ namespace }) as Session;
+    await runQuery(conn, `DROP DATABASE IF EXISTS ${DB}`);
     await runQuery(conn, `CREATE DATABASE IF NOT EXISTS ${DB}`);
   });
 

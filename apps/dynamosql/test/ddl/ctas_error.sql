@@ -1,3 +1,4 @@
+DELETE FROM _dynamodb.foo WHERE id IN ("ctas_null_a");
 CREATE TABLE _dynamodb.ctas_err (PRIMARY KEY (zz)) AS SELECT id FROM _dynamodb.foo;
 CREATE TABLE _dynamodb.ctas_err (id VARCHAR(768) PRIMARY KEY) AS SELECT * FROM _dynamodb.no_such_table;
 CREATE TABLE _dynamodb.ctas_err (id VARCHAR(768) PRIMARY KEY) AS SELECT id, id FROM _dynamodb.foo;
@@ -6,3 +7,4 @@ CREATE TABLE _dynamodb.ctas_err (id VARCHAR(768) PRIMARY KEY, other JSON) AS SEL
 INSERT INTO _dynamodb.foo (id, other) VALUES (NULL, '1');
 INSERT INTO _dynamodb.foo (id, other) VALUES ('ctas_null_a', '1'), (NULL, '2');
 CREATE TABLE _dynamodb.ctas_err (g DOUBLE PRIMARY KEY) AS SELECT comment AS g FROM _dynamodb.foo WHERE id = '111';
+DELETE FROM _dynamodb.foo WHERE id IN ("ctas_null_a");

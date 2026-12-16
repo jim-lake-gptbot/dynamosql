@@ -54,6 +54,8 @@ Run these from `apps/dynamosql/`:
 
 After any code change, run `npm run ts:check && npm run lint`, then `npm test`. Run `npm run test:setup` first if table definitions changed.
 
+**HARD RULE: consecutive `npm test` and `npm run test:slow` runs MUST NEVER require `npm run test:setup`.** Every fixture test must be idempotent. For every fixture row it changes, it must unconditionally re-sync that row (delete it, then insert the exact fixture values) so the fixture tables end every run exactly as `test:setup` creates them, whatever earlier or killed runs left behind. A failure that only goes away after `test:setup` is a bug in a fixture test, never an environment problem. Run `test:setup` only when table definitions change or to repair fixtures that are actually wrong, never as a step a test run depends on.
+
 `npm run lint` must always be run before you finish a task. It runs `eslint --fix`, which writes changes to files on disk, so it may reformat files you did not edit. Do not assume files stay unchanged after lint runs; re-read any file before editing it. Never revert those files with git or by hand. Leave every change lint makes, even in files outside your task. The changes `eslint --fix` makes are correct by definition. Never review them, and never mention them in reports.
 
 ## Testing Rules

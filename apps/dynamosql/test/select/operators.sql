@@ -1,3 +1,4 @@
+DELETE FROM _dynamodb.foo WHERE id IN ("nsafe1", "nsafe2", "nsafe3", "nullmiss1");
 -- Arithmetic with columns
 SELECT id, other, other + 10 AS plus_ten FROM _dynamodb.foo WHERE other IS NOT NULL ORDER BY id;
 SELECT id, other, other - 10 AS minus_ten FROM _dynamodb.foo WHERE other IS NOT NULL ORDER BY id;

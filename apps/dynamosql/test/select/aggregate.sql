@@ -1,4 +1,5 @@
 -- Setup test data
+DELETE FROM _dynamodb.foo WHERE id LIKE "agg%";
 INSERT INTO _dynamodb.foo SET id = "agg1", other = '100', comment = '"test"';
 INSERT INTO _dynamodb.foo SET id = "agg2", other = '200', comment = '"test"';
 INSERT INTO _dynamodb.foo SET id = "agg3", other = '300', comment = '"test"';

@@ -1,4 +1,5 @@
 CREATE DATABASE IF NOT EXISTS dst_distinct;
+DELETE FROM _dynamodb.foo WHERE id LIKE "dis%";
 INSERT INTO _dynamodb.foo SET id = "dis1", other = '10', comment = '"alpha"';
 INSERT INTO _dynamodb.foo SET id = "dis2", other = '10', comment = '"alpha"';
 INSERT INTO _dynamodb.foo SET id = "dis3", other = '20', comment = '"beta"';

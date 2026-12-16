@@ -135,6 +135,8 @@ describe('mvcc vacuum', function () {
     }
     conn = DynamoSQL.createConnection({ namespace }) as Session;
     ctx = { dynamodb: dynamo, session: conn };
+    await runQuery(conn, `DROP DATABASE IF EXISTS ${DB}`);
+    await runQuery(conn, `DROP DATABASE IF EXISTS ${OTHER_DB}`);
     await runQuery(conn, `CREATE DATABASE IF NOT EXISTS ${DB}`);
     await runQuery(conn, `CREATE DATABASE IF NOT EXISTS ${OTHER_DB}`);
     await ageStrayStagedTransactions();

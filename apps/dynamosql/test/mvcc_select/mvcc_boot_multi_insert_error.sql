@@ -1,3 +1,4 @@
+DELETE FROM mvcc_boot.heap WHERE v = 9221;
 DELETE FROM mvcc_boot.orders WHERE id = 9221;
 DELETE FROM mvcc_boot.orders WHERE id = 9222;
 DELETE FROM mvcc_boot.orders WHERE id = 9223;
@@ -37,3 +38,8 @@ SELECT id FROM mvcc_boot.indexed WHERE code IN (9601, 9602);
 SELECT id FROM mvcc_boot.indexed WHERE email IN ('dup@x.io', 'ok@x.io');
 SELECT id FROM mvcc_boot.indexed WHERE score >= 71 AND score <= 78;
 SELECT v FROM mvcc_boot.heap WHERE v = 9221;
+DELETE FROM mvcc_boot.heap WHERE v = 9221;
+DELETE FROM mvcc_boot.orders WHERE id IN (9221, 9222, 9223, 9224, 9225, 9226, 9227, 9228, 9229);
+DELETE FROM mvcc_boot.indexed WHERE id IN (9221, 9222, 9223, 9224, 9225, 9226, 9227, 9228);
+DELETE FROM mvcc_boot.pair WHERE a = 9221 AND b = 'x';
+DELETE FROM mvcc_boot.tags WHERE code = 'd1';

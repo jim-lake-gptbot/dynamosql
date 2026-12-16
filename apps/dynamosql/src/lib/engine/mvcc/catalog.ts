@@ -436,20 +436,6 @@ export function buildTable(
     columns,
     indexes: [primary, ...secondary.map((index) => index.def)],
   };
-  const databases: DatabaseDef[] =
-    db === undefined
-      ? [
-          ...catalog.databases,
-          {
-            name: params.database,
-            charset: charsetName(COLLATION_CHARSET_MAP[params.collation]),
-            collation: tableCollation,
-            tables: [def],
-          },
-        ]
-      : catalog.databases.map((d) =>
-          d === db ? { ...d, tables: [...d.tables, def] } : d
-        );
   return {
     def,
     tables: [
@@ -460,8 +446,31 @@ export function buildTable(
       },
       ...secondary.map((index) => index.table),
     ],
-    catalog: { ...catalog, databases },
+    catalog: addTable(catalog, params.database, def),
   };
+}
+
+export function addTable(
+  catalog: SchemaCatalog,
+  database: string,
+  def: TableDef
+): SchemaCatalog {
+  const db = findDatabase(catalog, database);
+  const databases: DatabaseDef[] =
+    db === undefined
+      ? [
+          ...catalog.databases,
+          {
+            name: database,
+            charset: def.charset,
+            collation: def.collation,
+            tables: [def],
+          },
+        ]
+      : catalog.databases.map((d) =>
+          d === db ? { ...d, tables: [...d.tables, def] } : d
+        );
+  return { ...catalog, databases };
 }
 
 export function findDatabase(
@@ -493,7 +502,7 @@ export function removeTable(
       if (d.name.toLowerCase() !== database.toLowerCase()) {
         return [d];
       }
-      const tables = d.tables.filter((t) => t !== target);
+      const tables = d.tables.filter((t) => t.table_uuid !== target.table_uuid);
       return tables.length === 0 ? [] : [{ ...d, tables }];
     }),
   };

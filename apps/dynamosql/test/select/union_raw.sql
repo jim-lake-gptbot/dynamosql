@@ -1,3 +1,5 @@
+DELETE FROM _dynamodb.foo WHERE id LIKE "un%";
+DELETE FROM _dynamodb.bar WHERE id LIKE "un%";
 INSERT INTO _dynamodb.foo SET id = "un1", other = '10', comment = '"alpha"';
 INSERT INTO _dynamodb.foo SET id = "un2", other = '10', comment = '"alpha"';
 INSERT INTO _dynamodb.foo SET id = "un3", other = '20', comment = '"beta"';

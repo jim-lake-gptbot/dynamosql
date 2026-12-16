@@ -75,6 +75,7 @@ mvcc_specs=(
 )
 slow_mvcc_specs=(
   test/mvcc/mvcc.test.ts
+  test/mvcc/mvcc_ddl_concurrent.test.ts
   test/mvcc/mvcc_insert.test.ts
   test/mvcc/mvcc_spec_storage.test.ts
   test/mvcc/mvcc_vacuum.test.ts
@@ -97,6 +98,9 @@ slow_raw_ddl_fixture_sql=default_insert_raw.sql
 globals_specs=(
   test/expression/expression_globals.test.js
 )
+namespace_optimize_specs=(
+  test/mvcc/mvcc_namespace_optimize.test.ts
+)
 exclusive_specs=(
   test/expression/expression_exclusive.test.js
   test/ctas_types/ctas_types_exclusive.test.js
@@ -110,9 +114,10 @@ exclusive_specs=(
   test/unit_misc/show_replica_status.test.ts
   test/unit_misc/show_variables.test.ts
   test/unit_misc/unit_query.test.ts
+  test/mvcc_select/mvcc_boot_optimize.test.ts
 )
 
-assigned=" ${free_unit_specs[*]} ${free_specs[*]} ${lock_specs[*]} ${raw_specs[*]} ${raw_unit_specs[*]} ${mvcc_specs[*]} ${slow_mvcc_specs[*]} ${slow_mvcc_misc_specs[*]} ${slow_raw_only_specs[*]} ${exclusive_specs[*]} ${globals_specs[*]} "
+assigned=" ${free_unit_specs[*]} ${free_specs[*]} ${lock_specs[*]} ${raw_specs[*]} ${raw_unit_specs[*]} ${mvcc_specs[*]} ${slow_mvcc_specs[*]} ${slow_mvcc_misc_specs[*]} ${slow_raw_only_specs[*]} ${exclusive_specs[*]} ${globals_specs[*]} ${namespace_optimize_specs[*]} "
 unassigned=()
 while IFS= read -r spec; do
   [[ "$assigned" == *" $spec "* ]] || unassigned+=("$spec")
@@ -149,6 +154,7 @@ if [ "${TEST_RUN_SLOW:-}" = "1" ]; then
   slow_jobs=(
     "storage 2 test/mvcc/mvcc_spec_storage.test.ts"
     "insert 2 test/mvcc/mvcc_insert.test.ts"
+    "ddl_concurrent 1 test/mvcc/mvcc_ddl_concurrent.test.ts"
     "lifecycle 2 test/mvcc/mvcc.test.ts ${slow_mvcc_misc_specs[*]}"
     "vacuum 1 test/mvcc/mvcc_vacuum.test.ts"
     "rawonly 2 ${slow_raw_only_specs[*]}"
@@ -161,6 +167,7 @@ if [ "${TEST_RUN_SLOW:-}" = "1" ]; then
       launch "slow-$job_name$i" TEST_NAMESPACE_PREFIX="t_${job_name}${i}_" TEST_MVCC_BOOTSTRAP=1 TEST_REGISTRATION=slow TEST_SQL_EXCLUDE=$slow_raw_ddl_fixture_sql TEST_SHARD_COUNT=$job_shards TEST_SHARD_INDEX=$i -- --require test/shard_hooks.ts "${job_specs[@]}"
     done
   done
+
   launch raw TEST_SQL_EXCLUDE=insert_numeric_key_error.sql,insert_numeric_key_ignore.sql,join_right_raw.sql -- "${raw_specs[@]}" "${raw_unit_specs[@]}"
   launch free0 TEST_NAMESPACE_PREFIX=t_free_ -- "${free_specs[@]}" "${free_unit_specs[@]}"
   launch lock TEST_NAMESPACE_PREFIX=t_lock_ -- "${lock_specs[@]}"
@@ -190,6 +197,25 @@ done
 
 names+=(globals)
 env "${exclusive_env[@]}" bash scripts/run-tests.sh test-globals "$env_spec" "${globals_specs[@]}" > "$tmp/globals.out" 2>&1 || status=1
+
+optimize_prefixes=(t_raw1_ t_free_)
+if [ "${TEST_RUN_SLOW:-}" = "1" ]; then
+  optimize_prefixes=(t_free_)
+  for job in "${slow_jobs[@]}"; do
+    read -r job_name job_shards _ <<< "$job"
+    for ((i = 0; i < job_shards; i++)); do
+      optimize_prefixes+=("t_${job_name}${i}_")
+    done
+  done
+fi
+optimize_pids=()
+for prefix in "${optimize_prefixes[@]}"; do
+  launch "optimize-${prefix%_}" TEST_NAMESPACE_PREFIX="$prefix" TEST_MVCC_BOOTSTRAP=1 -- "${namespace_optimize_specs[@]}"
+  optimize_pids+=($!)
+done
+for pid in "${optimize_pids[@]}"; do
+  wait "$pid" || status=1
+done
 
 passing=0
 failing=0

@@ -598,3 +598,10 @@ export class NoSingleOperationError extends Error {
     this.name = 'NoSingleOperationError';
   }
 }
+
+export class DdlConflict extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DdlConflict';
+  }
+}

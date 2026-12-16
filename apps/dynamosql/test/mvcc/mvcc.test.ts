@@ -97,6 +97,8 @@ describe('mvcc CREATE TABLE and DROP TABLE', function () {
       return this.skip();
     }
     conn = DynamoSQL.createConnection({ namespace });
+    await runQuery(conn, `DROP DATABASE IF EXISTS ${DB}`);
+    await runQuery(conn, `DROP DATABASE IF EXISTS ${DB_OTHER}`);
     await runQuery(conn, `CREATE DATABASE IF NOT EXISTS ${DB}`);
   });
 

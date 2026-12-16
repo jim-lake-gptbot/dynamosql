@@ -9,6 +9,7 @@ import { cellConvert } from '../helpers/cell_convert';
 
 import { findTable, toTableInfo } from './catalog';
 import {
+  MAX_COMMIT_ATTEMPTS,
   MVCC_TABLES,
   cancellationCodes,
   isConditionFailed,
@@ -18,6 +19,7 @@ import {
   rememberTxGuess,
   snapshotCache,
   txGuesses,
+  walkTxChain,
 } from './storage';
 import {
   decodeDecimalCoefficient,
@@ -38,7 +40,6 @@ import type {
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import type { ColumnDef, TableDef } from '@dynamodb/mvcc-types';
 
-const MAX_ATTEMPTS = 20;
 const MAX_TRANSACTION_ITEMS = 100;
 export const MAX_CHANGE_ORDINAL = 0xffffffff;
 
@@ -132,7 +133,7 @@ export async function commitWithRetry(
   const txUuid = randomUUID();
   let { snapshot, tx } = start;
 
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 0; attempt < MAX_COMMIT_ATTEMPTS; attempt++) {
     ctx.signal?.throwIfAborted();
     const plan = await planner(snapshot, tx, attempt);
     if (plan === undefined) {
@@ -190,20 +191,7 @@ export async function commitWithRetry(
             { cause: err }
           );
         }
-        let cursor = state.head;
-        while (cursor > tx) {
-          ctx.signal?.throwIfAborted();
-          const [link] = await ctx.dynamodb.queryQL({
-            sql: `SELECT parent_tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${cursor}`,
-            consistent: true,
-            limit: 1,
-          });
-          if (link === undefined) {
-            throw new Error(messages.unresolved, { cause: err });
-          }
-          cursor = readAttr(link, MVCC_TABLES.transaction, 'parent_tx_id', 'N');
-        }
-        if (cursor !== tx) {
+        if ((await walkTxChain(ctx, state, tx)) === undefined) {
           throw new Error(messages.unresolved, { cause: err });
         }
         rememberTxGuess(ctx, tx);

@@ -55,6 +55,9 @@ export const snapshotCache = new WeakMap<
 >();
 export const txGuesses = new WeakMap<DynamoDBClient, Map<string, number>>();
 
+export const MAX_COMMIT_ATTEMPTS = 20;
+export const MAX_COMMIT_CONFLICTS = MAX_COMMIT_ATTEMPTS * 10;
+
 export type EncoderInput = number | bigint | string | Buffer | null;
 export type EncodedKey = number | bigint | string | Buffer;
 type Columns = ReturnType<typeof indexColumnsFor>;
@@ -334,26 +337,11 @@ export async function readSnapshot(
   }
   const schemaId = readAttr(state, MVCC_TABLES.state, 'schema_id', 'N');
   const cached = snapshotCache.get(ctx.dynamodb)?.get(domain);
-  let catalog: SchemaCatalog = {
-    tx_domain: domain,
-    databases: [],
-    schema_id: 0,
-  };
+  let catalog: SchemaCatalog;
   if (cached !== undefined && cached.schemaId === schemaId) {
     catalog = cached.catalog;
-  } else if (schemaId !== 0) {
-    const [schema] = await ctx.dynamodb.queryQL({
-      sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.schema)} WHERE tx_domain = ${escapeValue(domain)} AND schema_id = ${schemaId}`,
-      consistent: true,
-      limit: 1,
-    });
-    if (schema === undefined) {
-      throw new Error(
-        `mvcc schema ${schemaId} is missing from ${MVCC_TABLES.schema}`
-      );
-    }
-    const bytes = readAttr(schema, MVCC_TABLES.schema, 'payload_zstd', 'B');
-    catalog = JSON.parse(zstdDecompressSync(bytes).toString('utf8'));
+  } else {
+    catalog = await loadSchema(ctx, schemaId);
   }
   const snapshot: Snapshot = {
     head: readAttr(state, MVCC_TABLES.state, 'head_tx_id', 'N'),
@@ -371,17 +359,195 @@ export async function readSnapshot(
   return snapshot;
 }
 
-interface ChainWalk {
-  ids: Set<number>;
-  cursor: number;
+export async function loadSchema(
+  ctx: MvccContext,
+  schemaId: number
+): Promise<SchemaCatalog> {
+  const domain = ctx.session.transactionDomain;
+  if (schemaId === 0) {
+    return { tx_domain: domain, databases: [], schema_id: 0 };
+  }
+  const [schema] = await ctx.dynamodb.queryQL({
+    sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.schema)} WHERE tx_domain = ${escapeValue(domain)} AND schema_id = ${schemaId}`,
+    consistent: true,
+    limit: 1,
+  });
+  if (schema === undefined) {
+    throw new Error(
+      `mvcc schema ${schemaId} is missing from ${MVCC_TABLES.schema}`
+    );
+  }
+  const bytes = readAttr(schema, MVCC_TABLES.schema, 'payload_zstd', 'B');
+  const catalog: SchemaCatalog = JSON.parse(
+    zstdDecompressSync(bytes).toString('utf8')
+  );
+  return catalog;
+}
+
+export interface ChainLink {
+  tx_id: number;
+  parent_tx_id: number;
+  schema_id: number;
+}
+
+// The committed chain is linear, so `order` ranks every cached link by commit position.
+interface CommittedChain {
+  links: Map<number, ChainLink>;
+  order: Map<number, number>;
+  floor: number;
+  high: number;
   pending: Promise<void>;
 }
 
-const chainWalks = new WeakMap<Snapshot, ChainWalk>();
-const committedLinks = new WeakMap<
+const committedChains = new WeakMap<
   DynamoDBClient,
-  Map<string, Map<number, number>>
+  Map<string, CommittedChain>
 >();
+
+function chainFor(ctx: MvccContext): CommittedChain {
+  const domain = ctx.session.transactionDomain;
+  let domains = committedChains.get(ctx.dynamodb);
+  if (domains === undefined) {
+    domains = new Map();
+    committedChains.set(ctx.dynamodb, domains);
+  }
+  let chain = domains.get(domain);
+  if (chain === undefined) {
+    chain = {
+      links: new Map(),
+      order: new Map(),
+      floor: Number.POSITIVE_INFINITY,
+      high: -1,
+      pending: Promise.resolve(),
+    };
+    domains.set(domain, chain);
+  }
+  return chain;
+}
+
+async function loadChain(
+  ctx: MvccContext,
+  chain: CommittedChain,
+  head: number,
+  floor: number,
+  highest: number
+): Promise<void> {
+  const domain = ctx.session.transactionDomain;
+  async function extend(): Promise<void> {
+    if (floor < chain.floor) {
+      chain.links.clear();
+      chain.order.clear();
+      chain.high = -1;
+    } else if (head === 0 || chain.order.has(head)) {
+      return;
+    }
+    const fetched = new Map<number, ItemRecord>();
+    const segment: ChainLink[] = [];
+    const seen = new Set<number>();
+    let ranged = false;
+    let connected: number | undefined;
+    let cursor = head;
+    while (cursor !== 0 && !seen.has(cursor)) {
+      ctx.signal?.throwIfAborted();
+      connected = chain.order.get(cursor);
+      if (connected !== undefined) {
+        break;
+      }
+      seen.add(cursor);
+      if (!fetched.has(cursor) && !ranged && cursor >= floor) {
+        ranged = true;
+        const low = Math.max(floor, chain.high + 1);
+        if (low <= highest) {
+          for await (const page of ctx.dynamodb.queryQLIter({
+            sql: `SELECT tx_id, parent_tx_id, schema_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id BETWEEN ${low} AND ${highest}`,
+            consistent: true,
+            signal: ctx.signal,
+          })) {
+            for (const row of page) {
+              fetched.set(
+                readAttr(row, MVCC_TABLES.transaction, 'tx_id', 'N'),
+                row
+              );
+            }
+          }
+          chain.high = Math.max(chain.high, highest);
+        }
+      }
+      let row = fetched.get(cursor);
+      if (row === undefined) {
+        if (cursor < floor) {
+          break;
+        }
+        [row] = await ctx.dynamodb.queryQL({
+          sql: `SELECT parent_tx_id, schema_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${cursor}`,
+          consistent: true,
+          limit: 1,
+          signal: ctx.signal,
+        });
+        if (row === undefined) {
+          throw new Error(
+            `mvcc ${MVCC_TABLES.transaction} has no row for tx ${cursor}`
+          );
+        }
+      }
+      const link: ChainLink = {
+        tx_id: cursor,
+        parent_tx_id: readAttr(
+          row,
+          MVCC_TABLES.transaction,
+          'parent_tx_id',
+          'N'
+        ),
+        schema_id: readAttr(row, MVCC_TABLES.transaction, 'schema_id', 'N'),
+      };
+      segment.push(link);
+      cursor = link.parent_tx_id;
+    }
+    if (connected === undefined) {
+      chain.links.clear();
+      chain.order.clear();
+      chain.floor = floor;
+    }
+    const base = connected === undefined ? 0 : connected + 1;
+    segment.reverse();
+    for (const [i, link] of segment.entries()) {
+      chain.links.set(link.tx_id, link);
+      chain.order.set(link.tx_id, base + i);
+    }
+  }
+  if (floor < chain.floor || (head !== 0 && !chain.order.has(head))) {
+    const run = chain.pending.then(extend);
+    chain.pending = run.catch(() => undefined);
+    await run;
+  }
+}
+
+// Committed parent links from `snapshot.head` down to `stop`, exclusive; undefined when `stop` is not on that chain.
+export async function walkTxChain(
+  ctx: MvccContext,
+  snapshot: Snapshot,
+  stop: number
+): Promise<ChainLink[] | undefined> {
+  const chain = chainFor(ctx);
+  await loadChain(
+    ctx,
+    chain,
+    snapshot.head,
+    Math.min(snapshot.floor, stop),
+    snapshot.highest
+  );
+  const links: ChainLink[] = [];
+  let cursor = snapshot.head;
+  while (cursor !== stop) {
+    const link = chain.links.get(cursor);
+    if (link === undefined) {
+      return undefined;
+    }
+    links.push(link);
+    cursor = link.parent_tx_id;
+  }
+  return links;
+}
 
 export async function isVisible(
   ctx: MvccContext,
@@ -394,63 +560,11 @@ export async function isVisible(
   if (txId < snapshot.floor || txId === snapshot.highest) {
     return true;
   }
-  let walk = chainWalks.get(snapshot);
-  if (walk === undefined) {
-    walk = {
-      ids: new Set<number>([snapshot.head]),
-      cursor: snapshot.head,
-      pending: Promise.resolve(),
-    };
-    chainWalks.set(snapshot, walk);
-  }
-  const domain = ctx.session.transactionDomain;
-  let domains = committedLinks.get(ctx.dynamodb);
-  if (domains === undefined) {
-    domains = new Map();
-    committedLinks.set(ctx.dynamodb, domains);
-  }
-  let links = domains.get(domain);
-  if (links === undefined) {
-    links = new Map();
-    domains.set(domain, links);
-  }
-  const chain = walk;
-  const linkMap = links;
-  async function advance(): Promise<void> {
-    let fetched = new Map<number, number>();
-    while (chain.cursor > txId) {
-      ctx.signal?.throwIfAborted();
-      let parent = linkMap.get(chain.cursor) ?? fetched.get(chain.cursor);
-      if (parent === undefined) {
-        const rows = await ctx.dynamodb.queryQL({
-          sql: `SELECT tx_id, parent_tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id BETWEEN ${txId} AND ${chain.cursor}`,
-          consistent: true,
-          signal: ctx.signal,
-        });
-        fetched = new Map(
-          rows.map((row) => [
-            readAttr(row, MVCC_TABLES.transaction, 'tx_id', 'N'),
-            readAttr(row, MVCC_TABLES.transaction, 'parent_tx_id', 'N'),
-          ])
-        );
-        parent = fetched.get(chain.cursor);
-        if (parent === undefined) {
-          throw new Error(
-            `mvcc ${MVCC_TABLES.transaction} has no row for tx ${chain.cursor}`
-          );
-        }
-      }
-      linkMap.set(chain.cursor, parent);
-      chain.cursor = parent;
-      chain.ids.add(chain.cursor);
-    }
-  }
-  if (chain.cursor > txId) {
-    const run = chain.pending.then(advance);
-    chain.pending = run.catch(() => undefined);
-    await run;
-  }
-  return chain.ids.has(txId);
+  const chain = chainFor(ctx);
+  await loadChain(ctx, chain, snapshot.head, snapshot.floor, snapshot.highest);
+  const position = chain.order.get(txId);
+  const top = chain.order.get(snapshot.head);
+  return position !== undefined && top !== undefined && position <= top;
 }
 
 export async function firstVisibleVersion(
@@ -508,8 +622,6 @@ export function isConditionFailed(err: unknown): boolean {
   );
 }
 
-const MAX_INSERT_IF_ABSENT_ATTEMPTS = 20;
-
 export async function insertIfAbsent(
   ctx: MvccContext,
   table: string,
@@ -546,7 +658,7 @@ export async function insertIfAbsent(
     } catch (err) {
       const conflict =
         err instanceof Error && err.name === 'TransactionConflictException';
-      if (!conflict || attempt >= MAX_INSERT_IF_ABSENT_ATTEMPTS) {
+      if (!conflict || attempt >= MAX_COMMIT_ATTEMPTS) {
         throw err;
       }
     }

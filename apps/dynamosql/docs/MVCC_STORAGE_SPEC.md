@@ -15,7 +15,7 @@ Commit checks:
 - No commit after S on H's chain may have written a row or index identity that T writes.
 - Reads used to prepare T must return the same base rows and values at H as at S, including missing-key lookups and predicate/range reads. Apply T's own statements in the same order when checking their read dependencies.
 - T must exceed the committed TX_ID of every row or index identity it replaces, including tombstones. Validate SQL constraints against H plus T's writes.
-- Publication atomically requires the observed state head and floor to be unchanged, `T>=F`, an unfenced transaction, and an existing, unexpired snapshot lease.
+- Publication atomically requires the observed state head and floor to be unchanged, `T>=F`, an unfenced transaction, and an unexpired reader lease if and only if a reader lease was created.
 
 Transactions that pass these checks may commit out of TX_ID order. A failed publication condition requires reading state again and repeating the checks. A data or schema conflict requires a new snapshot and transaction identity; explicit transactions return a conflict without replaying client-visible statements.
 
@@ -51,7 +51,7 @@ Genesis values are zero; schema 0 is an empty catalog. M and F are monotonic, wi
 
 Create the record before writing table data. DML carries forward the parent's schema; DDL names its new schema. Commitment is determined exclusively by the state head and ancestor chain. Retain transaction records for ancestry and retry resolution.
 
-Transaction and spill records let concurrent writers stage non-conflicting changes in parallel and let readers resolve in-flight work without blocking. The committed state head and ancestor chain determine which writes are visible. A read-only transaction never creates a transaction record; it takes a reader lease only if it chooses to protect a snapshot. Before returning results, an unleased reader may read the commit log from its starting head through the head observed after its fetches and retry, when the observed state shows that vacuum could have made the result inconsistent.
+Transaction and spill records let concurrent writers stage non-conflicting changes in parallel and let readers resolve in-flight work without blocking. The committed state head and ancestor chain determine which writes are visible. A read-only transaction never creates a transaction record; it takes a reader lease only if it chooses to protect a snapshot, reader leases are NOT required unless the reader requires them for correctness; a large number of writes do NOT require a consistent read so will NOT take a reader lease. Before returning results, an unleased reader may read the commit log from its starting head through the head observed after its fetches and retry, when the observed state shows that vacuum could have made the result inconsistent.
 
 Writers initialize `last_alive=NOW()` and refresh it every minute. Only vacuum inspects the timestamp. Readers must never read it or use it to infer transaction status. Once a transaction is on the committed head's chain, its heartbeat is irrelevant. Heartbeats, staging, and publication atomically require `invalidated` to be absent.
 

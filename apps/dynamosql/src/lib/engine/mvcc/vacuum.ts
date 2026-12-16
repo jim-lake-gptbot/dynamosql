@@ -58,7 +58,7 @@ type Scope =
   | { kind: 'prefix'; bytes: Uint8Array };
 
 interface Entry {
-  txId: number;
+  position: number;
   deleted: boolean;
   key: ItemRecord;
 }
@@ -251,16 +251,17 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
       return;
     }
 
-    const chain = new Set<number>([head]);
-    for (let cursor = head; cursor > floor;) {
-      cursor = parentOf(txs, cursor);
-      chain.add(cursor);
+    const position = new Map<number, number>([[head, 0]]);
+    let parent = txs.get(head)?.parent;
+    while (parent !== undefined && txs.has(parent) && !position.has(parent)) {
+      position.set(parent, position.size);
+      parent = txs.get(parent)?.parent;
     }
 
     const stale = [...txs].filter(
       ([id, row]) =>
         id !== highest &&
-        !chain.has(id) &&
+        !position.has(id) &&
         !row.invalidated &&
         row.lastAlive < now - STALE_SECONDS
     );
@@ -297,25 +298,24 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
 
     let cutoff = highest;
     for (const [id, row] of txs) {
-      if (!chain.has(id) && !row.invalidated) {
+      if (!position.has(id) && !row.invalidated) {
         cutoff = Math.min(cutoff, id);
       }
     }
+    let protectedPosition = 0;
     for (const leaseHead of liveHeads) {
       if (leaseHead < floor) {
         throw new Error(
           `mvcc reader lease head ${leaseHead} is below the cleanup floor ${floor}`
         );
       }
-      let cursor = head;
-      while (cursor > leaseHead) {
-        cursor = parentOf(txs, cursor);
-      }
-      if (cursor !== leaseHead) {
+      const leasePosition = position.get(leaseHead);
+      if (leasePosition === undefined) {
         throw new Error(
           `mvcc reader lease head ${leaseHead} is not on the committed chain of head ${head}`
         );
       }
+      protectedPosition = Math.max(protectedPosition, leasePosition);
       cutoff = Math.min(cutoff, leaseHead);
     }
     if (cutoff <= floor) {
@@ -404,20 +404,22 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
 
     const groups = new Map<string, Group>();
     for (const [id, row] of txs) {
-      if (id > cutoff || !chain.has(id)) {
+      const pos = position.get(id);
+      if (pos === undefined || id > cutoff) {
         continue;
       }
       for (const change of row.changes) {
         if (change.kind !== 'row') {
           if (
             change.kind === 'retire_table' &&
+            pos >= protectedPosition &&
             !inUse.has(change.dynamodbTable)
           ) {
             obsolete.add(change.dynamodbTable);
           }
           continue;
         }
-        if (id === cutoff) {
+        if (pos < protectedPosition || id >= cutoff) {
           continue;
         }
         const target = targets.get(change.dynamodbTable);
@@ -444,7 +446,7 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
           texts ?? null,
         ]);
         const entry: Entry = {
-          txId: change.txId,
+          position: pos,
           deleted: change.deleted,
           key: keyOf(target, {
             ...change.pk,
@@ -465,13 +467,13 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
     const survivors = new Map<string, PhysicalKey>();
     const buckets = new Map<string, Bucket>();
     for (const group of groups.values()) {
-      let newest = 0;
+      let newest = Number.POSITIVE_INFINITY;
       for (const entry of group.entries) {
-        newest = Math.max(newest, entry.txId);
+        newest = Math.min(newest, entry.position);
       }
-      const top = group.entries.filter((entry) => entry.txId === newest);
+      const top = group.entries.filter((entry) => entry.position === newest);
       for (const entry of group.entries) {
-        if (entry.txId < newest) {
+        if (entry.position > newest) {
           stage(doomed, group.target.table, entry.key);
         }
       }
@@ -598,16 +600,6 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
     await deleteKeys(ctx, survivors);
     return;
   }
-}
-
-function parentOf(txs: Map<number, TxRow>, txId: number): number {
-  const row = txs.get(txId);
-  if (row === undefined) {
-    throw new Error(
-      `mvcc ${MVCC_TABLES.transaction} has no row for tx ${txId}`
-    );
-  }
-  return row.parent;
 }
 
 function scopeOf(target: Target, record: ItemRecord): Scope | undefined {

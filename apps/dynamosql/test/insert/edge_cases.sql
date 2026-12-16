@@ -1,3 +1,9 @@
+DELETE FROM _dynamodb.foo WHERE id IN (
+  "null1", "null2", "null3",
+  "partial1", "partial2", "partial3",
+  "reorder1", "reorder2",
+  "multi1", "multi2", "multi3", "multi4"
+);
 -- INSERT with NULL values
 INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("null1", NULL, '"has null other"');
 INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("null2", '100', NULL);

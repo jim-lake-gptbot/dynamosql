@@ -1,7 +1,7 @@
 import { logger } from '@dynamosql/shared';
 
 import { COLLATIONS } from '../constants/mysql';
-import { SQLError } from '../error';
+import { DdlConflict, SQLError } from '../error';
 
 import * as Engine from './engine';
 import * as TransactionManager from './transaction_manager';
@@ -357,6 +357,7 @@ export async function dropTable(params: DropTableParams): Promise<void> {
     } catch (err) {
       if (
         signal.aborted ||
+        err instanceof DdlConflict ||
         (err instanceof SQLError && err.code === 'ER_LOCK_WAIT_TIMEOUT')
       ) {
         throw err;
