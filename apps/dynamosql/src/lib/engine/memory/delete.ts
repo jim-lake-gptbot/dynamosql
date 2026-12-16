@@ -1,6 +1,7 @@
 import { logger } from '@dynamosql/shared';
 
 import { SQLError, NoSingleOperationError } from '@/error';
+import { tableIoFor } from '@/lib/perf';
 
 import * as Storage from './storage';
 
@@ -21,6 +22,7 @@ export async function multipleDelete(
 
   for (const changes of list) {
     const { database, table, delete_list } = changes;
+    const affectedBefore = affectedRows;
     const view = Storage.getView(database, table, session, transaction);
 
     if (!view) {
@@ -44,6 +46,8 @@ export async function multipleDelete(
     }
 
     Storage.saveView(database, table, transaction, state);
+    tableIoFor(database, table, 'MEMORY').delete +=
+      affectedRows - affectedBefore;
   }
 
   return { affectedRows };

@@ -6,6 +6,7 @@ import type { Types } from '@/types';
 import * as InformationSchemaEngine from './information_schema';
 import * as MemoryEngine from './memory';
 import * as MvccEngine from './mvcc';
+import * as PerformanceSchemaEngine from './performance_schema';
 import * as RawEngine from './raw';
 
 import type { SubqueryValues } from '../expression';
@@ -378,6 +379,8 @@ export function getEngineByName(name: string): Engine {
       return MemoryEngine;
     case 'information_schema':
       return InformationSchemaEngine;
+    case 'performance_schema':
+      return PerformanceSchemaEngine;
     case 'mvcc':
       return MvccEngine;
     default:

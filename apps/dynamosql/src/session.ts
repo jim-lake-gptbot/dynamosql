@@ -12,6 +12,7 @@ import { collationName, getCollation } from './lib/helpers/collation';
 import { SQLMode } from './lib/helpers/sql_mode';
 import { offsetAtTime } from './lib/helpers/timezone';
 import * as Lock from './lib/lock';
+import { createCounters, sessionRegistry } from './lib/perf';
 import * as TransactionManager from './lib/transaction_manager';
 import { Query } from './query';
 
@@ -19,6 +20,7 @@ import type { COLLATIONS } from './constants/mysql';
 import type { DynamoDBWithCacheConstructorParams } from './lib/dynamodb';
 import type { UserVariable } from './lib/helpers/user_variable';
 import type { HeldLease } from './lib/lock';
+import type { Counters } from './lib/perf';
 import type { Transaction } from './lib/transaction_manager';
 import type { MysqlValue } from './lib/types/value_type';
 import type {
@@ -76,6 +78,8 @@ export class Session extends SQLMode implements PoolConnection {
   public readonly resultObjects: boolean;
   public readonly multipleStatements: boolean;
   public readonly transactionDomain: string;
+  public readonly startTime = Date.now();
+  public readonly counters: Counters = createCounters();
 
   private _currentDatabase: string | null = null;
   private readonly _localVariables = new Map<string, UserVariable>();
@@ -96,6 +100,9 @@ export class Session extends SQLMode implements PoolConnection {
   private _lastInsertId = 0n;
   private _rowCount = 0;
   private _autocommit = true;
+  private _isRunning = false;
+  private _commandStart = 0;
+  private _idleStart = Date.now();
 
   public get collationConnection() {
     return this._collationConnection;
@@ -117,6 +124,23 @@ export class Session extends SQLMode implements PoolConnection {
   }
   public get autocommit() {
     return this._autocommit;
+  }
+  public get isRunning() {
+    return this._isRunning;
+  }
+  public get commandStart() {
+    return this._commandStart;
+  }
+  public get idleStart() {
+    return this._idleStart;
+  }
+  public markRunning() {
+    this._isRunning = true;
+    this._commandStart = Date.now();
+  }
+  public markIdle() {
+    this._isRunning = false;
+    this._idleStart = Date.now();
   }
   public get connection(): { readonly serverStatus: number } {
     return this;
@@ -163,6 +187,7 @@ export class Session extends SQLMode implements PoolConnection {
     this._groupConcatMaxLen = GlobalSettings.groupConcatMaxLen;
     this._lockWaitTimeout = GlobalSettings.lockWaitTimeout;
     this._timeZone = GlobalSettings.timeZone;
+    sessionRegistry.add(this);
 
     if (params?.dateStrings) {
       this.typeCastOptions.dateStrings = true;
@@ -189,6 +214,7 @@ export class Session extends SQLMode implements PoolConnection {
   }
   release(done?: () => void) {
     this._isReleased = true;
+    sessionRegistry.delete(this);
     this.emit('release');
     void Lock.releaseAll(this).catch((err: unknown) => {
       logger.error('session.release: releaseAll err:', err);
@@ -361,8 +387,17 @@ export class Session extends SQLMode implements PoolConnection {
   setTransaction(tx: Transaction | null) {
     this._transaction = tx;
   }
-  getTempTableList() {
-    return this._tempTableMap.keys();
+  getTempTableCount() {
+    let count = 0;
+    for (const db_map of this._tempTableMap.values()) {
+      count += db_map.size;
+    }
+    return count;
+  }
+  getTempTableEntries() {
+    return [...this._tempTableMap].flatMap(([database, db_map]) =>
+      [...db_map].map(([table, contents]) => ({ database, table, contents }))
+    );
   }
   getTempTable<T>(database: string, table: string): T | undefined {
     return this._tempTableMap.get(database)?.get(table) as T | undefined;

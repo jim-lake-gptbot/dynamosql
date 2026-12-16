@@ -1,5 +1,7 @@
 import { zstdDecompressSync } from 'node:zlib';
 
+import { vacuumByDomain } from '@/lib/perf';
+import type { VacuumStats } from '@/lib/perf';
 import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { parallelLimit } from '@/tools/parallel_limit';
@@ -88,14 +90,39 @@ export function vacuum(ctx: MvccContext): Promise<void> {
   if (existing !== undefined) {
     return existing;
   }
-  const run = runVacuum(ctx).finally(() => {
+  const domain = ctx.session.transactionDomain;
+  let stats = vacuumByDomain.get(domain);
+  if (stats === undefined) {
+    stats = {
+      running: false,
+      runCount: 0,
+      lastStart: null,
+      lastEnd: null,
+      lastDurationNs: 0n,
+      lastVersionsRemoved: 0,
+      totalVersionsRemoved: 0,
+      lastTxInvalidated: 0,
+      lastFloor: null,
+    };
+    vacuumByDomain.set(domain, stats);
+  }
+  stats.running = true;
+  stats.runCount++;
+  stats.lastStart = Date.now();
+  stats.lastVersionsRemoved = 0;
+  stats.lastTxInvalidated = 0;
+  const startedNs = process.hrtime.bigint();
+  const run = runVacuum(ctx, stats).finally(() => {
+    stats.running = false;
+    stats.lastEnd = Date.now();
+    stats.lastDurationNs = process.hrtime.bigint() - startedNs;
     runs.delete(key);
   });
   runs.set(key, run);
   return run;
 }
 
-async function runVacuum(ctx: MvccContext): Promise<void> {
+async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
   const domain = ctx.session.transactionDomain;
   const dom = escapeValue(domain);
   const txTable = escapeIdentifier(MVCC_TABLES.transaction);
@@ -284,6 +311,7 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
         for (const [, row] of batch) {
           row.invalidated = true;
         }
+        stats.lastTxInvalidated += batch.length;
       }
     }
     if (!fenced) {
@@ -519,7 +547,7 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
       }
     }
 
-    await Promise.all([
+    const [fencedRemoved] = await Promise.all([
       deleteKeys(ctx, fencedKeys),
       parallelLimit([...obsolete], VACUUM_CONCURRENCY, async (name) => {
         ctx.signal?.throwIfAborted();
@@ -612,8 +640,11 @@ async function runVacuum(ctx: MvccContext): Promise<void> {
         }
       }
     );
-    await deleteKeys(ctx, doomed);
-    await deleteKeys(ctx, survivors);
+    stats.lastVersionsRemoved += fencedRemoved;
+    stats.lastVersionsRemoved += await deleteKeys(ctx, doomed);
+    stats.lastVersionsRemoved += await deleteKeys(ctx, survivors);
+    stats.totalVersionsRemoved += stats.lastVersionsRemoved;
+    stats.lastFloor = BigInt(cutoff);
     return;
   }
 }
@@ -781,7 +812,7 @@ function isMissingTable(err: unknown): boolean {
 async function deleteKeys(
   ctx: MvccContext,
   keys: Map<string, PhysicalKey>
-): Promise<void> {
+): Promise<number> {
   const byTable = new Map<string, ItemRecord[]>();
   for (const { table, key } of keys.values()) {
     const list = byTable.get(table) ?? [];
@@ -797,6 +828,7 @@ async function deleteKeys(
       });
     }
   }
+  let removed = 0;
   await parallelLimit(chunks, VACUUM_CONCURRENCY, async (chunk) => {
     try {
       await ctx.dynamodb.batchDeleteKeys({
@@ -804,10 +836,12 @@ async function deleteKeys(
         keys: chunk.keys,
         signal: ctx.signal,
       });
+      removed += chunk.keys.length;
     } catch (err) {
       if (!isMissingTable(err)) {
         throw err;
       }
     }
   });
+  return removed;
 }

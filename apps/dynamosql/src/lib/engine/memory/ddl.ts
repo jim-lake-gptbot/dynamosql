@@ -27,6 +27,7 @@ import {
   createOrderedUniqueMakeKey,
 } from '@/lib/helpers/ordered_unique_index';
 import type { OrderedUniqueKey } from '@/lib/helpers/ordered_unique_index';
+import { dropTableIo } from '@/lib/perf';
 import type { MysqlValue } from '@/lib/types/value_type';
 
 import { cellConvert } from '../helpers/cell_convert';
@@ -189,6 +190,7 @@ export async function createTable(params: CreateTableParams): Promise<void> {
 }
 export async function dropTable(params: DropTableParams): Promise<void> {
   const { session, database, table, signal } = params;
+  dropTableIo(database, table);
   if (session.getTempTable(database, table)) {
     session.deleteTempTable(database, table);
   } else {

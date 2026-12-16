@@ -1,4 +1,5 @@
 import type { DynamoDBClient } from '@/lib/handler_types';
+import { tableIoFor } from '@/lib/perf';
 import type { Session } from '@/session';
 
 import * as ddl from './ddl';
@@ -67,7 +68,11 @@ export async function getRowList(
 export async function singleDelete(
   params: DeleteParams
 ): Promise<AffectedResult> {
-  return delete_.singleDelete(params);
+  const result = await delete_.singleDelete(params);
+  const { db, table } = params.from;
+  tableIoFor(db ?? params.session.getCurrentDatabase(), table, 'MVCC').delete +=
+    result.affectedRows;
+  return result;
 }
 
 export async function multipleDelete(
@@ -79,7 +84,11 @@ export async function multipleDelete(
 export async function singleUpdate(
   params: UpdateParams
 ): Promise<ChangedResult> {
-  return update.singleUpdate(params);
+  const result = await update.singleUpdate(params);
+  const { db, table } = params.from;
+  tableIoFor(db ?? params.session.getCurrentDatabase(), table, 'MVCC').update +=
+    result.changedRows;
+  return result;
 }
 
 export async function multipleUpdate(
@@ -91,7 +100,10 @@ export async function multipleUpdate(
 export async function insertRowList(
   params: InsertParams
 ): Promise<AffectedResult> {
-  return insert.insertRowList(params);
+  const result = await insert.insertRowList(params);
+  tableIoFor(params.database, params.table, 'MVCC').insert +=
+    result.affectedRows;
+  return result;
 }
 
 export async function optimizeTable(params: {

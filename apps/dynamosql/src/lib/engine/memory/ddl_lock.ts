@@ -3,12 +3,13 @@ import type { Transaction } from '@/lib/transaction_manager';
 import type { Session } from '@/session';
 
 type Holder =
-  { mode: 'read'; transaction: Transaction } | { mode: 'write'; token: object };
-type Waiter = Holder & { grant: () => void };
+  | { mode: 'read'; transaction: Transaction }
+  | { mode: 'write'; token: object; owner: string };
+type Waiter = Holder & { grant: () => void; waitStart: number };
 
 interface LockState {
   readers: Set<Transaction>;
-  writer: object | null;
+  writer: { token: object; owner: string } | null;
   queue: Waiter[];
 }
 
@@ -48,7 +49,7 @@ function grantPass(key: string): void {
         break;
       }
       state.queue.shift();
-      state.writer = head.token;
+      state.writer = { token: head.token, owner: head.owner };
       head.grant();
       break;
     }
@@ -81,6 +82,7 @@ function waitFor(
   return new Promise<void>((resolve, reject) => {
     const waiter: Waiter & { cleanup?: () => void } = {
       ...holder,
+      waitStart: Date.now(),
       grant: () => {
         waiter.cleanup?.();
         resolve();
@@ -137,6 +139,36 @@ export async function acquireRead(
   }
 }
 
+export interface LockSnapshotHolder {
+  mode: 'read' | 'write';
+  transaction?: Transaction;
+  owner?: string;
+  waitStart?: number;
+}
+export interface LockSnapshotEntry {
+  key: string;
+  readers: Transaction[];
+  writer: string | null;
+  queue: LockSnapshotHolder[];
+}
+
+export function snapshotLocks(): LockSnapshotEntry[] {
+  return [...g_locks].map(([key, state]) => ({
+    key,
+    readers: [...state.readers],
+    writer: state.writer?.owner ?? null,
+    queue: state.queue.map((waiter) =>
+      waiter.mode === 'read'
+        ? {
+            mode: 'read',
+            transaction: waiter.transaction,
+            waitStart: waiter.waitStart,
+          }
+        : { mode: 'write', owner: waiter.owner, waitStart: waiter.waitStart }
+    ),
+  }));
+}
+
 export function releaseTransaction(transaction: Transaction): void {
   const keys = g_held.get(transaction);
   if (!keys) {
@@ -159,14 +191,15 @@ export async function withWrite<T>(
   fn: () => Promise<T>
 ): Promise<T> {
   const token = {};
+  const owner = session.lockOwner;
   const acquired: string[] = [];
   try {
     for (const key of sortedUnique(keyList)) {
       const state = stateOf(key);
       if (canGrantNow(state, 'write')) {
-        state.writer = token;
+        state.writer = { token, owner };
       } else {
-        await waitFor(key, { mode: 'write', token }, session, signal);
+        await waitFor(key, { mode: 'write', token, owner }, session, signal);
       }
       acquired.push(key);
     }
@@ -174,7 +207,7 @@ export async function withWrite<T>(
   } finally {
     for (const key of acquired) {
       const state = g_locks.get(key);
-      if (state?.writer === token) {
+      if (state?.writer?.token === token) {
         state.writer = null;
         grantPass(key);
       }

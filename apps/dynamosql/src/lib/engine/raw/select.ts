@@ -3,6 +3,7 @@ import { logger } from '@dynamosql/shared';
 import { COLLATIONS } from '@/constants/mysql';
 import { SQLError } from '@/error';
 import { convertWhere } from '@/lib/helpers/convert_partiql/convert_where';
+import { countReads, tableIoFor } from '@/lib/perf';
 import { SQLJson } from '@/lib/types/sql_json';
 import type { ItemRecord } from '@/tools/dynamodb';
 import { escapeIdentifier, valueToNative } from '@/tools/dynamodb_helper';
@@ -31,7 +32,12 @@ export async function getRowList(
   const tableInfoMap: RowListResult['tableInfoMap'] = new Map();
   const tasks = params.list.map(async (from) => {
     const { resultIter, tableInfo } = await _getFromTable({ ...params, from });
-    sourceMap.set(from, resultIter);
+    const stats = tableIoFor(
+      from.db ?? params.session.getCurrentDatabase(),
+      from.table,
+      'RAW'
+    );
+    sourceMap.set(from, countReads(resultIter, stats));
     tableInfoMap.set(from, tableInfo);
   });
   await Promise.all(tasks);

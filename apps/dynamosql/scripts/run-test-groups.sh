@@ -107,6 +107,8 @@ exclusive_specs=(
   test/ctas_types/ctas_types_exclusive.test.js
   test/ddl/ddl.test.js
   test/information_schema/information_schema.test.js
+  test/performance_schema/performance_schema.test.js
+  test/performance_schema/performance_schema_error.test.js
   test/lock/lock.test.js
   test/lock/lock_contention.test.ts
   test/unit_misc/show_binary_log_status.test.ts

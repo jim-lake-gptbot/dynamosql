@@ -5,6 +5,7 @@ import { setTimeout } from 'node:timers/promises';
 import * as DynamoSQL from '../../src/callbacks';
 import { createDynamoDB } from '../../src/lib/dynamodb';
 import { readAttr } from '../../src/lib/engine/mvcc/storage';
+import { invalidateStrayTransactions } from '../mvcc_stray_transactions';
 import { testNamespace } from '../test_namespace';
 
 import type { Session } from '../../src/session';
@@ -54,6 +55,7 @@ describe('mvcc out-of-order chain vacuum', function () {
     conn = DynamoSQL.createConnection({ namespace }) as Session;
     await runQuery(conn, `DROP DATABASE IF EXISTS ${DB}`);
     await runQuery(conn, `CREATE DATABASE ${DB}`);
+    await invalidateStrayTransactions(dynamo, DOMAIN);
   });
 
   after(async function () {

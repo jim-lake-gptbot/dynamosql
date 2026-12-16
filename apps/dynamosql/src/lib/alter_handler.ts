@@ -475,7 +475,11 @@ export async function query(
   });
   if (renameTarget?.database) {
     const targetName = renameTarget.database.toLowerCase();
-    if (targetName === 'information_schema' || targetName === '_dynamodb') {
+    if (
+      targetName === 'information_schema' ||
+      targetName === 'performance_schema' ||
+      targetName === '_dynamodb'
+    ) {
       throw new SQLError({
         err: 'access_denied',
         args: [renameTarget.database],

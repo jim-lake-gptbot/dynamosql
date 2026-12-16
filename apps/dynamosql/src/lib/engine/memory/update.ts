@@ -1,6 +1,7 @@
 import { logger } from '@dynamosql/shared';
 
 import { SQLError, NoSingleOperationError } from '@/error';
+import { tableIoFor } from '@/lib/perf';
 
 import { cellValueEqual } from '../helpers/cell_convert';
 
@@ -24,6 +25,7 @@ export async function multipleUpdate(
 
   for (const changes of list) {
     const { database, table, update_list } = changes;
+    const changedBefore = changedRows;
     const view = Storage.getView(database, table, session, transaction);
     if (!view) {
       throw new SQLError('table_not_found');
@@ -92,6 +94,7 @@ export async function multipleUpdate(
     }
 
     Storage.saveView(database, table, transaction, state);
+    tableIoFor(database, table, 'MEMORY').update += changedRows - changedBefore;
   }
 
   return { affectedRows, changedRows };

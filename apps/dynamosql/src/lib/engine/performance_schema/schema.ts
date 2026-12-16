@@ -1,0 +1,187 @@
+import type { ColumnDef } from '../index';
+
+export const PERFORMANCE_SCHEMA_TABLES = [
+  'sessions',
+  'global_status',
+  'session_status',
+  'metadata_locks',
+  'memory_tables',
+  'memory_indexes',
+  'mvcc_state',
+  'mvcc_transactions',
+  'mvcc_reader_leases',
+  'mvcc_tables',
+  'table_io_waits_summary_by_table',
+  'dynamodb_requests_summary_by_operation',
+  'dynamodb_requests_summary_by_table',
+  'mvcc_process_vacuum',
+  'mvcc_process_ddl_commits',
+] as const;
+
+export type PerformanceSchemaTable = (typeof PERFORMANCE_SCHEMA_TABLES)[number];
+
+export function isPerformanceSchemaTable(
+  name: string
+): name is PerformanceSchemaTable {
+  return (PERFORMANCE_SCHEMA_TABLES as readonly string[]).includes(name);
+}
+
+export const TABLE_COLUMNS: Record<PerformanceSchemaTable, ColumnDef[]> = {
+  sessions: [
+    { name: 'SESSION_ID', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'DB', mysqlType: 'VARCHAR', length: 64, nullable: true },
+    { name: 'COMMAND', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'TIME', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'START_TIME', mysqlType: 'DATETIME', fsp: 6 },
+    { name: 'IN_TRANSACTION', mysqlType: 'VARCHAR', length: 3 },
+    { name: 'LOCK_OWNER', mysqlType: 'VARCHAR', length: 255 },
+    { name: 'TEMP_TABLES', mysqlType: 'BIGINT', unsigned: true },
+  ],
+  global_status: [
+    { name: 'VARIABLE_NAME', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'VARIABLE_VALUE', mysqlType: 'VARCHAR', length: 1024 },
+  ],
+  session_status: [
+    { name: 'VARIABLE_NAME', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'VARIABLE_VALUE', mysqlType: 'VARCHAR', length: 1024 },
+  ],
+  metadata_locks: [
+    { name: 'OBJECT_TYPE', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'OBJECT_SCHEMA', mysqlType: 'VARCHAR', length: 64, nullable: true },
+    { name: 'OBJECT_NAME', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'LOCK_TYPE', mysqlType: 'VARCHAR', length: 32 },
+    { name: 'LOCK_STATUS', mysqlType: 'VARCHAR', length: 32 },
+    { name: 'LOCK_OWNER', mysqlType: 'VARCHAR', length: 255 },
+    { name: 'WAIT_START', mysqlType: 'DATETIME', fsp: 6, nullable: true },
+  ],
+  memory_tables: [
+    { name: 'TABLE_SCHEMA', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'TABLE_NAME', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'IS_TEMPORARY', mysqlType: 'VARCHAR', length: 3 },
+    {
+      name: 'OWNER_SESSION_ID',
+      mysqlType: 'BIGINT',
+      unsigned: true,
+      nullable: true,
+    },
+    { name: 'TABLE_ROWS', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'PENDING_ROWS_DELTA', mysqlType: 'BIGINT' },
+    { name: 'OPEN_TRANSACTIONS', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'DATA_BYTES_ESTIMATE', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'INDEX_COUNT', mysqlType: 'BIGINT', unsigned: true },
+    {
+      name: 'AUTO_INCREMENT',
+      mysqlType: 'BIGINT',
+      unsigned: true,
+      nullable: true,
+    },
+  ],
+  memory_indexes: [
+    { name: 'TABLE_SCHEMA', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'TABLE_NAME', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'INDEX_NAME', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'IS_UNIQUE', mysqlType: 'VARCHAR', length: 3 },
+    { name: 'INDEX_TYPE', mysqlType: 'VARCHAR', length: 16 },
+    { name: 'COLUMN_NAMES', mysqlType: 'VARCHAR', length: 1024 },
+    { name: 'ENTRY_COUNT', mysqlType: 'BIGINT', unsigned: true },
+  ],
+  mvcc_state: [
+    { name: 'TX_DOMAIN', mysqlType: 'VARCHAR', length: 255 },
+    { name: 'HEAD_TX_ID', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'HIGHEST_COMMITTED_TX_ID', mysqlType: 'BIGINT', unsigned: true },
+    {
+      name: 'NONE_UNCOMMITTED_BELOW_TX_ID',
+      mysqlType: 'BIGINT',
+      unsigned: true,
+    },
+    { name: 'SCHEMA_ID', mysqlType: 'BIGINT', unsigned: true },
+  ],
+  mvcc_transactions: [
+    { name: 'TX_DOMAIN', mysqlType: 'VARCHAR', length: 255 },
+    { name: 'TX_ID', mysqlType: 'BIGINT', unsigned: true },
+    {
+      name: 'PARENT_TX_ID',
+      mysqlType: 'BIGINT',
+      unsigned: true,
+      nullable: true,
+    },
+    { name: 'SCHEMA_ID', mysqlType: 'BIGINT', unsigned: true, nullable: true },
+    { name: 'LAST_ALIVE', mysqlType: 'DATETIME', fsp: 6, nullable: true },
+    { name: 'INVALIDATED', mysqlType: 'VARCHAR', length: 3 },
+    { name: 'STATE', mysqlType: 'VARCHAR', length: 16 },
+    {
+      name: 'AGE_SECONDS',
+      mysqlType: 'BIGINT',
+      unsigned: true,
+      nullable: true,
+    },
+  ],
+  mvcc_reader_leases: [
+    { name: 'TX_DOMAIN', mysqlType: 'VARCHAR', length: 255 },
+    { name: 'LEASE_KEY', mysqlType: 'VARCHAR', length: 255 },
+    { name: 'HEAD_TX_ID', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'EXPIRES_AT', mysqlType: 'DATETIME', fsp: 6, nullable: true },
+  ],
+  mvcc_tables: [
+    { name: 'TX_DOMAIN', mysqlType: 'VARCHAR', length: 255 },
+    { name: 'TABLE_SCHEMA', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'TABLE_NAME', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'SCHEMA_ID', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'INDEX_COUNT', mysqlType: 'BIGINT', unsigned: true },
+    {
+      name: 'AUTO_INCREMENT',
+      mysqlType: 'BIGINT',
+      unsigned: true,
+      nullable: true,
+    },
+  ],
+  table_io_waits_summary_by_table: [
+    { name: 'OBJECT_TYPE', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'OBJECT_SCHEMA', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'OBJECT_NAME', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'ENGINE', mysqlType: 'VARCHAR', length: 16 },
+    { name: 'COUNT_READ', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'COUNT_INSERT', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'COUNT_UPDATE', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'COUNT_DELETE', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'COUNT_STAR', mysqlType: 'BIGINT', unsigned: true },
+  ],
+  dynamodb_requests_summary_by_operation: [
+    { name: 'OPERATION', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'COUNT_STAR', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'COUNT_ERRORS', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'COUNT_THROTTLED', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'SUM_TIMER_WAIT', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'SUM_CONSUMED_UNITS', mysqlType: 'DOUBLE' },
+    { name: 'SUM_ITEMS', mysqlType: 'BIGINT', unsigned: true },
+  ],
+  dynamodb_requests_summary_by_table: [
+    { name: 'TABLE_NAME', mysqlType: 'VARCHAR', length: 255 },
+    { name: 'OPERATION', mysqlType: 'VARCHAR', length: 64 },
+    { name: 'COUNT_STAR', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'COUNT_ERRORS', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'COUNT_THROTTLED', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'SUM_TIMER_WAIT', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'SUM_CONSUMED_UNITS', mysqlType: 'DOUBLE' },
+    { name: 'SUM_ITEMS', mysqlType: 'BIGINT', unsigned: true },
+  ],
+  mvcc_process_vacuum: [
+    { name: 'TX_DOMAIN', mysqlType: 'VARCHAR', length: 255 },
+    { name: 'RUNNING', mysqlType: 'VARCHAR', length: 3 },
+    { name: 'RUN_COUNT', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'LAST_START', mysqlType: 'DATETIME', fsp: 6, nullable: true },
+    { name: 'LAST_END', mysqlType: 'DATETIME', fsp: 6, nullable: true },
+    { name: 'LAST_DURATION', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'LAST_VERSIONS_REMOVED', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'TOTAL_VERSIONS_REMOVED', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'LAST_TX_INVALIDATED', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'LAST_FLOOR', mysqlType: 'BIGINT', unsigned: true, nullable: true },
+  ],
+  mvcc_process_ddl_commits: [
+    { name: 'TX_DOMAIN', mysqlType: 'VARCHAR', length: 255 },
+    { name: 'COUNT_COMMITS', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'COUNT_RETRIES', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'COUNT_FAILED', mysqlType: 'BIGINT', unsigned: true },
+    { name: 'MAX_RETRIES_ONE_COMMIT', mysqlType: 'BIGINT', unsigned: true },
+  ],
+};

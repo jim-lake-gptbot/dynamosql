@@ -2,6 +2,7 @@ import { zstdDecompressSync } from 'node:zlib';
 
 import { SQLError } from '@/error';
 import { isColumnRef } from '@/lib/helpers/ast_helper';
+import { countReads, tableIoFor } from '@/lib/perf';
 import { SQLDate } from '@/lib/types/sql_date';
 import { SQLDateTime } from '@/lib/types/sql_datetime';
 import { SQLTime } from '@/lib/types/sql_time';
@@ -119,7 +120,14 @@ export async function getRowList(
     }
     sourceMap.set(
       from,
-      rowBatches(ctx, from, def, launch, snapshot, equalities)
+      countReads(
+        rowBatches(ctx, from, def, launch, snapshot, equalities),
+        tableIoFor(
+          from.db ?? params.session.getCurrentDatabase(),
+          from.table,
+          'MVCC'
+        )
+      )
     );
   }
   return { sourceMap, tableInfoMap, orderMap: new Map() };

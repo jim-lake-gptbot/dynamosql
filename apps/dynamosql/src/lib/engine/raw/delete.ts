@@ -2,6 +2,7 @@ import { logger } from '@dynamosql/shared';
 
 import { NoSingleOperationError } from '@/error';
 import { convertWhere } from '@/lib/helpers/convert_partiql/convert_where';
+import { tableIoFor } from '@/lib/perf';
 import { escapeIdentifier } from '@/tools/dynamodb_helper';
 
 import { baseKeyNames, decodeRowKey } from './row_key';
@@ -27,6 +28,11 @@ RETURNING ALL OLD *
   try {
     const results = await dynamodb.queryQL(sql);
     const resultArray = Array.isArray(results[0]) ? results[0] : results;
+    tableIoFor(
+      from.db ?? session.getCurrentDatabase(),
+      from.table,
+      'RAW'
+    ).delete += resultArray.length;
     return { affectedRows: resultArray.length };
   } catch (err: unknown) {
     if (err instanceof Error) {
@@ -47,7 +53,7 @@ export async function multipleDelete(
   const { dynamodb, list } = params;
   let affectedRows = 0;
   for (const object of list) {
-    const { table, delete_list } = object;
+    const { database, table, delete_list } = object;
     try {
       const key_list = baseKeyNames(
         (await dynamodb.getTableCached(table)).Table ?? {}
@@ -58,6 +64,7 @@ export async function multipleDelete(
         list: delete_list.map(decodeRowKey),
       });
       affectedRows += delete_list.length;
+      tableIoFor(database, table, 'RAW').delete += delete_list.length;
     } catch (err) {
       logger.error('multipleDelete: deleteItems: err:', err, table);
       throw err;

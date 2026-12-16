@@ -1,6 +1,7 @@
 import { SQLError } from '@/error';
 import { statementTimeCell } from '@/lib/helpers/column_default';
 import { evaluateDuplicateUpdate } from '@/lib/helpers/duplicate_update';
+import { tableIoFor } from '@/lib/perf';
 
 import { cellValueEqual } from '../helpers/cell_convert';
 
@@ -207,6 +208,7 @@ export async function insertRowList(
   }
 
   Storage.saveView(database, table, transaction, state);
+  tableIoFor(database, table, 'MEMORY').insert += affectedRows;
   if (generatedId !== undefined) {
     session.setSessionVariable('LAST_INSERT_ID', generatedId);
   }

@@ -33,8 +33,18 @@ interface DatabaseParams extends SyncParams {
   database: string;
 }
 
-const BUILT_IN_DATABASES = new Set(['_dynamodb', 'information_schema']);
-const ENGINE_NAMES = ['raw', 'information_schema', 'memory', 'mvcc'];
+const BUILT_IN_DATABASES = new Set([
+  '_dynamodb',
+  'information_schema',
+  'performance_schema',
+]);
+const ENGINE_NAMES = [
+  'raw',
+  'information_schema',
+  'performance_schema',
+  'memory',
+  'mvcc',
+];
 const g_schemaMap = new Map<string, SchemaEntry>([
   [
     '_dynamodb',
@@ -49,6 +59,15 @@ const g_schemaMap = new Map<string, SchemaEntry>([
     'information_schema',
     {
       database: 'information_schema',
+      collation: COLLATIONS.UTF8MB4_0900_AI_CI,
+      createdLocal: true,
+      tables: new Map(),
+    },
+  ],
+  [
+    'performance_schema',
+    {
+      database: 'performance_schema',
       collation: COLLATIONS.UTF8MB4_0900_AI_CI,
       createdLocal: true,
       tables: new Map(),
@@ -172,6 +191,8 @@ export async function getEngine(params: GetEngineParams): Promise<EngineType> {
     return Engine.getEngineByName('raw');
   } else if (database_lc === 'information_schema') {
     return Engine.getEngineByName('information_schema');
+  } else if (database_lc === 'performance_schema') {
+    return Engine.getEngineByName('performance_schema');
   } else if (!database) {
     return Engine.getDatabaseError('');
   }
@@ -313,6 +334,11 @@ export async function createTable(params: CreateTableParams): Promise<void> {
     (!is_temp && schema.tables.has(table_lc))
   ) {
     throw new SQLError({ err: 'table_exists', args: [table] });
+  } else if (database_lc === 'performance_schema') {
+    throw new SQLError({
+      code: 'ER_DBACCESS_DENIED_ERROR',
+      args: ['user', 'performance_schema'],
+    });
   } else if (is_temp) {
     await Engine.getEngineByName('memory').createTable(params);
   } else if (
@@ -358,6 +384,11 @@ export async function dropTable(params: DropTableParams): Promise<void> {
     const raw = Engine.getEngineByName('raw');
     await raw.dropTable(params);
     await syncAfterDdl(params, 'raw');
+  } else if (database_lc === 'performance_schema') {
+    throw new SQLError({
+      code: 'ER_DBACCESS_DENIED_ERROR',
+      args: ['user', 'performance_schema'],
+    });
   } else {
     let schema = g_schemaMap.get(database_lc);
     if (!schema?.tables.has(table_lc)) {

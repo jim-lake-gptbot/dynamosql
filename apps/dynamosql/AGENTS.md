@@ -15,7 +15,7 @@ apps/dynamosql/
 │   ├── lib/
 │   │   ├── alter_handler.ts, create_handler.ts, delete_handler.ts, drop_handler.ts
 │   │   ├── dynamodb/         # DynamoDB client wrapper
-│   │   ├── engine/           # Storage engines: raw (DynamoDB), memory, information_schema
+│   │   ├── engine/           # Storage engines: raw (DynamoDB), memory, mvcc, information_schema, performance_schema
 │   │   ├── expression/       # Expression evaluation and SQL functions
 │   │   └── helpers/          # Shared helpers (ast_helper, sql_conversion, charset, collation, ...)
 ├── test/                     # Mocha tests (see Testing)
@@ -175,13 +175,14 @@ Development:
 
 ## Supported Behavior
 
-Supported behavior is what the three support docs state as supported:
+Supported behavior is what the four support docs state as supported:
 
 - `../../SQL_GRAMMAR.md`: SQL syntax.
 - `../../FUNCTIONS.md`: SQL functions.
 - `../../INFORMATION_SCHEMA.md`: which `information_schema` tables and columns are implemented.
+- `../../PERFORMANCE_SCHEMA.md`: which `performance_schema` tables and columns are implemented.
 
-A behavior is supported only when one of these three docs states it as supported. Anything they do not state is unimplemented or out of scope, not supported. Do not treat a behavior as supported because it exists in the code or matches MySQL.
+A behavior is supported only when one of these four docs states it as supported. Anything they do not state is unimplemented or out of scope, not supported. Do not treat a behavior as supported because it exists in the code or matches MySQL.
 
 `../../RAW_ENGINE.md` and `../../MEMORY_ENGINE.md` are errata, not support docs. They list where the raw and memory engines differ from MySQL 8.4 (raw) or design gaps (memory). Behavior they do not list matches MySQL. They do not decide whether a behavior is supported.
 
@@ -197,9 +198,15 @@ A behavior is supported only when one of these three docs states it as supported
 - A difference is a gap only when the input is well-formed and MySQL's behavior on it is documented. A difference on malformed input is never a gap. Do not add it to `docs/MYSQL_GAPS.md`.
 - Anything not supported under [Supported Behavior](#supported-behavior) is UNIMPLEMENTED or out of scope, not a gap. Do not record it in `docs/MYSQL_GAPS.md`.
 - `docs/TEST_GAPS.md` holds supported statements that match MySQL 8.4 but have no test. When you find one, add it there instead of leaving it untested.
+- "Fix the gaps" never authorizes implementing an unsupported (❌) feature. List those separately as unsupported and ask before building them.
+- `SQL_GRAMMAR.md` holds only positive support statements. A ✅ row's notes name test files and, where needed, a scope such as "Memory engine". Never put parser limits, rejections, `PARSER_TODO.md` references or implementation details in it. Put an unsupported variant of a ✅ form on its own ❌ row with empty notes.
+- A wrong or missing type in `packages/node-sql-parser/types/mysql.d.ts` is a parser gap, even for unsupported features. Log one line in `docs/PARSER_TODO.md`. Never edit that file or cast around it (including `String(x)` casts). Remove the feature that depends on it, its tests and its ✅. Where the types are correct, narrow with `if`, `in` or type guards. Exception: when the task is working inside `packages/node-sql-parser`, fix the problems and remove finished items from `PARSER_TODO.md` instead of logging.
+- Memory engine AUTO_INCREMENT is a plain per-table counter (generated value = counter, then ++; an explicit value >= counter sets counter = value + 1). Never replicate InnoDB internals such as block reservation, id release or rollback fixups. Drop tests that only show those details.
+- Do not fix, test or log dates before 1000-01-01 (year 0 and similar). The year-0 difference is in `../../QUERY_ERATA.md`.
 
 ## Notes
 
+- NEVER look at the `apps/server` package for any reason: not to read, search, edit, test, or take context from it.
 - NEVER start a command in the background and then sleep or poll in the foreground to wait for it. Run commands synchronously and read their output. Background runs gain nothing here and waste time.
 - NEVER run any command for more than 30 minutes. Do not start a background process to get around this limit. If a task seems to need more than 30 minutes, ASK the user first.
 

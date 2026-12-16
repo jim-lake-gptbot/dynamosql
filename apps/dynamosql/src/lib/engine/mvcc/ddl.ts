@@ -4,6 +4,7 @@ import { setTimeout as sleepMs } from 'node:timers/promises';
 import { logger } from '@dynamosql/shared';
 
 import { DdlConflict, SQLError } from '@/error';
+import { ddlCommitsByDomain, dropTableIo } from '@/lib/perf';
 import type { KeyDefinition } from '@/tools/dynamodb';
 import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 
@@ -100,6 +101,7 @@ export async function dropTable(params: DropTableParams): Promise<void> {
     if (target === undefined) {
       throw new SQLError({ err: 'table_not_found', args: [params.table] });
     }
+    dropTableIo(params.database, params.table);
     const retiring = [
       { table_uuid: target.table_uuid, dynamodb_table: target.dynamodb_table },
       ...target.indexes
@@ -245,6 +247,11 @@ interface CommitInput {
 async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
   const domain = ctx.session.transactionDomain;
   const { tx, txUuid, start, next } = input;
+  let stats = ddlCommitsByDomain.get(domain);
+  if (stats === undefined) {
+    stats = { commits: 0, retries: 0, failed: 0, maxRetriesOneCommit: 0 };
+    ddlCommitsByDomain.set(domain, stats);
+  }
   let stateChanges = 0;
   let contention = 0;
   for (;;) {
@@ -254,6 +261,11 @@ async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
       throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`);
     }
     if ((await walkTxChain(ctx, current, tx, start.floor)) !== undefined) {
+      stats.commits++;
+      stats.maxRetriesOneCommit = Math.max(
+        stats.maxRetriesOneCommit,
+        stateChanges + contention
+      );
       return;
     }
     let catalog = next.catalog;
@@ -311,11 +323,13 @@ async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
       if (isConditionFailed(err)) {
         stateChanges++;
         if (stateChanges >= MAX_COMMIT_ATTEMPTS) {
+          stats.failed++;
           throw new DdlConflict(GAVE_UP_MESSAGE);
         }
       } else if (codes.includes('TransactionConflict')) {
         contention++;
         if (contention >= MAX_COMMIT_CONFLICTS) {
+          stats.failed++;
           throw new DdlConflict(GAVE_UP_MESSAGE);
         }
       } else {
@@ -339,6 +353,7 @@ async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
         }
         return;
       }
+      stats.retries++;
       await sleepMs(
         25 + Math.random() * 25 * Math.min(stateChanges + contention, 4),
         undefined,
@@ -358,6 +373,11 @@ async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
       parent_tx_id: current.head,
       schema_id: schemaId,
     }).catch(() => undefined);
+    stats.commits++;
+    stats.maxRetriesOneCommit = Math.max(
+      stats.maxRetriesOneCommit,
+      stateChanges + contention
+    );
     return;
   }
 }

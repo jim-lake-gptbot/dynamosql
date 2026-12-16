@@ -20,6 +20,7 @@ import {
   secondaryWrites,
 } from '../../src/lib/engine/mvcc/write';
 import { escapeIdentifier, escapeValue } from '../../src/tools/dynamodb_helper';
+import { invalidateStrayTransactions } from '../mvcc_stray_transactions';
 import { testNamespace } from '../test_namespace';
 
 import type { CellRow } from '../../src/lib/engine/index';
@@ -139,7 +140,7 @@ describe('mvcc vacuum', function () {
     await runQuery(conn, `DROP DATABASE IF EXISTS ${OTHER_DB}`);
     await runQuery(conn, `CREATE DATABASE IF NOT EXISTS ${DB}`);
     await runQuery(conn, `CREATE DATABASE IF NOT EXISTS ${OTHER_DB}`);
-    await ageStrayStagedTransactions();
+    await invalidateStrayTransactions(dynamo, DOMAIN);
   });
 
   after(async function () {
@@ -322,41 +323,6 @@ describe('mvcc vacuum', function () {
         },
       ],
     });
-  }
-
-  async function ageStrayStagedTransactions(): Promise<void> {
-    const state = await stateRow();
-    const floor = num(state, 'none_uncommitted_below_tx_id');
-    const highest = num(state, 'highest_committed_tx_id');
-    const rows = await dynamo.queryQL({
-      sql: `SELECT tx_id, parent_tx_id, last_alive, invalidated FROM "__mvcc_transaction" WHERE tx_domain = '${DOMAIN}' AND tx_id BETWEEN ${floor} AND ${highest}`,
-      consistent: true,
-    });
-    const parents = new Map<number, number>();
-    for (const row of rows) {
-      parents.set(num(row, 'tx_id'), num(row, 'parent_tx_id'));
-    }
-    const chain = new Set<number>();
-    for (let cursor = num(state, 'head_tx_id'); cursor > floor;) {
-      chain.add(cursor);
-      const parent = parents.get(cursor);
-      if (parent === undefined) {
-        break;
-      }
-      cursor = parent;
-    }
-    const cutoff = Math.floor(Date.now() / 1000) - STALE_AGE_SECONDS;
-    for (const row of rows) {
-      const tx = num(row, 'tx_id');
-      if (
-        !chain.has(tx) &&
-        tx !== highest &&
-        row.invalidated?.BOOL !== true &&
-        num(row, 'last_alive') > cutoff
-      ) {
-        await setLastAlive(tx, cutoff);
-      }
-    }
   }
 
   async function tablesExist(names: string[]): Promise<string[]> {

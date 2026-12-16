@@ -5,6 +5,7 @@ import {
   convertValueExpression,
   convertWhere,
 } from '@/lib/helpers/convert_partiql/convert_where';
+import { tableIoFor } from '@/lib/perf';
 import type { SetRowByKeys, ItemRecord } from '@/tools/dynamodb';
 import {
   escapeIdentifier,
@@ -81,6 +82,11 @@ RETURNING MODIFIED OLD *
         result.changedRows = 1;
       }
     });
+    tableIoFor(
+      from.db ?? session.getCurrentDatabase(),
+      from.table,
+      'RAW'
+    ).update += result.changedRows;
     return result;
   } catch (err: unknown) {
     if (err instanceof Error) {
@@ -104,7 +110,7 @@ export async function multipleUpdate(
   let changedRows = 0;
 
   for (const object of list) {
-    const { table, update_list } = object;
+    const { database, table, update_list } = object;
     const key_list = baseKeyNames(
       (await dynamodb.getTableCached(table)).Table ?? {}
     );
@@ -121,6 +127,7 @@ export async function multipleUpdate(
       await dynamodb.updateItems({ table, key_list, list: transformedList });
       affectedRows += update_list.length;
       changedRows += update_list.length;
+      tableIoFor(database, table, 'RAW').update += update_list.length;
     } catch (err) {
       logger.error('multipleUpdate: updateItems: err:', err, 'table:', table);
       throw err;

@@ -16,6 +16,7 @@ import { typeCast } from './lib/helpers/type_cast_helper';
 import { toUserVariable } from './lib/helpers/user_variable';
 import * as InsertHandler from './lib/insert_handler';
 import * as OptimizeHandler from './lib/optimize_handler';
+import { globalCounters, sessionContext } from './lib/perf';
 import * as SelectHandler from './lib/select_handler';
 import * as SetHandler from './lib/set_handler';
 import * as ShowHandler from './lib/show_handler';
@@ -123,65 +124,83 @@ export class Query extends EventEmitter {
       for (const ast of list) {
         this._session.startStatement();
         controller = new AbortController();
-        const { result, resultIter, columns } = await this._singleQuery(
-          ast,
-          controller.signal
-        );
-        schema_list.push(columns);
-        if (columns) {
-          this.emit('fields', columns);
-        }
-        if (resultIter) {
-          const has_listener = this.listenerCount('result') > 0;
-          if (this._collectResults || has_listener) {
-            let transformed_list: unknown[] = [];
-            for await (const batch of resultIter) {
-              const transformed_batch = this._session.resultObjects
-                ? this._transformResultObject(batch, columns)
-                : this._transformResultArray(batch, columns);
-              if (has_listener) {
-                for (const row of transformed_batch) {
-                  if (this._collectResults) {
-                    transformed_list.push(row);
+        this._session.markRunning();
+        try {
+          const keyword =
+            'keyword' in ast && typeof ast.keyword === 'string'
+              ? ast.keyword
+              : '';
+          const statementName = keyword ? `${ast.type}_${keyword}` : ast.type;
+          for (const counters of [globalCounters, this._session.counters]) {
+            counters.questions++;
+            counters.com.set(
+              statementName,
+              (counters.com.get(statementName) ?? 0) + 1
+            );
+          }
+          const { result, resultIter, columns } = await sessionContext.run(
+            this._session,
+            () => this._singleQuery(ast, controller.signal)
+          );
+          schema_list.push(columns);
+          if (columns) {
+            this.emit('fields', columns);
+          }
+          if (resultIter) {
+            const has_listener = this.listenerCount('result') > 0;
+            if (this._collectResults || has_listener) {
+              let transformed_list: unknown[] = [];
+              for await (const batch of resultIter) {
+                const transformed_batch = this._session.resultObjects
+                  ? this._transformResultObject(batch, columns)
+                  : this._transformResultArray(batch, columns);
+                if (has_listener) {
+                  for (const row of transformed_batch) {
+                    if (this._collectResults) {
+                      transformed_list.push(row);
+                    }
+                    this.emit('result', row);
                   }
-                  this.emit('result', row);
-                }
-              } else {
-                if (transformed_batch.length > 10_000) {
-                  transformed_list = transformed_list.concat(transformed_batch);
                 } else {
-                  transformed_list.push(...transformed_batch);
+                  if (transformed_batch.length > 10_000) {
+                    transformed_list =
+                      transformed_list.concat(transformed_batch);
+                  } else {
+                    transformed_list.push(...transformed_batch);
+                  }
                 }
+              }
+              if (this._collectResults) {
+                result_list.push(transformed_list);
+              }
+            }
+          } else if (!Array.isArray(result)) {
+            const single = Object.assign({}, DEFAULT_RESULT, result, {
+              serverStatus: this._session.serverStatus,
+            });
+            this.emit('result', single);
+            result_list.push(single);
+          } else {
+            const transformed_list = this._session.resultObjects
+              ? this._transformResultObject(result, columns ?? [])
+              : this._transformResultArray(result, columns ?? []);
+            if (this.listenerCount('result') > 0) {
+              for (const row of transformed_list) {
+                this.emit('result', row);
               }
             }
             if (this._collectResults) {
               result_list.push(transformed_list);
             }
           }
-        } else if (!Array.isArray(result)) {
-          const single = Object.assign({}, DEFAULT_RESULT, result, {
-            serverStatus: this._session.serverStatus,
-          });
-          this.emit('result', single);
-          result_list.push(single);
-        } else {
-          const transformed_list = this._session.resultObjects
-            ? this._transformResultObject(result, columns ?? [])
-            : this._transformResultArray(result, columns ?? []);
-          if (this.listenerCount('result') > 0) {
-            for (const row of transformed_list) {
-              this.emit('result', row);
-            }
-          }
-          if (this._collectResults) {
-            result_list.push(transformed_list);
-          }
+          this._session.setRowCount(
+            !resultIter && !Array.isArray(result) && 'affectedRows' in result
+              ? result.affectedRows
+              : -1
+          );
+        } finally {
+          this._session.markIdle();
         }
-        this._session.setRowCount(
-          !resultIter && !Array.isArray(result) && 'affectedRows' in result
-            ? result.affectedRows
-            : -1
-        );
       }
       if (list.length === 1) {
         return [result_list[0], schema_list[0]] as QueryListResult;

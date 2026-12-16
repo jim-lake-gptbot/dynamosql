@@ -330,7 +330,10 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
     const collation = info.collation;
     if (
       collation === null ||
-      (!temp && database.toLowerCase() === 'information_schema')
+      (!temp &&
+        ['information_schema', 'performance_schema'].includes(
+          database.toLowerCase()
+        ))
     ) {
       throw new SQLError('unsupported');
     }

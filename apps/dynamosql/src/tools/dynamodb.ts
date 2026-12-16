@@ -15,10 +15,19 @@ import {
   ProjectionType,
   KeyType,
   BillingMode,
+  ReturnConsumedCapacity,
   ReturnValuesOnConditionCheckFailure,
   UpdateItemCommand,
   UpdateTimeToLiveCommand,
 } from '@aws-sdk/client-dynamodb';
+
+import {
+  bumpRequest,
+  sessionContext,
+  globalCounters,
+  requestsByOperation,
+  tableBucket,
+} from '../lib/perf';
 
 import {
   escapeIdentifier,
@@ -59,6 +68,13 @@ const BATCH_WRITE_MAX_KEYS = 25;
 const RETRY_BASE_MS = 50;
 const RETRY_CAP_MS = 2000;
 const RETRY_MAX_ATTEMPTS = 10;
+const READ_OPERATIONS: ReadonlySet<string> = new Set([
+  'GetItem',
+  'Query',
+  'Scan',
+  'BatchGetItem',
+  'TransactGetItems',
+]);
 const THROTTLE_ERRORS: ReadonlySet<string> = new Set([
   'ProvisionedThroughputExceededException',
   'ThrottlingException',
@@ -186,6 +202,7 @@ export class DynamoDB {
       Parameters: params.bound,
       ConsistentRead: params.consistent,
       Limit: params.pageSize,
+      ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
       ReturnValuesOnConditionCheckFailure:
         params.return ?? ReturnValuesOnConditionCheckFailure.NONE,
     });
@@ -223,6 +240,7 @@ export class DynamoDB {
       ReturnValuesOnConditionCheckFailure: returnVal,
       ConsistentRead: options?.consistent,
       Limit: options?.limit,
+      ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
     });
     return this._pagedSend(command, options?.limit);
   }
@@ -232,6 +250,7 @@ export class DynamoDB {
       ? ReturnValuesOnConditionCheckFailure.NONE
       : (params.return ?? ReturnValuesOnConditionCheckFailure.NONE);
     const input = {
+      ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
       Statements: list.map((sql: string) => ({
         Statement: namespacePartiQL(sql, this.namespace),
         ReturnValuesOnConditionCheckFailure: returnVal,
@@ -239,7 +258,9 @@ export class DynamoDB {
     };
     const command = new BatchExecuteStatementCommand(input);
     try {
-      const result = await this.client.send(command);
+      const result = await this._measure(command, () =>
+        this.client.send(command)
+      );
       const [err, ret] = convertSuccess(result);
       if (err) {
         throw err;
@@ -265,6 +286,7 @@ export class DynamoDB {
       ? 'NONE'
       : (params.return ?? 'NONE');
     const input = {
+      ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
       TransactStatements: list.map((statement) => {
         const { sql, bound } =
           typeof statement === 'string'
@@ -279,7 +301,9 @@ export class DynamoDB {
     };
     const command = new ExecuteTransactionCommand(input);
     try {
-      const result = await this.client.send(command);
+      const result = await this._measure(command, () =>
+        this.client.send(command)
+      );
       const [err, ret] = convertSuccess(result);
       if (err) {
         throw err;
@@ -338,10 +362,24 @@ export class DynamoDB {
       signal?.throwIfAborted();
       let pending: WriteRequest[];
       try {
-        const result = await this.client.send(
-          new BatchWriteItemCommand({ RequestItems: { [table]: requests } })
+        const command = new BatchWriteItemCommand({
+          RequestItems: { [table]: requests },
+          ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
+        });
+        const result = await this._measure(command, () =>
+          this.client.send(command)
         );
         pending = result.UnprocessedItems?.[table] ?? [];
+        if (pending.length > 0) {
+          for (const dynamo of [
+            globalCounters.dynamo,
+            sessionContext.getStore()?.counters.dynamo,
+          ]) {
+            if (dynamo) {
+              dynamo.throttles++;
+            }
+          }
+        }
       } catch (err) {
         const throttled = err instanceof Error && THROTTLE_ERRORS.has(err.name);
         if (!throttled || attempt >= RETRY_MAX_ATTEMPTS) {
@@ -409,7 +447,7 @@ export class DynamoDB {
         };
         const command = new TransactWriteItemsCommand(input);
         try {
-          await this.client.send(command);
+          await this._measure(command, () => this.client.send(command));
         } catch (err: unknown) {
           const start = i * BATCH_LIMIT;
           if (
@@ -450,9 +488,12 @@ export class DynamoDB {
           : undefined,
       ExpressionAttributeValues: params.values,
       ReturnValues: params.returnValues ?? 'ALL_OLD',
+      ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
     });
     try {
-      const result = await this.client.send(command);
+      const result = await this._measure(command, () =>
+        this.client.send(command)
+      );
       return result.Attributes;
     } catch (err) {
       throw safeConvertError(err);
@@ -467,7 +508,9 @@ export class DynamoDB {
     }
     const results: string[] = [];
     for (;;) {
-      const result = await this.client.send(command);
+      const result = await this._measure(command, () =>
+        this.client.send(command)
+      );
       for (const table of result.TableNames ?? []) {
         if (namespace_len === 0) {
           results.push(table);
@@ -489,7 +532,7 @@ export class DynamoDB {
     const table = `${this.namespace}${raw_table}`;
     const command = new DescribeTableCommand({ TableName: table });
     try {
-      return await this.client.send(command);
+      return await this._measure(command, () => this.client.send(command));
     } catch (err) {
       throw safeConvertError(err);
     }
@@ -519,7 +562,7 @@ export class DynamoDB {
     };
     const command = new CreateTableCommand(input);
     try {
-      await this.client.send(command);
+      await this._measure(command, () => this.client.send(command));
     } catch (err) {
       throw safeConvertError(err);
     }
@@ -529,7 +572,7 @@ export class DynamoDB {
     const table = `${this.namespace}${raw_table}`;
     const command = new DeleteTableCommand({ TableName: table });
     try {
-      await this.client.send(command);
+      await this._measure(command, () => this.client.send(command));
     } catch (err) {
       throw safeConvertError(err);
     }
@@ -544,7 +587,7 @@ export class DynamoDB {
       TimeToLiveSpecification: { AttributeName: attribute_name, Enabled: true },
     });
     try {
-      await this.client.send(command);
+      await this._measure(command, () => this.client.send(command));
     } catch (err) {
       throw safeConvertError(err);
     }
@@ -580,7 +623,7 @@ export class DynamoDB {
     };
     const command = new UpdateTableCommand(input);
     try {
-      await this.client.send(command);
+      await this._measure(command, () => this.client.send(command));
     } catch (err) {
       throw safeConvertError(err);
     }
@@ -595,7 +638,7 @@ export class DynamoDB {
     };
     const command = new UpdateTableCommand(input);
     try {
-      await this.client.send(command);
+      await this._measure(command, () => this.client.send(command));
     } catch (err) {
       throw safeConvertError(err);
     }
@@ -637,6 +680,111 @@ export class DynamoDB {
     }
   }
 
+  private async _measure<O>(
+    command: { constructor: { name: string }; input: object },
+    call: () => Promise<O>
+  ): Promise<O> {
+    const operation = command.constructor.name.replace(/Command$/, '');
+    const names: string[] = [];
+    if (
+      'TableName' in command.input &&
+      typeof command.input.TableName === 'string'
+    ) {
+      names.push(command.input.TableName);
+    }
+    if ('RequestItems' in command.input && command.input.RequestItems) {
+      names.push(...Object.keys(command.input.RequestItems));
+    }
+    if (
+      'Statement' in command.input &&
+      typeof command.input.Statement === 'string'
+    ) {
+      const match = /\b(?:FROM|INTO|UPDATE)\s+"([^"]+)"/i.exec(
+        command.input.Statement
+      );
+      if (match?.[1]) {
+        names.push(match[1]);
+      }
+    }
+    const tableNames = names.map((name) => this._bare(name));
+    const session = sessionContext.getStore();
+    const dynamoScopes = session
+      ? [globalCounters.dynamo, session.counters.dynamo]
+      : [globalCounters.dynamo];
+    const isRead =
+      operation === 'ExecuteStatement' && 'Statement' in command.input
+        ? !/^\s*(INSERT|UPDATE|DELETE)\b/i.test(String(command.input.Statement))
+        : READ_OPERATIONS.has(operation);
+    const kind = isRead ? 'readUnits' : 'writeUnits';
+    const operationStats = bumpRequest(requestsByOperation, operation);
+    const tableStats = tableNames.map((name) =>
+      bumpRequest(tableBucket(name), operation)
+    );
+    for (const stats of [operationStats, ...tableStats]) {
+      stats.count++;
+    }
+    for (const dynamo of dynamoScopes) {
+      dynamo.requests++;
+    }
+    const start = process.hrtime.bigint();
+    try {
+      const result = await call();
+      const elapsed = process.hrtime.bigint() - start;
+      operationStats.timerNs += elapsed;
+      for (const stats of tableStats) {
+        stats.timerNs += elapsed;
+      }
+      if (typeof result === 'object' && result !== null) {
+        if ('Items' in result && Array.isArray(result.Items)) {
+          operationStats.items += result.Items.length;
+        }
+        if ('ConsumedCapacity' in result) {
+          for (const entry of [result.ConsumedCapacity].flat()) {
+            if (typeof entry !== 'object' || entry === null) {
+              continue;
+            }
+            const units =
+              'CapacityUnits' in entry &&
+              typeof entry.CapacityUnits === 'number'
+                ? entry.CapacityUnits
+                : 0;
+            operationStats.consumedUnits += units;
+            for (const dynamo of dynamoScopes) {
+              dynamo[kind] += units;
+            }
+            if ('TableName' in entry && typeof entry.TableName === 'string') {
+              bumpRequest(
+                tableBucket(this._bare(entry.TableName)),
+                operation
+              ).consumedUnits += units;
+            }
+          }
+        }
+      }
+      return result;
+    } catch (err) {
+      const throttled = err instanceof Error && THROTTLE_ERRORS.has(err.name);
+      for (const stats of [operationStats, ...tableStats]) {
+        stats.errors++;
+        if (throttled) {
+          stats.throttled++;
+        }
+      }
+      for (const dynamo of dynamoScopes) {
+        dynamo.errors++;
+        if (throttled) {
+          dynamo.throttles++;
+        }
+      }
+      throw err;
+    }
+  }
+  private _bare(name: string): string {
+    return name.startsWith(this.namespace)
+      ? name.substring(this.namespace.length)
+      : name;
+  }
+
   private async _pagedSend(
     command: ExecuteStatementCommand,
     limit?: number
@@ -644,7 +792,9 @@ export class DynamoDB {
     const results: ItemRecord[] = [];
     for (;;) {
       try {
-        const result = await this.client.send(command);
+        const result = await this._measure(command, () =>
+          this.client.send(command)
+        );
         const list = convertSuccess(result)[1];
         list?.forEach((item) => {
           results.push(item);
@@ -669,7 +819,9 @@ export class DynamoDB {
     for (;;) {
       params.signal?.throwIfAborted();
       try {
-        const result = await this.client.send(params.command);
+        const result = await this._measure(params.command, () =>
+          this.client.send(params.command)
+        );
         const list = convertSuccess(result)[1];
         if (list) {
           yield list;

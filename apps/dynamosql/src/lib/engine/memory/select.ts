@@ -3,6 +3,7 @@ import BTree from 'sorted-btree';
 import { SQLError } from '@/error';
 import type { EvaluationState } from '@/lib/expression/evaluate';
 import { staticCell } from '@/lib/helpers/run_value';
+import { countReads, tableIoFor } from '@/lib/perf';
 
 import { cellConvert } from '../helpers/cell_convert';
 import { ROW_KEY } from '../index';
@@ -53,7 +54,12 @@ export async function getRowList(
   for (const from of list) {
     const { entries, tableInfo, order } = _getFromTable({ ...params, from });
     const keyed = params.rowKeyFroms?.has(from) ?? false;
-    sourceMap.set(from, _mapToIterator(entries, keyed));
+    const stats = tableIoFor(
+      from.db ?? params.session.getCurrentDatabase(),
+      from.table,
+      'MEMORY'
+    );
+    sourceMap.set(from, countReads(_mapToIterator(entries, keyed), stats));
     tableInfoMap.set(from, tableInfo);
     if (order) {
       orderMap.set(from, order);
