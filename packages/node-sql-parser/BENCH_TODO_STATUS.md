@@ -1,6 +1,22 @@
 # MySQL fast parser progress
 
-**Resume with [the T22 fixes](BENCH_TODO.md#1-reproduce-and-fix-t22-differences).** T22 met the frozen throughput target. The additional replay below fails on the reviewed build. Resolve these differences before pursuing 12×.
+**Resume with the [MySQL 8.4 checks](BENCH_TODO.md).** T23 through T26 completed the earlier replay fixes, fallback experiments and coverage work. The older entries below record results under the original exact-match criterion.
+
+## T26 review
+
+Revision `d48360c` recorded 6,045.1 vs 515.7 ms/pass (11.72×) with 25,061 fast hits and 549 fallbacks. Four of five pairs were below 12×. The independent Node 24.24.0 rebuild matched `13c0c862…67cb5`. All 25,610 frozen calls, 115,990 semantic variants, 41 T15 cases and 1,721 T22 cases matched the reference.
+
+Additional targeted testing found 114 distinct SQL inputs with a difference among 7,286 probes. The [T26 diagnostic](difftest/replay-t26.mjs) reproduces just those 114. Counts are per statement, not estimates of production incidence. The last column describes when the difference appeared.
+
+| Input family | Different parse results | Different astify results | History |
+| --- | ---: | ---: | --- |
+| LIKE and NOT LIKE with signed hex or bit operands | 60 | 60 | Already present at T22 |
+| ALTER TABLE CHANGE with a name starting with COLUMN and a digit | 45 | 45 | Newly handled at T26 |
+| INSERT SELECT with a quoted null alias and ON DUPLICATE KEY UPDATE | 9 | 0 | Newly handled since T22 |
+
+In 54 pattern and 40 CHANGE cases Peggy rejected SQL the candidate accepted. Six pattern and five CHANGE cases gave different trees. The remaining nine differed only in column metadata. A trial decline for all three groups restored parity without changing frozen fast hits, but would reintroduce Peggy's split of `-0x01` into a numeric zero and alias `x01` after LIKE. The [MySQL grammar](https://github.com/mysql/mysql-server/blob/8.4/sql/sql_yacc.yy#L10377) supports a unary expression there. Live server checks are pending. Assess each form separately, including tails.
+
+The T22 section below is historical. X1 and X2 later tested the fallback ideas. The best combined improvement was 6.8% with higher error latency, memory and bundle size. Neither experiment shipped.
 
 ## T22 review
 
@@ -23,7 +39,7 @@ These deliberately related inputs expose three issues. The counts do not estimat
 
 A temporary build kept the T22 fast path and changed only its Peggy fallback. It deferred expectation bookkeeping until failure, retried ordinary failures with stock Peggy, folded ASCII input once for keyword comparisons and specialized the optional whitespace loop. Non-ASCII inputs went directly to stock Peggy within the fallback. No compiler or production changes are included here.
 
-On Linux with Node 24.24.0, five alternating fresh process pairs ran three warm-up passes and three samples of two full passes each. Median process times were 341.5 ms/pass for stock T22 and 288.3 ms/pass for the experiment. Ratios were 1.158, 1.518, 1.060, 1.052 and 1.249. The experimental bundle matched all 25,610 frozen oracle IDs. This was a noisy comparison against T22, separate from the official Peggy baseline score. The experiment has not passed full error, state and compatibility checks. [Rebuild and isolate the changes](BENCH_TODO.md#3-prototype-a-faster-peggy-fallback) after fixing the fast path.
+On Linux with Node 24.24.0, five alternating fresh process pairs ran three warm-up passes and three samples of two full passes each. Median process times were 341.5 ms/pass for stock T22 and 288.3 ms/pass for the experiment. Ratios were 1.158, 1.518, 1.060, 1.052 and 1.249. The experimental bundle matched all 25,610 frozen oracle IDs. This was a noisy comparison against T22, separate from the official Peggy baseline score. The experiment has not passed full error, state and compatibility checks. See the later X1 and X2 measurements below.
 
 ## T15 review
 
@@ -49,6 +65,7 @@ The replay is a targeted set of failures. It gives no estimate of the error rate
 | T15 regressions | Restore exact Peggy output on all 41 cases (R1-R4, T16) and add deterministic combinations (C1) | Done |
 | 4z | Measure client SQL separately, including comments, placeholders and terminators | Done (D1, 4z-1). Inline comments, placeholders and multiple statements still decline |
 | T22 review | Fix LIKE, escaped defaults and window keys (F1-F3, T23 done), then validate the fallback experiment | Done (F1-F3, R5). Fallback experiments X1-X2 not proposed |
+| T26 review | [Resolve differences using MySQL 8.4](BENCH_TODO.md) and preserve package metadata | Start here |
 
 ## T7 results
 
