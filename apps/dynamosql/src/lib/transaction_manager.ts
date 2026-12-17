@@ -1,3 +1,7 @@
+import { logger } from '@dynamosql/shared';
+
+import { NEVER_ABORT } from '@/tools/never_abort';
+
 import { SQLError } from '../error';
 
 import * as Engine from './engine';
@@ -61,30 +65,35 @@ export type TransactionRunFunction<R, S extends HandlerParams<R>, T> = (
 
 export async function run<R, S extends HandlerParams<R>, T>(
   func: TransactionRunFunction<R, S, T>,
-  params: S
+  params: S,
+  auto_commit = params.session.autocommit
 ): Promise<T> {
   const { dynamodb, session, signal } = params;
+  const owns_transaction = session.getTransaction() === null;
   const transaction = startTransaction({
     session,
-    auto_commit: session.autocommit,
+    auto_commit,
     read_only: false,
   });
+  const owns_autocommit = owns_transaction && transaction.isAutoCommit();
   try {
     const result = await func({ ...params, transaction });
-    if (transaction.isAutoCommit()) {
-      await commit({ dynamodb, session, signal });
+    if (owns_autocommit) {
+      await commit({ dynamodb, session, signal, transaction });
     }
     return result;
   } catch (err) {
-    if (transaction.isAutoCommit() && !signal.aborted) {
-      await rollback({ dynamodb, session, signal });
+    if (owns_autocommit && session.getTransaction() === transaction) {
+      await rollback({
+        dynamodb,
+        session,
+        signal: signal.aborted ? NEVER_ABORT : signal,
+        transaction,
+      }).catch((rollback_err: unknown) => {
+        logger.error('run: rollback after statement err failed:', rollback_err);
+      });
     }
     throw err;
-  }
-}
-export function openImplicit(session: Session): void {
-  if (!session.autocommit) {
-    startTransaction({ session, auto_commit: false, read_only: false });
   }
 }
 export function assertNotReadOnly(session: Session): void {
@@ -116,41 +125,64 @@ interface InternalCommitParams {
   dynamodb: DynamoDBWithCache;
   session: Session;
   signal: AbortSignal;
+  transaction?: Transaction | null;
 }
 export async function commit(params: InternalCommitParams): Promise<void> {
+  params = {
+    ...params,
+    transaction: params.transaction ?? params.session.getTransaction(),
+  };
+  const committed = new Set<Engine.Engine>();
   try {
     await _txEach(params, async ({ engine, ...other }) => {
       // Cast necessary: TypeScript doesn't track that destructuring removes 'engine'
       await engine.commit(other as CommitParams);
+      committed.add(engine);
     });
   } catch (err) {
     if (!params.signal.aborted) {
-      await rollback(params).catch(() => {
-        params.session.setTransaction(null);
+      await _txEach(params, async ({ engine, ...other }) => {
+        if (!committed.has(engine)) {
+          await engine.rollback(other as CommitParams);
+        }
+      }).catch((rollback_err: unknown) => {
+        logger.error('commit: rollback after commit err failed:', rollback_err);
       });
     }
     throw err;
+  } finally {
+    if (params.session.getTransaction() === params.transaction) {
+      params.session.setTransaction(null);
+    }
   }
 }
 export async function rollback(params: InternalCommitParams): Promise<void> {
-  await _txEach(params, async ({ engine, ...other }) => {
-    // Cast necessary: TypeScript doesn't track that destructuring removes 'engine'
-    await engine.rollback(other as CommitParams);
-  });
+  params = {
+    ...params,
+    transaction: params.transaction ?? params.session.getTransaction(),
+  };
+  try {
+    await _txEach(params, async ({ engine, ...other }) => {
+      // Cast necessary: TypeScript doesn't track that destructuring removes 'engine'
+      await engine.rollback(other as CommitParams);
+    });
+  } finally {
+    if (params.session.getTransaction() === params.transaction) {
+      params.session.setTransaction(null);
+    }
+  }
 }
 type TxEachCallback<T> = (params: CommitParams<T>) => Promise<void>;
 async function _txEach<T>(
   params: InternalCommitParams,
   callback: TxEachCallback<T>
 ) {
-  const { dynamodb, session, signal } = params;
-  const transaction = session.getTransaction();
+  const { dynamodb, session, signal, transaction } = params;
   if (transaction) {
     for (const name of transaction.getEngineNameList()) {
       const engine = Engine.getEngineByName(name);
       const data = transaction.getData<T>(name) ?? {};
       await callback({ engine, dynamodb, session, transaction, data, signal });
     }
-    session.setTransaction(null);
   }
 }

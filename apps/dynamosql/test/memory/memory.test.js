@@ -601,6 +601,11 @@ describe('Temp', function () {
     'memory_tx_autocommit_set.sql',
     'memory_tx_autocommit_show.sql',
     'memory_tx_autocommit_bare.sql',
+    'memory_tx_autocommit_toggle.sql',
+    'memory_multi_table_atomic.sql',
+    'memory_ctas_tx_rollback.sql',
+    'memory_ctas_read_own_tx.sql',
+    'memory_tx_ddl_boundary.sql',
   ]) {
     runTests(name, path.join(__dirname, name), {
       checkChanged: true,
@@ -612,6 +617,12 @@ describe('Temp', function () {
     'memory_tx_autocommit_error.sql',
     'memory_tx_autocommit_reject_error.sql',
     'memory_tx_readonly_error.sql',
+    'memory_tx_autocommit_toggle_error.sql',
+    'memory_tx_stmt_atomic_error.sql',
+    'memory_multi_table_atomic_error.sql',
+    'memory_ctas_autocommit0_error.sql',
+    'memory_ctas_tx_error.sql',
+    'memory_ctas_failed_error.sql',
   ]) {
     runTests(name, path.join(__dirname, name), {
       allowedErrors: 'SAME_CODE',

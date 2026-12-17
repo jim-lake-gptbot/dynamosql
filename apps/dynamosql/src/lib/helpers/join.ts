@@ -12,6 +12,7 @@ import type { Row, SourceMap, TableInfoMap } from '../engine';
 import type { EvaluationState, GetValueResult } from '../expression';
 import type { DynamoDBClient, SourceRow } from '../handler_types';
 import type { InternalQueryParams, IterQueryResults } from '../select_handler';
+import type { Transaction } from '../transaction_manager';
 import type { LateralSource } from './lateral';
 import type {
   From,
@@ -23,6 +24,7 @@ import type {
 } from 'node-sql-parser/build/mysql';
 
 export interface FormJoinParams {
+  transaction: Transaction | null;
   sourceMap: SourceMap;
   from: From[];
   where: Binary | Function | Unary | FulltextSearch | ColumnRef | null;
@@ -122,7 +124,7 @@ async function* _lateralJoin(
   lateral: LateralSource,
   params: FormJoinParams
 ): AsyncIterable<SourceRow[]> {
-  const { state, runQuery, session, signal, dynamodb } = params;
+  const { state, runQuery, session, signal, dynamodb, transaction } = params;
   const isLeft = 'join' in from && from.join?.includes('LEFT');
   const on = 'on' in from ? from.on : undefined;
   const onFilter = on ? compileAsync(on, state) : null;
@@ -139,6 +141,7 @@ async function* _lateralJoin(
         session,
         signal,
         dynamodb,
+        transaction,
       });
       let matched = false;
       for await (const childBatch of resultIter) {

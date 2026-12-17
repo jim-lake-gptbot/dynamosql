@@ -31,6 +31,7 @@ import type {
 import type { SubqueryValues } from '../expression';
 import type { DynamoDBClient } from '../handler_types';
 import type { InternalQueryParams, IterQueryResults } from '../select_handler';
+import type { Transaction } from '../transaction_manager';
 import type { ColumnRefInfo } from './column_ref_helper';
 import type { JsonTableExpr } from './json_table';
 import type { LateralSource } from './lateral';
@@ -49,6 +50,7 @@ export interface FromSourcesParams {
   ast: SelectModifyAST;
   session: Session;
   dynamodb: DynamoDBClient;
+  transaction: Transaction | null;
   requestSets: Map<From, Set<string>>;
   requestAll: Map<From, boolean>;
   columnRefMap: Map<ColumnRef, ColumnRefInfo>;
@@ -72,6 +74,7 @@ export async function loadFromSources(
     session,
     signal,
     dynamodb,
+    transaction,
     requestSets,
     requestAll,
     columnRefMap,
@@ -149,7 +152,7 @@ export async function loadFromSources(
       session,
       signal,
       dynamodb,
-      transaction: session.getTransaction(),
+      transaction,
       list: group.list.map((f) => f.item),
       where: ast.where,
       requestSets,
@@ -176,7 +179,13 @@ export async function loadFromSources(
       continue;
     }
     tasks.push(
-      runQuery({ ast: item.expr.ast, session, signal, dynamodb }).then(
+      runQuery({
+        ast: item.expr.ast,
+        session,
+        signal,
+        dynamodb,
+        transaction,
+      }).then(
         ({
           resultIter,
           queryColumns,
@@ -249,6 +258,7 @@ export async function loadFromSources(
       session,
       signal,
       dynamodb,
+      transaction,
     });
     const specs = _deriveSpecs(
       queryColumns,

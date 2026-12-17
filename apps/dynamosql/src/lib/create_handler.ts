@@ -36,11 +36,11 @@ import {
 import { isUniqueConstraint, uniqueIndexName } from './helpers/unique_index';
 import * as SchemaManager from './schema_manager';
 import * as SelectHandler from './select_handler';
-import * as TransactionManager from './transaction_manager';
 
 import type { CHARSETS } from '../constants/mysql';
 import type { CellRow, ColumnDefParam, UniqueDefParam } from './engine';
 import type { HandlerParams, AffectedResult } from './handler_types';
+import type { Transaction } from './transaction_manager';
 import type {
   Create,
   CreateTable,
@@ -84,7 +84,7 @@ function _indexType(
 const MAX_COMPUTED_VARCHAR_CHARS = 512;
 
 export async function query(
-  params: HandlerParams<Create>
+  params: HandlerParams<Create> & { transaction: Transaction }
 ): Promise<AffectedResult> {
   const { ast } = params;
   if (isCreateDatabase(ast)) {
@@ -198,9 +198,9 @@ async function _createDatabase(
   return { affectedRows: 1 };
 }
 async function _createTable(
-  params: HandlerParams<CreateTable>
+  params: HandlerParams<CreateTable> & { transaction: Transaction }
 ): Promise<AffectedResult> {
-  const { ast, session, signal, dynamodb } = params;
+  const { ast, session, signal, dynamodb, transaction } = params;
   const database = getDatabaseFromTable(ast) ?? session.getCurrentDatabase();
   if (!database) {
     throw new SQLError('no_current_database');
@@ -253,10 +253,6 @@ async function _createTable(
   collation ??= db_info.collation;
 
   const is_temp = ast.temporary !== null;
-  if (is_temp) {
-    TransactionManager.assertNotReadOnly(session);
-    TransactionManager.openImplicit(session);
-  }
   const is_memory = is_temp || table_engine?.toLowerCase() === 'memory';
   const duplicate_mode = ast.ignore_replace ?? undefined;
   const column_list: ColumnDefParam[] = [];
@@ -389,6 +385,7 @@ async function _createTable(
       session,
       signal,
       dynamodb,
+      transaction,
       isWrite: true,
       isIgnore: duplicate_mode === 'ignore',
     };
@@ -668,58 +665,54 @@ async function _createTable(
     throw err;
   }
   if (list && list.length > 0) {
-    const engine = await SchemaManager.getEngine({
-      dynamodb,
-      session,
-      database,
-      table,
-      signal,
-    });
-    const { column_list: tableColumns } = await engine.getTableInfo({
-      dynamodb,
-      database,
-      table,
-      session,
-      signal,
-    });
-    const filler = createColumnDefaultFiller({
-      columns: tableColumns,
-      session,
-      signal,
-      convertFlags: {
-        strict: session.strictMode,
-        singleRow: false,
-        ignore: duplicate_mode === 'ignore',
-        timeZone: session.timeZone,
-      },
-    });
-    if (filler) {
-      const names = tableColumns.map((col) => col.name.toLowerCase());
-      for (const [i, row] of list.entries()) {
-        const given = new Set(
-          Object.keys(row).map((name) => name.toLowerCase())
-        );
-        const targets = new Set(names.filter((name) => !given.has(name)));
-        list[i] = await filler.fill(row, targets);
-      }
-    }
-    const insertOpts = {
-      dynamodb,
-      session,
-      database,
-      table,
-      list,
-      signal,
-      duplicate_mode: duplicate_mode ?? undefined,
-      is_ignore: duplicate_mode === 'ignore',
-      single_row: false,
-    };
     try {
-      return await TransactionManager.run(
-        async ({ transaction }) =>
-          await engine.insertRowList({ ...insertOpts, transaction }),
-        params
-      );
+      const engine = await SchemaManager.getEngine({
+        dynamodb,
+        session,
+        database,
+        table,
+        signal,
+      });
+      const { column_list: tableColumns } = await engine.getTableInfo({
+        dynamodb,
+        database,
+        table,
+        session,
+        signal,
+      });
+      const filler = createColumnDefaultFiller({
+        columns: tableColumns,
+        session,
+        signal,
+        convertFlags: {
+          strict: session.strictMode,
+          singleRow: false,
+          ignore: duplicate_mode === 'ignore',
+          timeZone: session.timeZone,
+        },
+      });
+      if (filler) {
+        const names = tableColumns.map((col) => col.name.toLowerCase());
+        for (const [i, row] of list.entries()) {
+          const given = new Set(
+            Object.keys(row).map((name) => name.toLowerCase())
+          );
+          const targets = new Set(names.filter((name) => !given.has(name)));
+          list[i] = await filler.fill(row, targets);
+        }
+      }
+      const insertOpts = {
+        dynamodb,
+        session,
+        database,
+        table,
+        list,
+        signal,
+        duplicate_mode: duplicate_mode ?? undefined,
+        is_ignore: duplicate_mode === 'ignore',
+        single_row: false,
+      };
+      return await engine.insertRowList({ ...insertOpts, transaction });
     } catch (err) {
       if (!signal.aborted) {
         await SchemaManager.dropTable({

@@ -3,6 +3,7 @@ import { internalQuery } from '../select_handler';
 
 import type { RowKey, TableInfoMap } from '../engine';
 import type { HandlerParams, SourceRowResult } from '../handler_types';
+import type { Transaction } from '../transaction_manager';
 import type { RequestInfo } from './column_ref_helper';
 import type { Select, Delete, From, Update } from 'node-sql-parser/build/mysql';
 
@@ -23,9 +24,10 @@ export interface RunSelectResult {
 }
 
 export async function runSelect(
-  params: HandlerParams<SelectModifyAST> & RequestInfo
+  params: HandlerParams<SelectModifyAST> &
+    RequestInfo & { transaction: Transaction }
 ): Promise<RunSelectResult> {
-  const { dynamodb, session, signal, ast, columnRefMap } = params;
+  const { dynamodb, session, signal, ast, columnRefMap, transaction } = params;
   const result_list: SelectResultItem[] = [];
 
   const from_list = ast.type === 'update' ? ast.table : ast.from;
@@ -51,6 +53,7 @@ export async function runSelect(
     isWrite: ast.type !== 'select',
     isIgnore: 'ignore' in ast && Boolean(ast.ignore),
     rowKeyFroms: targetFroms,
+    transaction,
   };
 
   const { row_list, state } = await internalQuery(opts);

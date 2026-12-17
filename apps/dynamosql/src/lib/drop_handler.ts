@@ -4,7 +4,6 @@ import { SQLError } from '../error';
 
 import { loadTableDefinition, removeIndex } from './helpers/table_definition';
 import * as SchemaManager from './schema_manager';
-import * as TransactionManager from './transaction_manager';
 
 import type { HandlerParams, AffectedResult } from './handler_types';
 import type { Drop } from 'node-sql-parser/build/mysql';
@@ -29,6 +28,9 @@ export async function query(
     if (!Array.isArray(tableAst.name)) {
       throw new SQLError('invalid_drop_table');
     }
+    if (tableAst.name.length > 1) {
+      throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
+    }
     const firstTable = tableAst.name[0];
     if (!firstTable) {
       throw new SQLError('invalid_drop_table');
@@ -43,10 +45,6 @@ export async function query(
     }
 
     const is_temp = ast.temporary === 'temporary';
-    if (is_temp) {
-      TransactionManager.assertNotReadOnly(session);
-      TransactionManager.openImplicit(session);
-    }
     const opts = {
       dynamodb,
       session,

@@ -19,7 +19,7 @@ import type { CellRow, ColumnDef, Engine as EngineType, Row } from './engine';
 import type { CellConvertFlags } from './engine/helpers/cell_convert';
 import type { EvaluationState, SubqueryValues } from './expression';
 import type { HandlerParams, AffectedResult, SourceRow } from './handler_types';
-import type { TransactionFunctionParams } from './transaction_manager';
+import type { Transaction } from './transaction_manager';
 import type {
   ColumnRef,
   From,
@@ -46,7 +46,7 @@ interface InsertReplaceExtended extends Omit<Insert_Replace, 'values'> {
 type DuplicateMode = 'replace' | 'ignore' | 'update' | null;
 
 export async function query(
-  params: HandlerParams<InsertReplaceExtended>
+  params: HandlerParams<InsertReplaceExtended> & { transaction: Transaction }
 ): Promise<AffectedResult> {
   const { ast, session } = params;
   const duplicate_mode: DuplicateMode =
@@ -84,19 +84,16 @@ export async function query(
       (table ?? '').toLowerCase()
     ) !== undefined
   );
-  const opts = { ...params, database, engine, duplicate_mode };
-  return await TransactionManager.run(_runInsert, opts);
+  return await _runInsert({ ...params, database, engine, duplicate_mode });
 }
 
 async function _runInsert(
-  params: TransactionFunctionParams<
-    InsertReplaceExtended,
-    HandlerParams<InsertReplaceExtended> & {
-      database: string;
-      engine: EngineType;
-      duplicate_mode: DuplicateMode;
-    }
-  >
+  params: HandlerParams<InsertReplaceExtended> & {
+    transaction: Transaction;
+    database: string;
+    engine: EngineType;
+    duplicate_mode: DuplicateMode;
+  }
 ): Promise<AffectedResult> {
   const {
     ast,
@@ -197,6 +194,7 @@ async function _runInsert(
       session,
       signal,
       dynamodb,
+      transaction,
       isWrite: true,
       isIgnore: is_ignore,
     };

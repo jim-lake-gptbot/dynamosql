@@ -139,3 +139,9 @@ When the first argument of `ADDTIME` or `SUBTIME` is a string (`CHAR` or `VARCHA
 - `SELECT ADDTIME('00:00:01.5', '00:00:01.5') AS a;`: MySQL returns `00:00:03`. DynamoSQL returns `00:00:03.000000`.
 
 Cast the arguments to `TIME(n)` or `DATETIME(n)` to avoid the difference. Both engines then use the argument's scale: `ADDTIME(CAST('00:00:01.5' AS TIME(1)), '00:00:01.5')` returns `00:00:03.0` on both.
+
+## Transactions opened by reads under autocommit=0
+
+With `autocommit=0`, any statement that reads a table opens a transaction. This includes queries on `information_schema` and `performance_schema`, `SHOW CREATE TABLE`, and `DESCRIBE`. MySQL opens no transaction for some of these statements. The only visible difference is the `IN_TRANS` server status flag, which DynamoSQL reports as set after such a read. The committed data and query results match MySQL.
+
+`performance_schema` remains a live view. A query on it reads the current state of the server and does not take a snapshot when the transaction opens.

@@ -22,15 +22,30 @@ export async function multipleUpdate(
 
   let affectedRows = 0;
   let changedRows = 0;
+  const forks = new Map<
+    string,
+    {
+      database: string;
+      table: string;
+      view: Storage.TableView;
+      state: Storage.TableView;
+    }
+  >();
 
   for (const changes of list) {
     const { database, table, update_list } = changes;
     const changedBefore = changedRows;
-    const view = Storage.getView(database, table, session, transaction);
-    if (!view) {
-      throw new SQLError('table_not_found');
+    const key = `${database}.${table}`;
+    let fork = forks.get(key);
+    if (!fork) {
+      const view = Storage.getView(database, table, session, transaction);
+      if (!view) {
+        throw new SQLError('table_not_found');
+      }
+      fork = { database, table, view, state: Storage.forkView(view) };
+      forks.set(key, fork);
     }
-    const state = Storage.forkView(view);
+    const { view, state } = fork;
 
     for (const update of update_list) {
       const { set_list } = update;
@@ -93,8 +108,11 @@ export async function multipleUpdate(
       }
     }
 
-    Storage.saveView(database, table, transaction, state);
     tableIoFor(database, table, 'MEMORY').update += changedRows - changedBefore;
+  }
+
+  for (const { database, table, state } of forks.values()) {
+    Storage.saveView(database, table, transaction, state);
   }
 
   return { affectedRows, changedRows };

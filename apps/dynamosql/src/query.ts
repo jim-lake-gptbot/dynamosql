@@ -3,8 +3,6 @@ import { EventEmitter } from 'node:events';
 import { logger } from '@dynamosql/shared';
 import { Parser } from 'node-sql-parser/build/mysql';
 
-import { NEVER_ABORT } from '@/tools/never_abort';
-
 import { SQLError } from './error';
 import * as AlterHandler from './lib/alter_handler';
 import * as CreateHandler from './lib/create_handler';
@@ -12,7 +10,7 @@ import * as DeleteHandler from './lib/delete_handler';
 import * as DropHandler from './lib/drop_handler';
 import { getExprCollation } from './lib/expression/collation';
 import { getExprMysqlType } from './lib/expression/mysql_type';
-import { isColumnRef } from './lib/helpers/ast_helper';
+import { isBaseFrom, isColumnRef } from './lib/helpers/ast_helper';
 import { likeToRegExp } from './lib/helpers/like_helper';
 import { typeCast } from './lib/helpers/type_cast_helper';
 import { toUserVariable } from './lib/helpers/user_variable';
@@ -27,7 +25,12 @@ import { SQLJson } from './lib/types/sql_json';
 import * as UpdateHandler from './lib/update_handler';
 import { Types } from './types';
 
-import type { AffectedResult, ChangedResult } from './lib/handler_types';
+import type {
+  AffectedResult,
+  ChangedResult,
+  HandlerParams,
+} from './lib/handler_types';
+import type { Transaction } from './lib/transaction_manager';
 import type { Session, QueryParams } from './session';
 import type {
   FieldInfo,
@@ -49,6 +52,26 @@ const DEFAULT_RESULT: ResultSetHeader = {
   warningStatus: 0,
   changedRows: 0,
 };
+
+type DispatchParams = Omit<HandlerParams<AST>, 'ast'>;
+
+function hasTableReference(node: unknown): boolean {
+  if (typeof node !== 'object' || node === null) {
+    return false;
+  }
+  if (Array.isArray(node)) {
+    return node.some(hasTableReference);
+  }
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'from' && Array.isArray(value) && value.some(isBaseFrom)) {
+      return true;
+    }
+    if (hasTableReference(value)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export interface QueryConstructorParams extends QueryParams {
   session: Session;
@@ -109,7 +132,6 @@ export class Query extends EventEmitter {
       ].filter((source): source is AbortSignal => source !== undefined)
     );
     let stopListening: (() => void) | undefined;
-    let settled: Promise<void> | undefined;
     try {
       if (signal.aborted) {
         throw _abortError(signal);
@@ -128,7 +150,6 @@ export class Query extends EventEmitter {
         () => undefined,
         () => undefined
       );
-      settled = workerSettled;
       this._session.workerSettled = workerSettled;
       void workerSettled.then(() => {
         if (this._session.workerSettled === workerSettled) {
@@ -139,19 +160,6 @@ export class Query extends EventEmitter {
       this.emit('end');
       return result;
     } catch (e) {
-      if (settled && signal.aborted && !this._session.releaseSignal.aborted) {
-        void settled
-          .then(() =>
-            TransactionManager.rollback({
-              dynamodb: this._session.dynamodb,
-              session: this._session,
-              signal: NEVER_ABORT,
-            })
-          )
-          .catch((err: unknown) => {
-            logger.error('query: rollback after abort err:', err);
-          });
-      }
       this.emit('error', e);
       this.emit('end');
       throw e;
@@ -274,29 +282,102 @@ export class Query extends EventEmitter {
     ast: AST,
     signal: AbortSignal
   ): Promise<SingleQueryResult> {
-    const params = {
-      dynamodb: this._session.dynamodb,
-      session: this._session,
-      signal,
-    };
-
-    const type = ast.type;
-    const is_temp_table_ddl =
-      (type === 'create' || type === 'drop') &&
-      'temporary' in ast &&
-      ast.temporary !== null &&
-      ast.temporary !== undefined;
-    const is_implicit_commit_ddl =
-      type === 'alter' ||
-      ((type === 'create' || type === 'drop') && !is_temp_table_ddl);
-    if (is_implicit_commit_ddl && this._session.getTransaction()) {
-      await TransactionManager.commit({
-        dynamodb: this._session.dynamodb,
-        session: this._session,
-        signal,
-      });
+    const session = this._session;
+    const params = { dynamodb: session.dynamodb, session, signal, ast };
+    let mode: 'ddl' | 'write' | 'read' | 'none' = 'none';
+    switch (ast.type) {
+      case 'alter':
+      case 'optimize':
+        mode = 'ddl';
+        break;
+      case 'create':
+      case 'drop':
+        mode = 'temporary' in ast && ast.temporary ? 'write' : 'ddl';
+        break;
+      case 'insert':
+      case 'replace':
+      case 'update':
+      case 'delete':
+        mode = 'write';
+        break;
+      case 'desc':
+        mode = 'read';
+        break;
+      case 'select':
+        mode = !session.autocommit && hasTableReference(ast) ? 'read' : 'none';
+        break;
+      case 'show':
+        mode =
+          [
+            'tables',
+            'databases',
+            'schemas',
+            'columns',
+            'index',
+            'indexes',
+          ].includes(ast.keyword) ||
+          (ast.keyword === 'create' && ast.suffix === 'table')
+            ? 'read'
+            : 'none';
+        break;
     }
-    switch (type) {
+
+    if (mode === 'ddl') {
+      if (session.getTransaction()) {
+        await TransactionManager.commit(params);
+      }
+      return await TransactionManager.run(
+        (tx_params) => this._mutate(ast, tx_params),
+        params,
+        true
+      );
+    } else if (mode === 'write') {
+      return await TransactionManager.run(
+        (tx_params) => this._mutate(ast, tx_params),
+        params
+      );
+    }
+    const transaction =
+      mode === 'read' && !session.autocommit
+        ? TransactionManager.startTransaction({
+            session,
+            auto_commit: false,
+            read_only: false,
+          })
+        : session.getTransaction();
+    return await this._query(ast, { ...params, transaction });
+  }
+
+  private async _mutate(
+    ast: AST,
+    params: DispatchParams & { transaction: Transaction }
+  ): Promise<SingleQueryResult> {
+    const { session } = params;
+    if (session.getTransaction()?.readOnly) {
+      const writeList =
+        ast.type === 'delete'
+          ? ast.from
+          : ast.type === 'update'
+            ? (ast.table ?? [])
+            : ast.type === 'insert' || ast.type === 'replace'
+              ? [ast.table].flat()
+              : [];
+      const violates =
+        ast.type === 'create' ||
+        ast.type === 'drop' ||
+        writeList.some(
+          (from) =>
+            isBaseFrom(from) &&
+            session.getTempTable(
+              (from.db ?? session.getCurrentDatabase() ?? '').toLowerCase(),
+              from.table.toLowerCase()
+            ) === undefined
+        );
+      if (violates) {
+        throw new SQLError('ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION');
+      }
+    }
+    switch (ast.type) {
       case 'alter': {
         if (ast.keyword !== 'table') {
           throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
@@ -317,6 +398,47 @@ export class Query extends EventEmitter {
           result: await DeleteHandler.query({ ...params, ast }),
           columns: undefined,
         };
+      case 'drop':
+        return {
+          result: await DropHandler.query({ ...params, ast }),
+          columns: undefined,
+        };
+      case 'optimize': {
+        const { rows, columns } = await OptimizeHandler.query({
+          ...params,
+          ast,
+        });
+        return { result: rows, columns };
+      }
+      case 'insert':
+      case 'replace':
+        return {
+          result: await InsertHandler.query({ ...params, ast }).then((res) => ({
+            ...DEFAULT_RESULT,
+            affectedRows: res.affectedRows,
+            insertId: Number(res.insertId ?? 0n),
+          })),
+          columns: undefined,
+        };
+      case 'update':
+        return {
+          result: await UpdateHandler.query({ ...params, ast }),
+          columns: undefined,
+        };
+      default: {
+        logger.error('unsupported statement type:', ast.type);
+        throw new SQLError({ err: 'unsupported_type', args: [ast.type] });
+      }
+    }
+  }
+
+  private async _query(
+    ast: AST,
+    params: DispatchParams & { transaction: Transaction | null }
+  ): Promise<SingleQueryResult> {
+    const { signal } = params;
+    const type = ast.type;
+    switch (type) {
       case 'desc': {
         const { column } = ast;
         function matchesName(name: string): boolean {
@@ -334,28 +456,6 @@ export class Query extends EventEmitter {
           full: false,
           where: null,
           matchesName,
-        });
-        return { result: rows, columns };
-      }
-      case 'drop':
-        return {
-          result: await DropHandler.query({ ...params, ast }),
-          columns: undefined,
-        };
-      case 'insert':
-      case 'replace':
-        return {
-          result: await InsertHandler.query({ ...params, ast }).then((res) => ({
-            ...DEFAULT_RESULT,
-            affectedRows: res.affectedRows,
-            insertId: Number(res.insertId ?? 0n),
-          })),
-          columns: undefined,
-        };
-      case 'optimize': {
-        const { rows, columns } = await OptimizeHandler.query({
-          ...params,
-          ast,
         });
         return { result: rows, columns };
       }
@@ -422,11 +522,6 @@ export class Query extends EventEmitter {
         }
         await SetHandler.query({ ...params, ast });
         return { result: DEFAULT_RESULT, columns: undefined };
-      case 'update':
-        return {
-          result: await UpdateHandler.query({ ...params, ast }),
-          columns: undefined,
-        };
       case 'transaction':
         await TransactionManager.query({ ...params, ast });
         return { result: DEFAULT_RESULT, columns: undefined };

@@ -14,6 +14,7 @@ import * as TransactionManager from './transaction_manager';
 import type { COLLATIONS } from '../constants/mysql';
 import type { MysqlTypeInfo } from './expression/mysql_type';
 import type { HandlerParams } from './handler_types';
+import type { Transaction } from './transaction_manager';
 import type { MysqlValue } from './types/value_type';
 import type {
   SetStatement,
@@ -35,7 +36,7 @@ function isSelectSubquery(
 }
 
 export async function query(
-  params: HandlerParams<SetStatement>
+  params: HandlerParams<SetStatement> & { transaction: Transaction | null }
 ): Promise<void> {
   const { ast } = params;
   const expr = ast.expr;
@@ -47,7 +48,7 @@ export async function query(
 
 async function _handleAssignment(
   expr: SetAssign,
-  params: HandlerParams<SetStatement>,
+  params: HandlerParams<SetStatement> & { transaction: Transaction | null },
   keyword: string | null | undefined
 ): Promise<void> {
   const { session, signal } = params;
@@ -71,9 +72,11 @@ async function _handleAssignment(
     (prefix === '@@' || prefix === null) &&
     scope !== 'global'
   ) {
-    session.setSessionVariable(
+    await _setSessionValue(
+      params,
       String(name),
-      GlobalSettings.getGlobalVariable(String(name))
+      GlobalSettings.getGlobalVariable(String(name)),
+      isAutocommit
     );
     return;
   }
@@ -117,19 +120,23 @@ async function _handleAssignment(
         session.strictAllTablesMode
       );
     } else if (scope === 'session' || scope === 'local' || !scope) {
-      const was_autocommit = session.autocommit;
-      session.setSessionVariable(String(name), value);
-      const is_autocommit = session.autocommit;
-      if (isAutocommit && !was_autocommit && is_autocommit) {
-        await TransactionManager.commit({
-          dynamodb: params.dynamodb,
-          session,
-          signal: params.signal,
-        });
-      }
+      await _setSessionValue(params, String(name), value, isAutocommit);
     }
   } else {
     logger.error('set_handler._handleAssignment: unsupported left:', left);
     throw new SQLError('unsupported');
+  }
+}
+
+async function _setSessionValue(
+  params: Pick<HandlerParams<SetStatement>, 'dynamodb' | 'session' | 'signal'>,
+  name: string,
+  value: unknown,
+  isAutocommit: boolean
+): Promise<void> {
+  const { dynamodb, session, signal } = params;
+  session.setSessionVariable(name, value);
+  if (isAutocommit && session.autocommit) {
+    await TransactionManager.commit({ dynamodb, session, signal });
   }
 }

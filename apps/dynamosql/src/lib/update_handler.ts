@@ -1,7 +1,11 @@
 import { SQLError, NoSingleOperationError } from '../error';
 
 import { cellConvert, cellValueEqual } from './engine/helpers/cell_convert';
-import { getDatabaseFromUpdate, isDefaultValue } from './helpers/ast_helper';
+import {
+  getDatabaseFromUpdate,
+  isBaseFrom,
+  isDefaultValue,
+} from './helpers/ast_helper';
 import {
   createColumnDefaultFiller,
   statementTimeCell,
@@ -13,26 +17,21 @@ import { evaluateCell } from './helpers/run_value';
 import { runSelect } from './helpers/select_modify';
 import * as SchemaManager from './schema_manager';
 import * as SelectHandler from './select_handler';
-import * as TransactionManager from './transaction_manager';
 
 import type { CellRow, CellValue, RowKey, UpdateChange } from './engine';
 import type { SubqueryValues } from './expression';
 import type { HandlerParams, ChangedResult } from './handler_types';
 import type { RequestInfo } from './helpers/column_ref_helper';
-import type { TransactionFunctionParams } from './transaction_manager';
-import type { From, BaseFrom, Update } from 'node-sql-parser/build/mysql';
+import type { Transaction } from './transaction_manager';
+import type { From, Update } from 'node-sql-parser/build/mysql';
 
 export interface SetListWithValue {
   column: string;
   value: CellValue;
 }
 
-function isBaseFrom(from: From): from is BaseFrom {
-  return 'table' in from && typeof from.table === 'string';
-}
-
 export async function query(
-  params: HandlerParams<Update>
+  params: HandlerParams<Update> & { transaction: Transaction }
 ): Promise<ChangedResult> {
   const { ast, session } = params;
   const current_database = session.getCurrentDatabase() ?? undefined;
@@ -41,14 +40,11 @@ export async function query(
   if (!database) {
     throw new SQLError('no_current_database');
   }
-  return await TransactionManager.run(_runUpdate, {
-    ...params,
-    ...requestInfo,
-    ast,
-  });
+  return await _runUpdate({ ...params, ...requestInfo, ast });
 }
+
 async function _runUpdate(
-  params: TransactionFunctionParams<Update, HandlerParams<Update> & RequestInfo>
+  params: HandlerParams<Update> & RequestInfo & { transaction: Transaction }
 ): Promise<ChangedResult> {
   const { ast, session, signal, dynamodb, columnRefMap, transaction } = params;
   if (!ast.table || !ast.table[0]) {
@@ -77,11 +73,6 @@ async function _runUpdate(
     table,
     signal,
   });
-  TransactionManager.assertWritable(
-    session,
-    session.getTempTable(db?.toLowerCase() ?? '', table.toLowerCase()) !==
-      undefined
-  );
   if (ast.table.length === 1) {
     const opts = {
       dynamodb,
@@ -106,7 +97,7 @@ async function _runUpdate(
   }
 }
 async function _multipleUpdate(
-  params: TransactionFunctionParams<Update, HandlerParams<Update> & RequestInfo>
+  params: HandlerParams<Update> & RequestInfo & { transaction: Transaction }
 ): Promise<ChangedResult> {
   const {
     dynamodb,

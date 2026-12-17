@@ -1,16 +1,16 @@
 import { SQLError, NoSingleOperationError } from '../error';
 
+import { isBaseFrom } from './helpers/ast_helper';
 import { resolveReferences } from './helpers/column_ref_helper';
 import { beginWriteTables, makeEngineGroups } from './helpers/engine_groups';
 import { runSelect } from './helpers/select_modify';
 import * as SchemaManager from './schema_manager';
-import * as TransactionManager from './transaction_manager';
 
 import type { RowKey } from './engine';
 import type { HandlerParams, AffectedResult } from './handler_types';
 import type { RequestInfo } from './helpers/column_ref_helper';
-import type { TransactionFunctionParams } from './transaction_manager';
-import type { BaseFrom, Delete, From } from 'node-sql-parser/build/mysql';
+import type { Transaction } from './transaction_manager';
+import type { From, Delete } from 'node-sql-parser/build/mysql';
 
 // The actual runtime structure has a 'from' property, but the types say it's From & { addition?: boolean }
 // The types are incomplete/wrong, so we define the actual structure
@@ -19,12 +19,8 @@ interface DeleteTableItem {
   addition?: boolean;
 }
 
-function isBaseFrom(from: From): from is BaseFrom {
-  return 'table' in from && typeof from.table === 'string';
-}
-
 export async function query(
-  params: HandlerParams<Delete>
+  params: HandlerParams<Delete> & { transaction: Transaction }
 ): Promise<AffectedResult> {
   const { ast, session } = params;
   const current_database = session.getCurrentDatabase() ?? undefined;
@@ -35,14 +31,11 @@ export async function query(
   if (!database) {
     throw new SQLError('no_current_database');
   }
-  return await TransactionManager.run(_runDelete, {
-    ...params,
-    ...requestInfo,
-  });
+  return await _runDelete({ ...params, ...requestInfo });
 }
 
 async function _runDelete(
-  params: TransactionFunctionParams<Delete, HandlerParams<Delete> & RequestInfo>
+  params: HandlerParams<Delete> & RequestInfo & { transaction: Transaction }
 ): Promise<AffectedResult> {
   const { ast, session, signal, dynamodb, columnRefMap, transaction } = params;
   const firstFrom = ast.from[0];
@@ -69,13 +62,6 @@ async function _runDelete(
     table,
     signal,
   });
-  TransactionManager.assertWritable(
-    session,
-    session.getTempTable(
-      (database ?? '').toLowerCase(),
-      table.toLowerCase()
-    ) !== undefined
-  );
 
   if (ast.from.length === 1) {
     try {
@@ -102,7 +88,7 @@ async function _runDelete(
 }
 
 async function _multipleDelete(
-  params: TransactionFunctionParams<Delete, HandlerParams<Delete> & RequestInfo>
+  params: HandlerParams<Delete> & RequestInfo & { transaction: Transaction }
 ): Promise<AffectedResult> {
   const { dynamodb, session, signal, ast, transaction } = params;
   let affectedRows = 0;

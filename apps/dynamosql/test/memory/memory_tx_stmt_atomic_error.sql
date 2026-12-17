@@ -1,0 +1,34 @@
+DROP DATABASE IF EXISTS zz_autotx_atomic_err;
+CREATE DATABASE zz_autotx_atomic_err;
+USE zz_autotx_atomic_err;
+CREATE TEMPORARY TABLE t (id INT PRIMARY KEY, v INT);
+CREATE TEMPORARY TABLE u (id INT PRIMARY KEY, v INT NOT NULL, UNIQUE KEY uv (v));
+
+INSERT INTO t (id, v) VALUES (10, 10), (11, 11);
+INSERT INTO u (id, v) VALUES (1, 1), (2, 2), (3, 3);
+
+BEGIN;
+INSERT INTO t (id, v) VALUES (1, 1);
+INSERT INTO t (id, v) VALUES (2, 20), (1, 30), (3, 40);
+COMMIT;
+SELECT id, v FROM t ORDER BY id;
+
+BEGIN;
+UPDATE u SET v = CASE WHEN id = 2 THEN 50 ELSE 1 END WHERE id IN (2, 3);
+COMMIT;
+SELECT id, v FROM u ORDER BY id;
+
+BEGIN;
+UPDATE u SET v = CASE WHEN id = 2 THEN 60 WHEN id = 3 THEN NULL END WHERE id IN (2, 3);
+COMMIT;
+SELECT id, v FROM u ORDER BY id;
+
+SET autocommit = 1;
+INSERT INTO t (id, v) VALUES (20, 1), (21, 2), (20, 3);
+SELECT id, v FROM t WHERE id >= 20 ORDER BY id;
+UPDATE u SET v = CASE WHEN id = 2 THEN 70 ELSE 1 END WHERE id IN (2, 3);
+SELECT id, v FROM u ORDER BY id;
+
+DROP TEMPORARY TABLE IF EXISTS t;
+DROP TEMPORARY TABLE IF EXISTS u;
+DROP DATABASE zz_autotx_atomic_err;

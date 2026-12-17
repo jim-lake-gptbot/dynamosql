@@ -52,6 +52,7 @@ import type { ColumnRefInfo } from './helpers/column_ref_helper';
 import type { LateralSource } from './helpers/lateral';
 import type { QueryColumn } from './helpers/query_columns';
 import type { SelectModifyAST } from './helpers/select_modify';
+import type { Transaction } from './transaction_manager';
 import type { MysqlType, MysqlValue } from './types/value_type';
 import type {
   AST,
@@ -182,7 +183,7 @@ export interface SelectResult {
   columns: FieldInfo[];
 }
 export async function query(
-  params: HandlerParams<Select>
+  params: HandlerParams<Select> & { transaction: Transaction | null }
 ): Promise<SelectResult> {
   const { resultIter, queryColumns, columnRefMap } = await iterQuery(params);
   const columns = calcColumns(queryColumns, columnRefMap);
@@ -201,6 +202,7 @@ export interface InternalQueryParams {
   session: Session;
   dynamodb: DynamoDBClient;
   signal: AbortSignal;
+  transaction: Transaction | null;
   skip_resolve?: boolean;
   columnRefMap?: Map<ColumnRef, ColumnRefInfo>;
   isWrite?: boolean;
@@ -234,7 +236,10 @@ export async function internalQuery(
 }
 export async function collectScalarSubqueries(
   expr: Binary['left'] | Column['expr'] | ConvertDataType | null | undefined,
-  params: Pick<InternalQueryParams, 'dynamodb' | 'session' | 'signal'>,
+  params: Pick<
+    InternalQueryParams,
+    'dynamodb' | 'session' | 'signal' | 'transaction'
+  >,
   values: SubqueryValues
 ): Promise<void> {
   if (isSelectSubquery(expr)) {
@@ -243,6 +248,7 @@ export async function collectScalarSubqueries(
       dynamodb: params.dynamodb,
       session: params.session,
       signal: params.signal,
+      transaction: params.transaction,
       ast:
         ast.limit || ast._next
           ? ast
@@ -294,6 +300,7 @@ export async function collectScalarSubqueries(
       dynamodb: params.dynamodb,
       session: params.session,
       signal: params.signal,
+      transaction: params.transaction,
       ast:
         ast.limit || ast._next
           ? ast
@@ -335,6 +342,7 @@ export async function collectScalarSubqueries(
       dynamodb: params.dynamodb,
       session: params.session,
       signal: params.signal,
+      transaction: params.transaction,
       ast: lookup.ast,
     });
     if (columns.length !== 1) {
@@ -432,6 +440,7 @@ export async function iterQuery(
       requestAll,
       columnRefMap,
       subqueryValues,
+      transaction: params.transaction,
       rowKeyFroms: params.rowKeyFroms,
       runQuery: iterQuery,
     });
@@ -447,6 +456,7 @@ export async function iterQuery(
   });
 }
 interface EvaluateReturnParams {
+  transaction: Transaction | null;
   signal: AbortSignal;
   ast: SelectModifyAST;
   session: Session;
@@ -603,6 +613,7 @@ async function _evaluateReturn(
           session,
           signal,
           dynamodb,
+          transaction: params.transaction,
         })
       : (async function* () {
           const row = { source: new Map(), result: null, group: null };

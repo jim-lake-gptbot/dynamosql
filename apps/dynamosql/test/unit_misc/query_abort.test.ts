@@ -92,7 +92,7 @@ describe('Statement abort and timeout', () => {
     }
   });
 
-  it('abort inside an explicit transaction rolls back the insert', async () => {
+  it('abort inside an explicit transaction keeps earlier rows and the transaction open', async () => {
     const conn = await openSession();
     try {
       await conn.query(
@@ -107,14 +107,17 @@ describe('Statement abort and timeout', () => {
       );
       expect(code).to.equal('ER_QUERY_INTERRUPTED');
       let count = -1;
-      for (let attempt = 0; attempt < 15 && count !== 0; attempt++) {
+      for (let attempt = 0; attempt < 15 && count !== 2; attempt++) {
         if (attempt > 0) {
           await sleep(200);
         }
         const [rows] = await conn.query('SELECT COUNT(*) AS n FROM qa_tx');
         count = Number(rows[0].n);
       }
-      expect(count).to.equal(0);
+      expect(count).to.equal(2);
+      await conn.query('ROLLBACK');
+      const [after] = await conn.query('SELECT COUNT(*) AS n FROM qa_tx');
+      expect(Number(after[0].n)).to.equal(0);
     } finally {
       conn.destroy();
     }

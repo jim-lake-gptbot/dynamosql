@@ -201,21 +201,15 @@ describe('serverStatus', () => {
     'COMMIT',
   ]);
 
-  scenario('SELECT and DESCRIBE with autocommit off', [
+  scenario('SELECT with autocommit off opens the transaction', [
     'SET autocommit = 0',
     'SELECT * FROM tt',
     'COMMIT',
-    'DESCRIBE tt',
-    'COMMIT',
-    'SHOW COLUMNS FROM tt',
-    'COMMIT',
   ]);
 
-  scenario('SHOW TABLES opens the transaction and SHOW CREATE TABLE does not', [
+  scenario('SHOW TABLES with autocommit off opens the transaction', [
     'SET autocommit = 0',
     'SHOW TABLES',
-    'COMMIT',
-    'SHOW CREATE TABLE tt',
     'COMMIT',
   ]);
 
@@ -276,5 +270,39 @@ describe('serverStatus', () => {
     'SET autocommit = 1.5',
     'SET autocommit = 0',
     'COMMIT',
+  ]);
+
+  scenario('non-temp ALTER, CREATE INDEX and DROP INDEX leave status clear', [
+    'CREATE TABLE mt_ss (id INT PRIMARY KEY, v INT) ENGINE=MEMORY',
+    'SET autocommit = 0',
+    'ALTER TABLE mt_ss ADD COLUMN w INT',
+    'CREATE INDEX ix_ss ON mt_ss (v)',
+    'DROP INDEX ix_ss ON mt_ss',
+    'INSERT INTO tt VALUES (3, 30)',
+    'COMMIT',
+  ]);
+
+  scenario('INSERT into a temporary table after DDL sets status', [
+    'CREATE TABLE mt_ss (id INT PRIMARY KEY, v INT) ENGINE=MEMORY',
+    'SET autocommit = 0',
+    'ALTER TABLE mt_ss ADD COLUMN w INT',
+    'INSERT INTO tt VALUES (3, 30)',
+    'COMMIT',
+  ]);
+
+  scenario('SELECT from information_schema.TABLES sets status', [
+    'SET autocommit = 0',
+    "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'server_status_db'",
+    'COMMIT',
+  ]);
+
+  scenario('every statement leaves status clear under autocommit on', [
+    'CREATE TABLE mt_ss (id INT PRIMARY KEY, v INT) ENGINE=MEMORY',
+    'ALTER TABLE mt_ss ADD COLUMN w INT',
+    'CREATE INDEX ix_ss ON mt_ss (v)',
+    'INSERT INTO tt VALUES (3, 30)',
+    'SELECT * FROM tt',
+    'DROP INDEX ix_ss ON mt_ss',
+    'DROP TABLE mt_ss',
   ]);
 });

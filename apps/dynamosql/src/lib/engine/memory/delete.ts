@@ -19,17 +19,25 @@ export async function multipleDelete(
   const { session, list, transaction } = params;
 
   let affectedRows = 0;
+  const forks = new Map<
+    string,
+    { database: string; table: string; state: Storage.TableView }
+  >();
 
   for (const changes of list) {
     const { database, table, delete_list } = changes;
     const affectedBefore = affectedRows;
-    const view = Storage.getView(database, table, session, transaction);
-
-    if (!view) {
-      throw new SQLError('table_not_found');
+    const key = `${database}.${table}`;
+    let fork = forks.get(key);
+    if (!fork) {
+      const view = Storage.getView(database, table, session, transaction);
+      if (!view) {
+        throw new SQLError('table_not_found');
+      }
+      fork = { database, table, state: Storage.forkView(view) };
+      forks.set(key, fork);
     }
-
-    const state = Storage.forkView(view);
+    const { state } = fork;
 
     for (const delete_key of delete_list) {
       if (Storage.viewGet(state, delete_key) !== undefined) {
@@ -45,9 +53,12 @@ export async function multipleDelete(
       }
     }
 
-    Storage.saveView(database, table, transaction, state);
     tableIoFor(database, table, 'MEMORY').delete +=
       affectedRows - affectedBefore;
+  }
+
+  for (const { database, table, state } of forks.values()) {
+    Storage.saveView(database, table, transaction, state);
   }
 
   return { affectedRows };
