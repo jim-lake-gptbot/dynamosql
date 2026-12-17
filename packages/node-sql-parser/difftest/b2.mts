@@ -23,6 +23,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
+import { eachAst } from './guard-util.mts'
 import { recordTypesIssue, typesIssueTotals, writeTypesIssues } from './types-issue.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -106,7 +107,7 @@ function checkInput(sql: string): string[] {
   const diff = firstDiff(fastParse, peggyValue)
   if (diff) out.push(`parse-mismatch at ${diff}: ${JSON.stringify(sql)}`)
   // Peggy output that fails the guard is a types issue (recorded, not checked).
-  if (!recordTypesIssue('b2', sql, peggyValue.ast) && !isSelect(fast.ast)) out.push(`guard-violation: ${JSON.stringify(sql)}`)
+  if (!recordTypesIssue('b2', sql, peggyValue.ast) && !eachAst(fast.ast).every(isSelect)) out.push(`guard-violation: ${JSON.stringify(sql)}`)
   if (!isStringArray(fast.tableList) || !isStringArray(fast.columnList)) out.push(`list-type: ${JSON.stringify(sql)}`)
   const peggyAst = peggyAstify(sql)
   const fastAst = tryFast(sql, candOpts) as any

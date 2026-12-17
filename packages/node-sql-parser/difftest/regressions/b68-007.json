@@ -1,0 +1,5 @@
+{
+  "sql": "select t1.id as t1_id from mem_lateral.t1 cross join lateral (select t2.x as x from mem_lateral.t2) d",
+  "kind": "parse-default",
+  "detail": "candidate public result differs from baseline"
+}

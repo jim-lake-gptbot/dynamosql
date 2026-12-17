@@ -1,0 +1,5 @@
+{
+  "sql": "/* c */ SELECT CURRENT_TIMESTAMP IS NOT NULL AS r",
+  "kind": "parse-default",
+  "detail": "candidate public result differs from baseline"
+}

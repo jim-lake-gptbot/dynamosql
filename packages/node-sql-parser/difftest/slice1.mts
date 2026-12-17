@@ -20,6 +20,7 @@
 import path from 'node:path'
 import { BASELINE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
+import { eachAst } from './guard-util.mts'
 import { recordTypesIssue, typesIssueTotals, writeTypesIssues } from './types-issue.mts'
 
 const MIN_GENERATED = 3000
@@ -247,7 +248,7 @@ function check(sql: string, source: string): void {
 // also accept the fast-path AST and the tableList/columnList arrays.
 function checkGuard(fast, sql, source) {
   stats.guardChecked += 1
-  const ok = isSelect(fast.ast) && Array.isArray(fast.tableList) && fast.tableList.every((v) => typeof v === 'string')
+  const ok = eachAst(fast.ast).every(isSelect) && Array.isArray(fast.tableList) && fast.tableList.every((v) => typeof v === 'string')
     && Array.isArray(fast.columnList) && fast.columnList.every((v) => typeof v === 'string')
   if (!ok) {
     stats.guardViolations += 1

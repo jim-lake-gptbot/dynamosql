@@ -1,20 +1,23 @@
 {
   "b1": {
-    "cases": 237,
+    "cases": 276,
     "shapes": {
-      "table:backticks_quote_string": 167,
-      "db:backticks_quote_string": 99,
+      "table:backticks_quote_string": 177,
+      "db:backticks_quote_string": 106,
+      "0:select": 27,
       "expr:double_quote_string": 9
     },
     "examples": {
       "table:backticks_quote_string": "SELECT `a`.b",
       "db:backticks_quote_string": "SELECT `a`.`b`.`c`",
+      "0:select": "SELECT a;",
       "expr:double_quote_string": "SELECT \"q\", `a`.from.`a` x"
     }
   },
   "b2": {
-    "cases": 29,
+    "cases": 35,
     "shapes": {
+      "0:select": 6,
       "where:number": 8,
       "having:expr_list": 1,
       "having:unary_expr": 4,
@@ -28,6 +31,7 @@
       "having:function": 1
     },
     "examples": {
+      "0:select": "SELECT CASE WHEN a THEN 1 END;",
       "where:number": "SELECT CAST(a AS CHAR) FROM t AS x WHERE 1",
       "having:expr_list": "SELECT a FROM t HAVING a > 1, b < 2",
       "having:unary_expr": "SELECT a FROM t HAVING NOT a",
@@ -42,16 +46,20 @@
     }
   },
   "slice1": {
-    "cases": 5,
+    "cases": 31,
     "shapes": {
+      "0:select": 20,
+      "value:single_quote_string": 3,
       "where:number": 4,
-      "value:single_quote_string": 1,
-      "expr:single_quote_string": 1
+      "expr:single_quote_string": 4,
+      "right:single_quote_string": 1
     },
     "examples": {
+      "0:select": "SELECT 007 y,\n007;",
+      "value:single_quote_string": "SELECT\nConcat(true, 'hi') / -0.0 XOR +.5,\t-0.0 zz;",
       "where:number": "SELECT\n(col) WHERE 1",
-      "value:single_quote_string": "SELECT  (GREATEST(CEILING(), 'a''b')) AS Total, 'x' 'y' zz WHERE 1",
-      "expr:single_quote_string": "SELECT  (GREATEST(CEILING(), 'a''b')) AS Total, 'x' 'y' zz WHERE 1"
+      "expr:single_quote_string": "SELECT\tNOT NOT 'a''b',\r\n'a' AS alias_1;",
+      "right:single_quote_string": "SELECT 0.0000001 name,\t-(NOT -0) < 'a''b' name;"
     }
   }
 }

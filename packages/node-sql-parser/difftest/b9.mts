@@ -17,6 +17,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { isShowColumnsIndexes } from '../test/types/mysql/types.guard.ts'
+import { eachAst } from './guard-util.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
@@ -95,7 +96,7 @@ function checkInput(sql: string): string[] {
   const diff = firstDiff(fast, peggyValue)
   if (diff) out.push(`parse-mismatch at ${diff}: ${JSON.stringify(sql)}`)
   // The fast output equals Peggy's here, so a guard miss on both is a limit of the type guard.
-  if (!isShowColumnsIndexes(fast.ast)) {
+  if (!eachAst(fast.ast).every(isShowColumnsIndexes)) {
     if (isShowColumnsIndexes(peggyValue.ast)) {
       guardViolations += 1
       out.push(`guard-violation: ${JSON.stringify(sql)}`)

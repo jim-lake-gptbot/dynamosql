@@ -1,4 +1,4 @@
-import { NO_MATCH, isDerived, isGroup, isJsonTable, selectAst } from './ast'
+import { NO_MATCH, isDerived, isDual, isGroup, isJsonTable, selectAst } from './ast'
 import type { SelectInto } from './ast'
 import type {
   ColumnNode, ColumnRefNode, DerivedNode, ExprResult, Expr, FromItem, FromNode, GroupByModifier, GroupByNode, GroupNode, JoinKeyword,
@@ -14,7 +14,7 @@ import { numericLiteral } from './number'
 import { startsWithSelectOption, OBJECT_PROTOTYPE_NAMES } from './constants'
 import { parseExpression, parseAdditive } from './expressions'
 import { parseOrderByClause } from './orderby'
-import type { StringToken, Token } from './scanner'
+import type { StringToken, Token, WordToken } from './scanner'
 
 // Select-level grammar: the projection list, aliases, FROM and table references, the
 // WHERE, GROUP BY, HAVING, ORDER BY and LIMIT clauses, and the final column-list and
@@ -485,6 +485,15 @@ function parseJsonFromItem(p: FastSelectParser, join: JoinKeyword | null): JsonT
 // A parenthesized group is a join group (see parseJoinGroup).
 function parseJoin(p: FastSelectParser, join: JoinKeyword): FromItem | NoMatch {
   if (isJsonTableStart(p)) return parseJsonFromItem(p, join)
+  if (isWord(p.current(), 'LATERAL')) {
+    // Peggy copies the source spelling into `prefix`, and the type admits only 'LATERAL', so other casings decline.
+    if ((p.current() as WordToken).text !== 'LATERAL') return p.fail('lateral-case', p.current())
+    // Only a derived table takes LATERAL here. `LATERAL t` declines, as Peggy rejects it.
+    if (!isOp(p.peekAt(1), '(')) return p.fail('lateral-table', p.current())
+    if (isNaturalJoin(join) || join === 'STRAIGHT_JOIN') return p.fail('lateral-join-kind', p.current())
+    if (!lateralAllowed(p)) return p.fail('lateral-context', p.current())
+    return parseJoinDerived(p, join, true)
+  }
   if (isOp(p.current(), '(')) {
     // NATURAL and STRAIGHT_JOIN operands in parentheses are not modeled, so they decline.
     if (isNaturalJoin(join) || join === 'STRAIGHT_JOIN') return p.fail('join-kind-paren', p.current())
@@ -612,11 +621,32 @@ function groupTables(group: GroupNode): FromNode[] {
   return tables
 }
 
+// LATERAL is modeled only in a top-level FROM. Inside a derived table, a JOIN operand, an IN
+// subquery or a CREATE ... (SELECT ...) body, Peggy's lists are not pinned, so those decline.
+function lateralAllowed(p: FastSelectParser): boolean {
+  return p.derivedDepth === 0 && !p.joinOperand && p.subqueryDepth === 0 && !p.inCreateParen
+}
+
+// The comma form `, LATERAL (SELECT ...) alias`, with no join keys. The alias is required, and
+// the caller allows it only as the last FROM item. It counts as the list's one derived operand.
+function parseCommaLateral(p: FastSelectParser): FromItem | NoMatch {
+  p.index += 1
+  const operand = parseDerivedOperand(p, true)
+  if (operand === NO_MATCH) return NO_MATCH
+  const alias = parseAlias(p)
+  if (alias === NO_MATCH) return NO_MATCH
+  if (alias === null) return p.fail('derived-alias', p.current())
+  if (p.derivedJoinCount > 0) return p.fail('derived-multiple', p.current())
+  p.derivedJoinCount += 1
+  return { expr: operand.expr, as: alias, prefix: 'LATERAL' }
+}
+
 // A derived JOIN operand: `join_op (SELECT ...) alias [ON expr]`. The alias is required.
 // Peggy's JOIN rule for a parenthesized select requires the alias, and the grammar reads
 // `on` after it. USING is not modeled for a derived operand, so it declines.
 // LEFT and RIGHT need ON, as with a base table.
-function parseJoinDerived(p: FastSelectParser, join: JoinKeyword): FromItem | NoMatch {
+function parseJoinDerived(p: FastSelectParser, join: JoinKeyword, lateral = false): FromItem | NoMatch {
+  if (lateral) p.index += 1
   const operand = parseDerivedOperand(p, true)
   if (operand === NO_MATCH) return NO_MATCH
   const alias = parseAlias(p)
@@ -626,7 +656,8 @@ function parseJoinDerived(p: FastSelectParser, join: JoinKeyword): FromItem | No
   // That shape is not modeled, so a second derived JOIN operand declines.
   if (p.derivedJoinCount > 0) return p.fail('derived-multiple', p.current())
   p.derivedJoinCount += 1
-  const joined: DerivedNode = { expr: operand.expr, as: alias, join }
+  // Peggy puts `prefix: 'LATERAL'` after the alias and before the join keys.
+  const joined: DerivedNode = lateral ? { expr: operand.expr, as: alias, prefix: 'LATERAL', join } : { expr: operand.expr, as: alias, join }
   if (isWord(p.current(), 'USING')) return p.fail('derived-using', p.current())
   if (isWord(p.current(), 'ON')) {
     p.index += 1
@@ -679,6 +710,15 @@ function parseFrom(p: FastSelectParser, inDerived = false, parenClose = false): 
     const odbc = parseOdbcGroup(p, null)
     if (odbc === NO_MATCH) return NO_MATCH
     list.push(odbc)
+  } else if (isWord(p.current(), 'DUAL')) {
+    // A bare DUAL is the whole FROM list. Peggy emits { type: 'dual' }. A DUAL with an alias, a
+    // join, a comma or a qualifier declines, since its trailing tokens are not checked here.
+    const next = p.peekAt(1)
+    const ends = next === undefined || isWord(next, 'WHERE') || isWord(next, 'UNION') || isSelectTail(next) ||
+      (isOp(next, ')') && closeAtParen)
+    if (!ends) return p.fail('dual-context', next ?? null)
+    p.index += 1
+    return [{ type: 'dual' }]
   } else {
     const first = isJsonTableStart(p) ? parseJsonFromItem(p, null) : parseTableRef(p)
     if (first === NO_MATCH) return NO_MATCH
@@ -709,10 +749,22 @@ function parseFrom(p: FastSelectParser, inDerived = false, parenClose = false): 
     // The grammar nests a comma that follows a join without ON or with USING. Those cases
     // decline. A comma after a join with ON stays flat, and the grammar matches it.
     const previous = list[list.length - 1]
-    if (previous.join !== undefined && previous.on == null) return p.fail('join-comma', p.current())
+    if (!isDual(previous) && previous.join !== undefined && previous.on == null) return p.fail('join-comma', p.current())
     // A comma after an ODBC group is not pinned against the baseline, so it declines.
     if (isGroup(previous) && previous.odbc_outer_join === true) return p.fail('odbc-comma', p.current())
     p.index += 1
+    if (isWord(p.current(), 'LATERAL')) {
+      if ((p.current() as WordToken).text !== 'LATERAL') return p.fail('lateral-case', p.current())
+      // `t, LATERAL (SELECT ...) alias` is modeled only when the table is the sole plain item before the comma.
+      // The LATERAL derived table must then be the last FROM item.
+      if (list.length !== 1 || !isPlainItem(list[0]) || !isOp(p.peekAt(1), '(')) return p.fail('lateral-comma', p.current())
+      if (!lateralAllowed(p)) return p.fail('lateral-context', p.current())
+      const lateral = parseCommaLateral(p)
+      if (lateral === NO_MATCH) return NO_MATCH
+      list.push(lateral)
+      if (joinOperatorAt(p) !== null || isOp(p.current(), ',')) return p.fail('lateral-not-last', p.current())
+      break
+    }
     if (isOp(p.current(), '(')) return p.fail('derived-comma', p.current())
     if (list.some(isJsonTable) || isJsonTableStart(p)) return p.fail('json-comma', p.current())
     const ref = parseTableRef(p)
@@ -798,6 +850,10 @@ function parseSubqueryOperand(p: FastSelectParser): ExprResult {
   if (!isOp(p.current(), '(')) return p.fail('subquery', p.current())
   p.index += 1
   if (!isWord(p.current(), 'SELECT')) return p.fail('subquery-not-select', p.current())
+  // Peggy rejects a parenthesized first projection item in IN and `=` contexts, and in the scalar
+  // and EXISTS contexts its output keeps a parentheses_symbol that this path does not produce. Any
+  // subquery whose first item starts with `(` declines in every context.
+  if (isOp(p.peekAt(1), '(')) return p.fail('subquery-paren-first', p.peekAt(1))
   const inner = new FastSelectParser(p.stream)
   inner.index = p.index
   inner.subqueryDepth = p.subqueryDepth + 1
@@ -946,7 +1002,7 @@ function parseSelectStatement(p: FastSelectParser, inDerived = false, parenClose
     // table (nested). No comma list. Peggy's inner tableList and columnList would differ otherwise.
     if (from !== null) {
       const only = from[0]
-      if (from.length !== 1 || isGroup(only) || (!isDerived(only) && (only.as !== null || only.join !== undefined))) {
+      if (from.length !== 1 || isGroup(only) || (!isDerived(only) && !isDual(only) && (only.as !== null || only.join !== undefined))) {
         return p.fail('derived-inner-from', null)
       }
     }
@@ -968,7 +1024,7 @@ function parseSelectStatement(p: FastSelectParser, inDerived = false, parenClose
   if (hasBareStar && columns.length > 1) return p.fail('star-with-items', null)
   // A subquery's column entries keep the qualifiers they were parsed with. An alias in the
   // outer FROM would rewrite the outer entries only, so an aliased FROM with a subquery declines.
-  if (p.subqueryTables.length > 0 && from !== null && from.some((item) => isDerived(item) || (!isGroup(item) && item.as !== null))) {
+  if (p.subqueryTables.length > 0 && from !== null && from.some((item) => isDerived(item) || (!isGroup(item) && !isDual(item) && item.as !== null))) {
     return p.fail('subquery-alias', null)
   }
   // In a UNION chain, the earlier branches' FROM items come first, so the alias map and the
@@ -1016,6 +1072,8 @@ function finishColumnList(p: ParseContext, from: FromItem[] | null): ColumnListE
     const pairs: Array<[string, string]> = []
     if (isGroup(item)) {
       for (const inner of groupTables(item)) pairs.push([inner.table, inner.table])
+    } else if (isDual(item)) {
+      // DUAL is not a table, so it adds no alias entry.
     } else if (isDerived(item) || isJsonTable(item)) {
       pairs.push([item.as, item.as])
     } else {
@@ -1066,7 +1124,7 @@ function collectTables(from: FromItem[] | null, subqueryTables: readonly string[
   for (const name of subqueryTables) set.add(name)
   // A join group's tables are plain names, so they sit in FROM order with the plain tables.
   for (const item of from ?? []) {
-    if (isDerived(item) || isJsonTable(item)) continue
+    if (isDerived(item) || isJsonTable(item) || isDual(item)) continue
     if (isGroup(item)) {
       for (const inner of groupTables(item)) set.add(`select::${inner.db}::${inner.table}`)
     } else {
@@ -1148,7 +1206,7 @@ function parseUnionChain(stream: TokenStream, start: number): SelectParse | Sele
     // Peggy rewrites a qualifier only for entries parsed after its alias is registered. A chain
     // that has an alias and a qualified entry may differ from that order, so it declines.
     const chainFrom = [...fromSoFar, ...(result.from ?? [])]
-    const hasAlias = chainFrom.some((item) => !isGroup(item) && !isDerived(item) && item.as !== null)
+    const hasAlias = chainFrom.some((item) => !isGroup(item) && !isDerived(item) && !isDual(item) && item.as !== null)
     const hasQualifier = parser.columnList.some((entry) => entry.split('::')[1] !== 'null')
     if (hasAlias && hasQualifier) return { decline: { reason: 'union-alias-qualifier', pos: null, token: null } }
     // Link each branch to the next. The last branch is `result`. selectAst emits the links as

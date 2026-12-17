@@ -18,6 +18,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { isSelect, isDropTable, isInsert_Replace } from '../test/types/mysql/types.guard.ts'
+import { eachAst } from './guard-util.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
@@ -101,7 +102,7 @@ function checkInput(sql: string): string[] {
   if (fast === UNSUPPORTED) return out
   const diff = firstDiff(fast, peggyValue)
   if (diff) out.push(`parse-mismatch at ${diff}: ${JSON.stringify(sql)}`)
-  if (!guardFor(fast.ast)) {
+  if (!eachAst(fast.ast).every(guardFor)) {
     guardViolations += 1
     out.push(`guard-violation: ${JSON.stringify(sql)}`)
   }

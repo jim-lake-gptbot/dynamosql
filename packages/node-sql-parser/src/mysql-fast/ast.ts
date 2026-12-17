@@ -243,6 +243,8 @@ export interface DerivedNode {
     parentheses: true
   }
   as: string
+  // Set on a LATERAL derived table. Peggy keeps it after the alias and before the join keys.
+  prefix?: 'LATERAL'
   join?: JoinKeyword
   on?: Expr | null
 }
@@ -292,7 +294,17 @@ export type JsonTableColumn =
     on_error: null
   }
 
-export type FromItem = FromNode | DerivedNode | GroupNode | JsonTableNode
+// The bare `FROM DUAL` source. Peggy emits only the type, with no table name, so it is never
+// a plain table and contributes nothing to tableList.
+export interface DualNode {
+  type: 'dual'
+}
+
+export type FromItem = FromNode | DerivedNode | GroupNode | JsonTableNode | DualNode
+
+export function isDual(item: FromItem): item is DualNode {
+  return 'type' in item && item.type === 'dual'
+}
 
 export function isJsonTable(item: FromItem): item is JsonTableNode {
   return 'expr' in item && !Array.isArray(item.expr) && 'type' in item.expr && item.expr.type === 'json_table'

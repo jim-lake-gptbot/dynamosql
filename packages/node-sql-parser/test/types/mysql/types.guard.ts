@@ -1848,6 +1848,11 @@ export function isUpdate(obj: unknown): obj is Update {
                 isWith(e) as boolean
             )) &&
         typedObj["type"] === "update" &&
+        (typeof typedObj["priority"] === "undefined" ||
+            Array.isArray(typedObj["priority"]) &&
+            typedObj["priority"].every((e: any) =>
+                e === "low_priority"
+            )) &&
         (typeof typedObj["ignore"] === "undefined" ||
             typedObj["ignore"] === null ||
             typedObj["ignore"] === "ignore") &&

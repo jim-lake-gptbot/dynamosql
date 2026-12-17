@@ -582,6 +582,8 @@ export interface Insert_Replace {
 export interface Update {
   with: With[] | null;
   type: "update";
+  /** Lowercased modifiers: `["low_priority"]` for `UPDATE LOW_PRIORITY`, otherwise empty. */
+  priority?: "low_priority"[];
   /** Set when the statement is `UPDATE IGNORE`. */
   ignore?: "ignore" | null;
   table: Array<From | Dual> | null;

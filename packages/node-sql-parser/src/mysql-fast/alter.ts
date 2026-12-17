@@ -1,6 +1,7 @@
 import { NO_MATCH } from './ast'
 import type { ExprResult, NoMatch } from './ast'
 import { ParseContext } from './context'
+import { parseExpression } from './expressions'
 import { parseColumn } from './create-table'
 import type { CreateNode } from './create-table'
 import { identAt, parseTableName } from './insert'
@@ -49,7 +50,7 @@ export interface DescParse {
 
 class AlterParser extends ParseContext {
   parseExpr(): ExprResult {
-    return NO_MATCH
+    return parseExpression(this)
   }
 }
 

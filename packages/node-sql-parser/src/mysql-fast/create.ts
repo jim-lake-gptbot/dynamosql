@@ -6,6 +6,7 @@ import { parseParenSelectAt, parseSelectAt } from './select'
 import { parseTableName } from './insert'
 import { parseCreateBody } from './create-table'
 import type { CreateNode } from './create-table'
+import { parseExpression } from './expressions'
 import { parseCreateDatabase, parseCreateIndex } from './create-db-index'
 import type { CreateDatabaseParse, CreateIndexParse } from './create-db-index'
 import type { DeclineInfo } from './scanner'
@@ -48,7 +49,7 @@ export interface CreateTableParse {
 
 class CreateParser extends ParseContext {
   parseExpr(): ExprResult {
-    return NO_MATCH
+    return parseExpression(this)
   }
 }
 
@@ -130,7 +131,7 @@ function parseColumnDefinitions(
 ): CreateParse | NoMatch {
   const body = parseCreateBody(p)
   if (body === NO_MATCH) return NO_MATCH
-  if (!p.atEnd()) return parseColumnSelectTail(p, name, temporary, ifNotExists, body.definitions)
+  if (!p.atEnd()) return parseColumnSelectTail(p, name, temporary, ifNotExists, body.definitions, body.tableOptions)
   return {
     tableList: [`create::${name.db}::${name.table}`],
     columnList: p.columnList,
@@ -158,6 +159,7 @@ function parseColumnSelectTail(
   temporary: CreateAst['temporary'],
   ifNotExists: CreateAst['if_not_exists'],
   definitions: CreateNode[],
+  tableOptions: CreateAst['table_options'],
 ): CreateParse | NoMatch {
   let ignoreReplace: CreateAst['ignore_replace'] = null
   if (isWord(p.current(), 'IGNORE')) {
@@ -202,7 +204,7 @@ function parseColumnSelectTail(
       as: asKeyword,
       query_expr: selectAst(body),
       create_definitions: definitions,
-      table_options: null,
+      table_options: tableOptions,
     },
   }
 }

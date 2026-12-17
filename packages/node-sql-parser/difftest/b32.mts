@@ -30,6 +30,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { isCreateTable } from '../test/types/mysql/types.guard.ts'
+import { eachAst } from './guard-util.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
@@ -175,7 +176,7 @@ function check(sql: string, deep: boolean): { problems: Problem[], fastHit: bool
     const astDiff = firstDiff((fastOut.value as { ast: unknown }).ast, basAstify.ok ? basAstify.value : undefined)
     if (astDiff) add({ kind: 'fast-astify-value', detail: `ast${astDiff.slice(1)}` })
     const fast = fastOut.value as { ast: unknown, tableList: unknown, columnList: unknown }
-    if (!isCreateTable(fast.ast)) {
+    if (!eachAst(fast.ast).every(isCreateTable)) {
       const peggyAst = basParse.ok ? (basParse.value as { ast: unknown }).ast : undefined
       if (isCreateTable(peggyAst)) {
         add({ kind: 'guard-violation', detail: 'handled CREATE TABLE fails isCreateTable' })

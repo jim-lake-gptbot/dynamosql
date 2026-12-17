@@ -182,9 +182,56 @@ function declineWith(diag: Diag | undefined, reason: string, pos: number | null,
   return UNSUPPORTED
 }
 
-export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): SelectResult | DropResult | DropDatabaseResult | InsertResult | UpdateResult | DeleteResult | CreateResult | ShowResult | UseResult | SetResult | TransactionResult | AlterTableParse | OptimizeParse | DescParse | Unsupported {
+type FastResult = SelectResult | DropResult | DropDatabaseResult | InsertResult | UpdateResult | DeleteResult | CreateResult | ShowResult | UseResult | SetResult | TransactionResult | AlterTableParse | OptimizeParse | DescParse
+
+// A statement ended by `;`. Peggy wraps its ast in a one-element array, so `ast` becomes A[].
+type Wrap<T> = T extends { ast: infer A } ? Omit<T, 'ast'> & { ast: A[] } : never
+type TerminatedResult = Wrap<FastResult>
+
+// Client wrapping that the wrapper removes before the statement parsers run. `text` is the statement.
+// `terminated` is true when a `;` ended it. Peggy then returns `ast` as a one-element array.
+interface Stripped {
+  text: string
+  terminated: boolean
+}
+
+// Removes leading `/* ... */` comments and one `;` that is the last non-whitespace character.
+// A leading `/*!` (version comment) or `/*+` (hint) is left in place, so it still declines.
+// A comment with no closing `*/` returns null. Nothing else is removed. A `;` that ends the text
+// inside a string or comment is not the last character of a complete statement, so the statement
+// parser declines the stripped text. Peggy ends a comment at the first `*/`, as this does.
+function stripClientWrapping(input: string): Stripped | null {
+  let start = 0
+  const len = input.length
+  for (;;) {
+    let pos = start
+    while (pos < len && SPACE_CODES.has(input.charCodeAt(pos))) pos += 1
+    if (input.charCodeAt(pos) !== 47 || input.charCodeAt(pos + 1) !== 42) break // '/*'
+    const next = input.charCodeAt(pos + 2)
+    if (next === 33 || next === 43) break // '/*!' or '/*+' stay in the text and decline
+    const close = input.indexOf('*/', pos + 2)
+    if (close < 0) return null
+    start = close + 2
+  }
+  let end = len
+  while (end > start && SPACE_CODES.has(input.charCodeAt(end - 1))) end -= 1
+  if (end > start && input.charCodeAt(end - 1) === 59) { // ';'
+    return { text: input.slice(start, end - 1), terminated: true }
+  }
+  return { text: input.slice(start), terminated: false }
+}
+
+export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): FastResult | TerminatedResult | Unsupported {
   if (typeof input !== 'string') return declineWith(diag, 'not-string', null, null)
   if (!isDefaultOptions(parseOptions)) return declineWith(diag, 'options', null, null)
+  const stripped = stripClientWrapping(input)
+  if (stripped === null) return declineWith(diag, 'comment', null, null)
+  const result = tryFastStatement(stripped.text, diag)
+  if (result === UNSUPPORTED || !stripped.terminated) return result
+  return { ...result, ast: [result.ast] } as TerminatedResult
+}
+
+function tryFastStatement(input: string, diag?: Diag): FastResult | Unsupported {
   const lead = leadingKeyword(input)
   if (lead === 'DROP') return tryDrop(input, diag)
   if (lead === 'ALTER') return tryAlter(input, diag)

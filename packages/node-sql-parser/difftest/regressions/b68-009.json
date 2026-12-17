@@ -1,0 +1,5 @@
+{
+  "sql": "select t1.id as t1_id, d.x as x from mem_lateral.t1 right join lateral (select t2.x as x from mem_lateral.t2) d on true",
+  "kind": "parse-default",
+  "detail": "candidate public result differs from baseline"
+}

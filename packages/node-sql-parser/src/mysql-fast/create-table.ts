@@ -232,8 +232,11 @@ function parseColumnOptions(p: ParseContext, inAlter: boolean): CreateNode | NoM
       p.index += 1
     } else if (token.upper === 'DEFAULT') {
       if ('default_val' in opts) return p.fail('column-option', token)
-      const value = parseDefaultValue(p, !inAlter)
+      const value = parseDefaultValue(p)
       if (value === NO_MATCH) return NO_MATCH
+      // Peggy attaches a COLLATE that directly follows the default value to that value node
+      // (`default_val.value.collate`), not to the column. The fast path declines that shape.
+      if (isWord(p.current(), 'COLLATE')) return p.fail('column-option', p.current())
       opts.default_val = { type: 'default', value }
     } else if (token.upper === 'AUTO_INCREMENT') {
       if ('auto_increment' in opts) return p.fail('column-option', token)
@@ -299,45 +302,58 @@ function parseColumnOptions(p: ParseContext, inAlter: boolean): CreateNode | NoM
   return opts
 }
 
-// DEFAULT and its value. The value is a literal, or one literal inside a single pair of
-// parentheses, as in DEFAULT (1). The parenthesized form is accepted for CREATE TABLE only. ALTER
-// ADD declines it, since its shape is not verified there.
-function parseDefaultValue(p: ParseContext, parenAllowed: boolean): CreateNode | NoMatch {
+// DEFAULT and its value. A bare literal (see parseDefaultLiteral), or a parenthesized expression
+// read by the expression parser, as in DEFAULT (a + 1). The expression parser sets parentheses on
+// the inner node, as Peggy does. A parenthesized SELECT and a row constructor decline.
+function parseDefaultValue(p: ParseContext): CreateNode | NoMatch {
   p.index += 1
-  if (!isOp(p.current(), '(')) return parseDefaultLiteral(p, false)
-  if (!parenAllowed) return p.fail('default-value', p.current())
-  p.index += 1
-  const value = parseDefaultLiteral(p, true)
+  if (!isOp(p.current(), '(')) return parseDefaultLiteral(p)
+  if (isWord(p.peekAt(1), 'SELECT')) return p.fail('default-value', p.peekAt(1))
+  const value = p.parseExpr()
   if (value === NO_MATCH) return NO_MATCH
-  if (!isOp(p.current(), ')')) return p.fail('default-value', p.current())
-  p.index += 1
-  return { ...value, parentheses: true }
+  if ((value as unknown as { type: string }).type === 'expr_list') return p.fail('default-value', p.current())
+  return value as unknown as CreateNode
 }
 
-// NULL, CURRENT_TIMESTAMP (uppercase, no parentheses), a signed or unsigned number, or a
-// single-quoted string, read at the current token. Inside parentheses, CURRENT_TIMESTAMP declines
-// because its parenthesized shape is not verified. The value of a string is its text between the
-// quotes, unchanged, as Peggy keeps it. A string followed directly by another string declines.
-function parseDefaultLiteral(p: ParseContext, inParens: boolean): CreateNode | NoMatch {
+// NULL, TRUE, FALSE, CURRENT_TIMESTAMP with optional precision, a signed or unsigned number, a
+// single-quoted or double-quoted string, or a bit string, read at the current token. The value of
+// a string is its text between the quotes, unchanged, as Peggy keeps it. A string followed directly
+// by another string declines.
+function parseDefaultLiteral(p: ParseContext): CreateNode | NoMatch {
   const token = p.current()
   if (token?.kind === 'string' && token.text.startsWith("'")) {
     p.index += 1
     return { type: 'single_quote_string', value: token.text.slice(1, -1) }
+  }
+  if (token?.kind === 'dq') {
+    if (p.peekAt(1)?.kind === 'dq') return p.fail('double-quote', p.peekAt(1))
+    p.index += 1
+    return { type: 'double_quote_string', value: token.value }
+  }
+  if (token?.kind === 'lit' && token.type === 'bit_string') {
+    p.index += 1
+    return { type: 'bit_string', prefix: null, value: token.value }
   }
   const word = token?.kind === 'word' ? token.text : null
   if (word === 'NULL') {
     p.index += 1
     return { type: 'null', value: null }
   }
-  if (word === 'CURRENT_TIMESTAMP') {
-    if (inParens) return p.fail('default-value', token)
-    if (isOp(p.peekAt(1), '(')) return p.fail('default-value', p.peekAt(1))
+  if (token?.kind === 'word' && (token.upper === 'TRUE' || token.upper === 'FALSE')) {
+    p.index += 1
+    return { type: 'bool', value: token.upper === 'TRUE' }
+  }
+  if ((word === 'CURRENT_TIMESTAMP' || word === 'LOCALTIMESTAMP') && !isOp(p.peekAt(1), '(')) {
     p.index += 1
     return {
       type: 'function',
-      name: { name: [{ type: 'origin', value: 'CURRENT_TIMESTAMP' }] },
+      name: { name: [{ type: 'origin', value: word }] },
       over: null,
     }
+  }
+  if (word === 'CURRENT_TIMESTAMP' || word === 'NOW') {
+    if (!isOp(p.peekAt(1), '(')) return p.fail('default-value', p.peekAt(1))
+    return parseTimestampCall(p, word)
   }
   if (isOp(token, '-')) {
     // Peggy reads `-1` as one signed number only when the digits touch the sign. `- 1` is a unary
@@ -356,7 +372,27 @@ function parseDefaultLiteral(p: ParseContext, inParens: boolean): CreateNode | N
 }
 
 
-// One column: name, type, options. The caller has not read the name yet.
+// CURRENT_TIMESTAMP(), or CURRENT_TIMESTAMP(n) with one plain integer precision, as Peggy builds
+// it: name type default, the args expr_list, and over null. The caller has checked that `(` follows
+// the name. Any other argument declines.
+function parseTimestampCall(p: ParseContext, fnName: string): CreateNode | NoMatch {
+  const arg = p.peekAt(2)
+  const name = { name: [{ type: 'default', value: fnName }] }
+  if (isOp(arg, ')')) {
+    p.index += 3
+    return { type: 'function', name, args: { type: 'expr_list', value: [] }, over: null }
+  }
+  if (arg?.kind !== 'number' || arg.parts.dot || arg.parts.exp) return p.fail('default-value', arg)
+  if (!isOp(p.peekAt(3), ')')) return p.fail('default-value', p.peekAt(3))
+  p.index += 4
+  return {
+    type: 'function',
+    name,
+    args: { type: 'expr_list', value: [numericLiteral('', arg.parts)] },
+    over: null,
+  }
+}
+
 export function parseColumn(p: ParseContext, inAlter = false): CreateNode | NoMatch {
   const name = identAt(p, p.current())
   if (name === NO_MATCH) return NO_MATCH
@@ -368,9 +404,11 @@ export function parseColumn(p: ParseContext, inAlter = false): CreateNode | NoMa
   p.index += 1
   const definition = parseDataType(p, typeToken.upper, rule)
   if (definition === NO_MATCH) return NO_MATCH
+  // Peggy adds the select entry before the option expressions, which can name other columns, and
+  // the create entry after them.
+  p.addColumnEntry(`select::null::${name}`)
   const opts = parseColumnOptions(p, inAlter)
   if (opts === NO_MATCH) return NO_MATCH
-  p.addColumnEntry(`select::null::${name}`)
   p.addColumnEntry(`create::null::${name}`)
   return {
     column: { type: 'column_ref', table: null, column: name, collate: null },
@@ -481,12 +519,22 @@ function parseTableUnique(p: ParseContext): CreateNode | NoMatch {
 // uppercase. The auto-increment value is an unsigned integer with no leading zero.
 function parseTableOption(p: ParseContext): CreateNode | NoMatch {
   const keyword = p.current()
-  if (!isWord(keyword, 'ENGINE') && !isWord(keyword, 'AUTO_INCREMENT')) return p.fail('table-option', keyword)
+  if (!isWord(keyword, 'ENGINE') && !isWord(keyword, 'AUTO_INCREMENT') && !isWord(keyword, 'COMMENT')) {
+    return p.fail('table-option', keyword)
+  }
   p.index += 1
   let symbol: '=' | null = null
   if (isOp(p.current(), '=')) {
     symbol = '='
     p.index += 1
+  }
+  // COMMENT takes a single-quoted string with no quote or backslash inside, as the column option does.
+  // The value keeps the quotes, as Peggy's raw text does.
+  if (isWord(keyword, 'COMMENT')) {
+    const token = p.current()
+    if (plainStringAt(token) === null) return p.fail('table-option', token)
+    p.index += 1
+    return { keyword: 'comment', symbol, value: token?.text }
   }
   if (isWord(keyword, 'ENGINE')) {
     const value = p.current()
@@ -511,7 +559,8 @@ function parseTableOptions(p: ParseContext): CreateNode[] | NoMatch {
     const option = parseTableOption(p)
     if (option === NO_MATCH) return NO_MATCH
     options.push(option)
-    if (p.atEnd()) break
+    // The options end at the select tail. A comma directly before the tail is not accepted, as Peggy rejects it.
+    if (p.atEnd() || startsSelectTail(p.current())) break
     if (isOp(p.current(), ',')) p.index += 1
   }
   return options

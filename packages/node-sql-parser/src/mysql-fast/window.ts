@@ -27,7 +27,7 @@ export const WINDOW_FUNCTIONS: ReadonlySet<string> = new Set([
 function parseFrameClause(p: ParseContext, unit: 'rows' | 'range'): Record<string, unknown> | NoMatch {
   if (isWord(p.current(), 'BETWEEN')) {
     p.index += 1
-    const start = parseFrameBound(p, false)
+    const start = parseFrameBound(p, true)
     if (start === NO_MATCH) return NO_MATCH
     if (!isWord(p.current(), 'AND')) return p.fail('window', p.current())
     p.index += 1
@@ -45,8 +45,8 @@ function parseFrameClause(p: ParseContext, unit: 'rows' | 'range'): Record<strin
   return { type: unit, expr: bound }
 }
 
-// PRECEDING, or FOLLOWING when allowed. Peggy rejects FOLLOWING as the start bound of BETWEEN
-// and as a single bound, so those positions pass allowFollowing as false.
+// PRECEDING, or FOLLOWING when allowed. Peggy rejects FOLLOWING in a single bound, so that
+// position passes allowFollowing as false. BETWEEN allows it at both ends.
 function isDirection(token: Token | undefined, allowFollowing: boolean): token is WordToken {
   return isWord(token, 'PRECEDING') || (allowFollowing && isWord(token, 'FOLLOWING'))
 }
@@ -68,6 +68,8 @@ function parseFrameBound(p: ParseContext, allowFollowing: boolean): Record<strin
     return { type: 'origin', value: `UNBOUNDED ${direction.upper}` }
   }
   if (token?.kind === 'number' && /^(0|[1-9][0-9]*)$/.test(token.text)) {
+    // Peggy emits a bigint node at and above MAX_SAFE_INTEGER, so those bounds decline.
+    if (BigInt(token.text) >= BigInt(Number.MAX_SAFE_INTEGER)) return p.fail('window', token)
     const direction = p.peekAt(1)
     if (!isDirection(direction, allowFollowing)) return p.fail('window', direction)
     p.index += 2
@@ -92,6 +94,7 @@ export function parseOverClause(p: ParseContext): Record<string, unknown> | null
   if (!isOp(p.current(), '(')) return p.fail('window', p.current())
   p.index += 1
   let partitionby: Array<{ expr: Expr, as: null }> | null = null
+  const keysStart = p.index
   if (isWord(p.current(), 'PARTITION') && isWord(p.peekAt(1), 'BY')) {
     p.index += 2
     partitionby = []
@@ -105,6 +108,11 @@ export function parseOverClause(p: ParseContext): Record<string, unknown> | null
   }
   const orderby = parseOrderByClause(p)
   if (orderby === NO_MATCH) return NO_MATCH
+  // Peggy adds string literals in PARTITION BY and ORDER BY to columnList, and the fast path does not
+  // reproduce that order yet, so any string token in the key list declines.
+  for (let i = keysStart; i < p.index; i += 1) {
+    if (p.tokenAt(i)?.kind === 'string') return p.fail('window', p.tokenAt(i))
+  }
   let frame: Record<string, unknown> | null = null
   const unitToken = p.current()
   if (isWord(unitToken, 'ROWS') || isWord(unitToken, 'RANGE')) {

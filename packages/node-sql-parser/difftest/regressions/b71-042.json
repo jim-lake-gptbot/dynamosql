@@ -1,0 +1,5 @@
+{
+  "sql": "CREATE TEMPORARY TABLE dt_now AS SELECT NOW() AS a1, NOW(3) AS a2, NOW(6) AS a3, CURRENT_TIMESTAMP AS a4, CURRENT_TIMESTAMP(2) AS a5, LOCALTIME() AS a6, LOCALTIMESTAMP(4) AS a7, SYSDATE() AS a8, SYSDATE(5) AS a9, CURDATE() AS a10, CURRENT_DATE AS a11, CURTIME() AS a12, CURTIME(2) AS a13, CURRENT_TIME(6) AS a14, UNIX_TIMESTAMP() AS a15",
+  "kind": "parse-default",
+  "detail": "candidate public result differs from baseline"
+}

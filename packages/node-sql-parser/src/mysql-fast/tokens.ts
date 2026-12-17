@@ -2,11 +2,13 @@ import { lexToken, lexError, LEX_END, LEX_FAIL } from './scanner'
 import type { DeclineInfo, Token, WordToken, OperatorToken } from './scanner'
 
 export function isWord(token: Token | undefined, upper: string): token is WordToken {
-  return Boolean(token) && token?.kind === 'word' && token.upper === upper
+  if (!token) return false
+  return token.kind === 'word' && token.upper === upper
 }
 
 export function isOp(token: Token | undefined, text: string): token is OperatorToken {
-  return Boolean(token) && token?.kind === 'op' && token.text === text
+  if (!token) return false
+  return token.kind === 'op' && token.text === text
 }
 
 // Lazy token source. A token is read from the input only when the parser asks for it, and
@@ -25,6 +27,7 @@ export class TokenStream {
   }
 
   at(index: number): Token | undefined {
+    if (index < this.buffer.length) return this.buffer[index]
     while (this.buffer.length <= index && !this.done) {
       const next = lexToken(this.input, this.scanPos, this.buffer[this.buffer.length - 1])
       if (next === LEX_END) {

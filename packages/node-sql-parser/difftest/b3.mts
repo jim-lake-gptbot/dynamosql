@@ -18,6 +18,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { isSelect, isDropTable, isDropDatabase } from '../test/types/mysql/types.guard.ts'
+import { eachAst } from './guard-util.mts'
 import { recordTypesIssue } from './types-issue.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -108,7 +109,7 @@ function checkInput(sql: string): string[] {
   const peggyType = peggyValue.ast?.type
   const isDrop = peggyType === 'drop'
   const typesIssue = isDrop ? false : recordTypesIssue('b3', sql, peggyValue.ast)
-  if (!typesIssue && !guardFor(fast.ast)) {
+  if (!typesIssue && !eachAst(fast.ast).every(guardFor)) {
     guardViolations += 1
     out.push(`guard-violation: ${JSON.stringify(sql)}`)
   }

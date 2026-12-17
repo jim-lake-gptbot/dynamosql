@@ -16,6 +16,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
+import { eachAst } from './guard-util.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
@@ -95,7 +96,7 @@ function checkInput(sql: string): string[] {
   if (diff) out.push(`parse-mismatch at ${diff}: ${JSON.stringify(sql)}`)
   // The fast output equals Peggy's here, so a guard miss on both is a limit of the type guard
   // (for example, isSelect does not accept a numeric WHERE). Count it as a type issue, not a failure.
-  if (!isSelect(fast.ast)) {
+  if (!eachAst(fast.ast).every(isSelect)) {
     if (isSelect(peggyValue.ast)) {
       guardViolations += 1
       out.push(`guard-violation: ${JSON.stringify(sql)}`)

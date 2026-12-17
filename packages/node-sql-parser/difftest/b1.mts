@@ -21,6 +21,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BASELINE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
+import { eachAst } from './guard-util.mts'
 import { recordTypesIssue, typesIssueTotals, writeTypesIssues } from './types-issue.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -100,7 +101,7 @@ function checkInput(sql: string): string[] {
   }
   // Peggy output that fails the guard is a types issue (recorded, not checked). Handled output
   // must pass the guard whenever Peggy's does. Exact match is enforced above.
-  if (!recordTypesIssue('b1', sql, peggyValue.ast) && !isSelect(fast.ast)) failures.push(`guard-violation: ${JSON.stringify(sql)}`)
+  if (!recordTypesIssue('b1', sql, peggyValue.ast) && !eachAst(fast.ast).every(isSelect)) failures.push(`guard-violation: ${JSON.stringify(sql)}`)
   if (!isStringArray(fast.tableList) || !isStringArray(fast.columnList)) failures.push(`list-type: ${JSON.stringify(sql)}`)
   const peggyAst = peggyAstify(sql)
   const fastAst = tryFast(sql, candOpts) as any

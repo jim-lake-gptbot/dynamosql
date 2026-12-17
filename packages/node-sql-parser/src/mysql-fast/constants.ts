@@ -3,7 +3,7 @@
 // Generic functions that reach the final proc_func_name alternative of func_call
 // in pegjs/mysql.pegjs. No special-form alternative matches these names.
 export const SIMPLE_FUNCTIONS: ReadonlySet<string> = new Set([
-  'ABS', 'ACOS', 'ADDTIME', 'AES_DECRYPT', 'AES_ENCRYPT', 'ANY_VALUE', 'ASCII', 'ASIN', 'ATAN',
+  'ABS', 'ACOS', 'ADDTIME', 'AES_DECRYPT', 'AES_ENCRYPT', 'ANY_VALUE', 'ASCII', 'ASIN', 'ATAN', 'CURRENT_ROLE', 'ROW',
   'ATAN2', 'BENCHMARK', 'BIN', 'BIN_TO_UUID', 'BIT_COUNT', 'BIT_LENGTH', 'CEIL', 'CEILING', 'CHAR',
   'CHARACTER_LENGTH', 'CHARSET', 'CHAR_LENGTH', 'COALESCE', 'COERCIBILITY', 'COLLATION', 'COMPRESS',
   'CONCAT', 'CONCAT_WS', 'CONNECTION_ID', 'CONV', 'CONVERT_TZ', 'COS', 'COT', 'CRC32', 'CURDATE',
@@ -48,7 +48,7 @@ export function startsWithSelectOption(upper: string): boolean {
   return false
 }
 
-export const CAST_TARGETS: ReadonlySet<string> = new Set(['CHAR', 'SIGNED', 'UNSIGNED', 'DECIMAL', 'DATE', 'DATETIME', 'DOUBLE', 'TIME', 'JSON'])
+export const CAST_TARGETS: ReadonlySet<string> = new Set(['CHAR', 'SIGNED', 'UNSIGNED', 'DECIMAL', 'DATE', 'DATETIME', 'DOUBLE', 'TIME', 'JSON', 'BINARY', 'YEAR', 'FLOAT', 'REAL'])
 
 export const COMPARISON_OPS: ReadonlySet<string> = new Set(['<=>', '>=', '>', '<=', '<>', '<', '=', '!='])
 // Names that a plain object inherits from Object.prototype. See finishColumnList.

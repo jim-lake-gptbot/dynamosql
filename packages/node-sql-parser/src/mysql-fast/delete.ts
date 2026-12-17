@@ -5,15 +5,16 @@ import { TokenStream, isWord } from './tokens'
 import { OBJECT_PROTOTYPE_NAMES } from './constants'
 import { parseExpression } from './expressions'
 import { isDualPrefix, parseTableName } from './insert'
-import { parseLimitClause, parseOrderByClause, parseWhere } from './select'
+import { parseAlias, parseLimitClause, parseOrderByClause, parseWhere } from './select'
 import type { DeclineInfo } from './scanner'
 
 // DELETE for the subset:
 //   DELETE FROM tbl [WHERE expr] [ORDER BY ...] [LIMIT ...]
-// tbl is `name` or `db.name`, each a bare non-reserved word or a backtick identifier. Column
-// references in WHERE and ORDER BY must be unqualified, or qualified by the table name itself.
+// tbl is `name` or `db.name`, each a bare non-reserved word or a backtick identifier, with an
+// optional alias (with or without AS). Column references in WHERE and ORDER BY must be unqualified,
+// or qualified by the table name or the alias.
 //
-// Declines: QUICK, LOW_PRIORITY, IGNORE, PARTITION, USING, a table alias, the target-list form,
+// Declines: QUICK, LOW_PRIORITY, IGNORE, PARTITION, USING, the target-list form,
 // a table named by an Object.prototype member, a trailing `;`, and anything the expression
 // grammar declines.
 
@@ -23,8 +24,8 @@ export interface DeleteAst {
   priority: never[]
   quick: null
   ignore: null
-  table: Array<{ db: string | null, table: string, as: null, addition: true }>
-  from: Array<{ db: string | null, table: string, as: null }>
+  table: Array<{ db: string | null, table: string, as: string | null, addition: true }>
+  from: Array<{ db: string | null, table: string, as: string | null }>
   using: null
   where: Expr | null
   orderby: OrderByItem[] | null
@@ -38,15 +39,28 @@ export interface DeleteParse {
 }
 
 // Column entries from expressions are `select::<qualifier>::<column>`. An unqualified reference
-// has the qualifier `null`. A qualified reference must name the table itself, which needs no
-// alias rewrite. Any other shape declines.
-function checkQualifiers(p: ParseContext, table: string): NoMatch | null {
+// has the qualifier `null`. A qualifier must be the table name or the alias. Any other shape declines.
+function checkQualifiers(p: ParseContext, table: string, alias: string | null): NoMatch | null {
   for (const entry of p.columnList) {
     const parts = entry.split('::')
     if (parts.length !== 3) return p.fail('column-shape', null)
-    if (parts[1] !== 'null' && parts[1] !== table) return p.fail('qualified-column', null)
+    if (parts[1] === 'null' || parts[1] === table || parts[1] === alias) continue
+    return p.fail('qualified-column', null)
   }
   return null
+}
+
+// Peggy's columnList names an alias qualifier by the table name. Entries that become equal are
+// kept once, at the first position.
+function rewriteAliasQualifiers(p: ParseContext, table: string, alias: string): void {
+  const rewritten: string[] = []
+  for (const entry of p.columnList) {
+    const parts = entry.split('::')
+    const next = parts[1] === alias ? `${parts[0]}::${table}::${parts[2]}` : entry
+    if (!rewritten.includes(next)) rewritten.push(next)
+  }
+  p.columnList.length = 0
+  p.columnList.push(...rewritten)
 }
 
 // Reads the whole DELETE statement. Returns NO_MATCH with the first decline recorded on p.
@@ -65,8 +79,10 @@ function parseDeleteStatement(p: ParseContext): DeleteParse | NoMatch {
   const name = parseTableName(p)
   if (name === NO_MATCH) return NO_MATCH
   if (OBJECT_PROTOTYPE_NAMES.has(name.table)) return p.fail('prototype-name', null)
-  // An alias, PARTITION, USING or a comma list all decline here, because the next token must be
-  // WHERE, ORDER, LIMIT or the end of input.
+  // PARTITION, USING or a comma list all decline here, because the next token must be WHERE, ORDER,
+  // LIMIT or the end of input.
+  const alias = parseAlias(p)
+  if (alias === NO_MATCH) return NO_MATCH
   let where: Expr | null = null
   if (isWord(p.current(), 'WHERE')) {
     p.index += 1
@@ -79,15 +95,16 @@ function parseDeleteStatement(p: ParseContext): DeleteParse | NoMatch {
   const limit = parseLimitClause(p)
   if (limit === NO_MATCH) return NO_MATCH
   if (!p.atEnd()) return p.fail('trailing-token', p.current())
-  if (checkQualifiers(p, name.table) === NO_MATCH) return NO_MATCH
+  if (checkQualifiers(p, name.table, alias) === NO_MATCH) return NO_MATCH
+  if (alias !== null) rewriteAliasQualifiers(p, name.table, alias)
   const ast: DeleteAst = {
     with: null,
     type: 'delete',
     priority: [],
     quick: null,
     ignore: null,
-    table: [{ db: name.db, table: name.table, as: null, addition: true }],
-    from: [{ db: name.db, table: name.table, as: null }],
+    table: [{ db: name.db, table: name.table, as: alias, addition: true }],
+    from: [{ db: name.db, table: name.table, as: alias }],
     using: null,
     where,
     orderby,

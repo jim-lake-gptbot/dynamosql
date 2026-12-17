@@ -5,8 +5,9 @@ import type { DoubleQuoteToken } from './scanner'
 import { isWord, isOp } from './tokens'
 import RESERVED_WORDS from './reserved-words'
 import { numericLiteral } from './number'
+import { parseCollateSuffix } from './collate'
 import { COMPARISON_OPS, UNARY_OPS, AGGREGATE_FUNCTIONS, STAT_AGGREGATE_FUNCTIONS, OBJECT_PROTOTYPE_NAMES } from './constants'
-import { parseFunction, parseDefaultFunction, parseUtcFunction, UTC_FUNCTIONS, parseAggregate, parseStatAggregate, parseCast, parseCase, parseIntervalExpr, parseJsonValue, parseTimestampDiff, parseTrim, parsePosition, parseExtract, parseConvert, parseGroupConcat, parseArgFunction } from './functions'
+import { parseFunction, parseDefaultFunction, parseUtcFunction, UTC_FUNCTIONS, parseCurrentTimeFunction, CURRENT_TIME_FUNCTIONS,parseAggregate, parseStatAggregate, parseCast, parseCase, parseIntervalExpr, parseJsonValue, parseTimestampDiff, parseTrim, parsePosition, parseExtract, parseConvert, parseGroupConcat, parseArgFunction, parseNotCall } from './functions'
 import type { WordToken, Token, VariableToken, LiteralToken } from './scanner'
 
 type OperatorMatcher = (token: Token | undefined) => string | null
@@ -32,7 +33,7 @@ export function parseExpression(p: ParseContext): ExprResult {
 // Words that continue an expression at some level: the logical operators, the comparison
 // predicates, and DIV and MOD.
 const OPERATOR_WORDS: ReadonlySet<string> = new Set([
-  'OR', 'XOR', 'AND', 'NOT', 'IS', 'BETWEEN', 'IN', 'LIKE', 'DIV', 'MOD', 'MEMBER', 'REGEXP', 'RLIKE',
+  'OR', 'XOR', 'AND', 'NOT', 'IS', 'BETWEEN', 'IN', 'LIKE', 'SOUNDS', 'DIV', 'MOD', 'MEMBER', 'REGEXP', 'RLIKE',
 ])
 
 // False when no level's operator loop can take this token, so the operand is the whole
@@ -161,8 +162,8 @@ function parseNot(p: ParseContext): ExprResult {
     if (!subqueryFollowOk(p.current())) return p.fail('exists-follow', p.current())
     return unaryNode('NOT EXISTS', { ...subquery, parentheses: true } as Expr)
   }
-  // `NOT (` is parsed as a function call named NOT, so it declines.
-  if (isOp(p.peekAt(1), '(')) return p.fail('function-not', token)
+  // `NOT (` is a function call named NOT, a primary, so it goes through the comparison level.
+  if (isOp(p.peekAt(1), '(')) return parseComparison(p)
   // `NOT .5e1` is a column reference (table NOT, column 5e1) in Peggy.
   const next = p.peekAt(1)
   if (next && next.kind === 'number' && next.parts.intDigits === '' && next.parts.exp) {
@@ -252,25 +253,18 @@ function comparisonFrom(p: ParseContext, first: Expr): ExprResult {
     } else if (isWord(token, 'LIKE') || (isWord(token, 'NOT') && isWord(p.peekAt(1), 'LIKE'))) {
       const negated = isWord(token, 'NOT')
       p.index += negated ? 2 : 1
-      // One single-quoted or double-quoted pattern is in the subset. Adjacent strings, COLLATE
-      // after the pattern, other literal kinds, and column or expression operands decline, and so
-      // does ESCAPE.
-      const pattern = p.current()
-      if (!pattern || (pattern.kind !== 'string' && pattern.kind !== 'dq')) {
-        return p.fail('like-operand', pattern)
-      }
-      const after = p.peekAt(1)
-      if (after && (after.kind === 'string' || after.kind === 'dq')) {
-        return p.fail('like-operand', after)
-      }
-      p.index += 1
-      const suffix = parseCollateSuffix(p)
-      if (suffix === NO_MATCH) return NO_MATCH
-      if (isWord(p.current(), 'ESCAPE')) return p.fail('like-escape', p.current())
-      const right = (pattern.kind === 'string'
-        ? withSuffix({ type: 'single_quote_string', value: pattern.value } as StringNode, suffix)
-        : withSuffix({ type: 'double_quote_string', value: pattern.value } as DoubleQuoteStringNode, suffix)) as unknown as Expr
-      left = binaryNode(negated ? 'NOT LIKE' : 'LIKE', left, right)
+      const result = parseLikeRight(p, left, negated ? 'NOT LIKE' : 'LIKE')
+      if (result === NO_MATCH) return NO_MATCH
+      left = result
+      continue
+    } else if (isWord(token, 'SOUNDS') && isWord(p.peekAt(1), 'LIKE')) {
+      // SOUNDS LIKE takes the same operand as LIKE. Peggy gives the operator text `SOUNDS LIKE`, and
+      // NOT SOUNDS LIKE is rejected, so there is no negated form.
+      p.index += 2
+      const result = parseLikeRight(p, left, 'SOUNDS LIKE')
+      if (result === NO_MATCH) return NO_MATCH
+      left = result
+      continue
     } else if (isWord(token, 'MEMBER') && isWord(p.peekAt(1), 'OF')) {
       // member_of_op_right: MEMBER OF ( expr ) becomes an expr_list holding one expression, with
       // parentheses set. A nested parenthesis or SELECT after the outer one declines.
@@ -310,6 +304,46 @@ function comparisonFrom(p: ParseContext, first: Expr): ExprResult {
       return left
     }
   }
+}
+
+// The right operand of LIKE or SOUNDS LIKE, after the operator words. A single-quoted or
+// double-quoted pattern is parsed as a literal. Adjacent strings, COLLATE after the pattern, and
+// ESCAPE decline. Any other pattern goes to parseLikeOperand. Returns the new binary node.
+function parseLikeRight(p: ParseContext, left: Expr, operator: string): ExprResult {
+  const pattern = p.current()
+  if (!pattern) return p.fail('like-operand', pattern ?? null)
+  if (pattern.kind !== 'string' && pattern.kind !== 'dq') {
+    const operand = parseLikeOperand(p)
+    if (operand === NO_MATCH) return NO_MATCH
+    return binaryNode(operator, left, operand)
+  }
+  const after = p.peekAt(1)
+  if (after && (after.kind === 'string' || after.kind === 'dq')) {
+    return p.fail('like-operand', after)
+  }
+  p.index += 1
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  if (isWord(p.current(), 'ESCAPE')) return p.fail('like-escape', p.current())
+  const right = (pattern.kind === 'string'
+    ? withSuffix({ type: 'single_quote_string', value: pattern.value } as StringNode, suffix)
+    : withSuffix({ type: 'double_quote_string', value: pattern.value } as DoubleQuoteStringNode, suffix)) as unknown as Expr
+  return binaryNode(operator, left, right)
+}
+
+// The right operand of LIKE when it is not a string literal: a column ref, function call, NULL or
+// other bit_or-level expression. Peggy nests a following comparison or predicate inside this operand
+// (`a LIKE b = c` is `a LIKE (b = c)`), so such a token declines here, as does a row constructor and
+// ESCAPE. AND, OR, XOR and && end the operand, as they do in Peggy.
+function parseLikeOperand(p: ParseContext): Expr | NoMatch {
+  if (isOp(p.current(), '(')) return p.fail('like-operand', p.current())
+  const operand = parseBitOr(p)
+  if (operand === NO_MATCH) return NO_MATCH
+  if (isRow(operand)) return p.fail('like-operand', p.current())
+  const next = p.current()
+  if (isWord(next, 'AND') || isWord(next, 'OR') || isWord(next, 'XOR') || isOp(next, '&&')) return operand
+  if (mayExtend(next) || isWord(next, 'ESCAPE')) return p.fail('like-operand', next ?? null)
+  return operand
 }
 
 // The right operand of REGEXP and RLIKE. Peggy accepts a function call, a string, NULL or a column
@@ -424,6 +458,16 @@ function parseUnary(p: ParseContext): ExprResult {
     if (operand === NO_MATCH) return NO_MATCH
     return unaryNode(token.text, operand)
   }
+  // Unary BINARY (the string comparison prefix). Peggy nests the whole unary operand inside it,
+  // so `BINARY a = b` is `(BINARY a) = b`. The operator is uppercased, even when the input is not.
+  // The operand is parsed as any unary operand, so a missing operand or a reserved word that is
+  // not a value declines there.
+  if (token && token.kind === 'word' && token.upper === 'BINARY') {
+    p.index += 1
+    const operand = parseUnary(p)
+    if (operand === NO_MATCH) return NO_MATCH
+    return unaryNode('BINARY', operand)
+  }
   const primary = parsePrimary(p)
   if (primary === NO_MATCH || arrowText(p.current()) === null) return primary
   return arrowChain(p, primary)
@@ -488,25 +532,6 @@ function parseDoubleQuoteRun(p: ParseContext, token: DoubleQuoteToken): ExprResu
   const suffix = parseCollateSuffix(p)
   if (suffix === NO_MATCH) return NO_MATCH
   return withSuffix({ type: 'double_quote_string', value: token.value }, suffix)
-}
-
-// The COLLATE suffix after a string literal, column reference or LIKE pattern. Peggy's collate_expr
-// is `COLLATE [=] ident`. This takes only `COLLATE name`, where name is a bare word that is not a
-// reserved word (Peggy rejects `binary`, `select` and `key` there). It declines `COLLATE =`, a
-// quoted, dotted or numeric name, a missing name, and a second COLLATE. Returns null when there
-// is no COLLATE, the node when there is one, and NO_MATCH when the form declines.
-function parseCollateSuffix(p: ParseContext): CollateNode | null | NoMatch {
-  const token = p.current()
-  if (!isWord(token, 'COLLATE')) return null
-  const name = p.peekAt(1)
-  if (!name || name.kind !== 'word' || RESERVED_WORDS.has(name.upper)) return p.fail('collate', name ?? token)
-  const after = p.peekAt(2)
-  if (after && (after.kind === 'string' || after.kind === 'dq' || after.kind === 'qident' || after.kind === 'number' ||
-    after.kind === 'var' || isWord(after, 'COLLATE') || isOp(after, '.') || isOp(after, '('))) {
-    return p.fail('collate', after)
-  }
-  p.index += 2
-  return { type: 'collate', keyword: 'collate', collate: { name: name.text, symbol: null } }
 }
 
 // Attaches a COLLATE suffix to a literal. Without one the node gets no suffix key at all, as Peggy's
@@ -582,6 +607,7 @@ function parseWordPrimary(p: ParseContext, token: WordToken): ExprResult {
   if (token.upper === 'CAST' && isOp(p.peekAt(1), '(')) return parseCast(p)
   if (token.upper === 'DEFAULT' && isOp(p.peekAt(1), '(')) return parseDefaultFunction(p, token)
   if (UTC_FUNCTIONS.has(token.upper)) return parseUtcFunction(p, token)
+  if (CURRENT_TIME_FUNCTIONS.has(token.upper)) return parseCurrentTimeFunction(p, token)
   if (TYPED_LITERAL_WORDS.has(token.upper) && (p.peekAt(1)?.kind === 'string' || p.peekAt(1)?.kind === 'dq')) {
     return parseTypedLiteral(p, token)
   }
@@ -589,6 +615,7 @@ function parseWordPrimary(p: ParseContext, token: WordToken): ExprResult {
   if (token.upper === 'JSON_VALUE' && isOp(p.peekAt(1), '(')) return parseJsonValue(p, token)
   if ((token.upper === 'TIMESTAMPDIFF' || token.upper === 'TIMESTAMPADD') && isOp(p.peekAt(1), '(')) return parseTimestampDiff(p, token)
   if ((token.upper === 'INTERVAL' || token.upper === 'INSERT') && isOp(p.peekAt(1), '(')) return parseArgFunction(p, token)
+  if (token.upper === 'NOT' && isOp(p.peekAt(1), '(')) return parseNotCall(p, token)
   if (token.upper === 'TRIM' && isOp(p.peekAt(1), '(')) return parseTrim(p)
   if (token.upper === 'POSITION' && isOp(p.peekAt(1), '(')) return parsePosition(p)
   if (token.upper === 'EXTRACT' && isOp(p.peekAt(1), '(')) return parseExtract(p)
