@@ -321,11 +321,15 @@ function parseDefaultValue(p: ParseContext): CreateNode | NoMatch {
 // by another string declines.
 function parseDefaultLiteral(p: ParseContext): CreateNode | NoMatch {
   const token = p.current()
+  // A raw backslash means an escape sequence. Peggy decodes escapes and this path does not slice the
+  // decoded text, so any backslash in the raw token declines.
   if (token?.kind === 'string' && token.text.startsWith("'")) {
+    if (token.text.includes('\\')) return p.fail('default-value', token)
     p.index += 1
     return { type: 'single_quote_string', value: token.text.slice(1, -1) }
   }
   if (token?.kind === 'dq') {
+    if (token.text.includes('\\')) return p.fail('default-value', token)
     if (p.peekAt(1)?.kind === 'dq') return p.fail('double-quote', p.peekAt(1))
     p.index += 1
     return { type: 'double_quote_string', value: token.value }

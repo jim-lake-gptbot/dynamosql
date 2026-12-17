@@ -109,9 +109,10 @@ export function parseOverClause(p: ParseContext): Record<string, unknown> | null
   const orderby = parseOrderByClause(p)
   if (orderby === NO_MATCH) return NO_MATCH
   // Peggy adds string literals in PARTITION BY and ORDER BY to columnList, and the fast path does not
-  // reproduce that order yet, so any string token in the key list declines.
+  // reproduce that order yet, so any string or double-quoted token in the key list declines.
   for (let i = keysStart; i < p.index; i += 1) {
-    if (p.tokenAt(i)?.kind === 'string') return p.fail('window', p.tokenAt(i))
+    const kind = p.tokenAt(i)?.kind
+    if (kind === 'string' || kind === 'dq') return p.fail('window', p.tokenAt(i))
   }
   let frame: Record<string, unknown> | null = null
   const unitToken = p.current()

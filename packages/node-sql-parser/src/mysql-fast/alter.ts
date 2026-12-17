@@ -88,7 +88,103 @@ function parseAlterItem(p: ParseContext): CreateNode | NoMatch {
     p.index += 1
     return parseDropItem(p)
   }
+  if (isWord(token, 'ALTER')) {
+    p.index += 1
+    return parseAlterColumnDefault(p)
+  }
+  if (isWord(token, 'ALGORITHM') || isWord(token, 'LOCK')) return parseAlterOption(p)
+  if (isWord(token, 'RENAME')) {
+    p.index += 1
+    return parseRenameTo(p)
+  }
+  if (isWord(token, 'CHANGE')) {
+    p.index += 1
+    return parseChangeItem(p)
+  }
   return p.fail('alter-action', token)
+}
+
+// RENAME TO name or RENAME AS name, where name is `name` or `db.name`. The bare RENAME name form
+// and RENAME COLUMN, INDEX or KEY decline. The new name is not a column, so it adds no column entry.
+// The output key `database` comes after `table` only when the target is qualified, as Peggy does.
+function parseRenameTo(p: ParseContext): CreateNode | NoMatch {
+  const kwToken = p.current()
+  if (!isWord(kwToken, 'TO') && !isWord(kwToken, 'AS')) return p.fail('alter-rename-form', kwToken)
+  const keyword = kwToken.upper === 'TO' ? 'to' : 'as'
+  p.index += 1
+  const first = identAt(p, p.current())
+  if (first === NO_MATCH) return NO_MATCH
+  p.index += 1
+  const action: CreateNode = {
+    action: 'rename',
+    type: 'alter',
+    resource: 'table',
+    keyword,
+  }
+  if (isOp(p.current(), '.')) {
+    p.index += 1
+    const second = identAt(p, p.current())
+    if (second === NO_MATCH) return NO_MATCH
+    p.index += 1
+    action.table = second
+    action.database = first
+  } else {
+    action.table = first
+  }
+  return action
+}
+
+// ALGORITHM [=] value or LOCK [=] value. The value is a bare word from Peggy's list and keeps its
+// input casing, as Peggy does. `symbol` is '=' when present, otherwise null. Quoted values decline.
+const ALGORITHM_VALUES = new Set(['DEFAULT', 'INSTANT', 'INPLACE', 'COPY'])
+const LOCK_VALUES = new Set(['DEFAULT', 'NONE', 'SHARED', 'EXCLUSIVE'])
+function parseAlterOption(p: ParseContext): CreateNode | NoMatch {
+  const kwToken = p.current()
+  const isAlgorithm = isWord(kwToken, 'ALGORITHM')
+  p.index += 1
+  let symbol: string | null = null
+  if (isOp(p.current(), '=')) {
+    symbol = '='
+    p.index += 1
+  }
+  const value = p.current()
+  if (value?.kind !== 'word') return p.fail('alter-option-value', value)
+  const allowed = isAlgorithm ? ALGORITHM_VALUES : LOCK_VALUES
+  if (!allowed.has(value.upper)) return p.fail('alter-option-value', value)
+  p.index += 1
+  if (isAlgorithm) {
+    return { type: 'alter', keyword: 'algorithm', resource: 'algorithm', symbol, algorithm: value.text }
+  }
+  return { type: 'alter', keyword: 'lock', resource: 'lock', symbol, lock: value.text }
+}
+
+// ALTER COLUMN col SET DEFAULT (expr). Only the parenthesized form is read, through the expression
+// parser, so the value node keeps the `parentheses` flag Peggy sets. A bare literal, a SELECT and a
+// row constructor decline. The column entry is recorded before the value, as the text order.
+function parseAlterColumnDefault(p: ParseContext): CreateNode | NoMatch {
+  if (!isWord(p.current(), 'COLUMN')) return p.fail('alter-action', p.current())
+  p.index += 1
+  const name = identAt(p, p.current())
+  if (name === NO_MATCH) return NO_MATCH
+  if (isOp(p.peekAt(1), '.')) return p.fail('alter-column-qualified', p.peekAt(1))
+  p.index += 1
+  p.addColumnEntry(`select::null::${name}`)
+  if (!isWord(p.current(), 'SET')) return p.fail('alter-action', p.current())
+  p.index += 1
+  if (!isWord(p.current(), 'DEFAULT')) return p.fail('alter-action', p.current())
+  p.index += 1
+  if (!isOp(p.current(), '(') || isWord(p.peekAt(1), 'SELECT')) return p.fail('alter-default-form', p.current())
+  const value = p.parseExpr()
+  if (value === NO_MATCH) return NO_MATCH
+  if ((value as unknown as { type: string }).type === 'expr_list') return p.fail('alter-default-form', p.current())
+  return {
+    action: 'set default',
+    column: { type: 'column_ref', table: null, column: name, collate: null },
+    keyword: 'column',
+    resource: 'column',
+    type: 'alter',
+    default: value as unknown as CreateNode,
+  }
 }
 
 // ADD [COLUMN] col type [options] [FIRST | AFTER col]. Column entries come from parseColumn. The
@@ -103,30 +199,68 @@ function parseAddItem(p: ParseContext): CreateNode | NoMatch {
   const cd = parseColumn(p, true)
   if (cd === NO_MATCH) return NO_MATCH
   const { column, definition, resource, ...opts } = cd
-  let suffix: CreateNode | null = null
-  const token = p.current()
-  const word = token?.kind === 'word' ? token.text : null
-  if (isWord(token, 'FIRST')) {
-    suffix = { keyword: word }
-    p.index += 1
-  } else if (isWord(token, 'AFTER')) {
-    p.index += 1
-    const name = identAt(p, p.current())
-    if (name === NO_MATCH) return NO_MATCH
-    if (isOp(p.peekAt(1), '.')) return p.fail('alter-after-qualified', p.peekAt(1))
-    p.index += 1
-    p.addColumnEntry(`select::null::${name}`)
-    suffix = {
-      keyword: word,
-      expr: { type: 'column_ref', table: null, column: name, collate: null },
-    }
-  }
+  const suffix = parseColumnSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
   if (keywordText !== null) p.addColumnEntry(`select::null::${keywordText}`)
   const action: CreateNode = { action: 'add', column, definition, resource, ...opts }
   if (keywordText !== null) action.keyword = 'COLUMN'
   action.suffix = suffix
   action.type = 'alter'
   return action
+}
+
+// FIRST, or AFTER col (an unqualified column, recorded after the column definition's entries), or
+// nothing. Returns null when neither word is next. The keyword keeps its input casing, as Peggy does.
+function parseColumnSuffix(p: ParseContext): CreateNode | null | NoMatch {
+  const token = p.current()
+  const word = token?.kind === 'word' ? token.text : null
+  if (isWord(token, 'FIRST')) {
+    p.index += 1
+    return { keyword: word }
+  }
+  if (isWord(token, 'AFTER')) {
+    p.index += 1
+    const name = identAt(p, p.current())
+    if (name === NO_MATCH) return NO_MATCH
+    if (isOp(p.peekAt(1), '.')) return p.fail('alter-after-qualified', p.peekAt(1))
+    p.index += 1
+    p.addColumnEntry(`select::null::${name}`)
+    return {
+      keyword: word,
+      expr: { type: 'column_ref', table: null, column: name, collate: null },
+    }
+  }
+  return null
+}
+
+// CHANGE [COLUMN] old new definition [FIRST | AFTER col]. Peggy's order: the old column's select
+// entry, then the new column's entries from parseColumn, then the AFTER column. The COLUMN keyword
+// adds no column entry here, unlike ADD. `keyword` is 'COLUMN' or null, and is always a key.
+function parseChangeItem(p: ParseContext): CreateNode | NoMatch {
+  const kwToken = p.current()
+  const keyword = isWord(kwToken, 'COLUMN') ? 'COLUMN' : null
+  if (keyword !== null) p.index += 1
+  const oldName = identAt(p, p.current())
+  if (oldName === NO_MATCH) return NO_MATCH
+  if (isOp(p.peekAt(1), '.')) return p.fail('change-qualified', p.peekAt(1))
+  p.index += 1
+  p.addColumnEntry(`select::null::${oldName}`)
+  const cd = parseColumn(p, true)
+  if (cd === NO_MATCH) return NO_MATCH
+  const { column, definition, resource, ...opts } = cd
+  const suffix = parseColumnSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  return {
+    action: 'change',
+    old_column: { type: 'column_ref', table: null, column: oldName, collate: null },
+    column,
+    definition,
+    resource,
+    ...opts,
+    keyword,
+    type: 'alter',
+    suffix,
+  }
 }
 
 // DROP COLUMN col. The bare DROP name form declines, because Peggy's rule for it differs.

@@ -35,6 +35,11 @@ const SELECT_QUANTIFIERS: ReadonlySet<string> = new Set(['DISTINCT', 'DISTINCTRO
 class FastSelectParser extends ParseContext {
   // Count of derived JOIN operands seen in this select's FROM list (per instance, not shared).
   derivedJoinCount = 0
+  // tableList of the leading derived FROM item, set when a derived JOIN operand may follow it.
+  // Peggy's tableList for that operand starts with these names (see parseJoinDerived).
+  leadingDerivedTables: string[] | null = null
+  // Alias of that leading derived table. A second derived operand with the same alias declines.
+  leadingDerivedAlias: string | null = null
   // Number of derived tables that enclose this select. The outermost select has 0.
   derivedDepth = 0
   // True when this select is the body of CREATE TABLE t (SELECT ...). Peggy's subquery tableList
@@ -48,6 +53,9 @@ class FastSelectParser extends ParseContext {
   // Plain table names of the IN subqueries parsed so far, in parse order. The outer tableList
   // places them ahead of its own plain tables.
   subqueryTables: string[] = []
+  // Set on the top-level select of INSERT ... SELECT: the select may end before a top-level
+  // ON DUPLICATE KEY UPDATE, which the insert parser reads. Nested selects never set it.
+  stopAtOnDuplicate = false
   // True once any subquery operand appears in this statement, including inside a derived table.
   sawSubquery = false
   // True for each branch of a top-level UNION chain. The branch stops at its UNION token, and
@@ -239,6 +247,12 @@ function parseItem(p: ParseContext): ColumnNode | NoMatch {
 // Keywords that may follow the FROM list. Each one starts a clause that parseSelect handles.
 function isSelectTail(token: Token | undefined): boolean {
   return isWord(token, 'GROUP') || isWord(token, 'HAVING') || isWord(token, 'ORDER') || isWord(token, 'LIMIT') || isWord(token, 'INTO')
+}
+
+// True when the current token starts a top-level ON DUPLICATE KEY UPDATE tail that the caller of
+// parseSelectBeforeOnDuplicate reads. Only that caller sets stopAtOnDuplicate.
+function atOnDuplicate(p: FastSelectParser): boolean {
+  return p.stopAtOnDuplicate && isWord(p.current(), 'ON') && isWord(p.peekAt(1), 'DUPLICATE')
 }
 
 // One table reference: `[db.]table [[AS] alias]`. Each name is a bare word or a backtick
@@ -652,10 +666,23 @@ function parseJoinDerived(p: FastSelectParser, join: JoinKeyword, lateral = fals
   const alias = parseAlias(p)
   if (alias === NO_MATCH) return NO_MATCH
   if (alias === null) return p.fail('derived-alias', p.current())
-  // Peggy's wrapper tableList for a second derived operand also carries the first one's tables.
-  // That shape is not modeled, so a second derived JOIN operand declines.
-  if (p.derivedJoinCount > 0) return p.fail('derived-multiple', p.current())
+  // A second derived operand is modeled only after a leading derived table. A derived operand
+  // that a later join follows already declines (derived-not-last), so a join operand can only
+  // be preceded by the leading table. Peggy's tableList for this operand starts with the leading
+  // table's names, then its own, each name kept once.
+  // A LATERAL operand is not probed for its tableList, so it declines here. Neither does a second
+  // alias equal to the leading alias, which MySQL rejects as a duplicate.
+  if (p.derivedJoinCount > 0 && (p.leadingDerivedTables === null || lateral || p.derivedJoinCount > 1 || alias === p.leadingDerivedAlias)) {
+    return p.fail('derived-multiple', p.current())
+  }
   p.derivedJoinCount += 1
+  if (p.leadingDerivedTables !== null) {
+    const merged = p.leadingDerivedTables.slice()
+    for (const name of operand.expr.tableList) {
+      if (!merged.includes(name)) merged.push(name)
+    }
+    operand.expr.tableList = merged
+  }
   // Peggy puts `prefix: 'LATERAL'` after the alias and before the join keys.
   const joined: DerivedNode = lateral ? { expr: operand.expr, as: alias, prefix: 'LATERAL', join } : { expr: operand.expr, as: alias, join }
   if (isWord(p.current(), 'USING')) return p.fail('derived-using', p.current())
@@ -699,8 +726,12 @@ function parseFrom(p: FastSelectParser, inDerived = false, parenClose = false): 
     }
     leadingDerived = derived
     // The leading derived table counts as the list's one derived operand. A later derived JOIN
-    // operand then declines in parseJoinDerived, as Peggy's wrapper tableList is not pinned.
+    // operand may follow it (see parseJoinDerived), and its tableList starts with these names.
     p.derivedJoinCount += 1
+    if (isDerived(derived)) {
+      p.leadingDerivedTables = derived.expr.tableList
+      p.leadingDerivedAlias = derived.as
+    }
   }
   const closeAtParen = inDerived || parenClose
   const list: FromItem[] = []
@@ -774,7 +805,7 @@ function parseFrom(p: FastSelectParser, inDerived = false, parenClose = false): 
   // After the list, only WHERE, a clause handled by parseSelect, or the end of the statement.
   // Inside a derived table the statement also ends at the closing parenthesis.
   const after = p.current()
-  if (after !== undefined && !isWord(after, 'WHERE') && !isSelectTail(after) && !(closeAtParen && isOp(after, ')')) && !(p.unionMember && isWord(after, 'UNION'))) {
+  if (after !== undefined && !isWord(after, 'WHERE') && !isSelectTail(after) && !(closeAtParen && isOp(after, ')')) && !(p.unionMember && isWord(after, 'UNION')) && !atOnDuplicate(p)) {
     return p.fail('table-ref', after)
   }
   return list
@@ -1014,7 +1045,7 @@ function parseSelectStatement(p: FastSelectParser, inDerived = false, parenClose
   }
   if (parenClose) {
     if (!isOp(p.current(), ')')) return p.fail('paren-close', p.current())
-  } else if (!p.atEnd()) {
+  } else if (!p.atEnd() && !atOnDuplicate(p)) {
     return p.fail('trailing-token', p.current())
   }
   // Peggy places a bare star entry after the other entries in columnList (`SELECT *, a`), but
@@ -1234,6 +1265,21 @@ export function parseSelectAt(stream: TokenStream, start: number, aliases?: stri
   }
   if (aliases) aliases.push(...parser.tableAliases)
   return result
+}
+
+// Parses a top-level select for INSERT ... SELECT. The select may end before a trailing
+// ON DUPLICATE KEY UPDATE, and `end` is the token index where it stopped. The caller checks the
+// rest of the input. A scan failure after the select is caught by the caller at the end of input.
+export function parseSelectBeforeOnDuplicate(stream: TokenStream, start: number, aliases: string[]): (SelectParse & { end: number }) | SelectDecline {
+  const parser = new FastSelectParser(stream)
+  parser.index = start
+  parser.stopAtOnDuplicate = true
+  const result = parser.parseSelect()
+  if (result === NO_MATCH || !('columnList' in result)) {
+    return { decline: parser.decline ?? stream.failed }
+  }
+  aliases.push(...parser.tableAliases)
+  return { ...result, end: parser.index }
 }
 
 // Parses a select that starts at token index `start` and ends at a closing parenthesis, as in

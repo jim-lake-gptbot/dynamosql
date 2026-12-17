@@ -1,8 +1,8 @@
-import { NO_MATCH } from './ast'
-import type { ColumnListEntry, Expr, ExprResult, FromNode, NoMatch, SelectAst } from './ast'
+import { NO_MATCH, isDerived, isDual, isGroup, isJsonTable } from './ast'
+import type { ColumnListEntry, Expr, ExprResult, FromItem, FromNode, NoMatch, SelectAst } from './ast'
 import { selectAst } from './ast'
 import { ParseContext } from './context'
-import { parseSelectAt } from './select'
+import { parseSelectBeforeOnDuplicate } from './select'
 import { TokenStream, isOp, isWord } from './tokens'
 import RESERVED_WORDS from './reserved-words'
 import { OBJECT_PROTOTYPE_NAMES } from './constants'
@@ -52,7 +52,7 @@ export interface InsertSetItem {
 
 export interface OnDuplicateUpdate {
   keyword: 'on duplicate key update'
-  row_alias: null
+  row_alias: RowAlias | null
   set: InsertSetItem[]
 }
 
@@ -105,7 +105,7 @@ export interface InsertSelectAst {
   values: SelectAst
   partition: null
   prefix: string
-  on_duplicate_update: null
+  on_duplicate_update: OnDuplicateUpdate | null
 }
 
 export interface ReplaceSelectAst {
@@ -216,39 +216,59 @@ function parseRow(p: ParseContext): ExprListNode | NoMatch {
   return { type: 'expr_list', value: values, prefix: null }
 }
 
+// The `AS alias [(col, ...)]` row alias of a VALUES insert. Its name is kept as written.
+export interface RowAlias {
+  name: string
+  columns: string[] | null
+}
+
 // A value in an assignment or ODKU list. VALUES(col) is allowed here only, so the flag is set for
-// this one expression and restored after it. A qualified column reference declines, because
-// Peggy's rewrite of it is not replayed here.
-function parseAssignedValue(p: ParseContext): ExprResult {
+// this one expression and restored after it. A qualified column reference declines, except one
+// qualified by the row alias: Peggy keeps that qualifier as written. Only the entries this value
+// adds are checked.
+// Table names that a column qualifier may use in the SELECT of INSERT ... SELECT: unaliased,
+// unqualified base tables only. Peggy keeps the qualifier as written, so these match directly.
+function selectQualifiers(from: FromItem[] | null): string[] {
+  const names: string[] = []
+  for (const item of from ?? []) {
+    if (isDerived(item) || isGroup(item) || isJsonTable(item) || isDual(item)) continue
+    if (item.db === null && item.as === null) names.push(item.table)
+  }
+  return names
+}
+
+function parseAssignedValue(p: ParseContext, rowAlias: string | null, selectQualifiers: readonly string[]): ExprResult {
   const saved = p.allowValuesCall
+  const start = p.columnList.length
   p.allowValuesCall = true
   const value = p.parseExpr()
   p.allowValuesCall = saved
   if (value === NO_MATCH) return NO_MATCH
-  for (const entry of p.columnList) {
-    if (entry.split('::')[1] !== 'null') return p.fail('qualified-column', null)
+  for (const entry of p.columnList.slice(start)) {
+    const qualifier = entry.split('::')[1]
+    if (qualifier !== 'null' && qualifier !== rowAlias && !selectQualifiers.includes(qualifier)) return p.fail('qualified-column', null)
   }
   return value
 }
 
-// `col = expr`. A qualified column declines, as in update.ts.
-function parseAssignment(p: ParseContext): InsertSetItem | NoMatch {
+// `col = expr`. A qualified column declines, as in update.ts, unless it is the row alias.
+function parseAssignment(p: ParseContext, rowAlias: string | null, selectQualifiers: readonly string[]): InsertSetItem | NoMatch {
   const column = identAt(p, p.current())
   if (column === NO_MATCH) return NO_MATCH
   p.index += 1
   if (isOp(p.current(), '.')) return p.fail('set-qualifier', p.current())
   if (!isOp(p.current(), '=')) return p.fail('set-form', p.current())
   p.index += 1
-  const value = parseAssignedValue(p)
+  const value = parseAssignedValue(p, rowAlias, selectQualifiers)
   if (value === NO_MATCH) return NO_MATCH
   return { column, value, table: null }
 }
 
 // `assignment [, assignment]*`. Stops before a token that is not a comma.
-function parseAssignmentList(p: ParseContext): InsertSetItem[] | NoMatch {
+function parseAssignmentList(p: ParseContext, rowAlias: string | null, selectQualifiers: readonly string[]): InsertSetItem[] | NoMatch {
   const items: InsertSetItem[] = []
   for (;;) {
-    const item = parseAssignment(p)
+    const item = parseAssignment(p, rowAlias, selectQualifiers)
     if (item === NO_MATCH) return NO_MATCH
     items.push(item)
     if (!isOp(p.current(), ',')) break
@@ -257,9 +277,28 @@ function parseAssignmentList(p: ParseContext): InsertSetItem[] | NoMatch {
   return items
 }
 
+// `alias [(col [, col]*)]` after AS in a VALUES insert. An empty column list declines, because
+// Peggy throws on `AS alias ()`.
+function parseRowAlias(p: ParseContext): RowAlias | NoMatch {
+  // Peggy rejects a backtick alias name, so only a bare word is accepted here.
+  if (p.current()?.kind !== 'word') return p.fail('row-alias-name', p.current())
+  const name = identAt(p, p.current())
+  if (name === NO_MATCH) return NO_MATCH
+  p.index += 1
+  let columns: string[] | null = null
+  if (isOp(p.current(), '(')) {
+    const list = parseColumnList(p)
+    if (list === NO_MATCH) return NO_MATCH
+    if (list.length === 0) return p.fail('row-alias-columns', p.current())
+    columns = list
+  }
+  return { name, columns }
+}
+
 // `ON DUPLICATE KEY UPDATE assignment-list`. The current token must be ON. Any other form
-// after ON declines. REPLACE takes no ODKU, and Peggy throws on it.
-function parseOnDuplicate(p: ParseContext, isReplace: boolean): OnDuplicateUpdate | NoMatch {
+// after ON declines. REPLACE takes no ODKU, and Peggy throws on it. `rowAlias` is the VALUES
+// insert's `AS alias`, or null.
+function parseOnDuplicate(p: ParseContext, isReplace: boolean, rowAlias: RowAlias | null, selectQualifiers: readonly string[]): OnDuplicateUpdate | NoMatch {
   if (isReplace) return p.fail('replace-on-duplicate', p.current())
   p.index += 1
   if (!isWord(p.current(), 'DUPLICATE')) return p.fail('on-duplicate', p.current())
@@ -268,9 +307,9 @@ function parseOnDuplicate(p: ParseContext, isReplace: boolean): OnDuplicateUpdat
   p.index += 1
   if (!isWord(p.current(), 'UPDATE')) return p.fail('on-duplicate', p.current())
   p.index += 1
-  const set = parseAssignmentList(p)
+  const set = parseAssignmentList(p, rowAlias?.name ?? null, selectQualifiers)
   if (set === NO_MATCH) return NO_MATCH
-  return { keyword: 'on duplicate key update', row_alias: null, set }
+  return { keyword: 'on duplicate key update', row_alias: rowAlias, set }
 }
 
 // Reads the whole INSERT or REPLACE statement. Returns NO_MATCH with the first decline recorded on p.
@@ -308,11 +347,11 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
   if (isWord(p.current(), 'SET')) {
     if (columns !== null) return p.fail('insert-form', p.current())
     p.index += 1
-    const set = parseAssignmentList(p)
+    const set = parseAssignmentList(p, null, [])
     if (set === NO_MATCH) return NO_MATCH
     let onDuplicate: OnDuplicateUpdate | null = null
     if (isWord(p.current(), 'ON')) {
-      const tail = parseOnDuplicate(p, isReplace)
+      const tail = parseOnDuplicate(p, isReplace, null, [])
       if (tail === NO_MATCH) return NO_MATCH
       onDuplicate = tail
     }
@@ -330,11 +369,10 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
     }
   }
   if (isWord(p.current(), 'SELECT')) {
-    // The select reads to the end of the input, so the statement must end after it. A trailing
-    // ON DUPLICATE KEY UPDATE is not modeled here and declines, because parseSelectAt declines
-    // any unread tail.
+    // The select may end before a top-level ON DUPLICATE KEY UPDATE. Peggy throws on REPLACE with
+    // that tail, so REPLACE declines there. Any other tail after the select declines.
     const aliases: string[] = []
-    const body = parseSelectAt(p.stream, p.index, aliases)
+    const body = parseSelectBeforeOnDuplicate(p.stream, p.index, aliases)
     if ('decline' in body) {
       if (!p.decline) p.decline = body.decline
       return NO_MATCH
@@ -343,8 +381,16 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
     // The baseline rewrites an insert entry's qualifier to the table of any select alias with the
     // target's exact text (database ignored). The fast path does not model that rewrite, so it declines.
     if (aliases.includes(table)) return p.fail('insert-select-alias-target', null)
-    // The select's entries come first in the baseline lists, then the insert's entries.
+    p.index = body.end
+    // The select's entries come first in the baseline lists, then the ODKU entries, then the insert's entries.
     for (const entry of body.columnList) p.addColumnEntry(entry)
+    let onDuplicate: OnDuplicateUpdate | null = null
+    if (isWord(p.current(), 'ON')) {
+      const tail = parseOnDuplicate(p, isReplace, null, selectQualifiers(body.from))
+      if (tail === NO_MATCH) return NO_MATCH
+      onDuplicate = tail
+    }
+    if (!p.atEnd()) return p.fail('trailing-token', p.current())
     if (columns === null || columns.length === 0) {
       p.addColumnEntry(`insert::${table}::(.*)`)
     } else {
@@ -353,7 +399,7 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
     const values: SelectAst = selectAst(body)
     const ast: InsertSelectAst | ReplaceSelectAst = isReplace
       ? { type: 'replace', table: [{ db: name.db, table, as: null }], columns, partition: null, prefix, on_duplicate_update: null, values }
-      : { type: 'insert', table: [{ db: name.db, table, as: null }], columns, values, partition: null, prefix, on_duplicate_update: null }
+      : { type: 'insert', table: [{ db: name.db, table, as: null }], columns, values, partition: null, prefix, on_duplicate_update: onDuplicate }
     return {
       tableList: [...body.tableList, `insert::${name.db}::${table}`],
       columnList: p.columnList,
@@ -370,7 +416,18 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
     if (!isOp(p.current(), ',')) break
     p.index += 1
   }
+  // `AS alias` is read only for a VALUES insert, and it must be followed by ON DUPLICATE KEY UPDATE.
+  // Peggy throws on an alias with no ON, and on an alias after REPLACE.
+  let rowAlias: RowAlias | null = null
+  if (isWord(p.current(), 'AS')) {
+    if (isReplace) return p.fail('replace-row-alias', p.current())
+    p.index += 1
+    const alias = parseRowAlias(p)
+    if (alias === NO_MATCH) return NO_MATCH
+    rowAlias = alias
+  }
   const hasTail = isWord(p.current(), 'ON')
+  if (rowAlias !== null && !hasTail) return p.fail('row-alias-without-odku', p.current())
   if (!hasTail && !p.atEnd()) return p.fail('trailing-token', p.current())
   // Peggy checks each row's width against the column count and throws on a mismatch.
   if (columns !== null) {
@@ -385,7 +442,7 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
   if (p.columnList.length > 0) return p.fail('value-column-ref', p.current())
   let onDuplicate: OnDuplicateUpdate | null = null
   if (hasTail) {
-    const tail = parseOnDuplicate(p, isReplace)
+    const tail = parseOnDuplicate(p, isReplace, rowAlias, [])
     if (tail === NO_MATCH) return NO_MATCH
     onDuplicate = tail
     if (!p.atEnd()) return p.fail('trailing-token', p.current())

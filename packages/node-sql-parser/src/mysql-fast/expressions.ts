@@ -306,12 +306,42 @@ function comparisonFrom(p: ParseContext, first: Expr): ExprResult {
   }
 }
 
+// The number of tokens in a literal-looking LIKE pattern at the current position: a number, a hex or
+// bit literal, TRUE, FALSE or NULL, a typed literal (`DATE 'x'`), or a sign before a number. Returns 0
+// when the pattern does not start with one of these.
+function likeLiteralLength(p: ParseContext): number {
+  const token = p.current()
+  if (token === undefined) return 0
+  if (token.kind === 'number' || token.kind === 'lit') return 1
+  if (token.kind === 'word') {
+    if (token.upper === 'TRUE' || token.upper === 'FALSE' || token.upper === 'NULL') return 1
+    const next = p.peekAt(1)
+    if ((token.upper === 'DATE' || token.upper === 'TIME' || token.upper === 'TIMESTAMP') &&
+      (next?.kind === 'string' || next?.kind === 'dq')) return 2
+    return 0
+  }
+  if (token.kind === 'op' && (token.text === '+' || token.text === '-') && p.peekAt(1)?.kind === 'number') return 2
+  return 0
+}
+
 // The right operand of LIKE or SOUNDS LIKE, after the operator words. A single-quoted or
 // double-quoted pattern is parsed as a literal. Adjacent strings, COLLATE after the pattern, and
 // ESCAPE decline. Any other pattern goes to parseLikeOperand. Returns the new binary node.
 function parseLikeRight(p: ParseContext, left: Expr, operator: string): ExprResult {
   const pattern = p.current()
   if (!pattern) return p.fail('like-operand', pattern ?? null)
+  // Peggy reads `0b01` as the number 0 with alias `b01`, so a `0b` bit literal declines here.
+  if (pattern.kind === 'lit' && pattern.text.startsWith('0b')) return p.fail('like-operand', pattern)
+  // Peggy reads a numeric, bit, typed or signed-number pattern as a literal before comparison_expr,
+  // so a following operator, COLLATE or ESCAPE is rejected there. Decline those forms.
+  const literalLength = likeLiteralLength(p)
+  if (literalLength > 0) {
+    const next = p.peekAt(literalLength)
+    const ends = isWord(next, 'AND') || isWord(next, 'OR') || isWord(next, 'XOR') || isOp(next, '&&')
+    if (next !== undefined && !ends && (mayExtend(next) || isWord(next, 'COLLATE') || isWord(next, 'ESCAPE'))) {
+      return p.fail('like-operand', next)
+    }
+  }
   if (pattern.kind !== 'string' && pattern.kind !== 'dq') {
     const operand = parseLikeOperand(p)
     if (operand === NO_MATCH) return NO_MATCH

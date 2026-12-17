@@ -10,6 +10,7 @@ import type { DeclineInfo } from './scanner'
 
 // UPDATE for the subset:
 //   UPDATE tbl SET col = expr [, col = expr]* [WHERE expr] [ORDER BY ...] [LIMIT ...]
+//   UPDATE t1, t2 [, tn]* SET col = expr [, col = expr]* [WHERE expr]
 // tbl is `name` or `db.name`, each a bare non-reserved word or a backtick identifier. Each SET
 // column is an unqualified name. Qualified column references decline, except a reference whose
 // qualifier is the table name itself.
@@ -17,9 +18,13 @@ import type { DeclineInfo } from './scanner'
 // A single table may have an alias, with or without AS. The alias may qualify a SET column and
 // the references in the value and WHERE. Those qualifiers become the table name in columnList.
 //
-// Declines: LOW_PRIORITY and IGNORE, multi-table forms, a qualified SET column unless its
-// qualifier is the alias, a qualifier other than the table name or alias, a table named by an
-// Object.prototype member, a trailing `;`, and anything the expression grammar declines.
+// A comma-separated table list has no aliases, and it declines ORDER BY and LIMIT. Each table
+// may qualify a SET column and the references in the value and WHERE, by its own name.
+//
+// Declines: LOW_PRIORITY and IGNORE, a table list with an alias, a repeated table, ORDER BY or
+// LIMIT on a table list, a qualified SET column unless its qualifier is a table or the alias, a
+// qualifier other than those names, a table named by an Object.prototype member, a trailing `;`,
+// and anything the expression grammar declines. A join or a derived table declines.
 
 export interface SetItem {
   column: string
@@ -46,22 +51,23 @@ export interface UpdateParse {
   ast: UpdateAst
 }
 
-// `col = expr` or `alias.col = expr`. A qualifier is accepted only when the statement has an
-// alias and the qualifier is that alias. Any other qualifier declines, and so does a third name part.
-function parseSetItem(p: ParseContext, alias: string | null): SetItem | NoMatch {
+// `col = expr` or `qual.col = expr`. A qualifier is accepted only when it is one of `qualifiers`:
+// the alias of a single table, or each table name of a table list. Any other qualifier declines,
+// and so does a third name part.
+function parseSetItem(p: ParseContext, qualifiers: string[]): SetItem | NoMatch {
   const first = identAt(p, p.current())
   if (first === NO_MATCH) return NO_MATCH
   p.index += 1
   let column = first
   let table: string | null = null
   if (isOp(p.current(), '.')) {
-    if (alias === null || first !== alias) return p.fail('set-qualifier', p.current())
+    if (!qualifiers.includes(first)) return p.fail('set-qualifier', p.current())
     p.index += 1
     const second = identAt(p, p.current())
     if (second === NO_MATCH) return NO_MATCH
     p.index += 1
     column = second
-    table = alias
+    table = first
     if (isOp(p.current(), '.')) return p.fail('set-qualifier', p.current())
   }
   if (!isOp(p.current(), '=')) return p.fail('set-form', p.current())
@@ -73,11 +79,11 @@ function parseSetItem(p: ParseContext, alias: string | null): SetItem | NoMatch 
 
 // Column entries from expressions are `select::<qualifier>::<column>`. An unqualified reference
 // has the qualifier `null`. A qualifier must be the table name or the alias. Any other shape declines.
-function checkQualifiers(p: ParseContext, table: string, alias: string | null): NoMatch | null {
+function checkQualifiers(p: ParseContext, allowed: string[]): NoMatch | null {
   for (const entry of p.columnList) {
     const parts = entry.split('::')
     if (parts.length !== 3) return p.fail('column-shape', null)
-    if (parts[1] === 'null' || parts[1] === table || parts[1] === alias) continue
+    if (parts[1] === 'null' || allowed.includes(parts[1])) continue
     return p.fail('qualified-column', null)
   }
   return null
@@ -94,6 +100,70 @@ function rewriteAliasQualifiers(p: ParseContext, table: string, alias: string): 
   }
   p.columnList.length = 0
   p.columnList.push(...rewritten)
+}
+
+// Reads the rest of a comma-separated table list with no aliases. `first` is the table name already
+// read, and the current token is the `,` after it. Modifiers decline here, because their output in
+// this form is not checked.
+function parseMultiTable(p: ParseContext, first: { db: string | null, table: string }, modifiers: boolean): UpdateParse | NoMatch {
+  if (modifiers) return p.fail('modifier', p.current())
+  const names = [first]
+  while (isOp(p.current(), ',')) {
+    p.index += 1
+    if (isDualPrefix(p.current())) return p.fail('dual-prefix', p.current())
+    const name = parseTableName(p)
+    if (name === NO_MATCH) return NO_MATCH
+    if (OBJECT_PROTOTYPE_NAMES.has(name.table)) return p.fail('prototype-name', null)
+    names.push(name)
+  }
+  // An alias after a table name leaves a word before SET, so it declines here.
+  if (!isWord(p.current(), 'SET')) return p.fail('update-form', p.current())
+  const seen = new Set<string>()
+  for (const name of names) {
+    if (seen.has(name.table)) return p.fail('repeated-table', null)
+    seen.add(name.table)
+  }
+  p.index += 1
+  const qualifiers = names.map((name) => name.table)
+  const set: SetItem[] = []
+  for (;;) {
+    const item = parseSetItem(p, qualifiers)
+    if (item === NO_MATCH) return NO_MATCH
+    set.push(item)
+    if (!isOp(p.current(), ',')) break
+    p.index += 1
+  }
+  let where: Expr | null = null
+  if (isWord(p.current(), 'WHERE')) {
+    p.index += 1
+    const parsed = parseWhere(p)
+    if (parsed === NO_MATCH) return NO_MATCH
+    where = parsed
+  }
+  if (isWord(p.current(), 'ORDER') || isWord(p.current(), 'LIMIT')) {
+    return p.fail('multi-table-clause', p.current())
+  }
+  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  if (checkQualifiers(p, qualifiers) === NO_MATCH) return NO_MATCH
+  for (const item of set) {
+    const qualifier = item.table === null ? 'null' : item.table
+    p.addColumnEntry(`update::${qualifier}::${item.column}`)
+  }
+  return {
+    tableList: names.map((name) => `update::${name.db}::${name.table}`),
+    columnList: p.columnList,
+    ast: {
+      with: null,
+      type: 'update',
+      priority: [],
+      ignore: null,
+      table: names.map((name) => ({ db: name.db, table: name.table, as: null })),
+      set,
+      where,
+      orderby: null,
+      limit: null,
+    },
+  }
 }
 
 // Reads the whole UPDATE statement. Returns NO_MATCH with the first decline recorded on p.
@@ -122,13 +192,14 @@ function parseUpdateStatement(p: ParseContext): UpdateParse | NoMatch {
   const name = parseTableName(p)
   if (name === NO_MATCH) return NO_MATCH
   if (OBJECT_PROTOTYPE_NAMES.has(name.table)) return p.fail('prototype-name', null)
+  if (isOp(p.current(), ',')) return parseMultiTable(p, name, priority.length > 0 || ignore !== null)
   const alias = parseAlias(p)
   if (alias === NO_MATCH) return NO_MATCH
   if (!isWord(p.current(), 'SET')) return p.fail('update-form', p.current())
   p.index += 1
   const set: SetItem[] = []
   for (;;) {
-    const item = parseSetItem(p, alias)
+    const item = parseSetItem(p, alias === null ? [] : [alias])
     if (item === NO_MATCH) return NO_MATCH
     set.push(item)
     if (!isOp(p.current(), ',')) break
@@ -148,7 +219,7 @@ function parseUpdateStatement(p: ParseContext): UpdateParse | NoMatch {
   if (!p.atEnd()) return p.fail('trailing-token', p.current())
   // Peggy's columnList lists the value and WHERE references first, then one update entry per SET
   // column. The qualifier check runs before the update entries are added.
-  if (checkQualifiers(p, name.table, alias) === NO_MATCH) return NO_MATCH
+  if (checkQualifiers(p, alias === null ? [name.table] : [name.table, alias]) === NO_MATCH) return NO_MATCH
   if (alias !== null) rewriteAliasQualifiers(p, name.table, alias)
   for (const item of set) {
     const qualifier = item.table === null ? 'null' : name.table
