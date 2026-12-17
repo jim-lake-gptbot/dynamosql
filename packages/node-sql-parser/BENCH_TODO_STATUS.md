@@ -1,6 +1,29 @@
 # MySQL fast parser progress
 
-**Complete at 11.0× (T22).** The T15 fixes (R1-R4), the combination suite (C1), client SQL (D1, 4z-1) and the coverage batches (4y-15, E1-E5) are done, and every check passes on build `b495e38a…41fa8`. Optional work toward the 12× stretch goal is listed in [BENCH_TODO.md](BENCH_TODO.md#optional-toward-12).
+**Resume with [the T22 fixes](BENCH_TODO.md#1-reproduce-and-fix-t22-differences).** T22 met the frozen throughput target. The additional replay below fails on the reviewed build. Resolve these differences before pursuing 12×.
+
+## T22 review
+
+Review of `91da264` on Node 24.24.0 reproduced the T22 bundle hash `b495e38a…41fa8`. The recorded T22 run measured 6,002.2 vs 545.8 ms/pass (11.0×). All five recorded pairs exceeded 10×. The independent review verified the manifest, build, T15 replay (41/41), corpus (25,610/25,610) and semantic variants (115,990/115,990).
+
+The client diagnostic matched Peggy on unchanged, padded, semicolon-terminated and leading-comment inputs. Each group had 25,011 fast hits and 599 fallbacks. Inline comments and placeholders still went to Peggy on all seven and five hand-written examples respectively.
+
+The [new replay](difftest/replay-t22.mjs) compares both public APIs against frozen Peggy. Each row counts distinct SQL inputs with at least one difference. The T15 column comes from the previous bundle `ba29e89a…1dba` on the same inputs.
+
+| Group | Cases | T15 differences | T22 differences | T22 outcome |
+| --- | ---: | ---: | ---: | --- |
+| Patterns | 1,665 | 0 | 483 | 468 unexpected acceptances and 15 AST changes in LIKE or NOT LIKE |
+| Column defaults | 43 | 27 | 22 | Escaped control characters differ in CREATE and ALTER |
+| Window keys | 13 | 7 | 4 | Missing column metadata for double-quoted partition keys |
+| Total | 1,721 | 34 | 509 | 483 new, 26 carried over, 8 earlier differences fixed |
+
+These deliberately related inputs expose three issues. The counts do not estimate a client error rate.
+
+### Fallback experiment
+
+A temporary build kept the T22 fast path and changed only its Peggy fallback. It deferred expectation bookkeeping until failure, retried ordinary failures with stock Peggy, folded ASCII input once for keyword comparisons and specialized the optional whitespace loop. Non-ASCII inputs went directly to stock Peggy within the fallback. No compiler or production changes are included here.
+
+On Linux with Node 24.24.0, five alternating fresh process pairs ran three warm-up passes and three samples of two full passes each. Median process times were 341.5 ms/pass for stock T22 and 288.3 ms/pass for the experiment. Ratios were 1.158, 1.518, 1.060, 1.052 and 1.249. The experimental bundle matched all 25,610 frozen oracle IDs. This was a noisy comparison against T22, separate from the official Peggy baseline score. The experiment has not passed full error, state and compatibility checks. [Rebuild and isolate the changes](BENCH_TODO.md#3-prototype-a-faster-peggy-fallback) after fixing the fast path.
 
 ## T15 review
 
@@ -22,9 +45,10 @@ The replay is a targeted set of failures. It gives no estimate of the error rate
 | --- | --- | --- |
 | 4w | Repair clean-checkout timing and add regression tests for Peggy compatibility | Done (T8) |
 | 4x | Group first declines by production, then tackle generic functions and double-quoted LIKE | Done |
-| 4y | Expand recursive queries and other high-cost grammar based on fresh measurements | Reached 10× at T15. LATERAL and UNION in derived tables still decline |
+| 4y | Expand recursive queries and other high-cost grammar based on fresh measurements | Reached 10× at T15. T18 added limited LATERAL support. UNION in derived tables still declines |
 | T15 regressions | Restore exact Peggy output on all 41 cases (R1-R4, T16) and add deterministic combinations (C1) | Done |
 | 4z | Measure client SQL separately, including comments, placeholders and terminators | Done (D1, 4z-1). Inline comments, placeholders and multiple statements still decline |
+| T22 review | Fix LIKE, escaped defaults and window keys, then validate the fallback experiment | **Start here** |
 
 ## T7 results
 

@@ -1,54 +1,42 @@
 # Next steps for the 10× MySQL parser
 
-**Status: complete at 11.0× (T22).** All items below are done; see [the milestone log](BENCH_TODO_STATUS.md). Remaining optional work, toward the 12× stretch goal, is listed at the end. Implement the fixes in TypeScript under `src/mysql-fast/` and its wrapper in `src/mysql-fast.ts`. The first deliverable is a rebuilt parser that passes all 41 cases and runs them automatically. Record progress in [the milestone log](BENCH_TODO_STATUS.md) after each step.
+**Start with the T22 replay.** The T15 replay now passes and T22 reached 11.0× on the frozen corpus. Review of `91da264` found three remaining compatibility problems. Fix these before extending the grammar. [The milestone log](BENCH_TODO_STATUS.md#t22-review) separates new regressions from older gaps.
 
-The goal is **10× on the entire DynamoSQL corpus with identical Peggy output**. Keep the public API, the caller in `apps/dynamosql/src/query.ts`, and the timed loop unchanged. Parse fresh SQL on every call. Keep caches, fixture-specific dispatch, counters and per-call clocks out of the release path.
+Work from `packages/node-sql-parser` on Node 24. Use `npm ci` on a fresh checkout. Leave the frozen grammar bundle, oracle, manifest, caller in `apps/dynamosql/src/query.ts` and timed loop unchanged. Parse each input afresh. Keep diagnostic counters, caches of previous SQL and fixture-specific dispatch out of the release path.
 
-## 1. Restore Peggy compatibility
-
-Run from `packages/node-sql-parser` on Node 24. Use `npm ci` for a fresh checkout. Keep the committed reference, oracle and manifest unchanged.
+## 1. Reproduce and fix T22 differences
 
 ```sh
 node bench/manifest.mjs verify
 npm run build
 node difftest/replay-t15.mjs
+node difftest/replay-t22.mjs
 ```
 
-On `9bbdedb` the [replay](difftest/replay-t15.mjs) exits 1 with 41 differing SQL inputs, 41 `parse()` differences, 40 `astify()` differences and 8 unexpected acceptances. These counts overlap. Each line shows the SQL and first difference for each affected API. Rebuild before every replay. The script compares the **built** candidate to frozen Peggy.
+The [T22 replay](difftest/replay-t22.mjs) exits 1 on the reviewed build. It prints up to three failures per group. Add `--all` to see every SQL input that differs. Rebuild after source edits. The replay imports `build/mysql.mjs`.
 
-- [x] **CONVERT (9 cases).** Done in R1. Start in `functions.ts` at `parseConvert`. Compare `parseAdditiveExpr` with Peggy's narrower `proc_additive_expr` and `proc_func_call_args`. A top-level function check misses aggregates and nested calls. In `SELECT CONVERT(SUM(price), CHAR) FROM sales`, Peggy gives SUM type `function`. In `SELECT CONVERT(ABS(a) + 1, SIGNED) FROM t`, the inner call has no `over` property. Peggy rejects `SELECT CONVERT(-a,CHAR)`.
-- [x] **Subqueries (5).** Done in R2. Trace `parseSubqueryOperand` in `select.ts` and the scalar and IN callers in `expressions.ts`. Peggy rejects `SELECT x FROM u WHERE x IN (SELECT (a) FROM t)`. It accepts `SELECT (SELECT (a) FROM t)` and sets `expr.ast.parentheses_symbol`. Check both contexts with one and two projected expressions in parentheses.
-- [x] **Function arguments (20).** Done in R3. Compare `parseArgList` in `functions.ts` with Peggy's handling of an existing `expr_list`. For `SELECT CONCAT((a,b)) FROM t`, Peggy returns two arguments. Check ordinary and window calls separately before changing shared list handling.
-- [x] **Window frames (6) and metadata (1).** Done in R4. Check `parseFrameBound` in `window.ts` against the integer handling in `number.ts` at and above `Number.MAX_SAFE_INTEGER`. Preserve the `bigint` tag and original digits for large ROWS and RANGE bounds. For `SELECT rank() over (partition by 'ab' order by b)`, check `columnList` for `select::null::ab` even though the AST matches.
+- [ ] **LIKE and NOT LIKE, 483 new differences.** In `src/mysql-fast/expressions.ts`, compare `parseLikeRight` and `parseLikeOperand` with `like_op_right` in `pegjs/mysql.pegjs`. Peggy tries `literal` before `comparison_expr`. When the literal succeeds, the fast path can consume too much by parsing a full bitwise expression. Peggy rejects `SELECT a LIKE 1 + 1` and accepts `SELECT a LIKE b + 1`. For `SELECT a LIKE 0b01` compare both the numeric right operand and the resulting alias. Also check the owner of COLLATE in `SELECT a LIKE DATE '2020-03-01' COLLATE utf8_bin`. Keep SOUNDS LIKE separate because its rule explicitly uses `bit_or_expr`. Start by declining ambiguous literal starts, including signed and prefixed numbers. Preserve supported identifier and function patterns.
+- [ ] **Escaped column defaults, 22 older differences.** In `src/mysql-fast/create-table.ts`, `parseDefaultLiteral` slices the raw single-quoted token. For `CREATE TABLE t (a TEXT DEFAULT 'a\nb')` Peggy returns a newline and the candidate retains the backslash and letter. Compare the scanner's decoded `token.value` against Peggy for CREATE and ALTER. Cover the five control escapes, doubled quotes, unknown escapes, backslashes, double quotes and parenthesized defaults. Keep raw-text options such as COMMENT separate.
+- [ ] **Window metadata, four older differences.** In `src/mysql-fast/window.ts`, `parseOverClause` checks for `string` tokens but misses `dq`. For `SELECT SUM(x) OVER (PARTITION BY "abc") FROM t`, compare the full `columnList`, including `select::null::abc`. Peggy uses `column_clause` for PARTITION BY. Verify ORDER BY separately. A narrow decline is sufficient until metadata order is proven.
+- [ ] **Prevent recurrence.** Require zero differences across all 1,721 cases and all 41 T15 cases. Add the T22 replay to `npm run difftest` with the fixes. Extend the source-level suites with fast-hit controls and explicit declines on Peggy errors. Include WHERE, UPDATE and DELETE contexts, both quote styles and adjacent operators. Check default trimming, `trimQuery: false`, mutation isolation and success → failure → success on one candidate. Compare both public APIs, including ordered error fields, key order and missing versus undefined values.
 
-For each family, narrow the fast path to proven shapes first. Return `UNSUPPORTED` for uncertain forms so the wrapper calls Peggy once with the original input and options. Keep nearby supported forms fast. Fix the grammar decision for the family and avoid matching individual SQL strings.
+When a form is uncertain, return `UNSUPPORTED` and let the wrapper call Peggy once with the original input and options. Preserve the public API. Run [all checks](FAST_PARSER.md#running-the-checks) and record any coverage cost before moving on.
 
-- [x] Get `different`, `parse`, `astify` and `unexpectedAcceptances` to zero across **all 41**. Done; the replay is the last step of `npm run difftest`. Add the replay to `npm run difftest` in the same change as the fixes. Run [all checks](FAST_PARSER.md#running-the-checks) and record fast hits, declines and any timing cost.
+## 2. Measure fallback cost on the fixed build
 
-## 2. Test combinations of grammar rules
+- [ ] Recompute first declines with `difftest/reasons.mts` and measure handled work with `difftest/time-handled.mts`. Retain duplicate occurrences. Remeasure failed fast attempts in separate processes with and without `tryFast`. The 26.5 ms P4 estimate came from 885 fallbacks. T22 has 599 and the fixes may change that count again.
+- [ ] Prioritize by recoverable milliseconds. At the recorded T22 baseline of 6,002.2 ms/pass, 12× needs 500.2 ms/pass, about 45.6 ms below the recorded candidate. Recalculate this gap against the same-session baseline. Measure the entire pass after each change because another feature can still force fallback.
 
-- [x] Add a bounded, deterministic suite to `npm run difftest`. Done as `difftest/b65.mts` (C1). Cross operands such as `a`, `(a)`, `(a,b)`, `-a`, `ABS(a)+1`, `SUM(a)`, CASE and subqueries with CONVERT, ordinary calls, OVER, scalar projections and IN subqueries. Include malformed neighbors and integer bounds immediately below, at and above the safe limit.
-- [x] Compare both public APIs with frozen Peggy, including ordered errors, key order, absent versus undefined properties, array properties, `tableList` and `columnList`. Use the encoder in `bench/oracle.mjs`. Exercise default options, `trimQuery: false`, parser reuse across success → failure → success and mutation isolation.
-- [x] Use `difftest/build-candidate.mts` to check `tryFast` directly. Require declines on Peggy errors and fast hits on supported controls for each family. Print the seed or case ID, SQL, fast-path decision and first differing path. Save minimized failures under `difftest/regressions/` and replay them automatically.
+## 3. Prototype a faster Peggy fallback
 
-## 4z. Measure client SQL separately
+- [ ] Use a separate experimental build under `bench-results/`. Keep the production build and pinned Peggy reference intact. Compare the same corrected fast path with either stock Peggy or an optimized fallback. Also test each fallback directly so fast hits cannot hide compiler mistakes.
+- [ ] First try deferring expectation tracking on successful parses. On an ordinary parse failure, rerun stock Peggy on the original SQL with fresh state and the original options. Check action-thrown errors, observable side effects, failed speculative branches, locations, `found` and ordered `expected` including duplicates. Send unsupported modes straight to stock Peggy.
+- [ ] Measure ASCII keyword matching and whitespace scanning separately and together. Fold ASCII once, retain original token spelling and offsets, and leave non-ASCII input on stock Peggy until verified. Preserve comments, whitespace values and required separators. Track bundle size, cold start, memory and invalid-input latency as well as warm throughput.
+- [ ] If further gains justify it, prototype FIRST-set dispatch on `primary` using the grammar AST. Skip only provably impossible branches. Preserve the order of overlapping alternatives and treat nullable rules, predicates and actions conservatively. Include `SELECT INTERVAL(1,2)` and invalid `SELECT (` as controls. Blanket Peggy memoization previously changed the AST and error expectations.
+- [ ] Use the [paired protocol](FAST_PARSER.md#measuring-speed) for the frozen score. Separately compare stock versus optimized fallback on the same fixed parser in alternating fresh processes. Require reproducible improvement and identical outputs before proposing a release change. Keep experiments reversible.
 
-- [x] Build a separate diagnostic workload. Done as `difftest/client-sql.mts` (D1). For every manifest occurrence compare unchanged SQL, whitespace padding, a trailing `;` and a leading `/* client */ ` independently. At T15 the first two each hit 24,725 of 25,610 calls. Each of the latter two hit zero. Include separate cases for inline comments, placeholders, Unicode, escapes, quoted delimiters, multiple statements and invalid input.
-- [x] Compare each transformed input against Peggy on **that same input**. Check single versus array results, metadata, and original error offsets. Avoid blindly stripping comments or splitting on semicolons. Keep ambiguous cases on Peggy. Report fast hits, fallback counts and elapsed time per group separately from the frozen score.
-- [x] Use those measurements to prioritize common client forms. A trailing `;` and leading `/* */` comments are handled (4z-1); inline comments, placeholders and multiple statements still decline. When changing the wrapper, test both `src/parser.all.js` and the MySQL virtual module in `rollup.config.js`. Keep unsupported options and unconsumed suffixes on Peggy.
+## 4. Follow the measurements
 
-## Performance and completion
-
-- [x] After correctness and 4z, rerun `difftest/reasons.mts` and `difftest/time-handled.mts` as described in [the test guide](FAST_PARSER.md#measuring-speed). Rank remaining work by recoverable milliseconds. Profile handled work before expanding into LATERAL, nested JSON_TABLE or UNION in derived tables. Treat 12× as a stretch goal for margin. The project target remains 10×.
-- [x] Run [all checks](FAST_PARSER.md#running-the-checks) and [paired timing](FAST_PARSER.md#measuring-speed) on the same rebuilt candidate. Record the revision, both build hashes, environment, gate results, replay counts, fast hits, baseline-time coverage, fallback cost, ms/pass, calls/s, MiB/s, five paired ratios, drift and result paths. Repeat borderline or noisy measurements on an idle host.
-- [x] Mark complete only with all correctness checks passing, the pinned baseline and intended distinct candidate verified, and `target.met` true. The driver checks the frozen oracle and the ratio of process medians. Its exit code alone cannot establish 10× or compatibility outside the corpus. If work remains, record the first failing SQL and path or the next measured bottleneck.
-
-## Optional: toward 12×
-
-At T22 the candidate takes 545.8 ms/pass, and 12× needs about 500 ms. The remaining 599 declined calls cost about 239 ms of baseline time, plus about 26 ms of failed fast attempts (P4). The largest groups depend on Peggy's shared parse state and need that state modelled exactly before they can be handled:
-
-- [ ] Derived tables inside parenthesized join groups (`table-ref` `(`, 29 calls, about 28 ms). Peggy snapshots the derived table's `columnList` when the group closes (S1).
-- [ ] Two derived tables in one FROM (`derived-multiple`, 12 calls, about 10 ms). The second one's `tableList` carries the first one's tables.
-- [ ] UNION inside derived tables and parenthesized UNION branches (`derived-close`, 19 calls, about 9 ms).
-- [ ] Smaller groups: INSERT ... SELECT ... ON DUPLICATE KEY UPDATE, named windows (`OVER w` with WINDOW), multi-table UPDATE, `USER()`/`CURRENT_USER`, INSERT row alias `AS new`.
-- [ ] Handled-path speed: token handling is about 30% of handled self time (P2), but the uniform token shape and other scanner micro-optimizations did not help (P3).
+- [ ] Rerun `node --import tsx difftest/client-sql.mts`. Add combined comments plus terminators, inline comments, placeholders and batches as separate groups. Compare each input to Peggy on the identical text. Preserve array shape, quoted delimiters, hints, version comments and error offsets. Check both wrapper entry points when changing routing.
+- [ ] If derived tables still dominate, isolate the metadata snapshot rules before handling join groups, multiple derived tables or UNION branches. Check which ON references exist at group close and whether a later derived table inherits earlier tables. Use the S1 examples in the milestone log. Revisit named windows and remaining DML only when their cost warrants it.
+- [ ] Record the revision, hashes, environment, check results, fast hits, fallback time, ms/pass, calls/s, MiB/s, five paired ratios, drift and output paths. The target is **10× with exact compatibility**. Treat 12× as a stretch goal. A green `target.met` alone does not cover the differential suites. For unfinished work, leave the first failing SQL and differing path or the next measured bottleneck in the log.
