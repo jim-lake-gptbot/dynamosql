@@ -10,11 +10,14 @@
 //
 // Intentional corrections (the candidate differs from frozen Peggy, MySQL accepts the statement):
 //   SELECT a LIKE -0x01 | the candidate tree is unary minus over full_hex_string 01, Peggy gives number 0.
-// Every other statement here must equal frozen Peggy exactly, or be declined and equal it.
+// Each correction also carries an `exact` expectation (sign, literal type, digits, LIKE operator, outer
+// operator, alias) written from the SQL text. Every other statement here must equal frozen Peggy exactly,
+// or be declined and equal it.
 //
 // Checks per statement: parse and astify on both option sets, tryFast handled-or-declined, key order
 // and undefined handling, a success then failure then success sequence, mutation isolation, and the
-// shape guard for SELECT. Exit 1 on any mismatch or expectation failure.
+// shape guard for SELECT. Corrections also check the exact shape on tryFast and on the public API, and
+// that the public result differs from frozen Peggy. Exit 1 on any mismatch or expectation failure.
 //
 // Usage (from the package dir, after npm run build): node_modules/.bin/tsx difftest/b80.mts
 
@@ -84,10 +87,20 @@ function fail(sql: string, what: string): void {
 }
 
 type Expect = 'handled' | 'declined'
-interface Case { sql: string, expect: Expect, note: string }
+// Expected shape of a correction, written from the SQL text. `like` is the LIKE operator, `outer` is the
+// operator above it (null when LIKE is the root), and `alias` is the column alias (null when none).
+interface Exact {
+  sign: '-' | '+'
+  type: 'full_hex_string' | 'bit_string'
+  digits: '01' | '11'
+  like: 'LIKE' | 'NOT LIKE'
+  outer: 'AND' | 'OR' | 'XOR' | '&&' | null
+  alias: 'x' | null
+}
+interface Case { sql: string, expect: Expect, note: string, exact?: Exact }
 
 // Expected fast-path outcome comes from MySQL 8.4 and the rule in expressions.ts. Handled cases equal
-// frozen Peggy unless listed in CORRECTIONS.
+// frozen Peggy unless they carry an `exact` expectation (corrections).
 const CASES: Case[] = [
   // Unsigned hex and bit patterns: the same tree in both parsers.
   { sql: 'SELECT a LIKE 0x01', expect: 'handled', note: 'unsigned hex, no tail' },
@@ -98,21 +111,34 @@ const CASES: Case[] = [
 
   // Signed hex and bit patterns followed by a tail MySQL accepts. The candidate keeps the signed
   // literal as a unary minus; these are intentional corrections where Peggy splits off the alias.
-  { sql: 'SELECT a LIKE -0x01', expect: 'handled', note: 'signed hex, no tail (correction)' },
-  { sql: 'SELECT a LIKE +0x01', expect: 'handled', note: 'plus-signed hex, no tail (correction)' },
-  { sql: 'SELECT a LIKE -0b11', expect: 'handled', note: 'signed bit, no tail (correction)' },
-  { sql: 'SELECT a NOT LIKE -0x01', expect: 'handled', note: 'NOT LIKE signed hex (correction)' },
-  { sql: 'SELECT a NOT LIKE +0x01', expect: 'handled', note: 'NOT LIKE plus-signed hex (correction)' },
-  { sql: 'SELECT a NOT LIKE -0b11', expect: 'handled', note: 'NOT LIKE signed bit (correction)' },
-  { sql: 'SELECT a LIKE -0x01 AND b', expect: 'handled', note: 'signed hex then AND (correction)' },
-  { sql: 'SELECT a LIKE -0x01 OR 0', expect: 'handled', note: 'signed hex then OR (correction)' },
-  { sql: 'SELECT a LIKE -0x01 AS x', expect: 'handled', note: 'signed hex with explicit alias (correction)' },
-  { sql: 'SELECT a LIKE -0x01 x', expect: 'handled', note: 'signed hex with implicit alias, MySQL accepts (correction)' },
+  { sql: 'SELECT a LIKE -0x01', expect: 'handled', note: 'signed hex, no tail (correction)', exact: { sign: '-', type: 'full_hex_string', digits: '01', like: 'LIKE', outer: null, alias: null } },
+  { sql: 'SELECT a LIKE +0x01', expect: 'handled', note: 'plus-signed hex, no tail (correction)', exact: { sign: '+', type: 'full_hex_string', digits: '01', like: 'LIKE', outer: null, alias: null } },
+  { sql: 'SELECT a LIKE -0b11', expect: 'handled', note: 'signed bit, no tail (correction)', exact: { sign: '-', type: 'bit_string', digits: '11', like: 'LIKE', outer: null, alias: null } },
+  { sql: 'SELECT a NOT LIKE -0x01', expect: 'handled', note: 'NOT LIKE signed hex (correction)', exact: { sign: '-', type: 'full_hex_string', digits: '01', like: 'NOT LIKE', outer: null, alias: null } },
+  { sql: 'SELECT a NOT LIKE +0x01', expect: 'handled', note: 'NOT LIKE plus-signed hex (correction)', exact: { sign: '+', type: 'full_hex_string', digits: '01', like: 'NOT LIKE', outer: null, alias: null } },
+  { sql: 'SELECT a NOT LIKE -0b11', expect: 'handled', note: 'NOT LIKE signed bit (correction)', exact: { sign: '-', type: 'bit_string', digits: '11', like: 'NOT LIKE', outer: null, alias: null } },
+  { sql: 'SELECT a LIKE -0x01 AND b', expect: 'handled', note: 'signed hex then AND (correction)', exact: { sign: '-', type: 'full_hex_string', digits: '01', like: 'LIKE', outer: 'AND', alias: null } },
+  { sql: 'SELECT a LIKE -0x01 OR 0', expect: 'handled', note: 'signed hex then OR (correction)', exact: { sign: '-', type: 'full_hex_string', digits: '01', like: 'LIKE', outer: 'OR', alias: null } },
+  { sql: 'SELECT a LIKE -0x01 AS x', expect: 'handled', note: 'signed hex with explicit alias (correction)', exact: { sign: '-', type: 'full_hex_string', digits: '01', like: 'LIKE', outer: null, alias: 'x' } },
+  { sql: 'SELECT a LIKE -0x01 x', expect: 'handled', note: 'signed hex with implicit alias, MySQL accepts (correction)', exact: { sign: '-', type: 'full_hex_string', digits: '01', like: 'LIKE', outer: null, alias: 'x' } },
   { sql: 'SELECT a LIKE -0x01 || 1', expect: 'declined', note: '|| after signed hex: fast tree put || inside LIKE, so decline' },
-  { sql: 'SELECT a LIKE -0x01 && 1', expect: 'handled', note: '&& tail MySQL accepts (correction)' },
-  { sql: 'SELECT a LIKE -0x01 XOR 0', expect: 'handled', note: 'XOR tail MySQL accepts (correction)' },
-  { sql: 'SELECT a NOT LIKE -0b11 XOR 0 AS x', expect: 'handled', note: 'NOT LIKE signed bit, XOR, alias (correction)' },
+  { sql: 'SELECT a LIKE -0x01 && 1', expect: 'handled', note: '&& tail MySQL accepts (correction)', exact: { sign: '-', type: 'full_hex_string', digits: '01', like: 'LIKE', outer: '&&', alias: null } },
+  { sql: 'SELECT a LIKE -0x01 XOR 0', expect: 'handled', note: 'XOR tail MySQL accepts (correction)', exact: { sign: '-', type: 'full_hex_string', digits: '01', like: 'LIKE', outer: 'XOR', alias: null } },
+  { sql: 'SELECT a NOT LIKE -0b11 XOR 0 AS x', expect: 'handled', note: 'NOT LIKE signed bit, XOR, alias (correction)', exact: { sign: '-', type: 'bit_string', digits: '11', like: 'NOT LIKE', outer: 'XOR', alias: 'x' } },
   { sql: 'SELECT a LIKE -0b11 || 1', expect: 'declined', note: '|| after signed bit: fast tree put || inside LIKE, so decline' },
+
+  // Signed hex and bit patterns with the remaining correction forms from the T26 LIKE replay: each one
+  // differs from frozen Peggy and MySQL 8.4 accepts it.
+  { sql: 'SELECT a LIKE -0b11 AND b', expect: 'handled', note: 'signed bit then AND (correction)', exact: { sign: '-', type: 'bit_string', digits: '11', like: 'LIKE', outer: 'AND', alias: null } },
+  { sql: 'SELECT a LIKE -0b11 AS x', expect: 'handled', note: 'signed bit with explicit alias (correction)', exact: { sign: '-', type: 'bit_string', digits: '11', like: 'LIKE', outer: null, alias: 'x' } },
+  { sql: 'SELECT a LIKE +0x01 AND b', expect: 'handled', note: 'plus-signed hex then AND (correction)', exact: { sign: '+', type: 'full_hex_string', digits: '01', like: 'LIKE', outer: 'AND', alias: null } },
+  { sql: 'SELECT a LIKE +0x01 AS x', expect: 'handled', note: 'plus-signed hex with explicit alias (correction)', exact: { sign: '+', type: 'full_hex_string', digits: '01', like: 'LIKE', outer: null, alias: 'x' } },
+  { sql: 'SELECT a NOT LIKE -0x01 AND b', expect: 'handled', note: 'NOT LIKE signed hex then AND (correction)', exact: { sign: '-', type: 'full_hex_string', digits: '01', like: 'NOT LIKE', outer: 'AND', alias: null } },
+  { sql: 'SELECT a NOT LIKE -0x01 AS x', expect: 'handled', note: 'NOT LIKE signed hex with explicit alias (correction)', exact: { sign: '-', type: 'full_hex_string', digits: '01', like: 'NOT LIKE', outer: null, alias: 'x' } },
+  { sql: 'SELECT a NOT LIKE -0b11 AND b', expect: 'handled', note: 'NOT LIKE signed bit then AND (correction)', exact: { sign: '-', type: 'bit_string', digits: '11', like: 'NOT LIKE', outer: 'AND', alias: null } },
+  { sql: 'SELECT a NOT LIKE -0b11 AS x', expect: 'handled', note: 'NOT LIKE signed bit with explicit alias (correction)', exact: { sign: '-', type: 'bit_string', digits: '11', like: 'NOT LIKE', outer: null, alias: 'x' } },
+  { sql: 'SELECT a NOT LIKE +0x01 AND b', expect: 'handled', note: 'NOT LIKE plus-signed hex then AND (correction)', exact: { sign: '+', type: 'full_hex_string', digits: '01', like: 'NOT LIKE', outer: 'AND', alias: null } },
+  { sql: 'SELECT a NOT LIKE +0x01 AS x', expect: 'handled', note: 'NOT LIKE plus-signed hex with explicit alias (correction)', exact: { sign: '+', type: 'full_hex_string', digits: '01', like: 'NOT LIKE', outer: null, alias: 'x' } },
 
   // Signed hex and bit patterns followed by arithmetic, bitwise, DIV, MOD or IN tails. MySQL 8.4 gives
   // a syntax error for each one, so the fast path declines and frozen Peggy decides.
@@ -154,10 +180,17 @@ const CASES: Case[] = [
 
 // Forms where the candidate and frozen Peggy are both expected to differ. Each entry is a deliberate
 // correction backed by the MySQL result in the note above. All others must match Peggy exactly.
-const CORRECTIONS = new Set(CASES.filter((c) => c.expect === 'handled' && c.note.includes('(correction)')).map((c) => c.sql))
+const CORRECTIONS = new Map<string, Exact>()
+for (const c of CASES) {
+  if (c.expect === 'handled' && c.note.includes('(correction)')) {
+    if (c.exact === undefined) throw new Error(`correction without an exact expectation: ${c.sql}`)
+    CORRECTIONS.set(c.sql, c.exact)
+  }
+}
 
 for (const { sql, expect, note } of CASES) {
   // Public API on both option sets. Frozen Peggy and the candidate must agree unless this is a correction.
+  // Corrections are checked after tryFast, below.
   for (const opts of [DEFAULT_OPTS, NOTRIM_OPTS]) {
     for (const api of ['parse', 'astify'] as const) {
       const base = run(() => baseline[api](sql, opts))
@@ -200,17 +233,14 @@ for (const { sql, expect, note } of CASES) {
   }
   if (!handled) continue
 
-  // Handled results: the tree must match what MySQL means. For a correction the candidate tree is
-  // checked against the expected unary-minus shape; for a control it must equal frozen Peggy.
+  // Handled results. A correction must match its exact expectation on tryFast and on the public API. A
+  // control must equal frozen Peggy.
   const ast = (fast.value as { ast?: unknown }).ast
-  if (CORRECTIONS.has(sql)) {
-    const column = ((ast as { columns?: { expr?: unknown }[] } | undefined)?.columns ?? [])[0]
-    const like = findLikeNode(column?.expr)
-    const right = like?.right as { type?: unknown, operator?: unknown, expr?: { type?: unknown } } | undefined
-    const operandIsLiteral = right?.expr?.type === 'full_hex_string' || right?.expr?.type === 'bit_string'
-    if (right?.type !== 'unary_expr' || (right.operator !== '-' && right.operator !== '+') || !operandIsLiteral) {
-      fail(sql, `correction tree is not a signed hex or bit literal under LIKE (${encode(right)})`)
-    }
+  const exact = CORRECTIONS.get(sql)
+  if (exact !== undefined) {
+    const problem = checkExact(sql, ast, exact, 'tryFast')
+    if (problem !== undefined) fail(sql, problem)
+    checkCorrectionPublic(sql, exact, ast)
   } else {
     const basePlain = run(() => baseline.parse(sql, NOTRIM_OPTS))
     if (!basePlain.ok) {
@@ -232,12 +262,71 @@ for (const { sql, expect, note } of CASES) {
   if (!next.ok || encode(next.value) !== fastEncoded) fail(sql, 'tryFast result changed after mutating an earlier result')
 }
 
+// Compares the LIKE node, the outer operator and the alias of the first column with the exact expectation.
+// Returns a message naming the first field that differs, or undefined when all fields match.
+function checkExact(sql: string, stmt: unknown, exact: Exact, where: string): string | undefined {
+  const col = (stmt as { columns?: { expr?: unknown, as?: unknown }[] } | undefined)?.columns?.[0]
+  const root = col?.expr as { operator?: unknown } | undefined
+  const like = findLikeNode(col?.expr)
+  const right = like?.right as { type?: unknown, operator?: unknown, expr?: { type?: unknown, value?: unknown } } | undefined
+  const outer = root !== undefined && root.operator !== 'LIKE' && root.operator !== 'NOT LIKE' ? root.operator : null
+  const checks: [string, unknown, unknown][] = [
+    ['sign', right?.operator, exact.sign],
+    ['right node type', right?.type, 'unary_expr'],
+    ['literal type', right?.expr?.type, exact.type],
+    ['digits', right?.expr?.value, exact.digits],
+    ['LIKE operator', like?.operator, exact.like],
+    ['outer operator', outer, exact.outer],
+    ['alias', col?.as ?? null, exact.alias],
+  ]
+  for (const [label, actual, expected] of checks) {
+    if (actual !== expected) {
+      return `${where} ${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`
+    }
+  }
+  return undefined
+}
+
+// For a correction, astify and parse on both option sets must return the tryFast ast, must show the exact
+// shape on their own results, and must differ from frozen Peggy (which throws or returns another tree).
+function checkCorrectionPublic(sql: string, exact: Exact, fastAst: unknown): void {
+  const want = encode(fastAst)
+  for (const opts of [DEFAULT_OPTS, NOTRIM_OPTS]) {
+    const astify = run(() => candidate.astify(sql, opts))
+    if (!astify.ok) {
+      fail(sql, `candidate astify threw on a correction: ${String(astify.error.message)}`)
+    } else {
+      if (encode(astify.value) !== want) fail(sql, 'candidate astify ast differs from the tryFast ast')
+      const problem = checkExact(sql, astify.value, exact, 'astify')
+      if (problem !== undefined) fail(sql, problem)
+    }
+
+    const parsed = run(() => candidate.parse(sql, opts))
+    if (!parsed.ok) {
+      fail(sql, `candidate parse threw on a correction: ${String(parsed.error.message)}`)
+    } else {
+      const parsedAst = (parsed.value as { ast?: unknown }).ast
+      if (encode(parsedAst) !== want) fail(sql, 'candidate parse(...).ast differs from the tryFast ast')
+      const problem = checkExact(sql, parsedAst, exact, 'parse')
+      if (problem !== undefined) fail(sql, problem)
+    }
+
+    for (const api of ['parse', 'astify'] as const) {
+      const base = run(() => baseline[api](sql, opts))
+      const cand = run(() => candidate[api](sql, opts))
+      if (base.ok && cand.ok && encode(base.value) === encode(cand.value)) {
+        fail(sql, `candidate ${api} equals frozen Peggy, but this is a correction`)
+      }
+    }
+  }
+}
+
 // The LIKE node is the root when there is no logical tail. With AND, OR, XOR, && or || the root is the
 // tail operator and the LIKE node is on its left, so walk left until the LIKE node is found.
-function findLikeNode(node: unknown): { right?: unknown } | undefined {
+function findLikeNode(node: unknown): { operator?: unknown, right?: unknown } | undefined {
   const n = node as { type?: unknown, operator?: unknown, left?: unknown } | undefined
   if (n?.type !== 'binary_expr') return undefined
-  if (n.operator === 'LIKE' || n.operator === 'NOT LIKE') return n as { right?: unknown }
+  if (n.operator === 'LIKE' || n.operator === 'NOT LIKE') return n as { operator?: unknown, right?: unknown }
   return findLikeNode(n.left)
 }
 
