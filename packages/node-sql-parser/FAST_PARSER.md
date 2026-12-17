@@ -5,7 +5,7 @@ The MySQL entry point tries a hand-written TypeScript parser first and falls bac
 1. **Output is identical** to the original parser, including ASTs, `tableList`, `columnList`, key order, `undefined` versus missing properties and every error field.
 2. **It is faster**, measured as a paired timing run against the original build.
 
-For the current state of the work, see [BENCH_TODO_STATUS.md](BENCH_TODO_STATUS.md). See [the T15 review](BENCH_TODO_STATUS.md#t15-review) for the current measurements.
+Start with [the T22 fixes](BENCH_TODO.md#1-reproduce-and-fix-t22-differences). See [the T22 review](BENCH_TODO_STATUS.md#t22-review) for measurements and known failures.
 
 ## How it works
 
@@ -62,7 +62,7 @@ npm run difftest         # differential tests, see below
 npm run bench:gates      # whole-corpus correctness gates, see below
 ```
 
-`npm run difftest` ends with `node difftest/replay-t15.mjs`, so the replay runs as part of it. The build and the four test commands must pass for a parser change to be acceptable. `npm run build` must come first, because the gates test `build/mysql.mjs`.
+After building, run `node difftest/replay-t22.mjs` separately. It exits 1 on `91da264` and prints counts and the first three mismatches per group. Add `--all` to print every failing input. Keep `difftest/replay-t15.mjs` in `npm run difftest` and add the T22 replay there with the fixes. Require both replays, the build and the four test commands to pass on the same candidate.
 
 ### Differential tests (`npm run difftest`)
 
