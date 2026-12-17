@@ -1,52 +1,66 @@
-# Next round for the MySQL fast parser
+# T28 · Where does the MySQL parser spend its time?
 
-**Start with the [T26 review](BENCH_TODO_STATUS.md#t26-review).** The measured speedup is 11.72×. This round should establish which parser is right, fix confirmed errors and add tests that keep the fixes. A smaller count of Peggy differences alone earns no credit.
+**Decide which change saves the most milliseconds per 25,610 SQL-to-AST calls.** Compare token access, scanning and the remaining Peggy fallbacks against the same current build. Start with the [T27 review](BENCH_TODO_STATUS.md#t27-review). The reported 11.95× meets the 10× goal. The 2.3 ms gap to 12× is smaller than the reported candidate spread. Require a repeatable improvement even if one run crosses 12×.
 
-## 1. Reproduce the differences
+## 1. Establish the control and protect the corrected cases
 
-Use Node 24 in `packages/node-sql-parser`. Run `npm ci` on a fresh checkout. Rebuild after source changes.
+Work in `packages/node-sql-parser` on Node 24. Run `npm ci` on a fresh checkout. Save the unmodified release bundle and its SHA-256 outside the build directory before changing source. Record the revision, Node version, machine and load.
 
 ```sh
 node bench/manifest.mjs verify
 npm run build
+mkdir -p bench-results/t28
+cp build/mysql.mjs bench-results/t28/control.mjs
 node difftest/replay-t15.mjs
 node difftest/replay-t22.mjs
 node difftest/replay-t26.mjs --all
+npm run bench:gates
+npm run bench:time -- --passes-per-sample 2
 ```
 
-The [T26 diagnostic](difftest/replay-t26.mjs) compares the two public APIs with frozen Peggy. It reports 114 distinct inputs on `d48360c`. It prints the first differing path per API and a summary per group. Without `--all` it prints at most three examples per group. Its exit status only tells you whether the diagnostic ran. **Do not make zero differences its target.**
+- [ ] Keep T15 and T22 clean. T26 is diagnostic. Check the actual differing inputs and both APIs against T27. The expected counts are 18 LIKE, 45 CHANGE and zero alias differences. A switch back to Peggy can silently undo corrections.
+- [ ] Strengthen [b80](difftest/b80.mts) before changing the parser. Replace note-based exemptions with explicit expectations for all 18 signed LIKE replay corrections and the additional b80 controls. Assert the exact sign, digits, literal kind, LIKE vs NOT LIKE, outer operator, alias and ordered metadata. Check `tryFast`, `parse` and `astify` under applicable options. Snapshot before mutation. Prove the test fails when a disposable copy returns minus for `+0x01`, then remove the mutation.
+- [ ] Track the two `||` examples in the review separately. Probe each with a constant left operand on MySQL 8.4 and compare with explicit OR in the same session. Record version, SQL mode, value or error, then compare AST grouping. Keep any semantic change separate from speed comparisons. Preserve b77 and b81–b82, including alias collisions and ordered table and column lists.
 
-## 2. Decide cases with MySQL 8.4
+## 2. Measure where time goes
 
-Read [the application instructions](../../apps/dynamosql/AGENTS.md). From `apps/dynamosql`, use the configured MySQL 8.4 test instance. Start with these probes.
+Run each command separately. Profiling and instrumentation are diagnostic only.
 
 ```sh
-npm run query:mysql -- 'SELECT VERSION(), @@session.sql_mode, @@character_set_connection, @@collation_connection'
-npm run query:mysql -- 'SELECT -0x01, -0b11, +0x01'
-npm run query:mysql -- "SELECT '-1' LIKE -0x01, '0' LIKE -0x01"
-npm run query:mysql -- "SELECT '0' LIKE -0x01 + 1"
-npm run query:mysql -- "SELECT '0' LIKE (-0x01 + 1)"
+node_modules/.bin/tsx difftest/token-traffic.mts --replay-t26
+node_modules/.bin/tsx difftest/token-traffic.mts
+node_modules/.bin/tsx difftest/time-handled.mts
+node_modules/.bin/tsx difftest/reasons.mts
+node --cpu-prof --cpu-prof-dir=bench-results/t28 --import tsx difftest/time-handled.mts --profile
 ```
 
-Record the exact statement, server version, mode, result and field names or error code. Match the test helper's session mode when reproducing app behavior. Manual queries use the server default. Apply any session setup in the same connection. Keep negative probes separate so one error cannot mask a later result.
+- [ ] The [traffic probe](difftest/token-traffic.mts) wraps the source stream for one run. Report requests per scanned token, consecutive same-index and backwards requests, buffered reads, undefined results and lowercase words for hits and declines separately. Counters overlap. A backwards request can simply follow lookahead. Check that hits plus declines equal the manifest size and agree with the handled timing script.
+- [ ] Refresh P2 on the release bundle. Its 15% `lexToken`, 7.5% `TokenStream.at` and 3.4% `current` were self times on **handled calls at T17**. Separate scanner helpers, accessors, expression dispatch, AST construction, metadata and GC. Exclude startup and classification from the profile. Collect allocation samples separately if strings or token objects look expensive.
+- [ ] Freeze occurrence IDs in the control's hit and decline sets. In separate processes time candidate hits, candidate declines including Peggy, and Peggy alone on those same declines. Use the original order, duplicates and option handling. Show ms per original pass for each subset and the full pass. Report the discrepancy between their sum and the mixed run. Use first-decline weights to rank groups, then inspect later blockers before estimating recoverable time.
 
-Compare `npm run query:parse -- "$sql"` and `npm run query:session -- "$sql"` for the same supported SQL. Verify the app loads the rebuilt candidate. Inspect the package's `parse` result separately for metadata. Use temporary tables in a test schema with the required columns and rows for DDL and DML. A missing column, duplicate name or invalid default can fail after parsing. Distinguish syntax, name resolution, execution and package-only metadata. If MySQL is unavailable, record pending probes and continue independent work. Do not mark unrun queries verified.
+## 3. Separate scanning from token access
 
-### Work in this order
+Build temporary diagnostic variants outside the release path. Keep grammar, AST construction and output checks identical. Compare each to a matching unmodified build in a fresh process.
 
-- [ ] **Signed literals and LIKE (60).** Inspect `parseLikeRight` and `parseLikeOperand` in `src/mysql-fast/expressions.ts` and `like_op_right` in `pegjs/mysql.pegjs`. MySQL's [grammar](https://github.com/mysql/mysql-server/blob/8.4/sql/sql_yacc.yy#L10211) takes a `simple_expr` after LIKE and allows [unary minus](https://github.com/mysql/mysql-server/blob/8.4/sql/sql_yacc.yy#L10377). For `SELECT '-1' LIKE -0x01`, expect one negated hex literal and no implicit alias. Peggy splits off `x01` in the unaliased example. Test signed and unsigned hex and bit forms, NOT LIKE, explicit aliases, trailing arithmetic with and without parentheses, and AND/OR boundaries separately. Keep SOUNDS LIKE separate. Do not accept every tail because the first operand is valid.
-- [ ] **CHANGE identifiers (45).** In `alter.ts` and `ALTER_CHANGE_COLUMN`, compare `ALTER TABLE t CHANGE column1 y INT` with explicit `CHANGE COLUMN`, quoted identifiers and `column9x`. Peggy rejects the first and can shorten the latter to `9x`. Create a fresh temporary table with the exact old name for each case. Use `SHOW CREATE TABLE` after the change. Assert the entire old name, keyword presence, new definition, suffix and ordered metadata. Check adjacent keyword rules for the same boundary problem.
-- [ ] **Quoted alias (9).** In `insert.ts`, compare the SELECT alias rewrite with entries appended by ON DUPLICATE KEY UPDATE. The alias `` `null` `` can collide with the unqualified-column marker. All nine ASTs match. MySQL cannot specify the package's `columnList`. Preserve Peggy's ordered metadata here unless a separately justified API change is needed. Test an ordinary alias, unqualified references, duplicate entries and `VALUES(a)`. A narrow decline is reasonable if it preserves correct SQL behavior.
-- [ ] **Recheck T22 agreements.** Audit F1–F3 in the [log](BENCH_TODO_STATUS.md). Start with `SELECT '1' LIKE 0b01` and unparenthesized arithmetic. Check escape decoding with a legal VARCHAR default and `HEX()` on a defaulted row. Compare quoted window keys using rows that distinguish a constant from a column, with ANSI_QUOTES off. Record which previous declines concealed Peggy errors. Do not undo all 509 changes together.
+| Variant | What changes | What the difference estimates |
+| --- | --- | --- |
+| A. Current lazy stream | Parse every SQL afresh | Control |
+| B. Replay at the scanner boundary | Record emitted tokens and terminal events per occurrence outside timing. Replay them through the existing lazy buffer | Scanning, string creation and token allocation saved, less replay overhead |
+| C. Preloaded stream | Read that same prefix directly by index, preserving the parser's cursor and lookahead | Additional cost of filling the buffer and dispatching scanner calls |
 
-## 3. Implement and prove the decisions
+- [ ] First run A/B/C on fixed hits. Record by statement occurrence and stream creation order. For declines, preserve the exact consumed prefix, failed scan details and when failure becomes visible. Verify identical access traces, results, errors and decline positions outside timing. Never scan the unused suffix. Check that replay tokens stay immutable and returned trees remain independent.
+- [ ] Report A−B and B−C in ms/pass. These are estimates. Reused objects change GC and cache locality, and C still pays for token access. Measure a real cursor change on fresh SQL to test that cost. Never publish a replay speedup as parser throughput.
+- [ ] Compare those savings with the largest current fallback group. Prior candidates include grouped derived tables and UNION inside derived tables. Pick the best-supported experiment and record why. If replay savings are within noise, skip a scanner rewrite.
 
-- [ ] Fix each confirmed parser bug at the grammar or token boundary. Preserve correct fast results. Check the editable Peggy fallback on the same input, including a forced fallback such as location-enabled parsing. Avoid a query changing meaning when an unrelated unsupported clause triggers fallback. Keep the pinned build untouched. Record any remaining route inconsistency explicitly.
-- [ ] Add failing regression tests before fixing each case. For an intentional divergence record exact SQL, options, server evidence, old Peggy outcome, expected candidate outcome and reason. Assert the expected AST and metadata independently of Peggy. Check nearby controls, both public APIs, source and release builds, mutation isolation and reuse. Integrate those assertions into `npm run difftest`. Keep strict Peggy comparisons elsewhere. No broad exclusion by production, string prefix or exception type.
-- [ ] Repair the generator in `difftest/b77.mts`. Its low-bit sampling produced no extra AND predicates in 400 generated joins. Reuse the seeded generator from `b79.mts` or enumerate a small matrix. Assert coverage of extra predicates, distinct column names, optional AS, intermediate joins and ON presence. Report unique inputs and handled counts per shape.
-- [ ] Run [all package checks](FAST_PARSER.md#running-the-checks). Preserve the frozen oracle, baseline bundle, manifest, corpus, caller and timed loop. If a verified correction changes a frozen outcome, report the raw failing ID and expected change separately. Leave the strict benchmark result visible. Never regenerate the oracle to turn it green.
+## 4. Test one production change at a time
 
-## 4. Measure and hand off
+1. **Repeated access.** If same-index reads dominate, try a buffered fast path for `current()` or a per-stream last-index cache including EOF. Preserve `peekAt`, cursor jumps, rewinds, shared subquery streams and failed scans. Measure extra branch cost on sequential reads.
+2. **Word recognition.** If case folding or comparisons dominate, try keyword IDs for a measured hot subset. Recognize ASCII words without allocating an uppercase copy where possible. Keep original spelling, quoted names, nonreserved identifiers, DIV/MOD prefixes and digit boundaries. Measure bundle size and allocation changes. Test lazy slicing separately if allocation profiles justify it. P3 already tried uniform token shapes and skipping digit checks.
+3. **Coverage.** If a fallback group offers more time, implement one isolated grammar case with positive and near-miss tests. Count newly handled IDs, cases still falling through and actual whole-pass savings. Check join metadata at each boundary.
 
-- [ ] Repeat the [five-pair benchmark](FAST_PARSER.md#measuring-speed) on the final build with `npm run bench:time -- --passes-per-sample 2`. Report raw Peggy differences, MySQL-confirmed corrections, metadata changes and unresolved cases separately. Record hashes, checks, fast hits, paired ratios, ms/pass, drift and the first remaining failure in the log. Keep 10× as the target.
-- [ ] Only after the correctness work, remeasure first declines and recoverable time. If still dominant, investigate grouped derived tables and UNION inside derived tables one at a time. Check table and column snapshots at each join boundary. Treat 12× as a stretch goal. X1 and X2 already measured the fallback experiments. Revisit them only with a new hypothesis.
+## 5. Make the decision reproducible
+
+- [ ] Use [the existing timed worker](bench/mysql.mjs) for direct control vs control and control vs prototype comparisons. Supply `--worker --manifest-identity <sha256> --timed --passes-per-sample 2 --build <absolute-path>` with the frozen manifest identity. Alternate order over five fresh pairs on an idle host. Keep the same sample settings. If a sample falls below 500 ms, raise passes for both sides and restart the comparison.
+- [ ] Report all paired ratios, median ms/pass, spread, drift, fast hits and changed IDs. Repeat a promising comparison with reversed starting order. Prefer a change only if it beats observed control variation consistently and preserves correctness. If inconclusive, retain the control and document what ruled out each alternative.
+- [ ] Run [all package checks](FAST_PARSER.md#running-the-checks) and the replays again. Rebuild the winning release and run `npm run bench:time -- --passes-per-sample 2` against frozen Peggy for the official score. Keep the frozen grammar, oracle, manifest, caller and timed loop unchanged. No SQL caches, replay data or counters in production.
+- [ ] Add a T28 entry to [the log](BENCH_TODO_STATUS.md) with build hashes, commands, control noise, subset costs, A/B/C deltas, prototype results, compatibility findings and the next decision. Keep raw profiles and timing JSON in `bench-results/t28/` locally. A measured decision to stop is a valid result.
