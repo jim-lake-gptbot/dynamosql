@@ -1,6 +1,16 @@
 # MySQL fast parser progress
 
-**Resume with the [MySQL 8.4 checks](BENCH_TODO.md).** T23 through T26 completed the earlier replay fixes, fallback experiments and coverage work. The older entries below record results under the original exact-match criterion.
+**Next up is the [T28 speed investigation](BENCH_TODO.md).** Keep the T27 compatibility decisions visible when comparing token and fallback changes.
+
+## T27 review
+
+[1c0afd8](https://github.com/jim-lake/dynamosql/commit/1c0afd8dbe405ad2a67c98eaf2cf81eb018ae3c2) changes three decline rules and expands the differential tests. The reported 11.95× is the ratio of process medians. The median of the five ratios is 11.903×. At the same 6,035 ms baseline, 12× would take 502.9 ms per pass, just 2.3 ms below 505.2 ms. Five workers flagged drift. A direct comparison with the same build on both sides should establish how much variation to expect before interpreting a small gain.
+
+Independent checks used Node 24.24.0, the TypeScript source and its wrapper wired to a scratch copy of the hash-verified frozen Peggy bundle. T15 and T22 had zero differences. The [T26 replay](difftest/replay-t26.mjs) reproduced 18/60 LIKE, 45/45 CHANGE and 0/9 alias differences on each API. The b77 and b80–b82 checks passed in that harness. b81 and b82 each counted 16 type issues shared with the reference. This review did not rerun the release build, full corpus, timing or server probes.
+
+- **Test gap.** In a disposable copy, changing unary plus to minus on a hex operand left all 48 [b80 cases](difftest/b80.mts) green, even though `SELECT a LIKE +0x01` returned minus. The correction loop skips both public comparisons and the fast check accepts either sign and either literal type. Its one exact spot check uses minus. Compare the full expected values before attempting token changes.
+- **Mode-sensitive case.** The progress note below groups `||` with rejected arithmetic tails. [MySQL 8.4 precedence](https://dev.mysql.com/doc/refman/8.4/en/operator-precedence.html) gives it OR semantics by default. In this harness `SELECT a LIKE -0b11 || 1` declines and Peggy throws, while `SELECT a LIKE -b'11' || 1` places the operator inside LIKE. Neither result demonstrates server rejection. Keep the exact server probes open.
+- **Token requests.** On just the 114 targeted inputs, [token-traffic.mts](difftest/token-traffic.mts) observed 2,103 requests for 528 emitted tokens on 63 hits, including 1,275 consecutive same-index requests and 627 undefined results. The 51 declines made 2,019 requests for 441 tokens. These are overlapping counters on a deliberately skewed sample. They motivate measuring cursor access on the frozen corpus and say nothing about elapsed time by themselves.
 
 ## T27 progress (BENCH_TODO round)
 
@@ -77,7 +87,8 @@ The replay is a targeted set of failures. It gives no estimate of the error rate
 | T15 regressions | Restore exact Peggy output on all 41 cases (R1-R4, T16) and add deterministic combinations (C1) | Done |
 | 4z | Measure client SQL separately, including comments, placeholders and terminators | Done (D1, 4z-1). Inline comments, placeholders and multiple statements still decline |
 | T22 review | Fix LIKE, escaped defaults and window keys (F1-F3, T23 done), then validate the fallback experiment | Done (F1-F3, R5). Fallback experiments X1-X2 not proposed |
-| T26 review | [Resolve differences using MySQL 8.4](BENCH_TODO.md) and preserve package metadata | Start here |
+| T27 review | [Measure token costs and compare fallback savings](BENCH_TODO.md) | Start here |
+| T26 review | [Resolve differences using MySQL 8.4](#t27-review) and preserve package metadata | See T27 |
 
 ## T7 results
 
