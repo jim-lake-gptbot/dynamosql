@@ -1,11 +1,10 @@
 # MySQL fast parser: how to test it
 
-The MySQL entry point tries a hand-written TypeScript parser first and falls back to the Peggy grammar for anything it does not handle. A change is acceptable only if it meets two conditions:
+The MySQL entry point tries a hand-written TypeScript parser first and falls back to the Peggy grammar for anything it does not handle. Start with the [current TODO](BENCH_TODO.md) and [T26 review](BENCH_TODO_STATUS.md#t26-review).
 
-1. **Output is identical** to the original parser, including ASTs, `tableList`, `columnList`, key order, `undefined` versus missing properties and every error field.
-2. **It is faster**, measured as a paired timing run against the original build.
-
-Start with [the T22 fixes](BENCH_TODO.md#1-reproduce-and-fix-t22-differences). See [the T22 review](BENCH_TODO_STATUS.md#t22-review) for measurements and known failures.
+1. **MySQL 8.4 determines SQL behavior.** Verify disputed syntax, precedence, literal values and aliases on a server with the relevant session settings. Check for shared bugs even when both parsers agree.
+2. **Frozen Peggy measures compatibility.** Preserve AST conventions, ordered `tableList` and `columnList`, key order, missing versus `undefined` properties and error fields. MySQL does not define these JavaScript details. Where Peggy misparses SQL, test the corrected meaning using the package's existing node shapes.
+3. **Measure speed on the unchanged corpus.** Keep the strict benchmark and report intentional corrections separately. An unexplained difference blocks acceptance. An exact match alone cannot establish MySQL correctness.
 
 ## How it works
 
@@ -39,7 +38,7 @@ Start with [the T22 fixes](BENCH_TODO.md#1-reproduce-and-fix-t22-differences). S
 
   Grammar functions take the `ParseContext` as their first argument. Keep all state on it: no module-level mutable state and no per-call closures, because this is a hot path. `expressions.ts` and `functions.ts` call back into each other through `ParseContext.parseExpr`, which avoids an import cycle.
 - The wrapper is installed in two places: `src/parser.all.js` (full bundle and the source test hook) and the MySQL virtual module in `rollup.config.js` (the single-dialect `build/mysql.*` bundles). A change to one usually needs the other.
-- The fast path must decline, never guess. It returns `UNSUPPORTED` on any token, option or shape it has not been checked against Peggy. It must also decline on anything Peggy would reject, so Peggy produces the error. A fast-path success on input Peggy rejects is a bug.
+- Return `UNSUPPORTED` for unverified forms. A Peggy rejection is a reason to investigate. If MySQL accepts the form, add a focused test and check the fallback too. Preserve the original input and options on fallback.
 - The fast path declines batches, location-enabled parses and non-default `parseOptions`.
 
 ## The reference
@@ -62,7 +61,7 @@ npm run difftest         # differential tests, see below
 npm run bench:gates      # whole-corpus correctness gates, see below
 ```
 
-After building, run `node difftest/replay-t22.mjs` separately. It exits 1 on `91da264` and prints counts and the first three mismatches per group. Add `--all` to print every failing input. Keep `difftest/replay-t15.mjs` in `npm run difftest` and add the T22 replay there with the fixes. Require both replays, the build and the four test commands to pass on the same candidate.
+The T15 and T22 replays are already in `npm run difftest`. Run `node difftest/replay-t26.mjs` separately after building. It reports differences for investigation and makes no pass/fail decision about SQL behavior. Use `--all` to include every input.
 
 ### Differential tests (`npm run difftest`)
 
@@ -70,12 +69,12 @@ The `difftest` script in `package.json` runs the TypeScript suites with tsx. The
 
 Apply these checks to each production.
 
-- A handled result must equal Peggy's result exactly, compared with an encoder that keeps key order and `undefined`.
-- An input Peggy rejects must be declined.
-- Every handled result must pass the runtime shape guard generated from `types/mysql.d.ts` (`test/types/mysql/types.guard.ts`). A violation means the fast path is wrong or the type is wrong. Inputs where Peggy's own output fails the guard are logged to `difftest/types-issues.json`, but the fast path must still equal Peggy.
+- Compare handled results with Peggy using an encoder that preserves key order and `undefined`. Expect a decline on Peggy errors by default.
+- For a verified correction, pin the exact input and options, the old outcome, MySQL evidence and an independently specified expected result. Assert the corrected result, including surrounding metadata. Require neighboring inputs to match their own expectations. Never skip an entire group or accept either outcome.
+- Every handled result must pass the runtime shape guard generated from `types/mysql.d.ts` (`test/types/mysql/types.guard.ts`). A violation means the fast path is wrong or the type is wrong. Inputs where Peggy's own output fails the guard are logged to `difftest/types-issues.json`, and require investigation.
 - Check `parse` and `astify`, `trimQuery: false`, a success then failure then success sequence on the candidate, and mutation of a returned object followed by another parse.
 
-Each script exits non-zero on any mismatch. Save a minimized form of each mismatch you find under `difftest/regressions/`.
+The existing suites fail on Peggy differences. When adding a verified correction, update the affected assertion to test it explicitly. Keep failures for all unexplained differences. Save a minimized form of each mismatch you find under `difftest/regressions/`.
 
 When you add a new production, extend the differential with generated inputs for it. Include valid forms and near misses: casing, whitespace and comments, escapes, keyword prefixes, missing delimiters, extra tokens and operator precedence.
 
@@ -90,6 +89,8 @@ When you add a new production, extend the differential with generated inputs for
 | Oracle compare (`bench/mysql.mjs --compare`) | 0 differing IDs, 25,603 successes and 7 rejections |
 | Error semantics (`bench/investigation/task15-semantics.mjs`) | `identical == variants == 115990`. Covers error `name`, `message`, `location`, `found` and ordered `expected` |
 | Edge cases, candidate and baseline | `expectMismatches` 0, `reusedVsFreshDiffering` 0, shared state passed, identical outcomes by ID |
+
+These gates continue to report raw differences from the frozen reference. If a verified correction affects them, document the exact IDs and paths and report the failed gate. Keep the frozen inputs and scoring rules intact.
 
 Pass `--candidate-build <file.mjs>` to test a bundle other than `build/mysql.mjs`.
 
