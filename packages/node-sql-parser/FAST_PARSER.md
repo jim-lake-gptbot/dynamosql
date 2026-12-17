@@ -1,6 +1,6 @@
 # MySQL fast parser: how to test it
 
-The MySQL entry point tries a hand-written TypeScript parser first and falls back to the Peggy grammar for anything it does not handle. Start with the [current TODO](BENCH_TODO.md) and [T26 review](BENCH_TODO_STATUS.md#t26-review).
+The MySQL entry point tries a hand-written TypeScript parser first and falls back to the Peggy grammar for anything it does not handle. Start with the [current TODO](BENCH_TODO.md) and [T28 review](BENCH_TODO_STATUS.md#t28-review).
 
 1. **MySQL 8.4 determines SQL behavior.** Verify disputed syntax, precedence, literal values and aliases on a server with the relevant session settings. Check for shared bugs even when both parsers agree.
 2. **Frozen Peggy measures compatibility.** Preserve AST conventions, ordered `tableList` and `columnList`, key order, missing versus `undefined` properties and error fields. MySQL does not define these JavaScript details. Where Peggy misparses SQL, test the corrected meaning using the package's existing node shapes.

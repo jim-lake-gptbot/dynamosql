@@ -1,6 +1,22 @@
 # MySQL fast parser progress
 
-**Next up is the [T28 speed investigation](BENCH_TODO.md).** Keep the T27 compatibility decisions visible when comparing token and fallback changes.
+**Next up is [T29, an AST-only MySQL path](BENCH_TODO.md).**
+
+## T28 review
+
+[48defcb](https://github.com/jim-lake/dynamosql/commit/48defcb7550e599bec139a9b0e7f6f8033a6afd9) changed the progress log and b80. Production source is unchanged. T28 reverted the current-token cache after a 0.98 median control/prototype ratio. The 11.95× official score still comes from T27. T28 saw drift in all 20 control workers. The profile included compilation and loader work, and the scanner replay experiments were skipped. The 12% scanner and token-access estimate is a rough attribution, not a measured upper bound on a parser rewrite.
+
+**Why try metadata next?** The public `astify` discards the top-level lists after `parse` builds them. On Node 24.24.0, five fresh processes per variant on 12,000 distinct generated SELECTs gave the following medians. These are direct TypeScript `tryFast` calls with simple projections and integer equality predicates. The test checked AST equality. It did not exercise Peggy, the public bundle or the frozen mix.
+
+| Scratch variant | µs per query | Interpretation |
+| --- | ---: | --- |
+| Unchanged | 8.839 | Control |
+| Derive token start from end and text length | 8.606 | Small difference, inconclusive |
+| Skip column recording and final list processing | 6.745 | About 24% less time on this subset. Also bypassed compatibility checks, so this is optimistic |
+
+**Review checks.** On the unchanged fast source, all 23 signed LIKE corrections had the list values described in T29. The new sign checks are valuable, but correction membership still depends on `note.includes('(correction)')` and `checkCorrectionPublic` compares only the AST of a successful parse to the fast result. It would miss a loss of top-level metadata on those corrections. A separate IN subquery probe confirmed that the inner list includes earlier outer references.
+
+**Open semantic issue.** The MySQL probes below established OR grouping in default mode. The fast source still places `||` inside LIKE for `SELECT a LIKE -b'11' || 0` and declines `SELECT a LIKE -0b11 || 0`. b80 compares the quoted form with Peggy as a control. Agreement here preserves a shared bug. Handle it in a separate correctness change with explicit grouping tests for both spellings and a recorded SQL mode.
 
 ## T28 progress
 
