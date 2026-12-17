@@ -250,6 +250,13 @@ function parseChangeItem(p: ParseContext): CreateNode | NoMatch {
   const { column, definition, resource, ...opts } = cd
   const suffix = parseColumnSuffix(p)
   if (suffix === NO_MATCH) return NO_MATCH
+  // The old name no longer exists after the rename, so MySQL 8.4 returns 1054 for AFTER <old name>
+  // (`CHANGE column1 y INT AFTER column1`, `CHANGE x y INT AFTER X`). Peggy rejects the first and
+  // accepts the second. Decline, so Peggy decides both.
+  const after = suffix === null ? null : (suffix as { expr?: { column?: unknown } }).expr?.column
+  if (typeof after === 'string' && after.toLowerCase() === oldName.toLowerCase()) {
+    return p.fail('change-after-old-name', p.current())
+  }
   return {
     action: 'change',
     old_column: { type: 'column_ref', table: null, column: oldName, collate: null },

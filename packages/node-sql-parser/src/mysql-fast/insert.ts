@@ -386,6 +386,10 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
     for (const entry of body.columnList) p.addColumnEntry(entry)
     let onDuplicate: OnDuplicateUpdate | null = null
     if (isWord(p.current(), 'ON')) {
+      // The unqualified-column marker is the string 'null'. A select alias named exactly `null` makes
+      // Peggy drop ODKU entries that the fast path keeps, so that shape declines here. MySQL 8.4
+      // rejects some of these statements and accepts the rest. Peggy answers.
+      if (aliases.includes('null')) return p.fail('insert-select-null-alias', null)
       const tail = parseOnDuplicate(p, isReplace, null, selectQualifiers(body.from))
       if (tail === NO_MATCH) return NO_MATCH
       onDuplicate = tail

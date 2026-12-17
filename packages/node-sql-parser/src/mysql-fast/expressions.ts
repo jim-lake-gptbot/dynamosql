@@ -324,6 +324,15 @@ function likeLiteralLength(p: ParseContext): number {
   return 0
 }
 
+// True when the current token is a `+` or `-` directly before a `0x` or `0b` literal, the signed
+// form that Peggy splits into a numeric zero and an alias. `X'..'` and `b'..'` are not included.
+function isSignedZeroXOrBit(p: ParseContext): boolean {
+  const sign = p.current()
+  if (sign === undefined || sign.kind !== 'op' || (sign.text !== '-' && sign.text !== '+')) return false
+  const lit = p.peekAt(1)
+  return lit !== undefined && lit.kind === 'lit' && (lit.text.startsWith('0x') || lit.text.startsWith('0b'))
+}
+
 // The right operand of LIKE or SOUNDS LIKE, after the operator words. A single-quoted or
 // double-quoted pattern is parsed as a literal. Adjacent strings, COLLATE after the pattern, and
 // ESCAPE decline. Any other pattern goes to parseLikeOperand. Returns the new binary node.
@@ -341,6 +350,17 @@ function parseLikeRight(p: ParseContext, left: Expr, operator: string): ExprResu
     if (next !== undefined && !ends && (mayExtend(next) || isWord(next, 'COLLATE') || isWord(next, 'ESCAPE'))) {
       return p.fail('like-operand', next)
     }
+  }
+  // MySQL 8.4 rejects an arithmetic, bitwise, DIV, MOD or IN tail after a signed 0x or 0b literal in
+  // LIKE and NOT LIKE (`+ 1`, `- 1`, `* 2`, `/ 2`, `DIV 2`, `MOD 2`, `| 3`, `& 1`, `^ 1`, `<< 1`,
+  // `IN (1, 2)`, `||`). Those tails decline here so Peggy decides. `&&`, AND, OR and XOR end or
+  // continue the operand as MySQL does, so they are not declined. `||` is declined because the fast
+  // tree puts it inside the LIKE pattern, while MySQL groups it as OR below LIKE. SOUNDS LIKE is not declined.
+  // Comparison tails (`= 1`, `IS NULL`) decline in parseLikeOperand as they did before.
+  if (operator !== 'SOUNDS LIKE' && isSignedZeroXOrBit(p)) {
+    const next = p.peekAt(2)
+    const passes = isWord(next, 'AND') || isWord(next, 'OR') || isWord(next, 'XOR') || isOp(next, '&&')
+    if (next !== undefined && !passes && mayExtend(next)) return p.fail('like-operand', next)
   }
   if (pattern.kind !== 'string' && pattern.kind !== 'dq') {
     const operand = parseLikeOperand(p)
