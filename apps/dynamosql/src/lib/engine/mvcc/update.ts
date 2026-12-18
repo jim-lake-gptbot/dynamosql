@@ -15,13 +15,12 @@ import { firstVisibleVersion, tableEncoders } from './storage';
 import { encodeRow } from './values';
 import {
   assertItemLimit,
-  commitWithRetry,
   declaredDataKey,
   encoderValues,
   findCurrentTable,
   newStatementState,
+  runWrite,
   secondaryWrites,
-  startWrite,
 } from './write';
 
 import type {
@@ -54,18 +53,18 @@ export async function singleUpdate(
   }
 
   const ctx: MvccContext = { dynamodb, session, signal };
-  const start = await startWrite(ctx, from.table);
   let matchedRows = 0;
   let changedRows = 0;
-  await commitWithRetry(
+  await runWrite(
     ctx,
-    start,
+    params.transaction,
+    from.table,
     {
       verb: 'update',
       conflict: CONFLICT_MESSAGE,
       unresolved: UNRESOLVED_MESSAGE,
     },
-    async (snapshot, tx, attempt) => {
+    async (snapshot, tx, attempt, ordinals) => {
       signal.throwIfAborted();
       matchedRows = 0;
       changedRows = 0;
@@ -130,7 +129,7 @@ export async function singleUpdate(
         isWrite: true,
         isIgnore: false,
       };
-      const statement = newStatementState();
+      const statement = newStatementState(ordinals);
       const entries: PlanEntry[] = [];
       const planReads: PlanRead[] = [...reads];
       for (const { row, version } of matches) {

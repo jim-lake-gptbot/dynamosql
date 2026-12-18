@@ -1,0 +1,13 @@
+DELETE FROM mvcc_boot.indexed WHERE id IN (9650, 9651, 9652);
+INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (9650, 100, 'ea', 9650, 'ue0@x.io', 'ue0'), (9651, 101, 'eb', 9651, 'ue1@x.io', 'ue1');
+BEGIN;
+UPDATE mvcc_boot.indexed SET score = 102 WHERE id = 9650;
+UPDATE mvcc_boot.indexed SET code = 9651 WHERE id = 9650;
+SELECT id, score, tag, code, email, nick FROM mvcc_boot.indexed WHERE id IN (9650, 9651) ORDER BY id;
+SELECT id FROM mvcc_boot.indexed WHERE code = 9650;
+UPDATE mvcc_boot.indexed SET nick = 'ue0b' WHERE id = 9650;
+COMMIT;
+SELECT id, score, tag, code, email, nick FROM mvcc_boot.indexed WHERE id IN (9650, 9651) ORDER BY id;
+SELECT id FROM mvcc_boot.indexed WHERE nick = 'ue0b';
+SELECT id FROM mvcc_boot.indexed WHERE code = 9651;
+DELETE FROM mvcc_boot.indexed WHERE id IN (9650, 9651, 9652);

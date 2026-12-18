@@ -210,6 +210,42 @@ describe('mvcc transaction', function () {
     assert.deepEqual(await readIds('iso_delete'), [1]);
   });
 
+  it('isolation: an uncommitted update is invisible to another session until COMMIT', async function () {
+    await createPkTable('iso_update');
+    await runQuery(conn, `INSERT INTO ${DB}.iso_update VALUES (1, 10)`);
+    const a = newSession();
+    await runQuery(a, 'BEGIN');
+    await runQuery(a, `UPDATE ${DB}.iso_update SET v = 11 WHERE id = 1`);
+    assert.deepEqual(await readRows('iso_update'), [{ id: 1, v: 10 }]);
+    await runQuery(a, 'COMMIT');
+    assert.deepEqual(await readRows('iso_update'), [{ id: 1, v: 11 }]);
+  });
+
+  it('write-write conflict on updated row: the second COMMIT fails with ER_LOCK_DEADLOCK', async function () {
+    await createPkTable('ww_update');
+    await runQuery(conn, `INSERT INTO ${DB}.ww_update VALUES (1, 10)`);
+    const a = newSession();
+    const b = newSession();
+    await runQuery(a, 'BEGIN');
+    await runQuery(a, `UPDATE ${DB}.ww_update SET v = 11 WHERE id = 1`);
+    await runQuery(b, 'BEGIN');
+    await runQuery(b, `UPDATE ${DB}.ww_update SET v = 12 WHERE id = 1`);
+    await runQuery(a, 'COMMIT');
+    assert.equal(await errorCode(b, 'COMMIT'), DEADLOCK);
+    assert.deepEqual(await readRows('ww_update'), [{ id: 1, v: 11 }]);
+  });
+
+  it('write-write conflict between a transaction UPDATE and a concurrent autocommit UPDATE: the transaction COMMIT fails with ER_LOCK_DEADLOCK', async function () {
+    await createPkTable('ww_auto_update');
+    await runQuery(conn, `INSERT INTO ${DB}.ww_auto_update VALUES (1, 10)`);
+    const a = newSession();
+    await runQuery(a, 'BEGIN');
+    await runQuery(a, `UPDATE ${DB}.ww_auto_update SET v = 11 WHERE id = 1`);
+    await runQuery(conn, `UPDATE ${DB}.ww_auto_update SET v = 12 WHERE id = 1`);
+    assert.equal(await errorCode(a, 'COMMIT'), DEADLOCK);
+    assert.deepEqual(await readRows('ww_auto_update'), [{ id: 1, v: 12 }]);
+  });
+
   it('out-of-order commit: the later transaction commits first, both succeed, and the chain ends at the earlier one', async function () {
     await createPkTable('ooo');
     const before = await watermark();
