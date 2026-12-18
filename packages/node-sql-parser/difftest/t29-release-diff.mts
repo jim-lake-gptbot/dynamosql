@@ -1,5 +1,5 @@
-// Release-level differential for T29. Compares a candidate release bundle with the saved control bundle
-// (bench-results/t29/control.mjs). Run before and after the optimization.
+// Release-level differential for T29. Compares a candidate release bundle with the control fixture
+// (difftest/fixtures/t29-control.mjs, loaded through control-loader.mts). Run before and after the optimization.
 //
 // Usage (from the package dir, on Node 24): tsx difftest/t29-release-diff.mts [candidate.mjs]
 // The default candidate is build/mysql.mjs. Exit 1 on any unexpected difference or any category with zero checks.
@@ -8,12 +8,12 @@
 // export it. Keep the two copies identical.
 
 import assert from 'node:assert/strict'
-import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { CANDIDATE_BUILD, PKG_DIR } from './build-candidate.mts'
+import { CANDIDATE_BUILD } from './build-candidate.mts'
+import { CONTROL_FIXTURE, loadControlCtor } from './control-loader.mts'
 import { assertOrAdapter, orCorrected } from './or-reference.mts'
 
-const CONTROL_BUILD = path.join(PKG_DIR, 'bench-results', 't29', 'control.mjs')
+const CONTROL_BUILD = CONTROL_FIXTURE
 const CANDIDATE = process.argv[2] ?? CANDIDATE_BUILD
 
 interface ParserLike {
@@ -30,8 +30,9 @@ async function loadParser(file: string): Promise<ParserLike> {
   return new mod.Parser()
 }
 // `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
-const control = orCorrected(await loadParser(CONTROL_BUILD) as ParserLike & Record<string, any>)
-assertOrAdapter(await loadParser(CONTROL_BUILD) as ParserLike & Record<string, any>, { database: 'mysql' })
+const ControlCtor = await loadControlCtor<ParserLike>(CONTROL_BUILD)
+const control = orCorrected(new ControlCtor())
+assertOrAdapter(new ControlCtor(), { database: 'mysql' })
 const candidate = await loadParser(CANDIDATE)
 
 // Key-order and undefined preserving encoder (copied from b80.mts). JSON.stringify would drop undefined properties.

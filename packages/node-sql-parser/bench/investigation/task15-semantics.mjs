@@ -17,6 +17,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertManifestIdentity, readFrozenIdentity } from '../manifest.mjs';
 import { diffValues, encodeValue } from '../oracle.mjs';
+import { outcomeOfParse, sha256 } from '../checked-corrections.mts';
 
 const PACKAGE_DIR = realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
 const BASELINE = path.join(PACKAGE_DIR, 'bench', 'baseline', 'mysql.mjs');
@@ -33,6 +34,7 @@ const argAfter = (name) => {
 };
 const buildArg = argAfter('--build');
 const outArg = argAfter('--out');
+const observationsArg = argAfter('--observations');
 if (!buildArg || !outArg) throw new Error('usage: --build <probe.mjs> --out <json>');
 const candidatePath = realpathSync(path.resolve(buildArg));
 
@@ -96,6 +98,7 @@ const counts = {
 };
 const examples = [];
 const pathCounts = new Map();
+const observations = [];
 
 for (const sql of distinct) {
   for (const { variant, sql: input } of variantsOf(sql)) {
@@ -107,6 +110,9 @@ for (const sql of distinct) {
     if (JSON.stringify(a) === JSON.stringify(b)) {
       counts.identical += 1;
       continue;
+    }
+    if (observationsArg) {
+      observations.push({ scope: 'variant', sourceSha256: sha256(sql), variant, sqlSha256: sha256(input), options: { database: 'MySQL' }, baseline: outcomeOfParse(baseParser, input), candidate: outcomeOfParse(candParser, input) });
     }
     const fields = [];
     if (a.ok !== b.ok) {
@@ -149,4 +155,7 @@ const report = {
 };
 mkdirSync(path.dirname(path.resolve(outArg)), { recursive: true });
 writeFileSync(path.resolve(outArg), `${JSON.stringify(report, null, 2)}\n`);
+if (observationsArg) {
+  writeFileSync(path.resolve(observationsArg), `${JSON.stringify({ schema: 'node-sql-parser-task15-observations/v1', observations }, null, 2)}\n`);
+}
 console.log(JSON.stringify({ written: outArg, counts }, null, 2));

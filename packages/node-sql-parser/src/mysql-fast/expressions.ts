@@ -1,3 +1,4 @@
+import { QSEP } from './ast'
 import { NO_MATCH, binaryNode, unaryNode, quotedOrPlain } from './ast'
 import type { CollateNode, DoubleQuoteStringNode, Expr, ExprResult, NoMatch, StringNode } from './ast'
 import type { ParseContext } from './context'
@@ -725,17 +726,17 @@ function parseColumnRef(p: ParseContext): ExprResult {
   if (collate === NO_MATCH) return NO_MATCH
   const column = parts[parts.length - 1].text
   if (parts.length === 1) {
-    if (p.collectMeta) p.addColumnEntry(`select::null::${column}`)
+    if (p.collectMeta) p.addColumnEntry(`select${QSEP}null${QSEP}${column}`)
     return { type: 'column_ref', table: null, column, collate }
   }
   if (parts.length === 2) {
-    p.addColumnEntry(`select::${parts[0].text}::${column}`)
+    p.addColumnEntry(`select${QSEP}${parts[0].text}${QSEP}${column}`)
     return { type: 'column_ref', table: quotedOrPlain(parts[0]), column, collate }
   }
   // finishColumnList reads the first part as the qualifier of a three-part entry and declines an
   // Object.prototype member there. The AST-only route keeps no entries, so it restarts here.
   if (!p.collectMeta && OBJECT_PROTOTYPE_NAMES.has(parts[0].text)) return p.fail('ast-only', first)
-  p.addColumnEntry(`select::${parts[0].text}::${parts[1].text}::${column}`)
+  p.addColumnEntry(`select${QSEP}${parts[0].text}${QSEP}${parts[1].text}${QSEP}${column}`)
   return { type: 'column_ref', db: quotedOrPlain(parts[0]), table: quotedOrPlain(parts[1]), column, collate }
 }
 

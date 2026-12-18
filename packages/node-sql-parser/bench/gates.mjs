@@ -16,6 +16,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { checkCorrections, loadApprovals } from './checked-corrections.mts';
 import { fileURLToPath } from 'node:url';
 
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -23,6 +24,9 @@ const EXPECTED_VARIANTS = 115990;
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const RUN_DIR = path.join(PACKAGE_DIR, 'bench-results', `run-${stamp}`);
 
+// --checked: the compare step and semantic sweep accept pinned corrections from
+// bench/approved-corrections.json. Strict mode (no flag) is unchanged.
+const CHECKED = process.argv.includes('--checked');
 const candArgIndex = process.argv.indexOf('--candidate-build');
 const candidateArgs = candArgIndex === -1 ? [] : ['--candidate-build', process.argv[candArgIndex + 1]];
 if (candArgIndex !== -1 && !process.argv[candArgIndex + 1]) {
@@ -54,22 +58,34 @@ function parseJson(name, text) {
 mkdirSync(RUN_DIR, { recursive: true });
 
 // 1. Compare.
-const compareOut = run('compare', ['bench/mysql.mjs', '--compare', ...candidateArgs, '--candidate-out', path.join(RUN_DIR, 'oracle-candidate.jsonl')]);
+const compareOut = run('compare', ['bench/mysql.mjs', '--compare', ...(CHECKED ? ['--checked'] : []), ...candidateArgs, '--candidate-out', path.join(RUN_DIR, 'oracle-candidate.jsonl')]);
 const compare = parseJson('compare', compareOut);
 if (compare) {
-  if (compare.passed !== true) failures.push('compare: report passed is not true');
+  if (CHECKED) {
+    if (compare.checked?.passed !== true) failures.push('compare: checked report passed is not true');
+    steps.compare.checked = compare.checked;
+  } else if (compare.passed !== true) {
+    failures.push('compare: report passed is not true');
+  }
   steps.compare.outcomes = { baseline: compare.baseline.outcomes, candidate: compare.candidate.outcomes, differingIds: compare.comparison.differingIds };
 }
 
 // 2. Semantics.
 const semOut = path.join(RUN_DIR, 'semantics.json');
-const semArgs = ['bench/investigation/task15-semantics.mjs', '--build', candidateArgs[1] ?? path.join(PACKAGE_DIR, 'build', 'mysql.mjs'), '--out', semOut];
+const semObsOut = path.join(RUN_DIR, 'semantics-observations.json');
+const semArgs = ['bench/investigation/task15-semantics.mjs', '--build', candidateArgs[1] ?? path.join(PACKAGE_DIR, 'build', 'mysql.mjs'), '--out', semOut, ...(CHECKED ? ['--observations', semObsOut] : [])];
 run('semantics', semArgs);
 try {
   const sem = JSON.parse(readFileSync(semOut, 'utf8'));
   const { identical, variants } = sem.counts;
   steps.semantics = { ...steps.semantics, identical, variants };
-  if (identical !== EXPECTED_VARIANTS || variants !== EXPECTED_VARIANTS) {
+  if (CHECKED) {
+    const obs = JSON.parse(readFileSync(semObsOut, 'utf8')).observations;
+    const check = checkCorrections('variant', obs, loadApprovals().filter((pin) => pin.scope === 'variant'));
+    const accounted = identical + obs.length === variants && variants === EXPECTED_VARIANTS;
+    steps.semantics.checked = { raw: check.raw, approved: check.approved, unexplained: check.unexplained, unexplainedKeys: check.unexplainedKeys, staleKeys: check.staleKeys, duplicateKeys: check.duplicateKeys, orderMismatch: check.orderMismatch, accounted };
+    if (!check.passed || !accounted) failures.push(`semantics checked: unexplained ${check.unexplained}, stale ${check.staleKeys.length}, accounted ${accounted}`);
+  } else if (identical !== EXPECTED_VARIANTS || variants !== EXPECTED_VARIANTS) {
     failures.push(`semantics: identical ${identical}, variants ${variants}; expected ${EXPECTED_VARIANTS} each`);
   }
 } catch (err) {
@@ -111,7 +127,8 @@ if (edgeRows['edge-candidate'] && edgeRows['edge-baseline']) {
 }
 
 const summary = {
-  schema: 'node-sql-parser-gates/v1',
+  schema: CHECKED ? 'node-sql-parser-gates-checked/v1' : 'node-sql-parser-gates/v1',
+  mode: CHECKED ? 'checked' : 'strict',
   passed: failures.length === 0,
   failures,
   steps,

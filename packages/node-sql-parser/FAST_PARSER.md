@@ -22,9 +22,10 @@ npm run difftest:a
 npm run difftest:b
 node difftest/replay-t26.mjs --all
 npm run bench:gates
+npm run bench:gates:checked
 ```
 
-The strict gate and timing commands currently exit 1 on the known `||` differences. Require an exact match to the [approved cases](BENCH_TODO_STATUS.md#4-make-intentional-corrections-machine-checkable) and a passing checked run once implemented.
+`npm run bench:gates` is the strict gate. It exits 1 on any difference from frozen Peggy, including the known `||` differences. `npm run bench:gates:checked` (also `node bench/mysql.mjs --compare --checked` and `npm run bench:time:checked`) counts differences as raw, approved and unexplained, using the pins in `bench/approved-corrections.json`. It exits 0 only when unexplained is 0 and the pins match exactly.
 
 Rebuild after source changes. During iteration, run the affected suite first. Run the full list before retaining a change. The two differential commands include the T15 and T22 replays. Compare T26 by SQL and API against the control. Its expected difference counts are 24 LIKE, 45 CHANGE and zero alias cases. Investigate any changed ID even if totals match.
 

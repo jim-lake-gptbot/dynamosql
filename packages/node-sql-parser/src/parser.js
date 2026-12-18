@@ -4,11 +4,16 @@ import parsers from './parser.all'
 import astToSQL from './sql'
 import { DEFAULT_OPT, setParserOpt } from './util'
 
+// Set once at module load, right after the class, so replacing Parser.prototype.parse later
+// does not make astify treat the replacement as the original.
+let ORIGINAL_PARSE = null
+
 class Parser {
   astify(sql, opt = DEFAULT_OPT) {
     // The MySQL parser has an AST-only entry that skips the lists astify discards. It is used
-    // only when parse is not overridden, so a subclass or instance override still sees the call.
-    if (this.parse === Parser.prototype.parse) {
+    // only when parse is the original method, so a subclass, instance, or prototype override
+    // still sees the call.
+    if (this.parse === ORIGINAL_PARSE) {
       const { database = (PARSER_NAME || 'mysql') } = opt
       const parser = parsers[database.toLowerCase()]
       if (parser && parser.astOnly) {
@@ -81,5 +86,7 @@ class Parser {
     return astInfo && astInfo.columnList
   }
 }
+
+ORIGINAL_PARSE = Parser.prototype.parse
 
 export default Parser

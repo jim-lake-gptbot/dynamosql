@@ -1,6 +1,7 @@
-// T29 check for the AST-only astify route. Compares the candidate release (build/mysql.mjs) with the saved control
-// (bench-results/t29/control.mjs). Exact encoded equality is used throughout. Route coverage comes from a throwaway
-// copy of the candidate bundle in bench-results/t29/, with one counter inserted at the RESTART test. src/ is not touched.
+// T29 check for the AST-only astify route. Compares the candidate release (build/mysql.mjs) with the control fixture
+// (difftest/fixtures/t29-control.mjs, loaded through control-loader.mts). Exact encoded equality is used throughout.
+// Route coverage comes from a throwaway copy of the candidate bundle in a fresh temp directory, with one counter
+// inserted at the RESTART test. The temp directory is removed after the copy is loaded. src/ is not touched.
 //
 // Usage (from the package dir, on Node 24): tsx difftest/b84.mts
 // Exit 1 on any difference, any failing control that is not caught, or any category with zero checks.
@@ -9,14 +10,15 @@
 
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { CANDIDATE_BUILD, PKG_DIR } from './build-candidate.mts'
+import { CANDIDATE_BUILD } from './build-candidate.mts'
+import { CONTROL_FIXTURE, loadControlCtor } from './control-loader.mts'
 import { assertOrAdapter, orCorrected } from './or-reference.mts'
 
-const CONTROL_BUILD = path.join(PKG_DIR, 'bench-results', 't29', 'control.mjs')
-const COUNTED_BUILD = path.join(PKG_DIR, 'bench-results', 't29', 'b84-counted.mjs')
+const NEEDLE = 'if (body !== RESTART) {'
 
 function sha256(file: string): string {
   return createHash('sha256').update(readFileSync(file)).digest('hex')
@@ -25,10 +27,13 @@ const startHash = sha256(CANDIDATE_BUILD)
 console.log(`candidate sha256 (start): ${startHash}`)
 
 // Route counter: a copy of the candidate with one hook at the RESTART test inside the AST-only function.
-const NEEDLE = 'if (body !== RESTART) {'
+// The copy lives in a fresh temp directory and is removed after it is imported.
 const bundle = readFileSync(CANDIDATE_BUILD, 'utf8')
 assert.equal(bundle.split(NEEDLE).length - 1, 1, 'expected exactly one RESTART test in the candidate bundle')
+const countedDir = mkdtempSync(path.join(os.tmpdir(), 'b84-counted-'))
+const COUNTED_BUILD = path.join(countedDir, 'b84-counted.mjs')
 writeFileSync(COUNTED_BUILD, bundle.replace(NEEDLE, `globalThis.__b84Route?.(body === RESTART ? 'restart' : 'ast'); ${NEEDLE}`))
+assert.equal(readFileSync(COUNTED_BUILD, 'utf8').split('__b84Route?.(').length - 1, 1, 'hook must appear exactly once')
 
 interface ParserLike {
   parse(sql: string, opt?: unknown): unknown
@@ -43,9 +48,10 @@ async function loadCtor(file: string): Promise<ParserCtor> {
   const mod = (await import(pathToFileURL(file).href)) as { Parser: ParserCtor }
   return mod.Parser
 }
-const ControlCtor = await loadCtor(CONTROL_BUILD)
+const ControlCtor = await loadControlCtor<ParserLike>(CONTROL_FIXTURE)
 const CandidateCtor = await loadCtor(CANDIDATE_BUILD)
 const CountedCtor = await loadCtor(COUNTED_BUILD)
+rmSync(countedDir, { recursive: true, force: true })
 // `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
 const control = orCorrected(new ControlCtor())
 assertOrAdapter(new ControlCtor(), { database: 'mysql' })
@@ -165,6 +171,7 @@ const CATS = [
   'api-no-loc',
   'api-multiline',
   'api-adjacency',
+  'qualifier',
   'failing-control',
 ] as const
 type Cat = typeof CATS[number]
@@ -469,6 +476,78 @@ for (const sql of ['SELECT -1, - 1', 'SELECT a FROM t LIMIT -1', 'CREATE TABLE t
   check('api-adjacency', 'control accepts SELECT -1, - 1', ok1)
   const create = run(() => control.astify('CREATE TABLE t (a INT DEFAULT -1)', DEFAULT_OPT))
   check('api-adjacency', 'control CREATE TABLE default -1 is in the output', create.ok && encode(create.value).includes('-1'))
+}
+
+// 3j. Quoted qualifiers. The expected lists are written from MySQL semantics, not from Peggy's output.
+// Peggy splits qualifiers at `::` and reads prototype names from a plain object, so the control is wrong here.
+// Every case checks: astify equals parse().ast, the parse columnList and tableList match the expected lists,
+// and no entry carries function text from a prototype member.
+function deepEq(a: unknown, b: unknown): boolean {
+  try {
+    assert.deepStrictEqual(a, b)
+    return true
+  } catch {
+    return false
+  }
+}
+const QUALIFIER_CASES: { sql: string, columnList: string[], tableList: string[] }[] = [
+  // The reproducer: the alias `constructor::x` maps to t, and `a` is unqualified.
+  {
+    sql: 'SELECT `constructor::x`.a, a LIKE -0x01 FROM t AS `constructor::x`',
+    columnList: ['select::t::a', 'select::null::a'],
+    tableList: ['select::null::t'],
+  },
+  { sql: 'SELECT `toString::b`.a, a FROM t AS `toString::b`', columnList: ['select::t::a', 'select::null::a'], tableList: ['select::null::t'] },
+  { sql: 'SELECT `valueOf::z`.* FROM t AS `valueOf::z`', columnList: ['select::t::(.*)'], tableList: ['select::null::t'] },
+  { sql: 'SELECT `a::b`.a FROM t AS `a::b`', columnList: ['select::t::a'], tableList: ['select::null::t'] },
+  { sql: 'SELECT x.a FROM t AS x', columnList: ['select::t::a'], tableList: ['select::null::t'] },
+  { sql: 'SELECT t.* FROM t', columnList: ['select::t::(.*)'], tableList: ['select::null::t'] },
+  { sql: 'SELECT db.t.* FROM db.t', columnList: ['select::db::t::(.*)'], tableList: ['select::db::t'] },
+  { sql: 'SELECT db.t.c FROM db.t', columnList: ['select::db::t::c'], tableList: ['select::db::t'] },
+  { sql: 'SELECT a, a, t.a FROM t', columnList: ['select::null::a', 'select::t::a'], tableList: ['select::null::t'] },
+  { sql: 'SELECT a, t.a, a FROM t', columnList: ['select::null::a', 'select::t::a'], tableList: ['select::null::t'] },
+  { sql: 'SELECT `constructor`.a FROM t AS `constructor`', columnList: ['select::t::a'], tableList: ['select::null::t'] },
+  // Collision: `a::b`.c and `a`.`b::c` are different entries, but both join to `select::a::b::c`.
+  // The public list keeps one, at the first position, as Peggy's Set does.
+  { sql: 'SELECT `a::b`.c, `a`.`b::c` FROM `a::b` JOIN `a`', columnList: ['select::a::b::c'], tableList: ['select::null::a::b', 'select::null::a'] },
+]
+for (const c of QUALIFIER_CASES) {
+  const opt = DEFAULT_OPT
+  const dA = run(() => candidate.astify(c.sql, opt))
+  const dP = run(() => candidate.parse(c.sql, opt))
+  check('qualifier', `astify equals parse().ast ${JSON.stringify(c.sql)}`, dA.ok && dP.ok && same(dA.value, (dP.value as { ast?: unknown }).ast),
+    () => diffText(dA, dP))
+  const cols = dP.ok ? (dP.value as { columnList?: unknown }).columnList : undefined
+  check('qualifier', `parse columnList ${JSON.stringify(c.sql)}`, deepEq(cols, c.columnList), () => `expected ${JSON.stringify(c.columnList)} got ${JSON.stringify(cols)}`)
+  const tabs = dP.ok ? (dP.value as { tableList?: unknown }).tableList : undefined
+  check('qualifier', `parse tableList ${JSON.stringify(c.sql)}`, deepEq(tabs, c.tableList), () => `expected ${JSON.stringify(c.tableList)} got ${JSON.stringify(tabs)}`)
+  const list = Array.isArray(cols) ? cols.map(String) : []
+  const leaked = list.some((e) => e.includes('function') || e.includes('[native code]'))
+  check('qualifier', `no prototype function text ${JSON.stringify(c.sql)}`, !leaked, () => JSON.stringify(list))
+  const nul = list.some((e) => e.includes('\u0000'))
+  check('qualifier', `no internal separator in public columnList ${JSON.stringify(c.sql)}`, !nul, () => JSON.stringify(list))
+}
+{
+  // The reproducer's astify tree, written out from MySQL semantics: signed hex `-0x01` is unary minus over hex 01.
+  const expectedColumns = [
+    {
+      expr: { type: 'column_ref', table: { type: 'backticks_quote_string', value: 'constructor::x' }, column: 'a', collate: null },
+      as: null,
+    },
+    {
+      expr: {
+        type: 'binary_expr',
+        operator: 'LIKE',
+        left: { type: 'column_ref', table: null, column: 'a', collate: null },
+        right: { type: 'unary_expr', operator: '-', expr: { type: 'full_hex_string', prefix: null, value: '01' } },
+      },
+      as: null,
+    },
+  ]
+  const repro = QUALIFIER_CASES[0].sql
+  const got = run(() => candidate.astify(repro, DEFAULT_OPT))
+  const gotCols = got.ok ? (got.value as { columns?: unknown }).columns : undefined
+  check('qualifier', 'reproducer astify columns are signed hex with null alias', deepEq(gotCols, expectedColumns), () => diffText(got, { ok: true, value: expectedColumns }))
 }
 
 // 4. Failing controls: each mutated copy must be reported as different from its original.

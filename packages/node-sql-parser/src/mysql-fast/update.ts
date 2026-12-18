@@ -1,3 +1,4 @@
+import { QSEP } from './ast'
 import { NO_MATCH } from './ast'
 import type { ColumnListEntry, Expr, ExprResult, LimitNode, NoMatch, OrderByItem } from './ast'
 import { ParseContext } from './context'
@@ -77,11 +78,11 @@ function parseSetItem(p: ParseContext, qualifiers: string[]): SetItem | NoMatch 
   return { column, value, table }
 }
 
-// Column entries from expressions are `select::<qualifier>::<column>`. An unqualified reference
+// Column entries from expressions are `select` QSEP `<qualifier>` QSEP `<column>`. An unqualified reference
 // has the qualifier `null`. A qualifier must be the table name or the alias. Any other shape declines.
 function checkQualifiers(p: ParseContext, allowed: string[]): NoMatch | null {
   for (const entry of p.columnList) {
-    const parts = entry.split('::')
+    const parts = entry.split(QSEP)
     if (parts.length !== 3) return p.fail('column-shape', null)
     if (parts[1] === 'null' || allowed.includes(parts[1])) continue
     return p.fail('qualified-column', null)
@@ -94,8 +95,8 @@ function checkQualifiers(p: ParseContext, allowed: string[]): NoMatch | null {
 function rewriteAliasQualifiers(p: ParseContext, table: string, alias: string): void {
   const rewritten: string[] = []
   for (const entry of p.columnList) {
-    const parts = entry.split('::')
-    const next = parts[1] === alias ? `${parts[0]}::${table}::${parts[2]}` : entry
+    const parts = entry.split(QSEP)
+    const next = parts[1] === alias ? `${parts[0]}${QSEP}${table}${QSEP}${parts[2]}` : entry
     if (!rewritten.includes(next)) rewritten.push(next)
   }
   p.columnList.length = 0
@@ -147,7 +148,7 @@ function parseMultiTable(p: ParseContext, first: { db: string | null, table: str
   if (checkQualifiers(p, qualifiers) === NO_MATCH) return NO_MATCH
   for (const item of set) {
     const qualifier = item.table === null ? 'null' : item.table
-    p.addColumnEntry(`update::${qualifier}::${item.column}`)
+    p.addColumnEntry(`update${QSEP}${qualifier}${QSEP}${item.column}`)
   }
   return {
     tableList: names.map((name) => `update::${name.db}::${name.table}`),
@@ -223,7 +224,7 @@ function parseUpdateStatement(p: ParseContext): UpdateParse | NoMatch {
   if (alias !== null) rewriteAliasQualifiers(p, name.table, alias)
   for (const item of set) {
     const qualifier = item.table === null ? 'null' : name.table
-    p.addColumnEntry(`update::${qualifier}::${item.column}`)
+    p.addColumnEntry(`update${QSEP}${qualifier}${QSEP}${item.column}`)
   }
   const ast: UpdateAst = {
     with: null,

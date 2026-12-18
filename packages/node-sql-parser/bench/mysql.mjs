@@ -48,7 +48,8 @@ import {
   buildCorpusManifest,
   readFrozenIdentity,
 } from './manifest.mjs';
-import { compareOracles, outcomeCounts, parseRaw, readOracleFile, sweepToFile } from './oracle.mjs';
+import { outcomeCounts, parseRaw, readOracleFile, sweepToFile } from './oracle.mjs';
+import { checkCorpusOracles } from './checked-corrections.mts';
 import { familyOf } from './corpus.mjs';
 import { EDGE_FIXTURES_PATH, loadEdgeFixtures, runEdgeCases } from './edge-cases.mjs';
 
@@ -569,6 +570,17 @@ function ensureBaselineOracle() {
 }
 
 // Runs the candidate oracle worker and compares it with the baseline. Returns the report and pass flag.
+let corpusSqlById = null;
+// SQL text for a corpus ID, from the frozen manifest. Used by the checked comparison.
+function corpusSqlFor(id) {
+  if (corpusSqlById === null) {
+    const manifest = assertManifestIdentity(readFrozenIdentity().identitySha256);
+    corpusSqlById = new Map(manifest.inputs.map((input) => [input.id, input.sql]));
+  }
+  if (!corpusSqlById.has(id)) throw new Error(`unknown corpus id ${id}`);
+  return corpusSqlById.get(id);
+}
+
 function comparisonReport({ baselinePath, candidateBuild, candidateOut }) {
   ensureBaselineOracle();
   const metaPath = baselinePath.replace(/\.jsonl$/, '.meta.json');
@@ -587,7 +599,9 @@ function comparisonReport({ baselinePath, candidateBuild, candidateOut }) {
   if (baseline.header.manifestIdentitySha256 !== candidate.header.manifestIdentitySha256) {
     throw new Error('baseline and candidate were built from different manifests');
   }
-  const comparison = compareOracles(baseline, candidate);
+  // Strict and checked share one comparator. Strict requires zero differing IDs; checked
+  // requires every difference to match a pin in bench/approved-corrections.json.
+  const { comparison, check, accounted, passed: checkedPassed } = checkCorpusOracles(baseline, candidate, corpusSqlFor);
   const passed = comparison.sequenceMatch && comparison.differingIds === 0;
   const report = {
     passed,
@@ -604,6 +618,18 @@ function comparisonReport({ baselinePath, candidateBuild, candidateOut }) {
       outcomes: outcomeCounts(candidate.lines),
     },
     comparison,
+    checked: {
+      passed: checkedPassed,
+      accounted,
+      raw: check.raw,
+      approved: check.approved,
+      unexplained: check.unexplained,
+      unexplainedKeys: check.unexplainedKeys,
+      changedKeys: check.changedKeys,
+      staleKeys: check.staleKeys,
+      duplicateKeys: check.duplicateKeys,
+      orderMismatch: check.orderMismatch,
+    },
   };
   return { report, passed };
 }
@@ -611,6 +637,7 @@ function comparisonReport({ baselinePath, candidateBuild, candidateOut }) {
 function compareMode() {
   const flags = parseFlags({
     '--compare': 'bool',
+    '--checked': 'bool',
     '--baseline': 'value',
     '--candidate-build': 'value',
     '--candidate-out': 'value',
@@ -623,7 +650,7 @@ function compareMode() {
     candidateOut: path.resolve(flags['--candidate-out'] ?? CANDIDATE_PATH),
   });
   console.log(JSON.stringify(report, null, 2));
-  process.exitCode = passed ? 0 : 1;
+  process.exitCode = (flags['--checked'] ? report.checked.passed : passed) ? 0 : 1;
 }
 
 // Edge cases: one worker per build. The default build is the candidate. --baseline runs the
@@ -879,13 +906,14 @@ function timingMode(flags) {
   };
   writeJsonAtomic(written, result);
   printSummary(result);
-  process.exitCode = oracle.passed ? 0 : 1;
+  process.exitCode = (flags['--checked'] ? oracle.report.checked.passed : oracle.passed) ? 0 : 1;
 }
 
 function mainMode() {
   const flags = parseFlags({
     '--candidate-build': 'value',
     '--pairs': 'value',
+    '--checked': 'bool',
     '--warmup-passes': 'value',
     '--samples': 'value',
     '--passes-per-sample': 'value',

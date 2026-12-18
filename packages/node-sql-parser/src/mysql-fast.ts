@@ -13,6 +13,7 @@
 
 import { parseSelectWithoutFrom, parseSelectAstOnly, RESTART, parseDropTable, parseInsertTable, parseUpdateTable, parseDeleteTable, parseCreateTable, parseShow, parseUseText, parseSetText, parseTransactionText, selectAst } from './mysql-fast/parser'
 import { parseAlterTable, parseOptimizeTable, parseDescTable } from './mysql-fast/alter'
+import { publicColumnList } from './mysql-fast/ast'
 import type { AlterTableParse, OptimizeParse, DescParse } from './mysql-fast/alter'
 import type { CreateParse, DeleteParse, DropDatabaseParse, DropParse, InsertParse, SetParse, ShowParse, TransactionParse, UpdateParse, UseParse } from './mysql-fast/parser'
 
@@ -231,7 +232,16 @@ export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): Fa
   return { ...result, ast: [result.ast] } as TerminatedResult
 }
 
+// Every statement result leaves here. Internal columnList entries are QSEP-joined; the public
+// result uses `::` and drops duplicates by that text.
 function tryFastStatement(input: string, diag?: Diag): FastResult | Unsupported {
+  const result = tryFastStatementInner(input, diag)
+  if (result === UNSUPPORTED || !('columnList' in result)) return result
+  result.columnList = publicColumnList(result.columnList)
+  return result
+}
+
+function tryFastStatementInner(input: string, diag?: Diag): FastResult | Unsupported {
   const lead = leadingKeyword(input)
   if (lead === 'DROP') return tryDrop(input, diag)
   if (lead === 'ALTER') return tryAlter(input, diag)

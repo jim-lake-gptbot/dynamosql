@@ -1,4 +1,4 @@
-import { NO_MATCH, isDerived, isDual, isGroup, isJsonTable, selectAst } from './ast'
+import { NO_MATCH, QSEP, isDerived, isDual, isGroup, isJsonTable, publicColumnList, selectAst } from './ast'
 import type { SelectInto } from './ast'
 import type {
   ColumnNode, ColumnRefNode, DerivedNode, ExprResult, Expr, FromItem, FromNode, GroupByModifier, GroupByNode, GroupNode, JoinKeyword,
@@ -195,7 +195,7 @@ function parseStarItem(p: ParseContext): ColumnNode | NoMatch | null {
   const first = p.current()
   if (first?.kind === 'op' && first.text === '*') {
     p.index += 1
-    p.addColumnEntry('select::null::(.*)')
+    p.addColumnEntry(`select${QSEP}null${QSEP}(.*)`)
     return { expr: { type: 'column_ref', table: null, column: '*' } as ColumnRefNode, as: null }
   }
   if (!first || (first.kind !== 'word' && first.kind !== 'qident')) return null
@@ -227,10 +227,10 @@ function parseStarItem(p: ParseContext): ColumnNode | NoMatch | null {
   if (!p.collectMeta && OBJECT_PROTOTYPE_NAMES.has(parts[0].text)) return p.fail('ast-only', p.current())
   p.index = index
   if (parts.length === 1) {
-    if (p.collectMeta) p.addColumnEntry(`select::${parts[0].text}::(.*)`)
+    if (p.collectMeta) p.addColumnEntry(`select${QSEP}${parts[0].text}${QSEP}(.*)`)
     return { expr: { type: 'column_ref', table: parts[0].text, column: '*' } as ColumnRefNode, as: null }
   }
-  if (p.collectMeta) p.addColumnEntry(`select::${parts[0].text}::${parts[1].text}::(.*)`)
+  if (p.collectMeta) p.addColumnEntry(`select${QSEP}${parts[0].text}${QSEP}${parts[1].text}${QSEP}(.*)`)
   return { expr: { type: 'column_ref', db: parts[0].text, table: parts[1].text, column: '*' } as ColumnRefNode, as: null }
 }
 
@@ -243,7 +243,7 @@ function parseItem(p: ParseContext): ColumnNode | NoMatch {
   const alias = parseAlias(p)
   if (alias === NO_MATCH) return NO_MATCH
   if (p.collectMeta && (expr.type === 'single_quote_string' || expr.type === 'double_quote_string')) {
-    p.addColumnEntry(`select::null::${expr.value}`)
+    p.addColumnEntry(`select${QSEP}null${QSEP}${expr.value}`)
   }
   return { expr, as: alias }
 }
@@ -901,7 +901,7 @@ function parseDerivedOperand(p: FastSelectParser, joinOperand = false): { expr: 
   p.index = inner.index
   // Peggy's inner columnList is the list as it stands at the close of the derived table.
   // Outer WHERE, ORDER BY and LIMIT entries are added later, so they do not appear there.
-  const innerColumnList = inner.columnList.slice()
+  const innerColumnList = publicColumnList(inner.columnList)
   // The outer list continues with the inner entries, in the same order Peggy's one set uses.
   for (const entry of inner.columnList) p.addColumnEntry(entry)
   return {
@@ -950,7 +950,7 @@ function parseSubqueryOperand(p: FastSelectParser): ExprResult {
   // The inner select stopped on its closing parenthesis, which parseSelectStatement checked.
   inner.index += 1
   p.index = inner.index
-  const innerColumnList = inner.columnList.slice()
+  const innerColumnList = publicColumnList(inner.columnList)
   for (const entry of inner.columnList) p.addColumnEntry(entry)
   const tables = collectTables(body.from)
   for (const name of tables) {
@@ -1185,22 +1185,20 @@ function finishColumnList(p: ParseContext, from: FromItem[] | null): ColumnListE
   // Each entry is `action::qualifier::column`. Only the qualifier can change, so the entry is
   // reused as is unless the alias map rewrites it. entries stays free of duplicates, as the
   // grammar's Set is.
-  const entries: ColumnListEntry[] = []
+  // Entries stay QSEP-joined, so the qualifier is always a whole identifier. Duplicates are
+  // dropped only by the public serializer, on the joined `::` text.
+  const entries: string[] = []
   for (const entry of p.columnList) {
-    const first = entry.indexOf('::')
-    const second = entry.indexOf('::', first + 2)
-    const qualifier = entry.slice(first + 2, second)
-    let rewritten = entry
+    const parts = entry.split(QSEP)
+    const qualifier = parts[1]
     if (qualifier !== '') {
       // The grammar reads aliases from a plain object, so a qualifier that names an
       // Object.prototype member gets a prototype value there. Such input declines.
       if (OBJECT_PROTOTYPE_NAMES.has(qualifier)) return p.fail('prototype-name', null)
       const real = alias.get(qualifier)
-      if (real !== undefined && real !== qualifier) {
-        rewritten = `${entry.slice(0, first + 2)}${real}${entry.slice(second)}` as ColumnListEntry
-      }
+      if (real !== undefined && real !== qualifier) parts[1] = real
     }
-    if (!entries.includes(rewritten)) entries.push(rewritten)
+    entries.push(parts.join(QSEP))
   }
   return entries
 }
@@ -1301,7 +1299,7 @@ function parseUnionChain(stream: TokenStream, start: number): SelectParse | Sele
     // that has an alias and a qualified entry may differ from that order, so it declines.
     const chainFrom = [...fromSoFar, ...(result.from ?? [])]
     const hasAlias = chainFrom.some((item) => !isGroup(item) && !isDerived(item) && !isDual(item) && item.as !== null)
-    const hasQualifier = parser.columnList.some((entry) => entry.split('::')[1] !== 'null')
+    const hasQualifier = parser.columnList.some((entry) => entry.split(QSEP)[1] !== 'null')
     if (hasAlias && hasQualifier) return { decline: { reason: 'union-alias-qualifier', pos: null, token: null } }
     // Link each branch to the next. The last branch is `result`. selectAst emits the links as
     // `_next` and `set_op`, and the top branch carries the statement's lists.

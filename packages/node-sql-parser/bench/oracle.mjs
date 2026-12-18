@@ -302,7 +302,7 @@ const outcomeKind = (line) => (line.ok ? 'success' : 'error');
 // sequence must match exactly. Lines with identical text are equal. Lines that differ
 // are decoded and compared with diffValues. Key order differences count as
 // `orderOnly` and do not count as differing IDs.
-export function compareOracles(baseline, candidate) {
+export function compareOracles(baseline, candidate, { onDifference } = {}) {
   const result = {
     ids: baseline.lines.length,
     candidateIds: candidate.lines.length,
@@ -342,6 +342,7 @@ export function compareOracles(baseline, candidate) {
     }
     result.differingIds += 1;
     result.differingPaths += diffs.length;
+    if (onDifference) onDifference({ id: a.id, baseline: a, candidate: b, paths: diffs });
     if (a.ok !== b.ok) result.outcomeKindChanges += 1;
     for (const diff of diffs) {
       const key = diff.path.replace(/\[\d+\]/g, '[*]');
@@ -364,7 +365,7 @@ export function compareOracles(baseline, candidate) {
   return result;
 }
 
-function decodeOutcome(line) {
+export function decodeOutcome(line) {
   return line.ok
     ? { id: line.id, ok: true, result: decodeValue(line.result) }
     : { id: line.id, ok: false, error: decodeValue(line.error) };

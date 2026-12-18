@@ -40,6 +40,21 @@ const WORKER_TIMEOUT_MS = 120000;
 
 const sha256File = (file: string): string => createHash('sha256').update(readFileSync(file)).digest('hex');
 
+// Value after a flag, or null when the flag is absent.
+const argValue = (name: string): string | null => {
+  const at = process.argv.indexOf(name);
+  return at === -1 || at + 1 >= process.argv.length ? null : process.argv[at + 1];
+};
+
+// ID list for one named subset in an explicit IDs file (e.g. bench-results/route/subsets.json).
+function idsForSubset(idsPath: string, subset: string, manifestIdentitySha256: string): string[] {
+  const doc = JSON.parse(readFileSync(idsPath, 'utf8')) as Record<string, unknown>;
+  if (doc.manifestIdentitySha256 !== manifestIdentitySha256) throw new Error(`${idsPath} is for another manifest`);
+  const list = doc[subset];
+  if (!Array.isArray(list) || !list.every((id) => typeof id === 'string')) throw new Error(`${idsPath} has no ID list named ${subset}`);
+  return list as string[];
+}
+
 async function loadManifest(): Promise<ManifestModule> {
   return (await import(pathToFileURL(path.join(PKG_DIR, 'bench/manifest.mjs')).href)) as ManifestModule;
 }
@@ -52,31 +67,56 @@ async function workerMain(): Promise<void> {
   };
   const role = argAfter('--role');
   const subset = argAfter('--subset');
-  const build = argAfter('--build');
-  if (subset !== 'all' && subset !== 'hits' && subset !== 'declines') throw new Error(`bad subset ${subset}`);
+  const idsPath = argValue('--ids');
+  const engine = argValue('--engine') ?? 'astify';
+  if (engine !== 'astify' && engine !== 'fast-attempt') throw new Error(`bad engine ${engine}`);
+  // fast-attempt runs tryFast from src/, so it needs no --build. astify needs one.
+  const build = engine === 'astify' ? argAfter('--build') : (argValue('--build') ?? '(src fast attempt)');
 
   const manifestMod = await loadManifest();
   const frozen = manifestMod.readFrozenIdentity();
   const manifest = manifestMod.assertManifestIdentity(frozen.identitySha256);
-  const freeze = JSON.parse(readFileSync(SUBSETS_PATH, 'utf8')) as {
-    manifestIdentitySha256: string, hits: string[], declines: string[],
-  };
-  if (freeze.manifestIdentitySha256 !== manifest.identitySha256) throw new Error('subsets.json is for another manifest');
+
+  let ids: string[];
+  if (subset === 'all') {
+    ids = manifest.inputs.map((input) => input.id);
+  } else if (idsPath !== null) {
+    ids = idsForSubset(idsPath, subset, manifest.identitySha256);
+  } else {
+    if (subset !== 'hits' && subset !== 'declines') throw new Error(`bad subset ${subset}`);
+    const freeze = JSON.parse(readFileSync(SUBSETS_PATH, 'utf8')) as {
+      manifestIdentitySha256: string, hits: string[], declines: string[],
+    };
+    if (freeze.manifestIdentitySha256 !== manifest.identitySha256) throw new Error('subsets.json is for another manifest');
+    ids = subset === 'hits' ? freeze.hits : freeze.declines;
+  }
 
   const sqlById = new Map(manifest.inputs.map((input) => [input.id, input.sql]));
-  const ids = subset === 'all' ? manifest.inputs.map((input) => input.id) : subset === 'hits' ? freeze.hits : freeze.declines;
   const sqls = ids.map((id) => {
     const sql = sqlById.get(id);
     if (sql === undefined) throw new Error(`id not in manifest: ${id}`);
     return sql;
   });
 
-  const mod = (await import(pathToFileURL(build).href)) as { Parser: new () => { astify(sql: string, opts: object): unknown } };
-  const parser = new mod.Parser();
-  const parseQuery = (sql: string): unknown[] => {
-    const result = parser.astify(sql, { ...OPTIONS });
-    return Array.isArray(result) ? result : [result];
-  };
+  let parseQuery: (sql: string) => unknown[];
+  if (engine === 'fast-attempt') {
+    // The fast attempt alone: tryFast on the trimmed input, with no Peggy fallback. A decline throws,
+    // so it is counted as an error. Built from src/ by esbuild, outside the timed interval.
+    const fastMod = (await import(pathToFileURL(await buildFastBundle()).href)) as {
+      tryFast: (sql: string, opts?: unknown) => unknown, UNSUPPORTED: symbol,
+    };
+    parseQuery = (sql: string): unknown[] => {
+      if (fastMod.tryFast(sql.trim(), PARSE_OPTIONS) === fastMod.UNSUPPORTED) throw new Error('declined');
+      return [];
+    };
+  } else {
+    const mod = (await import(pathToFileURL(build).href)) as { Parser: new () => { astify(sql: string, opts: object): unknown } };
+    const parser = new mod.Parser();
+    parseQuery = (sql: string): unknown[] => {
+      const result = parser.astify(sql, { ...OPTIONS });
+      return Array.isArray(result) ? result : [result];
+    };
+  }
 
   interface Pass { ok: number, errors: number, elements: number }
   const sweep = (): Pass => {
@@ -116,14 +156,60 @@ async function workerMain(): Promise<void> {
   console.log(JSON.stringify({
     role,
     subset,
+    engine,
     build,
-    buildSha256: sha256File(build),
+    buildSha256: engine === 'astify' ? sha256File(build) : null,
     calls: sqls.length,
     warmupPasses: WARMUP_PASSES,
     samplesMsPerPass: samples,
     medianMsPerPass: sorted[Math.floor(sorted.length / 2)],
     pass: firstPass,
   }));
+}
+
+// Explicit mode: --build <mjs> --ids <json> --subsets <a,b,...> [--engine astify|fast-attempt] [--role <name>] [--out <json>].
+// One fresh worker per named subset, in the order given. Every subset must be a key in the IDs file.
+async function explicitDriver(): Promise<void> {
+  const build = argValue('--build');
+  const idsPath = argValue('--ids');
+  const subsetsArg = argValue('--subsets');
+  const engine = argValue('--engine') ?? 'astify';
+  const role = argValue('--role') ?? 'explicit';
+  const outPath = argValue('--out');
+  if (idsPath === null || subsetsArg === null) throw new Error('explicit mode needs --ids <json> and --subsets <a,b,...>');
+  if (engine === 'astify' && build === null) throw new Error('--engine astify needs --build <mjs>');
+  const subsetNames = subsetsArg.split(',').map((s) => s.trim()).filter(Boolean);
+  if (subsetNames.length === 0) throw new Error('--subsets is empty');
+
+  const manifestMod = await loadManifest();
+  const frozen = manifestMod.readFrozenIdentity();
+  const manifest = manifestMod.assertManifestIdentity(frozen.identitySha256);
+  const buildSha = build === null ? null : sha256File(path.resolve(build));
+  const runs: (WorkerResult & { key: string })[] = [];
+  for (const [index, subset] of subsetNames.entries()) {
+    const args = ['--import', 'tsx', SELF, '--worker', '--role', role, '--subset', subset, '--engine', engine, '--ids', path.resolve(idsPath)];
+    if (build !== null) args.push('--build', path.resolve(build));
+    const out = execFileSync(process.execPath, args, { cwd: PKG_DIR, encoding: 'utf8', timeout: WORKER_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+    const result = JSON.parse(out) as WorkerResult;
+    runs.push({ key: String(index), ...result });
+    console.error(`${subset} (${engine}): ${result.medianMsPerPass.toFixed(2)} ms/pass over ${result.calls} calls`);
+  }
+  const summary = {
+    schema: 'node-sql-parser-subset-timing-explicit/v1',
+    manifestIdentitySha256: manifest.identitySha256,
+    engine,
+    buildSha256: buildSha,
+    idsFile: path.resolve(idsPath),
+    protocol: { warmupPasses: WARMUP_PASSES, samples: SAMPLES, minSampleMs: MIN_SAMPLE_MS, unit: 'ms per original pass' },
+    runs: runs.map(({ key, ...rest }) => ({ key, ...rest })),
+    msPerPass: Object.fromEntries(runs.map((r) => [r.subset, r.medianMsPerPass])),
+  };
+  const text = `${JSON.stringify(summary, null, 2)}\n`;
+  if (outPath !== null) {
+    mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+    writeFileSync(path.resolve(outPath), text);
+  }
+  console.log(JSON.stringify(summary.msPerPass, null, 2));
 }
 
 interface WorkerResult {
@@ -139,6 +225,10 @@ interface WorkerResult {
 }
 
 async function driverMain(): Promise<void> {
+  if (argValue('--build') !== null || argValue('--ids') !== null) {
+    await explicitDriver();
+    return;
+  }
   const manifestMod = await loadManifest();
   const frozen = manifestMod.readFrozenIdentity();
   const manifest = manifestMod.assertManifestIdentity(frozen.identitySha256);

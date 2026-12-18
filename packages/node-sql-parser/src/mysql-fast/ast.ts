@@ -124,7 +124,29 @@ export type Expr =
 
 export type ExprResult = Expr | NoMatch
 
+// Public columnList entry: `action::qualifier::column` as the grammar writes it. An unqualified
+// reference uses `null` as its qualifier. Built only at the public boundary (serializeColumnList).
 export type ColumnListEntry = string
+
+// Separator between the parts of an internal column entry (`action QSEP qualifier QSEP column`).
+// MySQL identifiers cannot contain U+0000, so splitting on it always yields whole identifiers.
+// Only the public boundary turns it back into `::`.
+export const QSEP = '\u0000'
+
+// The public columnList for internal entries. Each entry's QSEP parts are joined with `::`, duplicates
+// by joined text are dropped, and the first occurrence keeps its place, as the grammar's Set does.
+export function publicColumnList(list: readonly string[]): ColumnListEntry[] {
+  const seen = new Set<string>()
+  const out: ColumnListEntry[] = []
+  for (const entry of list) {
+    const text = entry.split(QSEP).join('::')
+    if (!seen.has(text)) {
+      seen.add(text)
+      out.push(text)
+    }
+  }
+  return out
+}
 
 // Peggy's group_by_clause: { columns, modifiers: [wr] }. wr is the fixed origin for WITH ROLLUP, or null.
 export type GroupByModifier = { type: 'origin'; value: 'with rollup' } | null
