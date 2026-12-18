@@ -31,9 +31,6 @@ export async function timesLimit(
       stop = true;
       reject(err instanceof Error ? err : new Error(String(err)));
     }
-    function _launch(index: number) {
-      iter(index).then(_done, _catch);
-    }
     function _loopLaunch() {
       while (!stop && i < length && running < limit) {
         try {
@@ -43,8 +40,7 @@ export async function timesLimit(
           return;
         }
         running++;
-        const index = i++;
-        _launch(index);
+        iter(i++).then(_done, _catch);
       }
     }
     _loopLaunch();

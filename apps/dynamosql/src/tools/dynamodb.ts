@@ -358,7 +358,7 @@ export class DynamoDB {
             .map((key: string, j: number) => {
               const value = item[j];
               if (value === undefined) {
-                throw TypeError('missing value for key ' + key);
+                throw new TypeError('missing value for key ' + key);
               }
               return `${escapeIdentifier(key)} = ${convertValueToPQL(value)}`;
             })
@@ -458,7 +458,7 @@ export class DynamoDB {
               .map((key: string, j: number) => {
                 const value = item.key[j];
                 if (value === undefined) {
-                  throw TypeError('missing value for key ' + key);
+                  throw new TypeError('missing value for key ' + key);
                 }
                 return `${escapeIdentifier(key)} = ${convertValueToPQL(value)}`;
               })

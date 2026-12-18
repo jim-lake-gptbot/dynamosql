@@ -19,6 +19,13 @@ import {
   physicalId,
 } from './identity';
 import {
+  confirmLease,
+  endLease,
+  leaseEntries,
+  leaseLive,
+  newLease,
+} from './reader_lease';
+import {
   MAX_COMMIT_ATTEMPTS,
   MAX_COMMIT_CONFLICTS,
   MVCC_TABLES,
@@ -34,6 +41,7 @@ import {
 import { changeJson } from './write';
 
 import type { Change, Target } from './identity';
+import type { ReaderLease } from './reader_lease';
 import type { MvccContext, Snapshot } from './storage';
 import type { CommitPlanner, PlanEntry } from './write';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
@@ -47,8 +55,6 @@ const ITEM_OVERHEAD_BYTES = 100;
 const REFRESH_MS = 60_000;
 const MAX_BACKOFF_MS = 1_000;
 const PAGE_SIZE = 500;
-const DEADLOCK_MESSAGE =
-  'mvcc transaction was rolled back; restart the transaction';
 const UNRESOLVED_MESSAGE =
   'mvcc commit outcome is unresolved; the transaction may still commit';
 const RECORD_CONDITION = '#u = :u AND #p = :p AND attribute_not_exists(#i)';
@@ -99,6 +105,7 @@ export interface TxState {
   nextSpill: number;
   checked: Set<number>;
   refresh?: Refresh;
+  lease?: ReaderLease;
   fenced: boolean;
   done: boolean;
 }
@@ -143,31 +150,74 @@ export async function stageStatement(
   planner: CommitPlanner
 ): Promise<boolean> {
   const state = txStateFor(ctx, transaction);
-  if (state.done || state.fenced) {
-    throw deadlock();
+  if (
+    state.done ||
+    state.fenced ||
+    (state.lease !== undefined && !leaseLive(state.lease))
+  ) {
+    throw new SQLError('ER_LOCK_DEADLOCK');
   }
+  await state.lease?.created.catch((err: unknown) => {
+    throw new SQLError({ code: 'ER_LOCK_DEADLOCK', cause: err });
+  });
   let tx = state.tx;
   if (tx === undefined) {
-    const snapshot = await state.ready;
+    let snapshot = await state.ready;
     const domain = ctx.session.transactionDomain;
     const uuid = randomUUID();
-    const id = await allocateId(
-      ctx,
-      MVCC_TABLES.transaction,
-      'tx_id',
-      (txId): ItemRecord => ({
-        tx_domain: { S: domain },
-        tx_id: { N: String(txId) },
-        tx_uuid: { S: uuid },
-        last_alive: { N: String(Math.floor(Date.now() / 1000)) },
-        parent_tx_id: { N: String(snapshot.head) },
-        schema_id: { N: String(snapshot.schemaId) },
-        payload_zstd: {
-          B: zstdCompressSync(Buffer.from('{"overflow":false,"changes":[]}')),
-        },
-      }),
-      uuid
-    );
+    const lease =
+      state.lease === undefined
+        ? newLease(ctx, transaction, snapshot.head)
+        : undefined;
+    let id: number | undefined;
+    for (let attempt = 1; id === undefined; attempt++) {
+      const parent = snapshot;
+      const sentAt = performance.now();
+      try {
+        id = await allocateId(
+          ctx,
+          MVCC_TABLES.transaction,
+          'tx_id',
+          (txId): ItemRecord => ({
+            tx_domain: { S: domain },
+            tx_id: { N: String(txId) },
+            tx_uuid: { S: uuid },
+            last_alive: { N: String(Math.floor(Date.now() / 1000)) },
+            parent_tx_id: { N: String(parent.head) },
+            schema_id: { N: String(parent.schemaId) },
+            payload_zstd: {
+              B: zstdCompressSync(
+                Buffer.from('{"overflow":false,"changes":[]}')
+              ),
+            },
+          }),
+          uuid,
+          lease === undefined ? undefined : () => leaseEntries(lease)
+        );
+        if (lease !== undefined) {
+          state.lease = lease;
+          confirmLease(lease, sentAt);
+        }
+      } catch (err) {
+        if (
+          lease === undefined ||
+          cancellationCodes(err).at(-1) !== 'ConditionalCheckFailed' ||
+          attempt >= MAX_COMMIT_ATTEMPTS
+        ) {
+          throw err;
+        }
+        state.ready = readSnapshot({ ...ctx, signal: NEVER_ABORT }, true).then(
+          (fresh) => {
+            if (fresh === undefined) {
+              throw new Error(`mvcc ${MVCC_TABLES.state} has no row`);
+            }
+            return fresh;
+          }
+        );
+        snapshot = await state.ready;
+        lease.head = snapshot.head;
+      }
+    }
     tx = { id, uuid, parent: snapshot.head, view: { ...snapshot, ownTx: id } };
     state.tx = tx;
     const controller = new AbortController();
@@ -463,7 +513,7 @@ export async function stageStatement(
         state.fenced = true;
         state.done = true;
         stopRefresh(state);
-        throw deadlock(err);
+        throw new SQLError({ code: 'ER_LOCK_DEADLOCK', cause: err });
       }
       if (ctx.signal.aborted) {
         state.done = true;
@@ -474,7 +524,7 @@ export async function stageStatement(
         throw err;
       }
       abandon(ctx, state);
-      throw deadlock(err);
+      throw new SQLError({ code: 'ER_LOCK_DEADLOCK', cause: err });
     }
   }
 
@@ -513,11 +563,13 @@ export async function commitTransaction(
   const tx = state.tx;
   if (tx === undefined) {
     state.done = true;
+    endLease(state.lease);
     return;
   }
   if (state.done || state.fenced) {
     state.done = true;
-    throw deadlock();
+    stopRefresh(state);
+    throw new SQLError('ER_LOCK_DEADLOCK');
   }
   const { id, parent, view } = tx;
   const detached: MvccContext = { ...ctx, signal: NEVER_ABORT };
@@ -541,11 +593,11 @@ export async function commitTransaction(
       }
 
       if (latest.schemaId !== view.schemaId) {
-        throw deadlock();
+        throw new SQLError('ER_LOCK_DEADLOCK');
       }
       const links = await walkTxChain(ctx, latest, parent, view.floor);
       if (links === undefined) {
-        throw deadlock();
+        throw new SQLError('ER_LOCK_DEADLOCK');
       }
       for (const link of links) {
         if (state.checked.has(link.tx_id)) {
@@ -591,14 +643,21 @@ export async function commitTransaction(
             identityIds(targets, change).some((identity) => ours.has(identity))
         );
         if (conflict) {
-          throw deadlock();
+          throw new SQLError('ER_LOCK_DEADLOCK');
         }
         state.checked.add(link.tx_id);
       }
       if (attempt >= MAX_COMMIT_ATTEMPTS) {
-        throw deadlock(new Error('mvcc transaction commit kept conflicting'));
+        throw new SQLError({
+          code: 'ER_LOCK_DEADLOCK',
+          cause: new Error('mvcc transaction commit kept conflicting'),
+        });
       }
 
+      const lease = state.lease;
+      if (lease !== undefined && !leaseLive(lease)) {
+        throw new SQLError('ER_LOCK_DEADLOCK');
+      }
       const highest = Math.max(latest.highest, id);
       const published = { ...latest, head: id, highest };
       const link = {
@@ -612,11 +671,19 @@ export async function commitTransaction(
             list: [
               `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET parent_tx_id = ${latest.head} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND tx_id = ${id} AND tx_uuid = ${escapeValue(tx.uuid)} AND invalidated IS MISSING`,
               `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${id}, parent_tx_id = ${latest.head}, highest_committed_tx_id = ${highest} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND head_tx_id = ${latest.head} AND none_uncommitted_below_tx_id = ${latest.floor} AND ${id} >= none_uncommitted_below_tx_id`,
+              ...(lease === undefined
+                ? []
+                : [
+                    `EXISTS(SELECT * FROM ${escapeIdentifier(MVCC_TABLES.readerLease)} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND lease_key = ${escapeValue(lease.key)} AND expires_at > ${Math.floor(Date.now() / 1000)})`,
+                  ]),
             ],
           },
           ctx.signal
         );
       } catch (err) {
+        if (cancellationCodes(err)[2] === 'ConditionalCheckFailed') {
+          throw new SQLError({ code: 'ER_LOCK_DEADLOCK', cause: err });
+        }
         if (
           isConditionFailed(err) ||
           cancellationCodes(err).includes('TransactionConflict')
@@ -640,7 +707,7 @@ export async function commitTransaction(
           stopRefresh(state);
           throw new UnresolvedCommitError(UNRESOLVED_MESSAGE, { cause: err });
         }
-        throw deadlock(err);
+        throw new SQLError({ code: 'ER_LOCK_DEADLOCK', cause: err });
       }
       await finishCommit(ctx, state, id, published, link);
       return;
@@ -717,6 +784,7 @@ function abandon(ctx: MvccContext, state: TxState): void {
 }
 
 function stopRefresh(state: TxState): void {
+  endLease(state.lease);
   const refresh = state.refresh;
   if (refresh === undefined) {
     return;
@@ -768,14 +836,4 @@ function httpStatus(err: unknown): number | undefined {
       ? metadata.httpStatusCode
       : undefined;
   return typeof status === 'number' ? status : undefined;
-}
-
-function deadlock(cause?: unknown): SQLError {
-  return new SQLError({
-    code: 'ER_LOCK_DEADLOCK',
-    errno: 1213,
-    sqlMessage: DEADLOCK_MESSAGE,
-    message: `ER_LOCK_DEADLOCK: ${DEADLOCK_MESSAGE}`,
-    cause,
-  });
 }

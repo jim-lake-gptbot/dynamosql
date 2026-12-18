@@ -67,7 +67,10 @@ function encodeValue(
     case 'DATETIME':
     case 'TIMESTAMP':
       if (!(value instanceof SQLDateTime)) {
-        throw outOfRange(column);
+        throw new SQLError({
+          err: 'ER_DATA_OUT_OF_RANGE',
+          args: [column.column_name],
+        });
       }
       return { N: dateTimeToMicros(column, value).toString() };
     case 'TIME':
@@ -90,20 +93,29 @@ function integerText(column: ColumnDef, value: NonNullable<CellValue>): string {
   if (typeof value === 'string' && /^-?\d+$/.test(value)) {
     return value;
   }
-  throw outOfRange(column);
+  throw new SQLError({
+    err: 'ER_DATA_OUT_OF_RANGE',
+    args: [column.column_name],
+  });
 }
 
 function floatAttr(column: ColumnDef, value: number): AttributeValue {
   const float = Math.fround(value);
   if (!Number.isFinite(float)) {
-    throw outOfRange(column);
+    throw new SQLError({
+      err: 'ER_DATA_OUT_OF_RANGE',
+      args: [column.column_name],
+    });
   }
   return { N: String(float) };
 }
 
 function doubleAttr(column: ColumnDef, double: number): AttributeValue {
   if (!Number.isFinite(double)) {
-    throw outOfRange(column);
+    throw new SQLError({
+      err: 'ER_DATA_OUT_OF_RANGE',
+      args: [column.column_name],
+    });
   }
   const magnitude = Math.abs(double);
   if (
@@ -162,21 +174,30 @@ export function fitsDecimalExactly(
 
 function declaredPrecision(column: ColumnDef): number {
   if (column.precision === null) {
-    throw outOfRange(column);
+    throw new SQLError({
+      err: 'ER_DATA_OUT_OF_RANGE',
+      args: [column.column_name],
+    });
   }
   return column.precision;
 }
 
 function declaredScale(column: ColumnDef): number {
   if (column.scale === null) {
-    throw outOfRange(column);
+    throw new SQLError({
+      err: 'ER_DATA_OUT_OF_RANGE',
+      args: [column.column_name],
+    });
   }
   return column.scale;
 }
 
 function declaredFsp(column: ColumnDef): number {
   if (column.fsp === null || column.fsp < 0 || column.fsp > 6) {
-    throw outOfRange(column);
+    throw new SQLError({
+      err: 'ER_DATA_OUT_OF_RANGE',
+      args: [column.column_name],
+    });
   }
   return column.fsp;
 }
@@ -185,17 +206,26 @@ export function decimalCoefficient(column: ColumnDef, text: string): bigint {
   const scale = declaredScale(column);
   const match = /^(-?)(\d*)\.?(\d*)$/.exec(text);
   if (!match || !/\d/.test(`${match[2]}${match[3]}`)) {
-    throw outOfRange(column);
+    throw new SQLError({
+      err: 'ER_DATA_OUT_OF_RANGE',
+      args: [column.column_name],
+    });
   }
   const [, sign = '', whole = '', fraction = ''] = match;
   if (fraction.length > scale) {
-    throw outOfRange(column);
+    throw new SQLError({
+      err: 'ER_DATA_OUT_OF_RANGE',
+      args: [column.column_name],
+    });
   }
   const magnitude = BigInt((whole || '0') + fraction.padEnd(scale, '0'));
   const coefficient = sign === '-' ? -magnitude : magnitude;
   const limit = 10n ** BigInt(declaredPrecision(column)) - 1n;
   if (coefficient > limit || coefficient < -limit) {
-    throw outOfRange(column);
+    throw new SQLError({
+      err: 'ER_DATA_OUT_OF_RANGE',
+      args: [column.column_name],
+    });
   }
   return coefficient;
 }
@@ -246,7 +276,10 @@ export function decodeDecimalCoefficient(bytes: Uint8Array): bigint {
 
 function dateDays(column: ColumnDef, value: CellValue): number {
   if (!(value instanceof SQLDate)) {
-    throw outOfRange(column);
+    throw new SQLError({
+      err: 'ER_DATA_OUT_OF_RANGE',
+      args: [column.column_name],
+    });
   }
   return Math.floor(value.getTime() / SECONDS_PER_DAY);
 }
@@ -261,11 +294,17 @@ function dateTimeToMicros(column: ColumnDef, value: SQLDateTime): bigint {
 
 function timeMicros(column: ColumnDef, value: CellValue): bigint {
   if (!(value instanceof SQLTime)) {
-    throw outOfRange(column);
+    throw new SQLError({
+      err: 'ER_DATA_OUT_OF_RANGE',
+      args: [column.column_name],
+    });
   }
   const micros = roundMicros(column, BigInt(Math.round(value.getTime() * 1e6)));
   if (micros > MAX_TIME_MICROS || micros < -MAX_TIME_MICROS) {
-    throw outOfRange(column);
+    throw new SQLError({
+      err: 'ER_DATA_OUT_OF_RANGE',
+      args: [column.column_name],
+    });
   }
   return micros;
 }
@@ -273,7 +312,10 @@ function timeMicros(column: ColumnDef, value: CellValue): bigint {
 function yearValue(column: ColumnDef, value: CellValue): number {
   const year = Number(value);
   if (!Number.isInteger(year) || year < MIN_YEAR || year > MAX_YEAR) {
-    throw outOfRange(column);
+    throw new SQLError({
+      err: 'ER_DATA_OUT_OF_RANGE',
+      args: [column.column_name],
+    });
   }
   return year;
 }
@@ -300,11 +342,4 @@ export function payloadJson(item: ItemRecord): string {
     return `${JSON.stringify(name)}:${text}`;
   });
   return `{${parts.join(',')}}`;
-}
-
-function outOfRange(column: ColumnDef): SQLError {
-  return new SQLError({
-    err: 'ER_DATA_OUT_OF_RANGE',
-    args: [column.column_name],
-  });
 }

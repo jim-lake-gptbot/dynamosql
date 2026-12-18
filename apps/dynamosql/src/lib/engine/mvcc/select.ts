@@ -8,11 +8,14 @@ import { SQLDateTime } from '@/lib/types/sql_datetime';
 import { SQLTime } from '@/lib/types/sql_time';
 import { escapeIdentifier } from '@/tools/dynamodb_helper';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
+import { NEVER_ABORT } from '@/tools/never_abort';
 import { parallelLimit } from '@/tools/parallel_limit';
 
 import { findTable, primaryColumnsOf, toTableInfo } from './catalog';
+import { leaseLive, startLease } from './reader_lease';
 import {
   cachedSnapshot,
+  cancellationCodes,
   firstVisibleVersion,
   isVisible,
   readAttr,
@@ -69,15 +72,80 @@ export async function getRowList(
   if (transaction === null || transaction.isAutoCommit()) {
     return openRowList(params, undefined);
   }
-  const state = txStateFor(
-    {
-      dynamodb: params.dynamodb,
-      session: params.session,
-      signal: params.signal,
-    },
-    transaction
+  const ctx: MvccContext = {
+    dynamodb: params.dynamodb,
+    session: params.session,
+    signal: params.signal,
+  };
+  const state = txStateFor(ctx, transaction);
+  if (state.lease !== undefined && !leaseLive(state.lease)) {
+    throw new SQLError('ER_LOCK_DEADLOCK');
+  }
+  const lease = (state.lease ??= startLease(ctx, transaction, state.ready));
+  const result = await openRowList(
+    params,
+    state.tx?.view ?? (await state.ready)
   );
-  return openRowList(params, state.tx?.view ?? (await state.ready));
+  for (const [from, source] of result.sourceMap) {
+    result.sourceMap.set(
+      from,
+      (async function* (): AsyncIterable<CellRow[]> {
+        let iterator = source[Symbol.asyncIterator]();
+        let pending = lease;
+        for (let attempt = 1; ; attempt++) {
+          const first = iterator.next();
+          first.catch(() => undefined);
+          try {
+            await pending.created;
+          } catch (err) {
+            void iterator.return?.();
+            if (
+              cancellationCodes(err).at(-1) !== 'ConditionalCheckFailed' ||
+              attempt >= MAX_READ_ATTEMPTS
+            ) {
+              if (state.lease === pending) {
+                state.lease = undefined;
+              }
+              throw err;
+            }
+            if (state.tx !== undefined) {
+              throw new SQLError('ER_LOCK_DEADLOCK');
+            }
+            if (state.lease === pending) {
+              state.ready = readSnapshot(
+                { ...ctx, signal: NEVER_ABORT },
+                true
+              ).then((fresh) => {
+                if (fresh === undefined) {
+                  throw new Error(SCHEMA_CHANGED_MESSAGE);
+                }
+                return fresh;
+              });
+              state.ready.catch(() => undefined);
+              state.lease = startLease(ctx, transaction, state.ready);
+            }
+            pending = state.lease ?? pending;
+            const reopened = await openRowList(params, await state.ready);
+            const next = reopened.sourceMap.get(from);
+            if (next === undefined) {
+              throw new Error(SCHEMA_CHANGED_MESSAGE, { cause: err });
+            }
+            iterator = next[Symbol.asyncIterator]();
+            continue;
+          }
+          for (
+            let page = await first;
+            page.done !== true;
+            page = await iterator.next()
+          ) {
+            yield page.value;
+          }
+          return;
+        }
+      })()
+    );
+  }
+  return result;
 }
 
 async function openRowList(
@@ -502,7 +570,10 @@ export function decodeRow(def: TableDef, version: ItemRecord): CellRow {
         case 'BIGINT':
         case 'BIT': {
           if (!/^-?\d+$/.test(text)) {
-            throw storageError(column);
+            throw new SQLError({
+              err: 'ER_DATA_OUT_OF_RANGE',
+              args: [column.column_name],
+            });
           }
           const big = BigInt(text);
           const safe = Number(big);
@@ -514,7 +585,10 @@ export function decodeRow(def: TableDef, version: ItemRecord): CellRow {
           ) {
             value = big;
           } else {
-            throw storageError(column);
+            throw new SQLError({
+              err: 'ER_DATA_OUT_OF_RANGE',
+              args: [column.column_name],
+            });
           }
           break;
         }
@@ -523,14 +597,20 @@ export function decodeRow(def: TableDef, version: ItemRecord): CellRow {
         case 'DOUBLE': {
           value = Number(text);
           if (!Number.isFinite(value)) {
-            throw storageError(column);
+            throw new SQLError({
+              err: 'ER_DATA_OUT_OF_RANGE',
+              args: [column.column_name],
+            });
           }
           break;
         }
         case 'YEAR': {
           const year = Number(text);
           if (!Number.isInteger(year) || year < MIN_YEAR || year > MAX_YEAR) {
-            throw storageError(column);
+            throw new SQLError({
+              err: 'ER_DATA_OUT_OF_RANGE',
+              args: [column.column_name],
+            });
           }
           value = year;
           break;
@@ -538,7 +618,10 @@ export function decodeRow(def: TableDef, version: ItemRecord): CellRow {
         case 'DATE': {
           const days = Number(text);
           if (!Number.isInteger(days)) {
-            throw storageError(column);
+            throw new SQLError({
+              err: 'ER_DATA_OUT_OF_RANGE',
+              args: [column.column_name],
+            });
           }
           value = new SQLDate({
             time: days * SECONDS_PER_DAY,
@@ -563,7 +646,10 @@ export function decodeRow(def: TableDef, version: ItemRecord): CellRow {
         case 'TIME': {
           const micros = BigInt(text);
           if (micros > MAX_TIME_MICROS || micros < -MAX_TIME_MICROS) {
-            throw storageError(column);
+            throw new SQLError({
+              err: 'ER_DATA_OUT_OF_RANGE',
+              args: [column.column_name],
+            });
           }
           value = new SQLTime({
             time: Number(micros) / 1e6,
@@ -572,10 +658,16 @@ export function decodeRow(def: TableDef, version: ItemRecord): CellRow {
           break;
         }
         default:
-          throw storageError(column);
+          throw new SQLError({
+            err: 'ER_DATA_OUT_OF_RANGE',
+            args: [column.column_name],
+          });
       }
     } else {
-      throw storageError(column);
+      throw new SQLError({
+        err: 'ER_DATA_OUT_OF_RANGE',
+        args: [column.column_name],
+      });
     }
     row[column.column_name] = value;
   }
@@ -584,14 +676,10 @@ export function decodeRow(def: TableDef, version: ItemRecord): CellRow {
 
 function declaredFsp(column: ColumnDef): number {
   if (column.fsp === null || column.fsp < 0 || column.fsp > 6) {
-    throw storageError(column);
+    throw new SQLError({
+      err: 'ER_DATA_OUT_OF_RANGE',
+      args: [column.column_name],
+    });
   }
   return column.fsp;
-}
-
-function storageError(column: ColumnDef): SQLError {
-  return new SQLError({
-    err: 'ER_DATA_OUT_OF_RANGE',
-    args: [column.column_name],
-  });
 }

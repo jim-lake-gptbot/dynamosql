@@ -40,7 +40,7 @@ import type {
   ResultSetHeader,
   TypeCast,
 } from './types';
-import type { AST, Use } from 'node-sql-parser/build/mysql';
+import type { AST } from 'node-sql-parser/build/mysql';
 import type { Readable, ReadableOptions } from 'node:stream';
 
 const g_parser = new Parser();
@@ -558,7 +558,7 @@ export class Query extends EventEmitter {
         await TransactionManager.query({ ...params, ast });
         return { result: DEFAULT_RESULT, columns: undefined };
       case 'use':
-        await _useDatabase({ ast, session: this._session });
+        this._session.setCurrentDatabase(ast.db);
         return { result: DEFAULT_RESULT, columns: undefined };
       default: {
         logger.error('unsupported statement type:', type);
@@ -687,12 +687,4 @@ function _astify(sql: string): AST[] {
     }
   }
   return list;
-}
-
-interface UseDatabaseParams {
-  ast: Use;
-  session: Session;
-}
-async function _useDatabase(params: UseDatabaseParams): Promise<void> {
-  params.session.setCurrentDatabase(params.ast.db);
 }

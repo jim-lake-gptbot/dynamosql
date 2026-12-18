@@ -123,16 +123,12 @@ export function escapeString(string: string): string {
   return ret;
 }
 
-function escapeNumber(value: unknown): string {
-  return String(value).replaceAll(/[^0-9.]/g, '');
-}
-
 export function escapeValue(value: unknown, type?: string): string {
   let s: string;
   if (type === 'string') {
     s = "'" + escapeString(String(value)) + "'";
   } else if (type === 'number') {
-    s = escapeNumber(value);
+    s = String(value).replaceAll(/[^0-9.]/g, '');
   } else if (value === null) {
     s = 'NULL';
   } else if (value instanceof SQLJson) {

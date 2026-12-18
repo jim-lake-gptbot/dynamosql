@@ -4,7 +4,7 @@ import { createIndexEncoder } from '@dynamosql/mvcc-index-encode';
 
 import type { DynamoDBClient } from '@/lib/handler_types';
 import type { Session } from '@/session';
-import type { KeyDefinition } from '@/tools/dynamodb';
+import type { KeyDefinition, TransactWriteEntry } from '@/tools/dynamodb';
 import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { NEVER_ABORT } from '@/tools/never_abort';
@@ -746,12 +746,20 @@ export function isConditionFailed(err: unknown): boolean {
   );
 }
 
-export async function insertIfAbsent(
-  ctx: MvccContext,
+export interface InsertUpdate {
+  table: string;
+  key: ItemRecord;
+  expression: string;
+  names: Record<string, string>;
+  values: ItemRecord;
+  condition: string;
+}
+
+export function insertUpdate(
   table: string,
   keyNames: string[],
   item: ItemRecord
-): Promise<void> {
+): InsertUpdate {
   const names: Record<string, string> = {};
   const values: ItemRecord = {};
   const assignments: string[] = [];
@@ -767,20 +775,27 @@ export async function insertIfAbsent(
   });
   const [keyName = ''] = keyNames;
   names[`#${keyName}`] = keyName;
+  return {
+    table,
+    key,
+    expression: `SET ${assignments.join(', ')}`,
+    names,
+    values,
+    condition: `attribute_not_exists(#${keyName})`,
+  };
+}
+
+export async function insertIfAbsent(
+  ctx: MvccContext,
+  table: string,
+  keyNames: string[],
+  item: ItemRecord
+): Promise<void> {
+  const update = insertUpdate(table, keyNames, item);
   for (let attempt = 1; ; attempt++) {
     ctx.signal.throwIfAborted();
     try {
-      await ctx.dynamodb.updateItem(
-        {
-          table,
-          key,
-          expression: `SET ${assignments.join(', ')}`,
-          names,
-          values,
-          condition: `attribute_not_exists(#${keyName})`,
-        },
-        ctx.signal
-      );
+      await ctx.dynamodb.updateItem(update, ctx.signal);
       return;
     } catch (err) {
       const conflict =
@@ -797,7 +812,8 @@ export async function allocateId(
   table: string,
   sortKey: string,
   item: (id: number) => ItemRecord,
-  ownerUuid?: string
+  ownerUuid?: string,
+  extra?: () => TransactWriteEntry[]
 ): Promise<number> {
   const domain = ctx.session.transactionDomain;
   for (;;) {
@@ -811,9 +827,29 @@ export async function allocateId(
     const id =
       (latest === undefined ? 0 : readAttr(latest, table, sortKey, 'N')) + 1;
     try {
-      await insertIfAbsent(ctx, table, ['tx_domain', sortKey], item(id));
+      if (extra === undefined) {
+        await insertIfAbsent(ctx, table, ['tx_domain', sortKey], item(id));
+      } else {
+        await ctx.dynamodb.transactWriteItems(
+          [
+            { update: insertUpdate(table, ['tx_domain', sortKey], item(id)) },
+            ...extra(),
+          ],
+          ctx.signal
+        );
+      }
       return id;
     } catch (err) {
+      const codes = cancellationCodes(err);
+      if (extra !== undefined && codes.length > 0) {
+        if (
+          codes[0] === 'ConditionalCheckFailed' ||
+          codes.includes('TransactionConflict')
+        ) {
+          continue;
+        }
+        throw err;
+      }
       if (isConditionFailed(err)) {
         continue;
       }

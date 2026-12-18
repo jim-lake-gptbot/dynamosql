@@ -33,6 +33,7 @@ export default tseslint.config(
       'no-control-regex': 0,
       'local/no-bare-node-sql-parser': 'error',
       'unicorn/prefer-string-replace-all': 'error',
+      'unicorn/throw-new-error': 'error',
       'func-style': ['error', 'declaration'],
       'local/local-snake-case': [
         0,
