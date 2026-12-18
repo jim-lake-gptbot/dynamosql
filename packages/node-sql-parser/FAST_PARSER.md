@@ -1,12 +1,13 @@
 # MySQL parser runbook
 
-Read the [next tasks](BENCH_TODO.md) and [acceptance tests](BENCH_TODO_STATUS.md). Use Node 24 in `packages/node-sql-parser`. The parser has its own lockfile. Run `npm ci` once on a fresh checkout or after dependency drift. Keep temporary results under ignored `bench-results/`. Follow the root and app AGENTS instructions.
+Read the [work order](BENCH_TODO.md) and [acceptance checks](BENCH_TODO_STATUS.md). Use Node 24 and the lockfile in `packages/node-sql-parser`. Run `npm ci` there once on a fresh checkout or dependency change. Respect the root and applicable local AGENTS instructions.
 
-## Save the starting build once
+## Save the control before editing
 
-Use one shell or save the printed directory. Start before parser edits. Use `set -e` in a script or check each exit status.
+Use Bash, check exit codes and keep the same `RUN` across shells. Ignore historical build paths in scripts and logs.
 
-```sh
+```bash
+set -e
 node bench/manifest.mjs verify
 mkdir -p bench-results
 RUN=$(mktemp -d "$PWD/bench-results/compare.XXXXXX")
@@ -17,20 +18,37 @@ node difftest/replay-t26.mjs --all > "$RUN/start-t26.log"
 npm run bench:routes -- --build "$RUN/start.mjs" --out "$RUN/start-routes"
 ```
 
-At `e4e60bf` the reported final routes are 13,600 AST-only, 11,515 full fast and 495 Peggy, totaling 25,610. Verify from `routeCounts`, with zero exceptions. Restarts overlap the final routes. In `subsets.json` the `full` and `peggy` subsets exclude restarts, `declines` includes every Peggy call. The previous 516.4 ms/pass is context only. Its checked gate log came from an earlier build.
+At `a8e7335` the [release report](bench/route-report.mts) has 25,610 occurrences, 23,198 distinct SQL strings, 25,603 successes and seven rejections. Require one final route per ID and zero hook mismatches or exceptions.
+
+| Final astify route | Direct | After restart | Total |
+| --- | ---: | ---: | ---: |
+| AST-only SELECT | 13,941 | 0 | 13,941 |
+| Full fast | 11,023 | 157 | 11,180 |
+| Peggy | 267 | 222 | 489 |
+
+Use `routeCounts` for totals. `subsets.json` separates 379 restarts, so use `declines` for all final Peggy calls. Full source `tryFast` declines 495 times. Six calls succeed on AST-only despite a full decline. These are `join/join_on_subquery.sql#36` and `#37`, `select/derived_table.sql#32`, `select/select_list_subquery.sql#11`, and `select/subquery.sql#43` and `#44`.
 
 ## Iterate cheaply
 
-- Use a focused source test for a local change. After bundle edits run `npm run test:mysql:quick`. This builds only the MySQL Node outputs, then runs `astify-meta`, `peggy-recover` and `b84`. For just one test use `npm run build:mysql` and `node --import tsx difftest/b84.mts` or the relevant file. No full build first. Add new focused regressions to the quick and final suites.
-- After MySQL type edits regenerate guards with `npm run generate:guards:mysql` before running guard-dependent slices. For checker edits run `node difftest/checked-gate-selftest.mts` and `node difftest/task15-semantics-single-call.mts`. Test instrumented hooks against the current bundle, including deliberately broken cases.
-- For a promising candidate use `node bench/mysql.mjs --compare --checked` after updating the reference comparison. It covers the corpus only. Run `npm run bench:routes -- --out "$RUN/experiment-routes"` only when routes matter. Compare IDs against the saved start. This checks instrumentation against its own unmodified build. Use the gates for semantic compatibility.
-- Skip exhaustive variant sweeps, full package tests, allocation profiles and frozen Peggy timing during iteration. Avoid historical defaults in `difftest/*timing*`, `peggy-blockers` and `meta-skip-extra`. They can refer to another run's files. The route report has no decline reasons. For a selected miss use source `tryFast(sql, options, diag)` for the full-path reason, separately from the release measurement.
+- Run a focused file with `node --import tsx difftest/<name>.mts`. Rebuild once after bundle edits. `npm run test:mysql:quick` includes the MySQL build. Repair `nested-lists` first. For gate changes use `checked-gate-selftest`, `task15-semantics-single-call` and `nested-projection-selftest` with small fixtures. `node bench/mysql.mjs --compare --checked` covers just the corpus.
+- After declaration edits run `npm run generate:guards:mysql` before guard-dependent slices. For app changes follow [app checks](../../apps/dynamosql/AGENTS.md) from that directory. Verify the resolved MySQL module matches the local build. Register new specs with the app runner and use its npm test scripts only. Report unavailable services separately.
+- Recheck affected IDs before running the entire suite. Keep timing, coverage, CPU profiling and allocation sampling separate. Use a warm release process with profiling enabled only around measured passes. Separate scanner, token access, parsing, metadata, Peggy and GC. Exclude startup and loader samples from cost estimates.
 
-## Measure retained changes
+## Experiments after coverage changes
 
-Use unchanged, fresh SQL in manifest order on one quiet Node process at a time. No cached results, token replay or instrumentation. Compare release bundles using the existing timed worker. Use unique labels and paths. For example, after building a candidate run this in Bash.
+Save the corrected release as a new control. Test one change at a time. Keep verified coverage and correctness gains independently of timing. Drop optional complexity that fails to improve mixed time.
 
-```sh
+1. **Peggy fallback.** The 489 calls took 171 ms in one isolated subset run on Node 24.24.0. This includes failed fast attempts. Re-measure the remaining calls. Profile default declines and location requests separately. If entry allocation still dominates, adapt the [expectation-hoisting probe](BENCH_REPORT.md) to MySQL generation. Its old 1.19× result was Peggy-only. Hoist immutable templates or lazily create expectations, keeping mutable error objects private per call. Mutate nested `expected` entries and repeat on the same and a fresh parser. If repeated failed alternatives dominate, narrow a measured hot rule with safe lookahead. Preserve failure order, duplicates, locations and semantic actions. Previous whitespace memoization changed 44,626 errors. Avoid global memoization or a compiler fork without evidence.
+2. **Lexer.** Measure live lookahead and rewind distances in [token traffic](difftest/token-traffic.mts). Prototype compact numeric kinds and source spans in [TokenStream](src/mysql-fast/tokens.ts), with lazy text decoding and spill storage for arbitrary lookahead. Compare against today's lazy buffer. Test a one-code-unit token string only as an alternative backing store if indexed access dominates. Include encoding and side tables in timing. Preserve source spelling, UTF-16 offsets, previous-token context, EOF vs failure, escapes, Unicode, comments and rewind. Verify a long input followed by short inputs cannot leak storage or mutate returned ASTs.
+3. **Other hot paths.** If metadata still dominates, trace CTAS child SELECTs and INSERT VALUES separately. `publicLists=false` skips final formatting only. A write needs an explicit metadata flag or AST-only path to skip collection. Preserve qualifier, duplicate-reference, alias and DEFAULT validation before removing any list writes. If restarts matter, measure repeated prefix work before attempting stream reuse.
+
+Earlier current-token caching, keyword buckets, uniform tokens, duplicate dispatch removal and fused simple operands showed no reliable mixed win. T28 replay gaps of about 34 ms each for scanning and buffer fill used reused tokens on old hits. They are diagnostics. Do not time replay as a candidate or add subset timings together.
+
+## Measure release builds
+
+Run one uninstrumented worker at a time, using fresh parsing in manifest order. Use unique labels and the same protocol for both builds. Replace `start` with the saved corrected control for isolated experiments.
+
+```bash
 ID=$(node -p "require('./bench/manifest.identity.json').identitySha256")
 cp build/mysql.mjs "$RUN/candidate.mjs"
 time_parser_build() {
@@ -43,13 +61,13 @@ time_parser_build candidate screen-3
 time_parser_build start screen-4
 ```
 
-- This screen detects gross regressions only. Use each worker's median of `timed.samples[].msPerPass`. Stop an optional experiment that clearly loses. Keep the contract migration separate. On the same host measure start vs start noise once and reuse it while stable.
-- For a retained speed claim use five pairs in each order, alternating which build runs first. Reuse valid screen pairs for the same hashes and protocol. Raise passes equally if a sample falls below 500 ms. Report candidate/start ratios by order, spread, ms saved per mixed pass and drift. Require a win beyond noise in both orders. If inconclusive say so. The long-term target is 50 ms/pass.
-- Use `node --import tsx difftest/subset-timing.mts --build <absolute-mjs> --ids "$RUN/start-routes/subsets.json" --subsets declines --out <unique-json>` only to explain a measured change. Keep IDs fixed. Do not add isolated timings or extrapolate recovery savings from call counts. Check affected full `parse`, memory and malformed inputs for regressions.
+Screen for gross losses. Use each worker's median `timed.samples[].msPerPass`. For a speed claim measure identical-build noise once, then five pairs per starting order, alternating order. Reuse valid pairs for identical hashes. Raise passes equally if samples fall below 500 ms. Report paired candidate/control ratios by order, spread, drift and mixed ms saved. Require gains beyond noise in both orders. Check malformed input, full parse and memory regressions. The long-term goal is 50 ms/pass.
+
+For attribution, use `node --import tsx difftest/subset-timing.mts --build "$RUN/start.mjs" --ids "$RUN/start-routes/subsets.json" --subsets declines --out "$RUN/start-declines.json"`. Keep IDs fixed when changing builds.
 
 ## Verify the exact final release once
 
-```sh
+```bash
 npm run build &&
 npm run test:only &&
 npm run test:types:mysql &&
@@ -59,7 +77,6 @@ npm run bench:routes -- --out "$RUN/final-routes" &&
 npm run bench:gates:checked -- --candidate-build "$PWD/build/mysql.mjs" > "$RUN/gates.log"
 ```
 
-- `build` includes lint, source types, type generation and all bundles. `test:types:mysql` regenerates guards. `difftest` runs both halves, including T15, T22, T29, quick cases and checker tests. Do not run those commands twice. T26 is diagnostic and exits successfully on differences. Compare by SQL and API after the hash line. Investigate changes from 24 LIKE, 45 CHANGE and zero alias differences.
-- Inspect the new `bench-results/run-*/summary.json` and logs. Checked gates run corpus comparison, variants and both edge suites. Report raw counts from those observations. A second strict sweep repeats the same workload. Run it only for an unresolved strict-mode issue or explicit request. Label derived counts separately from an executed strict command.
-- Match the gated build SHA-256 to the timed build and final route report. Never reuse earlier gates for newer bytes. After a fix rerun affected checks and the final gate on the corrected build. Report failures and skipped checks. Use `npm run bench:time:checked -- --passes-per-sample 2` only for a requested frozen-baseline comparison. It times slow Peggy and checks the corpus alone.
-- Include build hashes, Node version, route changes by ID, test results, mixed timings and remaining bottleneck in the PR. Remove completed tasks from the queue. Keep run logs out of the docs.
+`build` includes lint and source types. `test:types:mysql` regenerates guards. `difftest` runs both halves including T15, T22 and T29. T26 exits successfully on differences. Compare by SQL and API after the hash line. Starting differences are 24 LIKE, 45 CHANGE and zero aliases.
+
+Read the new `bench-results/run-*/summary.json` and exit status. Verify the gated, routed and timed SHA-256 values match. Report raw and checked counts, per-ID route moves, type and branch gaps, timings, failures and skipped checks. Rerun affected checks after fixes. Test strict behavior on small fixtures. Avoid a second full sweep or slow frozen timing unless specifically needed. Keep `target.met` tied to the raw oracle. Leave generated reports out of git.
