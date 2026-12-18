@@ -1,5 +1,3 @@
-import { zstdDecompressSync } from 'node:zlib';
-
 import { vacuumByDomain } from '@/lib/perf';
 import type { VacuumStats } from '@/lib/perf';
 import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
@@ -7,15 +5,26 @@ import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { parallelLimit } from '@/tools/parallel_limit';
 
 import {
+  BTREE_SUFFIX_BYTES,
+  changeIdentity,
+  decodePayload,
+  dedupeChanges,
+  identityTargets,
+  keyOf,
+  physicalId,
+  scopeOf,
+  scopeText,
+  textsOf,
+} from './identity';
+import {
   MVCC_TABLES,
   domainKey,
   isConditionFailed,
   readAttr,
   readSnapshot,
-  tableEncoders,
 } from './storage';
-import { keyText } from './write';
 
+import type { Change, Scope, Target } from './identity';
 import type { MvccContext } from './storage';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 
@@ -25,19 +34,9 @@ const VACUUM_CONCURRENCY = 64;
 const DELETE_KEYS_PER_REQUEST = 25;
 const FENCE_BATCH = 99;
 const MAX_RUN_ATTEMPTS = 10;
-const BTREE_SUFFIX_BYTES = 12;
 const MAX_ORDINAL = 0xffffffff;
 
 const runs = new Map<string, Promise<void>>();
-
-interface Change {
-  txId: number;
-  kind: 'row' | 'create_table' | 'retire_table';
-  deleted: boolean;
-  dynamodbTable: string;
-  pk: ItemRecord;
-  values: ItemRecord | undefined;
-}
 
 interface TxRow {
   parent: number;
@@ -45,19 +44,6 @@ interface TxRow {
   invalidated: boolean;
   changes: Change[];
 }
-
-interface Target {
-  table: string;
-  family: 'partition' | 'sequence' | 'prefix';
-  partName: string;
-  columns: string[];
-  targets: string[];
-  unique: boolean;
-}
-
-type Scope =
-  | { kind: 'partition'; attr: AttributeValue }
-  | { kind: 'prefix'; bytes: Uint8Array };
 
 interface Entry {
   position: number;
@@ -385,42 +371,9 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
     }
     const obsolete = new Set<string>();
 
-    const targets = new Map<string, Target>();
-    for (const def of snapshot.catalog.databases.flatMap((db) => db.tables)) {
-      const encoders = tableEncoders.get(def);
-      if (encoders === undefined) {
-        throw new Error(`mvcc table ${def.name} has no loaded encoders`);
-      }
-      const declared = encoders.primary.columns.map((col) => col.dynamodb_name);
-      const keyName = encoders.primary.key.name;
-      const targetNames =
-        declared.length === 0 ? ['DB_ROW_ID'] : [...declared, keyName];
-      targets.set(def.dynamodb_table, {
-        table: `_${def.dynamodb_table}`,
-        family: 'partition',
-        partName: keyName,
-        columns: [],
-        targets: [],
-        unique: true,
-      });
-      for (const encoder of encoders.secondary) {
-        const base = {
-          table: `_${encoder.index.dynamodb_table}`,
-          columns: encoder.columns.map((col) => col.dynamodb_name),
-          targets: targetNames,
-          unique: encoder.index.unique,
-        };
-        targets.set(
-          encoder.index.dynamodb_table,
-          encoder.indexType === 'BTREE'
-            ? { ...base, family: 'prefix', partName: 'INDEX_TX_ID' }
-            : {
-                ...base,
-                family: encoder.unique ? 'partition' : 'sequence',
-                partName: encoder.key.name,
-              }
-        );
-      }
+    const targets = identityTargets(snapshot.catalog);
+    for (const tx of txs.values()) {
+      tx.changes = dedupeChanges(targets, tx.changes);
     }
 
     const fencedKeys = new Map<string, PhysicalKey>();
@@ -478,25 +431,10 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
         if (target === undefined || !inUse.has(change.dynamodbTable)) {
           continue;
         }
-        const scope = scopeOf(target, change.pk);
-        if (scope === undefined) {
+        const identity = changeIdentity(target, change.pk, change.values);
+        if (identity === undefined) {
           continue;
         }
-        const nullable = target.columns.some(
-          (name) => change.values?.[name]?.NULL === true
-        );
-        const unique = target.unique && !nullable;
-        const texts = unique
-          ? undefined
-          : textsOf(target.targets, change.values);
-        if (!unique && texts === undefined) {
-          continue;
-        }
-        const identity = JSON.stringify([
-          target.table,
-          scopeText(scope),
-          texts ?? null,
-        ]);
         const entry: Entry = {
           position: pos,
           deleted: change.deleted,
@@ -506,10 +444,15 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
             INDEX_PARTITION: { S: 'ALL' },
           }),
         };
-        let group = groups.get(identity);
+        let group = groups.get(identity.id);
         if (group === undefined) {
-          group = { target, scope, texts, entries: [] };
-          groups.set(identity, group);
+          group = {
+            target,
+            scope: identity.scope,
+            texts: identity.texts,
+            entries: [],
+          };
+          groups.set(identity.id, group);
         }
         group.entries.push(entry);
       }
@@ -666,96 +609,12 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
   }
 }
 
-function scopeOf(target: Target, record: ItemRecord): Scope | undefined {
-  const attr = record[target.partName];
-  if (attr === undefined) {
-    return undefined;
-  }
-  if (target.family !== 'prefix') {
-    return { kind: 'partition', attr };
-  }
-  if (attr.B === undefined || attr.B.length < BTREE_SUFFIX_BYTES) {
-    return undefined;
-  }
-  return {
-    kind: 'prefix',
-    bytes: attr.B.subarray(0, attr.B.length - BTREE_SUFFIX_BYTES),
-  };
-}
-
-function identityText(attr: AttributeValue): string {
-  const match =
-    attr.N === undefined
-      ? null
-      : /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(attr.N);
-  if (match === null) {
-    return keyText(attr);
-  }
-  const [, sign = '', whole = '', fraction = '', exponent = '0'] = match;
-  let digits = `${whole}${fraction}`.replace(/^0+/, '');
-  let scale = Number(exponent) - fraction.length;
-  if (digits === '') {
-    return 'N0';
-  }
-  while (digits.endsWith('0')) {
-    digits = digits.slice(0, -1);
-    scale += 1;
-  }
-  return `N${sign === '-' ? '-' : ''}${digits}e${scale}`;
-}
-
-function scopeText(scope: Scope): string {
-  return scope.kind === 'partition'
-    ? identityText(scope.attr)
-    : keyText({ B: scope.bytes });
-}
-
-function textsOf(
-  names: string[],
-  record: ItemRecord | undefined
-): string[] | undefined {
-  if (record === undefined) {
-    return undefined;
-  }
-  const texts: string[] = [];
-  for (const name of names) {
-    const attr = record[name];
-    if (attr === undefined) {
-      return undefined;
-    }
-    texts.push(identityText(attr));
-  }
-  return texts;
-}
-
-function keyOf(target: Target, record: ItemRecord): ItemRecord {
-  const names =
-    target.family === 'prefix'
-      ? ['INDEX_PARTITION', 'INDEX_TX_ID']
-      : target.family === 'sequence'
-        ? [target.partName, 'INDEX_TX_ID']
-        : [target.partName, 'TX_ID'];
-  const key: ItemRecord = {};
-  for (const name of names) {
-    const attr = record[name];
-    if (attr === undefined) {
-      throw new Error(`mvcc ${target.table} record is missing ${name}`);
-    }
-    key[name] = attr;
-  }
-  return key;
-}
-
 function stage(
   keys: Map<string, PhysicalKey>,
   table: string,
   key: ItemRecord
 ): void {
-  const id = JSON.stringify([
-    table,
-    Object.entries(key).map(([name, attr]) => [name, identityText(attr)]),
-  ]);
-  keys.set(id, { table, key });
+  keys.set(physicalId(table, key), { table, key });
 }
 
 function ordinalSuffix(txId: number, ordinal: number): Buffer {
@@ -763,63 +622,6 @@ function ordinalSuffix(txId: number, ordinal: number): Buffer {
   suffix.writeBigUInt64BE(BigInt(txId), 0);
   suffix.writeUInt32BE(ordinal, 8);
   return suffix;
-}
-
-function decodePayload(
-  txId: number,
-  bytes: Uint8Array
-): { overflow: boolean; changes: Change[] } {
-  const parsed: {
-    overflow?: boolean;
-    changes?: {
-      kind: string;
-      dynamodb_table: string;
-      pk?: Record<string, unknown>;
-      values?: Record<string, unknown>;
-    }[];
-  } = JSON.parse(
-    zstdDecompressSync(bytes).toString('utf8'),
-    (_key: string, value: unknown, context?: { source?: string }) => {
-      return typeof value === 'number' && context?.source !== undefined
-        ? { N: context.source }
-        : value;
-    }
-  );
-  const changes: Change[] = [];
-  for (const raw of parsed.changes ?? []) {
-    changes.push({
-      txId,
-      kind:
-        raw.kind === 'create_table' || raw.kind === 'retire_table'
-          ? raw.kind
-          : 'row',
-      deleted: raw.kind === 'delete',
-      dynamodbTable: raw.dynamodb_table,
-      pk: decodeRecord(raw.pk ?? {}),
-      values: raw.values === undefined ? undefined : decodeRecord(raw.values),
-    });
-  }
-  return { overflow: parsed.overflow === true, changes };
-}
-
-function decodeRecord(record: Record<string, unknown>): ItemRecord {
-  const item: ItemRecord = {};
-  for (const [name, value] of Object.entries(record)) {
-    if (value === null) {
-      item[name] = { NULL: true };
-    } else if (typeof value === 'string') {
-      item[name] = { S: value };
-    } else if (typeof value === 'boolean') {
-      item[name] = { BOOL: value };
-    } else if (typeof value === 'object' && 'N' in value) {
-      item[name] = { N: String(value.N) };
-    } else if (typeof value === 'object' && 'base64' in value) {
-      item[name] = { B: Buffer.from(String(value.base64), 'base64') };
-    } else {
-      throw new Error('mvcc payload has an unsupported attribute value');
-    }
-  }
-  return item;
 }
 
 function isMissingTable(err: unknown): boolean {

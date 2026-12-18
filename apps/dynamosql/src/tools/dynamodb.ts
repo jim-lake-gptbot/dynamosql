@@ -75,7 +75,7 @@ const READ_OPERATIONS: ReadonlySet<string> = new Set([
   'BatchGetItem',
   'TransactGetItems',
 ]);
-const THROTTLE_ERRORS: ReadonlySet<string> = new Set([
+export const THROTTLE_ERRORS: ReadonlySet<string> = new Set([
   'ProvisionedThroughputExceededException',
   'ThrottlingException',
   'RequestLimitExceeded',
@@ -168,6 +168,27 @@ export interface UpdateItemParams {
   condition?: string;
   returnValues?: 'ALL_OLD' | 'ALL_NEW';
 }
+export type TransactWriteEntry =
+  | { put: { table: string; item: ItemRecord } }
+  | {
+      update: {
+        table: string;
+        key: ItemRecord;
+        expression: string;
+        names?: Record<string, string>;
+        values?: ItemRecord;
+        condition?: string;
+      };
+    }
+  | {
+      check: {
+        table: string;
+        key: ItemRecord;
+        condition: string;
+        names?: Record<string, string>;
+        values?: ItemRecord;
+      };
+    };
 export class DynamoDB {
   protected readonly client: DynamoDBClient;
   public readonly namespace: string;
@@ -501,6 +522,58 @@ export class DynamoDB {
     } catch {
       throw err_list;
     }
+  }
+  async transactWriteItems(
+    items: TransactWriteEntry[],
+    signal: AbortSignal
+  ): Promise<void> {
+    const command = new TransactWriteItemsCommand({
+      TransactItems: items.map((entry) => {
+        if ('put' in entry) {
+          return {
+            Put: {
+              TableName: `${this.namespace}${entry.put.table}`,
+              Item: entry.put.item,
+              ReturnValuesOnConditionCheckFailure:
+                ReturnValuesOnConditionCheckFailure.NONE,
+            },
+          };
+        }
+        if ('update' in entry) {
+          const { table, key, expression, names, values, condition } =
+            entry.update;
+          return {
+            Update: {
+              TableName: `${this.namespace}${table}`,
+              Key: key,
+              UpdateExpression: expression,
+              ConditionExpression: condition,
+              ExpressionAttributeNames:
+                names && Object.keys(names).length > 0 ? names : undefined,
+              ExpressionAttributeValues: values,
+              ReturnValuesOnConditionCheckFailure:
+                ReturnValuesOnConditionCheckFailure.NONE,
+            },
+          };
+        }
+        const { table, key, condition, names, values } = entry.check;
+        return {
+          ConditionCheck: {
+            TableName: `${this.namespace}${table}`,
+            Key: key,
+            ConditionExpression: condition,
+            ExpressionAttributeNames:
+              names && Object.keys(names).length > 0 ? names : undefined,
+            ExpressionAttributeValues: values,
+            ReturnValuesOnConditionCheckFailure:
+              ReturnValuesOnConditionCheckFailure.NONE,
+          },
+        };
+      }),
+    });
+    await this._measure(command, () =>
+      this.client.send(command, { abortSignal: signal })
+    );
   }
   async updateItem(
     params: UpdateItemParams,

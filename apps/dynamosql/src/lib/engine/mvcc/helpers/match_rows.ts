@@ -15,6 +15,7 @@ import { firstVisibleVersion } from '../storage';
 import { declaredDataKey, isEmptyKey } from '../write';
 
 import type { MvccContext, Snapshot, TableEncoders } from '../storage';
+import type { PlanRead } from '../write';
 import type { TableDef } from '@dynamodb/mvcc-types';
 import type { ColumnRef, From } from 'node-sql-parser/build/mysql';
 
@@ -35,7 +36,7 @@ export async function matchingRows(params: {
   keys: ItemRecord[];
   where: unknown;
   columnRefMap: Map<ColumnRef, ColumnRefInfo>;
-}): Promise<MatchedRow[]> {
+}): Promise<{ matched: MatchedRow[]; reads: PlanRead[] }> {
   const {
     ctx,
     signal,
@@ -48,19 +49,21 @@ export async function matchingRows(params: {
     columnRefMap,
   } = params;
   const dataTable = escapeIdentifier(`_${table.dynamodb_table}`);
+  const lookups = keys
+    .map((key) => declaredDataKey(encoders, key))
+    .filter((lookup) => !isEmptyKey(lookup.attr));
+  const reads: PlanRead[] = lookups.map((lookup) => ({
+    dynamodbTable: table.dynamodb_table,
+    pk: { [lookup.name]: lookup.attr },
+  }));
   const versions = await parallelLimit(
-    keys,
+    lookups,
     ROW_READ_CONCURRENCY,
-    async (key): Promise<ItemRecord | undefined> => {
-      const lookup = declaredDataKey(encoders, key);
-      if (isEmptyKey(lookup.attr)) {
-        return undefined;
-      }
-      return firstVisibleVersion(ctx, snapshot, {
-        sql: `SELECT * FROM ${dataTable} WHERE ${escapeIdentifier(lookup.name)} = ? AND TX_ID <= ${snapshot.highest} ORDER BY TX_ID DESC`,
+    async (lookup): Promise<ItemRecord | undefined> =>
+      firstVisibleVersion(ctx, snapshot, {
+        sql: `SELECT * FROM ${dataTable} WHERE ${escapeIdentifier(lookup.name)} = ? AND TX_ID <= ${snapshot.ownTx ?? snapshot.highest} ORDER BY TX_ID DESC`,
         bound: [lookup.attr],
-      });
-    },
+      }),
     signal
   );
   const columns = toTableInfo(table).column_list.map((column) => ({
@@ -95,5 +98,5 @@ export async function matchingRows(params: {
       matched.push({ row, version });
     }
   }
-  return matched;
+  return { matched, reads };
 }

@@ -47,6 +47,7 @@ export interface Snapshot {
   floor: number;
   schemaId: number;
   catalog: SchemaCatalog;
+  ownTx?: number;
 }
 
 const bootstrapped = new Set<string>();
@@ -664,6 +665,9 @@ export async function isVisible(
   snapshot: Snapshot,
   txId: number
 ): Promise<boolean> {
+  if (snapshot.ownTx !== undefined && txId === snapshot.ownTx) {
+    return true;
+  }
   if (txId > snapshot.highest) {
     return false;
   }

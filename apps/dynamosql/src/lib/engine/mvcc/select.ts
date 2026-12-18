@@ -19,6 +19,7 @@ import {
   readSnapshot,
   tableEncoders,
 } from './storage';
+import { txStateFor } from './transaction';
 import {
   decimalText,
   decodeDecimalCoefficient,
@@ -64,13 +65,33 @@ const NO_NULL_PRIMARY_KEY = 0;
 export async function getRowList(
   params: RowListParams
 ): Promise<RowListResult> {
+  const { transaction } = params;
+  if (transaction === null || transaction.isAutoCommit()) {
+    return openRowList(params, undefined);
+  }
+  const state = txStateFor(
+    {
+      dynamodb: params.dynamodb,
+      session: params.session,
+      signal: params.signal,
+    },
+    transaction
+  );
+  return openRowList(params, state.tx?.view ?? (await state.ready));
+}
+
+async function openRowList(
+  params: RowListParams,
+  pinned: Snapshot | undefined
+): Promise<RowListResult> {
   const ctx: MvccContext = {
     dynamodb: params.dynamodb,
     session: params.session,
     signal: params.signal,
   };
-  const cached = cachedSnapshot(ctx);
-  const fresh = readSnapshot(ctx);
+  const cached = pinned ?? cachedSnapshot(ctx);
+  const fresh: Promise<Snapshot | undefined> =
+    pinned === undefined ? readSnapshot(ctx) : Promise.resolve(pinned);
   fresh.catch(() => undefined);
   let launch = cached ?? (await fresh);
   if (
@@ -121,7 +142,15 @@ export async function getRowList(
     sourceMap.set(
       from,
       countReads(
-        rowBatches(ctx, from, def, launch, snapshot, equalities),
+        rowBatches(
+          ctx,
+          from,
+          def,
+          launch,
+          snapshot,
+          equalities,
+          pinned !== undefined
+        ),
         tableIoFor(
           from.db ?? params.session.getCurrentDatabase(),
           from.table,
@@ -220,7 +249,7 @@ async function planRead(
       return { def, plan: { kind: 'rows', rows: [] } };
     }
     const version = await firstVisibleVersion(ctx, snapshot, {
-      sql: `SELECT * FROM ${dataTable} WHERE ${escapeIdentifier(lookup.name)} = ? AND TX_ID <= ${snapshot.highest} ORDER BY TX_ID DESC`,
+      sql: `SELECT * FROM ${dataTable} WHERE ${escapeIdentifier(lookup.name)} = ? AND TX_ID <= ${snapshot.ownTx ?? snapshot.highest} ORDER BY TX_ID DESC`,
       bound: [lookup.attr],
     });
     const rows =
@@ -247,7 +276,11 @@ async function planRead(
           { S: 'ALL' },
           { B: encoder.encode(values, 0, 0)[1] },
           {
-            B: encoder.encode(values, snapshot.highest, MAX_CHANGE_ORDINAL)[1],
+            B: encoder.encode(
+              values,
+              snapshot.ownTx ?? snapshot.highest,
+              MAX_CHANGE_ORDINAL
+            )[1],
           },
         ],
         consistent: true,
@@ -256,7 +289,7 @@ async function planRead(
     } else {
       const [hashKey, upper] = encoder.encode(
         values,
-        snapshot.highest,
+        snapshot.ownTx ?? snapshot.highest,
         MAX_CHANGE_ORDINAL,
         NO_NULL_PRIMARY_KEY
       );
@@ -267,7 +300,7 @@ async function planRead(
       const name = escapeIdentifier(encoder.key.name);
       entries = await ctx.dynamodb.queryQL({
         sql: encoder.unique
-          ? `SELECT * FROM ${indexTable} WHERE ${name} = ? AND TX_ID <= ${snapshot.highest} ORDER BY TX_ID DESC`
+          ? `SELECT * FROM ${indexTable} WHERE ${name} = ? AND TX_ID <= ${snapshot.ownTx ?? snapshot.highest} ORDER BY TX_ID DESC`
           : `SELECT * FROM ${indexTable} WHERE ${name} = ? AND INDEX_TX_ID <= ? ORDER BY INDEX_TX_ID DESC`,
         bound:
           typeof upper === 'object' ? [partition, { B: upper }] : [partition],
@@ -303,7 +336,7 @@ async function planRead(
       ROW_READ_CONCURRENCY,
       async (target) =>
         firstVisibleVersion(ctx, snapshot, {
-          sql: `SELECT * FROM ${dataTable} WHERE ${escapeIdentifier(keyName)} = ? AND TX_ID <= ${snapshot.highest} ORDER BY TX_ID DESC`,
+          sql: `SELECT * FROM ${dataTable} WHERE ${escapeIdentifier(keyName)} = ? AND TX_ID <= ${snapshot.ownTx ?? snapshot.highest} ORDER BY TX_ID DESC`,
           bound: [target],
         }),
       ctx.signal
@@ -317,7 +350,7 @@ async function planRead(
     return { def, plan: { kind: 'rows', rows } };
   }
   const pages = ctx.dynamodb.queryQLIter({
-    sql: `SELECT * FROM ${dataTable} WHERE TX_ID <= ${snapshot.highest}`,
+    sql: `SELECT * FROM ${dataTable} WHERE TX_ID <= ${snapshot.ownTx ?? snapshot.highest}`,
     consistent: true,
     pageSize: SCAN_PAGE_SIZE,
     signal: ctx.signal,
@@ -331,7 +364,8 @@ async function* rowBatches(
   launchDef: TableDef,
   launch: Snapshot,
   fresh: Promise<Snapshot>,
-  equalities: Map<string, KeyLiteral>
+  equalities: Map<string, KeyLiteral>,
+  pinned: boolean
 ): AsyncIterable<CellRow[]> {
   const speculative = planRead(
     ctx,
@@ -345,7 +379,7 @@ async function* rowBatches(
   let read = sameSnapshot(current, launch)
     ? await speculative
     : await planRead(ctx, from, launchDef.table_uuid, current, equalities);
-  for (let attempt = 1; read.plan.kind === 'rows'; attempt++) {
+  for (let attempt = 1; !pinned && read.plan.kind === 'rows'; attempt++) {
     const after = await readSnapshot(ctx, true);
     if (after === undefined) {
       throw new SQLError({ err: 'table_not_found', args: [from.table] });
@@ -423,6 +457,9 @@ async function* rowBatches(
   await closeGroup();
   if (batch.length > 0) {
     yield batch;
+  }
+  if (pinned) {
+    return;
   }
   const after = await readSnapshot(ctx, true);
   if (after === undefined || after.floor !== current.floor) {

@@ -1,22 +1,19 @@
 import { NoSingleOperationError } from '@/error';
-import type { ItemRecord } from '@/tools/dynamodb_helper';
 
 import { planExactKeys } from './helpers/key_plan';
 import { matchingRows } from './helpers/match_rows';
 import { tableEncoders } from './storage';
 import {
-  assertItemLimit,
-  changeJson,
-  commitWithRetry,
   declaredDataKey,
   findCurrentTable,
   newStatementState,
+  runWrite,
   secondaryWrites,
-  startWrite,
 } from './write';
 
 import type { AffectedResult, DeleteParams } from '../index';
 import type { MvccContext } from './storage';
+import type { PlanEntry, PlanRead } from './write';
 
 const CONFLICT_MESSAGE =
   'mvcc delete kept conflicting with other commits; retry the statement';
@@ -33,13 +30,17 @@ export async function singleDelete(
   }
 
   const ctx: MvccContext = { dynamodb, session, signal };
-  const start = await startWrite(ctx, from.table);
   let affectedRows = 0;
-  const committed = await commitWithRetry(
+  const committed = await runWrite(
     ctx,
-    start,
-    { conflict: CONFLICT_MESSAGE, unresolved: UNRESOLVED_MESSAGE },
-    async (snapshot, tx, attempt) => {
+    params.transaction,
+    from.table,
+    {
+      verb: 'delete',
+      conflict: CONFLICT_MESSAGE,
+      unresolved: UNRESOLVED_MESSAGE,
+    },
+    async (snapshot, tx, attempt, ordinals) => {
       signal.throwIfAborted();
       const found = await findCurrentTable(
         ctx,
@@ -66,7 +67,7 @@ export async function singleDelete(
       if (keys === null) {
         throw new NoSingleOperationError();
       }
-      const matches = await matchingRows({
+      const { matched: matches, reads: matchReads } = await matchingRows({
         ctx,
         signal,
         snapshot: current,
@@ -78,12 +79,12 @@ export async function singleDelete(
         columnRefMap,
       });
       if (matches.length === 0) {
-        return undefined;
+        return { snapshot: current, entries: [], reads: matchReads };
       }
 
-      const statement = newStatementState();
-      const changes: string[] = [];
-      const rows: { table: string; item: ItemRecord }[] = [];
+      const statement = newStatementState(ordinals);
+      const entries: PlanEntry[] = [];
+      const reads: PlanRead[] = [...matchReads];
       for (const { version } of matches) {
         const oldKey = declaredDataKey(encoders, version);
         const writes = secondaryWrites(
@@ -96,13 +97,8 @@ export async function singleDelete(
           'delete',
           statement
         );
-        changes.push(
-          changeJson('delete', table, table.dynamodb_table, {
-            [oldKey.name]: oldKey.attr,
-          }),
-          ...writes.changes
-        );
-        rows.push(
+        reads.push(...writes.uniqueChecks.map((check) => check.read));
+        entries.push(
           {
             table: `_${table.dynamodb_table}`,
             item: {
@@ -110,13 +106,16 @@ export async function singleDelete(
               TX_ID: { N: String(tx) },
               DELETED: { BOOL: true },
             },
+            kind: 'delete',
+            tableDef: table,
+            dynamodbTable: table.dynamodb_table,
+            pk: { [oldKey.name]: oldKey.attr },
           },
-          ...writes.rows
+          ...writes.entries
         );
       }
-      assertItemLimit('delete', rows.length + 2);
       affectedRows = matches.length;
-      return { snapshot: current, changes, rows };
+      return { snapshot: current, entries, reads };
     }
   );
   return { affectedRows: committed ? affectedRows : 0 };

@@ -5,6 +5,11 @@ import * as delete_ from './delete';
 import * as insert from './insert';
 import * as select from './select';
 import { bootstrap } from './storage';
+import {
+  commitTransaction,
+  rollbackTransaction,
+  txStateFor,
+} from './transaction';
 import * as update from './update';
 import { vacuum } from './vacuum';
 
@@ -29,11 +34,41 @@ import type {
   UpdateParams,
 } from '../index';
 
-export async function commit(_params: CommitParams): Promise<void> {}
+export async function commit(params: CommitParams): Promise<void> {
+  await commitTransaction(
+    {
+      dynamodb: params.dynamodb,
+      session: params.session,
+      signal: params.signal,
+    },
+    params.transaction
+  );
+}
 
-export async function rollback(_params: CommitParams): Promise<void> {}
+export async function rollback(params: CommitParams): Promise<void> {
+  await rollbackTransaction(
+    {
+      dynamodb: params.dynamodb,
+      session: params.session,
+      signal: params.signal,
+    },
+    params.transaction
+  );
+}
 
-export async function beginWrite(_params: BeginWriteParams): Promise<void> {}
+export async function beginWrite(params: BeginWriteParams): Promise<void> {
+  if (params.transaction.isAutoCommit()) {
+    return;
+  }
+  txStateFor(
+    {
+      dynamodb: params.dynamodb,
+      session: params.session,
+      signal: params.signal,
+    },
+    params.transaction
+  );
+}
 
 export async function getTableList(
   params: TableListParams

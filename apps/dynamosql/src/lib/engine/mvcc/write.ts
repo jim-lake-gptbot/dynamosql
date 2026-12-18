@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { zstdCompressSync } from 'node:zlib';
 
 import { SQLError } from '@/error';
+import type { Transaction } from '@/lib/transaction_manager';
 import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 
@@ -22,6 +23,7 @@ import {
   txGuesses,
   walkTxChain,
 } from './storage';
+import { stageStatement } from './transaction';
 import {
   decodeDecimalCoefficient,
   doubleFromOrderedBytes,
@@ -62,7 +64,8 @@ interface WriteStart {
   tx: number;
 }
 
-interface CommitMessages {
+export interface CommitMessages {
+  verb: 'delete' | 'insert' | 'update';
   conflict: string;
   unresolved: string;
 }
@@ -73,16 +76,33 @@ export interface DataKey {
   encoded: EncodedKey;
 }
 
-interface CommitPlan {
-  snapshot: Snapshot;
-  changes: string[];
-  rows: { table: string; item: ItemRecord }[];
+export interface PlanEntry {
+  table: string;
+  item: ItemRecord;
+  kind: 'delete' | 'insert' | 'update';
+  tableDef: TableDef;
+  dynamodbTable: string;
+  pk: ItemRecord;
+  values?: ItemRecord;
 }
 
-type CommitPlanner = (
+export interface PlanRead {
+  dynamodbTable: string;
+  pk: ItemRecord;
+  values?: ItemRecord;
+}
+
+interface CommitPlan {
+  snapshot: Snapshot;
+  entries: PlanEntry[];
+  reads: PlanRead[];
+}
+
+export type CommitPlanner = (
   snapshot: Snapshot,
   tx: number,
-  attempt: number
+  attempt: number,
+  ordinals: Map<string, number>
 ) => Promise<CommitPlan | undefined>;
 
 export interface UniqueCheck {
@@ -90,6 +110,7 @@ export interface UniqueCheck {
   keyValue: string;
   sql: string;
   bound: AttributeValue[];
+  read: PlanRead;
 }
 
 export interface StatementState {
@@ -97,13 +118,14 @@ export interface StatementState {
   uniqueTuples: Map<string, Set<string>>;
 }
 
-export function newStatementState(): StatementState {
-  return { ordinals: new Map(), uniqueTuples: new Map() };
+export function newStatementState(
+  ordinals = new Map<string, number>()
+): StatementState {
+  return { ordinals, uniqueTuples: new Map() };
 }
 
 interface SecondaryWrites {
-  changes: string[];
-  rows: { table: string; item: ItemRecord }[];
+  entries: PlanEntry[];
   uniqueChecks: UniqueCheck[];
 }
 
@@ -131,12 +153,13 @@ export async function commitWithRetry(
 
   for (let attempt = 0; attempt < MAX_COMMIT_ATTEMPTS; attempt++) {
     ctx.signal.throwIfAborted();
-    const plan = await planner(snapshot, tx, attempt);
-    if (plan === undefined) {
+    const plan = await planner(snapshot, tx, attempt, new Map());
+    if (plan === undefined || plan.entries.length === 0) {
       return false;
     }
+    assertItemLimit(messages.verb, plan.entries.length + 2);
     snapshot = plan.snapshot;
-    const payload = `{"overflow":false,"changes":[${plan.changes.join(',')}]}`;
+    const payload = `{"overflow":false,"changes":[${plan.entries.map((e) => changeJson(e.kind, e.tableDef, e.dynamodbTable, e.pk, e.values)).join(',')}]}`;
     const highest = Math.max(snapshot.highest, tx);
 
     try {
@@ -147,7 +170,7 @@ export async function commitWithRetry(
               sql: `INSERT INTO ${escapeIdentifier(MVCC_TABLES.transaction)} VALUE {'tx_domain': ${escapeValue(domain)}, 'tx_id': ${tx}, 'tx_uuid': ${escapeValue(txUuid)}, 'last_alive': ${Math.floor(Date.now() / 1000)}, 'parent_tx_id': ${snapshot.head}, 'schema_id': ${snapshot.schemaId}, 'payload_zstd': ?}`,
               bound: [{ B: zstdCompressSync(Buffer.from(payload)) }],
             },
-            ...plan.rows.map(({ table, item }) => ({
+            ...plan.entries.map(({ table, item }) => ({
               sql: `INSERT INTO ${escapeIdentifier(table)} VALUE {${Object.keys(
                 item
               )
@@ -226,6 +249,20 @@ export async function commitWithRetry(
     }
   }
   throw new Error(messages.conflict);
+}
+
+export async function runWrite(
+  ctx: MvccContext,
+  transaction: Transaction,
+  table: string,
+  messages: CommitMessages,
+  planner: CommitPlanner
+): Promise<boolean> {
+  if (!transaction.isAutoCommit()) {
+    return stageStatement(ctx, transaction, planner);
+  }
+  const start = await startWrite(ctx, table);
+  return commitWithRetry(ctx, start, messages, planner);
 }
 
 export function assertItemLimit(
@@ -419,8 +456,7 @@ export function secondaryWrites(
     targets[dataKey.name] = dataKey.attr;
   }
   const marker: ItemRecord = op === 'delete' ? { DELETED: { BOOL: true } } : {};
-  const changes: string[] = [];
-  const rows: { table: string; item: ItemRecord }[] = [];
+  const entries: PlanEntry[] = [];
   const uniqueChecks: UniqueCheck[] = [];
 
   for (const encoder of encoders.secondary) {
@@ -448,12 +484,14 @@ export function secondaryWrites(
         INDEX_PARTITION: { S: 'ALL' },
         INDEX_TX_ID: { B: indexTxId },
       };
-      changes.push(
-        changeJson(op, table, index.dynamodb_table, physical, common)
-      );
-      rows.push({
+      entries.push({
         table: indexTable,
         item: { ...physical, TX_ID: { N: String(tx) }, ...marker, ...common },
+        kind: op,
+        tableDef: table,
+        dynamodbTable: index.dynamodb_table,
+        pk: physical,
+        values: common,
       });
       if (unique) {
         const [, tupleKey] = encoder.encode(values, 0, 0);
@@ -463,6 +501,11 @@ export function secondaryWrites(
           keyText({ B: tupleKey }),
           keyValue
         );
+        const read: PlanRead = {
+          dynamodbTable: index.dynamodb_table,
+          pk: { INDEX_PARTITION: { S: 'ALL' }, INDEX_TX_ID: { B: tupleKey } },
+          values: userAttrs,
+        };
         uniqueChecks.push({
           keyName: index.index_name,
           keyValue,
@@ -473,11 +516,12 @@ export function secondaryWrites(
             {
               B: encoder.encode(
                 values,
-                snapshot.highest,
+                snapshot.ownTx ?? snapshot.highest,
                 MAX_CHANGE_ORDINAL
               )[1],
             },
           ],
+          read,
         });
       }
       continue;
@@ -500,12 +544,14 @@ export function secondaryWrites(
         [partition.name]: partitionAttr,
         INDEX_TX_ID: { B: indexTxId },
       };
-      changes.push(
-        changeJson(op, table, index.dynamodb_table, physical, common)
-      );
-      rows.push({
+      entries.push({
         table: indexTable,
         item: { ...physical, TX_ID: { N: String(tx) }, ...marker, ...common },
+        kind: op,
+        tableDef: table,
+        dynamodbTable: index.dynamodb_table,
+        pk: physical,
+        values: common,
       });
       continue;
     }
@@ -518,16 +564,8 @@ export function secondaryWrites(
     if (unique) {
       claimUnique(state, index.index_name, keyText(partitionAttr), keyValue);
     }
-    changes.push(
-      changeJson(
-        op,
-        table,
-        index.dynamodb_table,
-        { [partition.name]: partitionAttr },
-        common
-      )
-    );
-    rows.push({
+    const partitionPk: ItemRecord = { [partition.name]: partitionAttr };
+    entries.push({
       table: indexTable,
       item: {
         [partition.name]: partitionAttr,
@@ -535,17 +573,27 @@ export function secondaryWrites(
         ...marker,
         ...common,
       },
+      kind: op,
+      tableDef: table,
+      dynamodbTable: index.dynamodb_table,
+      pk: partitionPk,
+      values: common,
     });
     if (unique) {
       uniqueChecks.push({
         keyName: index.index_name,
         keyValue,
-        sql: `SELECT * FROM ${escapeIdentifier(indexTable)} WHERE ${escapeIdentifier(partition.name)} = ? AND TX_ID <= ${snapshot.highest} ORDER BY TX_ID DESC`,
+        sql: `SELECT * FROM ${escapeIdentifier(indexTable)} WHERE ${escapeIdentifier(partition.name)} = ? AND TX_ID <= ${snapshot.ownTx ?? snapshot.highest} ORDER BY TX_ID DESC`,
         bound: [partitionAttr],
+        read: {
+          dynamodbTable: index.dynamodb_table,
+          pk: partitionPk,
+          values: userAttrs,
+        },
       });
     }
   }
-  return { changes, rows, uniqueChecks };
+  return { entries, uniqueChecks };
 }
 
 export function changeJson(

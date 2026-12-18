@@ -13,20 +13,17 @@ import {
 } from './storage';
 import { encodeRow, fitsDecimalExactly } from './values';
 import {
-  assertItemLimit,
-  changeJson,
-  commitWithRetry,
   declaredDataKey,
   findCurrentTable,
   isEmptyKey,
   keyText,
   newStatementState,
+  runWrite,
   secondaryWrites,
-  startWrite,
 } from './write';
 
 import type { AffectedResult, CellRow, InsertParams } from '../index';
-import type { DataKey, UniqueCheck } from './write';
+import type { DataKey, PlanEntry, PlanRead, UniqueCheck } from './write';
 
 const ROW_ID_RESERVE = 32;
 const CONFLICT_MESSAGE =
@@ -60,15 +57,19 @@ export async function insertRowList(
     ranges = new Map<string, RowIdRange>();
     rowIdRanges.set(params.dynamodb, ranges);
   }
-  const start = await startWrite(ctx, params.table);
   let rowIds: number[] = [];
   let rowIdTableUuid = '';
 
-  const committed = await commitWithRetry(
+  const committed = await runWrite(
     ctx,
-    start,
-    { conflict: CONFLICT_MESSAGE, unresolved: UNRESOLVED_MESSAGE },
-    async (snapshot, tx, attempt) => {
+    params.transaction,
+    params.table,
+    {
+      verb: 'insert',
+      conflict: CONFLICT_MESSAGE,
+      unresolved: UNRESOLVED_MESSAGE,
+    },
+    async (snapshot, tx, attempt, ordinals) => {
       ctx.signal.throwIfAborted();
       const found = await findCurrentTable(
         ctx,
@@ -129,13 +130,11 @@ export async function insertRowList(
         rowIdTableUuid = table.table_uuid;
       }
 
-      const state = newStatementState();
+      const state = newStatementState(ordinals);
       const engineColumns = toTableInfo(table).column_list;
       const primaryKeys = new Set<string>();
-      const changes: string[] = [];
-      const rows: { table: string; item: ItemRecord }[] = [];
+      const entries: PlanEntry[] = [];
       const checks: UniqueCheck[] = [];
-      let itemCount = 2;
 
       for (const [index, given] of params.list.entries()) {
         const cellRow: CellRow = {};
@@ -220,20 +219,17 @@ export async function insertRowList(
           'insert',
           state
         );
-        itemCount += 1 + writes.rows.length;
-        changes.push(
-          changeJson(
-            'insert',
-            table,
-            table.dynamodb_table,
-            { [dataKey.name]: dataKey.attr },
-            row
-          ),
-          ...writes.changes
-        );
-        rows.push(
-          { table: `_${table.dynamodb_table}`, item: rowItem },
-          ...writes.rows
+        entries.push(
+          {
+            table: `_${table.dynamodb_table}`,
+            item: rowItem,
+            kind: 'insert',
+            tableDef: table,
+            dynamodbTable: table.dynamodb_table,
+            pk: { [dataKey.name]: dataKey.attr },
+            values: row,
+          },
+          ...writes.entries
         );
 
         if (declared.length > 0) {
@@ -249,17 +245,21 @@ export async function insertRowList(
             });
           }
           primaryKeys.add(identity);
+          const primaryRead: PlanRead = {
+            dynamodbTable: table.dynamodb_table,
+            pk: { [dataKey.name]: dataKey.attr },
+          };
           checks.push({
             keyName: 'PRIMARY',
             keyValue,
-            sql: `SELECT * FROM ${escapeIdentifier(`_${table.dynamodb_table}`)} WHERE ${escapeIdentifier(dataKey.name)} = ? AND TX_ID <= ${current.highest} ORDER BY TX_ID DESC`,
+            sql: `SELECT * FROM ${escapeIdentifier(`_${table.dynamodb_table}`)} WHERE ${escapeIdentifier(dataKey.name)} = ? AND TX_ID <= ${current.ownTx ?? current.highest} ORDER BY TX_ID DESC`,
             bound: [dataKey.attr],
+            read: primaryRead,
           });
         }
         checks.push(...writes.uniqueChecks);
       }
 
-      assertItemLimit('insert', itemCount);
       const versions = await Promise.all(
         checks.map((check) => firstVisibleVersion(ctx, current, check))
       );
@@ -277,7 +277,11 @@ export async function insertRowList(
         }
       });
 
-      return { snapshot: current, changes, rows };
+      return {
+        snapshot: current,
+        entries,
+        reads: checks.map((check) => check.read),
+      };
     }
   );
   return { affectedRows: committed ? params.list.length : 0 };

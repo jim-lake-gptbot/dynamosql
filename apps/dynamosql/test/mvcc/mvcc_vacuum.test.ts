@@ -402,7 +402,15 @@ describe('mvcc vacuum', function () {
           { [dataKey.name]: dataKey.attr },
           row
         ),
-        ...secondary.changes,
+        ...secondary.entries.map((entry) =>
+          changeJson(
+            entry.kind,
+            entry.tableDef,
+            entry.dynamodbTable,
+            entry.pk,
+            entry.values
+          )
+        ),
       ];
       writes = [
         {
@@ -413,7 +421,7 @@ describe('mvcc vacuum', function () {
             ...row,
           },
         },
-        ...secondary.rows,
+        ...secondary.entries,
       ];
       const manifest = `{"overflow":false,"changes":[${changes.join(',')}]}`;
       return {

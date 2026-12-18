@@ -15,7 +15,6 @@ import { firstVisibleVersion, tableEncoders } from './storage';
 import { encodeRow } from './values';
 import {
   assertItemLimit,
-  changeJson,
   commitWithRetry,
   declaredDataKey,
   encoderValues,
@@ -32,6 +31,7 @@ import type {
   UpdateParams,
 } from '../index';
 import type { MvccContext } from './storage';
+import type { PlanEntry, PlanRead } from './write';
 
 const CONFLICT_MESSAGE =
   'mvcc update kept conflicting with other commits; retry the statement';
@@ -60,7 +60,11 @@ export async function singleUpdate(
   await commitWithRetry(
     ctx,
     start,
-    { conflict: CONFLICT_MESSAGE, unresolved: UNRESOLVED_MESSAGE },
+    {
+      verb: 'update',
+      conflict: CONFLICT_MESSAGE,
+      unresolved: UNRESOLVED_MESSAGE,
+    },
     async (snapshot, tx, attempt) => {
       signal.throwIfAborted();
       matchedRows = 0;
@@ -91,7 +95,7 @@ export async function singleUpdate(
       if (keys === null) {
         throw new NoSingleOperationError();
       }
-      const matches = await matchingRows({
+      const { matched: matches, reads } = await matchingRows({
         ctx,
         signal,
         snapshot: current,
@@ -127,8 +131,8 @@ export async function singleUpdate(
         isIgnore: false,
       };
       const statement = newStatementState();
-      const changes: string[] = [];
-      const rows: { table: string; item: ItemRecord }[] = [];
+      const entries: PlanEntry[] = [];
+      const planReads: PlanRead[] = [...reads];
       for (const { row, version } of matches) {
         const updatedRow: CellRow = { ...row };
         for (const item of set) {
@@ -213,6 +217,7 @@ export async function singleUpdate(
           'insert',
           statement
         );
+        planReads.push(...added.uniqueChecks.map((check) => check.read));
         const conflicts = await Promise.all(
           added.uniqueChecks.map((check) =>
             firstVisibleVersion(ctx, current, check)
@@ -234,31 +239,25 @@ export async function singleUpdate(
 
         const image: ItemRecord = { ...newItem };
         delete image.TX_ID;
-        changes.push(
-          changeJson(
-            'update',
-            table,
-            table.dynamodb_table,
-            { [key.name]: key.attr },
-            image
-          ),
-          ...removed.changes,
-          ...added.changes
-        );
-        rows.push(
+        entries.push(
           {
             table: `_${table.dynamodb_table}`,
             item: { ...image, TX_ID: { N: String(tx) } },
+            kind: 'update',
+            tableDef: table,
+            dynamodbTable: table.dynamodb_table,
+            pk: { [key.name]: key.attr },
+            values: image,
           },
-          ...removed.rows,
-          ...added.rows
+          ...removed.entries,
+          ...added.entries
         );
       }
       if (changedRows === 0) {
         return undefined;
       }
-      assertItemLimit('update', rows.length + 2);
-      return { snapshot: current, changes, rows };
+      assertItemLimit('update', entries.length + 2);
+      return { snapshot: current, entries, reads: planReads };
     }
   );
   return { affectedRows: matchedRows, changedRows };
