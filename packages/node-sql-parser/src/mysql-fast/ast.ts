@@ -5,6 +5,9 @@ import type { DeclineInfo } from './scanner'
 // Returned by every method that declines. Null is a valid AST value (NULL
 // literal), so a separate sentinel keeps "declined" distinct from "null".
 export const NO_MATCH: unique symbol = Symbol('mysql-fast:no-match')
+// Returned by the AST-only route when it cannot answer. The caller then reruns the full fast
+// parser on the original input, so the AST-only route never decides a decline by itself.
+export const RESTART: unique symbol = Symbol('mysql-fast:restart')
 export type NoMatch = typeof NO_MATCH
 
 export interface ColumnNode {

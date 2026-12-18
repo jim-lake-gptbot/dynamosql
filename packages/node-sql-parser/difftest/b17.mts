@@ -19,6 +19,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { assertOrAdapter, orCorrected } from './or-reference.mts'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
 
@@ -36,7 +37,9 @@ const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any }
 }
-const baseline = new Parser()
+// `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
+const baseline = orCorrected(new Parser())
+assertOrAdapter(new Parser(), { database: 'mysql' })
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
 const peggyParse = (sql: string) => baseline.parse(sql, PARSE_OPTS)

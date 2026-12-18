@@ -4467,10 +4467,21 @@ or_and_where_expr
 
 // MySQL precedence: OR < XOR < AND < NOT. Tails use `__` (not `___`) because
 // comparison_expr already consumes the whitespace before a following AND/OR.
+// `||` is OR in the default sql_mode (no PIPES_AS_CONCAT), at the same level, so
+// `1 + 2 || 0` is `(1 + 2) || 0` and `1 || 0 AND 0` is `1 || (0 AND 0)`.
 or_expr
-  = head:xor_expr tail:(__ KW_OR __ xor_expr)* {
+  = head:xor_expr tail:(__ (KW_OR / or_concatenation) __ xor_expr)* {
       return createBinaryExprChain(head, tail);
     }
+
+// `||` is tried at the multiplicative level, as before, so a missing `||` is still reported
+// there in syntax errors. When it is present, that level fails and or_expr takes it. The
+// predicate in or_concatenation records no expectation, so error lists keep their order.
+concat_at_or_level
+  = OPERATOR_CONCATENATION &{ return false } { return '||' }
+
+or_concatenation
+  = &OPERATOR_CONCATENATION op:"||" { return op }
 
 xor_expr
   = head:and_expr tail:(__ OPERATOR_XOR __ and_expr)* {
@@ -4668,7 +4679,7 @@ interval_lead
 // multiplicative operators may follow (`NOW() + INTERVAL 1 DAY * 2`).
 additive_operand
   = head:bit_xor_interval_expr
-    tail:(__ (expr_multiplicative_operator / OPERATOR_CONCATENATION) __ bit_xor_expr)* {
+    tail:(__ (expr_multiplicative_operator / concat_at_or_level) __ bit_xor_expr)* {
       return createBinaryExprChain(head, tail)
     }
 
@@ -4683,7 +4694,7 @@ additive_operator
 
 multiplicative_expr
   = head:bit_xor_expr
-    tail:(__ (expr_multiplicative_operator / OPERATOR_CONCATENATION) __ bit_xor_expr)* {
+    tail:(__ (expr_multiplicative_operator / concat_at_or_level) __ bit_xor_expr)* {
       return createBinaryExprChain(head, tail)
     }
 

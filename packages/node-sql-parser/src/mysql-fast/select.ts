@@ -7,6 +7,7 @@ import type {
   ColumnListEntry, SetOp, UsingColumn,
 } from './ast'
 import { ParseContext } from './context'
+import { RESTART } from './ast'
 import { TokenStream, isWord, isOp } from './tokens'
 import RESERVED_WORDS from './reserved-words'
 import { isDualPrefix } from './insert'
@@ -221,12 +222,15 @@ function parseStarItem(p: ParseContext): ColumnNode | NoMatch | null {
     }
     if (parts.length === 2) return null
   }
+  // The full path's finishColumnList declines a qualifier that names an Object.prototype member.
+  // The AST-only route keeps no entries, so it restarts on one here.
+  if (!p.collectMeta && OBJECT_PROTOTYPE_NAMES.has(parts[0].text)) return p.fail('ast-only', p.current())
   p.index = index
   if (parts.length === 1) {
-    p.addColumnEntry(`select::${parts[0].text}::(.*)`)
+    if (p.collectMeta) p.addColumnEntry(`select::${parts[0].text}::(.*)`)
     return { expr: { type: 'column_ref', table: parts[0].text, column: '*' } as ColumnRefNode, as: null }
   }
-  p.addColumnEntry(`select::${parts[0].text}::${parts[1].text}::(.*)`)
+  if (p.collectMeta) p.addColumnEntry(`select::${parts[0].text}::${parts[1].text}::(.*)`)
   return { expr: { type: 'column_ref', db: parts[0].text, table: parts[1].text, column: '*' } as ColumnRefNode, as: null }
 }
 
@@ -238,7 +242,7 @@ function parseItem(p: ParseContext): ColumnNode | NoMatch {
   if (expr === NO_MATCH) return NO_MATCH
   const alias = parseAlias(p)
   if (alias === NO_MATCH) return NO_MATCH
-  if (expr.type === 'single_quote_string' || expr.type === 'double_quote_string') {
+  if (p.collectMeta && (expr.type === 'single_quote_string' || expr.type === 'double_quote_string')) {
     p.addColumnEntry(`select::null::${expr.value}`)
   }
   return { expr, as: alias }
@@ -875,6 +879,7 @@ function parseDerivedColumnAliases(p: FastSelectParser, inner: SelectAst): strin
 // select's tableList and columnList snapshot, as Peggy's wrapper shows them. The snapshot is
 // taken when the inner select finishes, before the outer parser adds anything after it.
 function parseDerivedOperand(p: FastSelectParser, joinOperand = false): { expr: DerivedNode['expr'] } | NoMatch {
+  if (!p.collectMeta) return p.fail('ast-only', p.current())
   p.index += 1
   if (!isWord(p.current(), 'SELECT')) return p.fail('derived-not-select', p.current())
   const inner = new FastSelectParser(p.stream)
@@ -914,6 +919,7 @@ function parseDerivedOperand(p: FastSelectParser, joinOperand = false): { expr: 
 // tableList, a snapshot of the inner columnList, and the inner ast. The inner entries join the
 // outer columnList in parse order, as for a derived table.
 function parseSubqueryOperand(p: FastSelectParser): ExprResult {
+  if (!p.collectMeta) return p.fail('ast-only', p.current())
   if (p.inCreateParen) return p.fail('subquery-create', p.current())
   if (p.subqueryDepth > 0) return p.fail('subquery-nested', p.current())
   // Peggy's tableList for a later subquery also carries the tables of earlier subqueries in the
@@ -1101,6 +1107,13 @@ function parseSelectStatement(p: FastSelectParser, inDerived = false, parenClose
   }
   // In a UNION chain, the earlier branches' FROM items come first, so the alias map and the
   // tableList cover the whole chain. Outside a chain, chainFrom is empty.
+  // The AST-only route keeps no lists. It accepts only input whose lists cannot change a
+  // decision here (see parseSelectAstOnly), so the empty lists are never read.
+  if (!p.collectMeta) {
+    // finishColumnList's alias-conflict decline depends only on the FROM items, so it runs here.
+    if (buildAliasMap(p, from) === NO_MATCH) return NO_MATCH
+    return { distinct, columns, from, where, groupby, having, orderby, limit, into, columnList: [], tableList: [] }
+  }
   const allFrom: FromItem[] = [...p.chainFrom, ...(from ?? [])]
   const finalList = finishColumnList(p, allFrom)
   if (finalList === NO_MATCH) return NO_MATCH
@@ -1119,21 +1132,10 @@ function parseSelectStatement(p: FastSelectParser, inDerived = false, parenClose
   }
 }
 
-// Builds the final columnList the way the grammar does. Each FROM item records its real table
-// name and alias. Each entry `select::<q>::<rest>` has its qualifier replaced by the real table
-// name when q is an alias. The result keeps the first occurrence of each entry.
-function finishColumnList(p: ParseContext, from: FromItem[] | null): ColumnListEntry[] | NoMatch {
-  // A derived table has no real table name, and its alias never rewrites a qualifier here.
-  // Qualified outer entries decline before this point, so the map can skip derived items.
-  // The grammar's alias map is built from the table refs, so the map is built over the rest.
-  // The grammar runs refreshColumnList once per table ref, after registering that ref.
-  // Entries rewritten by an earlier refresh keep their real name, so a later duplicate
-  // alias does not change them. Replay the same order here.
-  // A name that maps to two different tables (for example `t1 AS x, x`) makes the grammar's
-  // result depend on when each entry was added: entries from the select list are rewritten
-  // at the table ref that registers the name, while later entries (WHERE, ...) see only the
-  // final map. Only a map that never changes gives the same result either way, so such
-  // input declines.
+// The alias map of the FROM items: each table name and alias maps to its real table name. A name
+// that maps to two different tables declines (see finishColumnList). The AST-only route calls this
+// too, so it makes the same decline without the column entries.
+function buildAliasMap(p: ParseContext, from: FromItem[] | null): Map<string, string> | NoMatch {
   const alias = new Map<string, string>()
   for (const item of from ?? []) {
     // A derived operand has no table name. Its alias maps to itself, so an outer qualifier
@@ -1159,6 +1161,26 @@ function finishColumnList(p: ParseContext, from: FromItem[] | null): ColumnListE
     }
   }
 
+  return alias
+}
+
+// Builds the final columnList the way the grammar does. Each FROM item records its real table
+// name and alias. Each entry `select::<q>::<rest>` has its qualifier replaced by the real table
+// name when q is an alias. The result keeps the first occurrence of each entry.
+function finishColumnList(p: ParseContext, from: FromItem[] | null): ColumnListEntry[] | NoMatch {
+  // A derived table has no real table name, and its alias never rewrites a qualifier here.
+  // Qualified outer entries decline before this point, so the map can skip derived items.
+  // The grammar's alias map is built from the table refs, so the map is built over the rest.
+  // The grammar runs refreshColumnList once per table ref, after registering that ref.
+  // Entries rewritten by an earlier refresh keep their real name, so a later duplicate
+  // alias does not change them. Replay the same order here.
+  // A name that maps to two different tables (for example `t1 AS x, x`) makes the grammar's
+  // result depend on when each entry was added: entries from the select list are rewritten
+  // at the table ref that registers the name, while later entries (WHERE, ...) see only the
+  // final map. Only a map that never changes gives the same result either way, so such
+  // input declines.
+  const alias = buildAliasMap(p, from)
+  if (alias === NO_MATCH) return NO_MATCH
 
   // Each entry is `action::qualifier::column`. Only the qualifier can change, so the entry is
   // reused as is unless the alias map rewrites it. entries stays free of duplicates, as the
@@ -1289,6 +1311,26 @@ function parseUnionChain(stream: TokenStream, start: number): SelectParse | Sele
     }
     return { ...all[0], columnList: result.columnList, tableList: result.tableList }
   }
+}
+
+// The AST-only route for `astify`: one flat top-level SELECT that records no column or table
+// lists. It returns RESTART for anything else, and the caller then reruns the full fast parser on
+// the original input, so this route never makes a decline decision of its own. The route covers a
+// top-level SELECT with no subquery, derived table or UNION. Joins, comma lists and qualified
+// columns are kept: the only list-driven declines left are finishColumnList's alias conflict, which
+// buildAliasMap repeats from the FROM items, and its prototype-name check on an entry's qualifier,
+// which parseColumnRef and parseStarItem repeat on the first name part. Subqueries and derived
+// tables fail with reason 'ast-only' at their first token (parseDerivedOperand,
+// parseSubqueryOperand), so a restart repeats only a prefix. parseSelect is not a UNION member
+// here, so a UNION token is a trailing token and fails too.
+export function parseSelectAstOnly(input: string): SelectBody | typeof RESTART {
+  const stream = new TokenStream(input)
+  const parser = new FastSelectParser(stream)
+  parser.collectMeta = false
+  const result = parser.parseSelect()
+  if (result === NO_MATCH || !('columnList' in result)) return RESTART
+  if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) return RESTART
+  return result
 }
 
 // Parses one top-level select that starts at token index `start` and must end the input. Other

@@ -19,6 +19,9 @@ export abstract class ParseContext {
   // them to decline when an alias equals the insert target, since the baseline rewrites that
   // insert entry's qualifier to the aliased table.
   tableAliases: string[]
+  // False only in the AST-only route (see parseSelectAstOnly). The grammar then skips building
+  // columnList and tableList strings, because the AST-only route never reads them.
+  collectMeta: boolean
 
   constructor(stream: TokenStream) {
     this.stream = stream
@@ -27,6 +30,7 @@ export abstract class ParseContext {
     this.decline = null
     this.allowValuesCall = false
     this.tableAliases = []
+    this.collectMeta = true
   }
 
   abstract parseExpr(): ExprResult
@@ -79,6 +83,7 @@ export abstract class ParseContext {
 
   // columnList behaves as a set: a repeated entry is kept once, at its first position.
   addColumnEntry(entry: string): void {
+    if (!this.collectMeta) return
     if (!this.columnList.includes(entry)) this.columnList.push(entry)
   }
 }

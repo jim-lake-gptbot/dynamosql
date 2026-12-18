@@ -9,7 +9,9 @@ The MySQL entry point tries a hand-written TypeScript parser first and falls bac
 ## How it works
 
 - `src/mysql-fast.ts` exports `wrapMysql(peggyParse)`. The wrapper calls `tryFast(input, parseOptions)`. If that returns the `UNSUPPORTED` sentinel, the wrapper calls the Peggy `parse` with the original arguments.
+- `Parser.astify` takes an AST-only route for MySQL when `parse` is not overridden (`this.parse === Parser.prototype.parse`). `wrapMysql` attaches it as `parse.astOnly`. A SELECT runs `parseSelectAstOnly` (`select.ts`) with `ParseContext.collectMeta` false, so no `columnList` or `tableList` strings are built. The route covers a top-level SELECT without a subquery, derived table or UNION. Joins, comma lists and qualified columns are covered. `buildAliasMap` repeats the alias-conflict decline, and a qualifier that names an Object.prototype member restarts. A subquery, a derived table or a UNION fails with reason `ast-only` at its first token. Every failure returns `RESTART`, and the wrapper then calls the full `parse` on the original input and options and returns its `ast`. `parse`, `tableList`, `columnList`, `whiteListCheck` and other dialects never use this route. Covered by `difftest/t29-release-diff.mts` and `difftest/b84.mts`.
 - `stripClientWrapping` in `src/mysql-fast.ts` runs before the statement parsers. It skips leading `/* ... */` comments (`/*!` and `/*+` stay in the text and decline, and a comment with no closing `*/` declines) and removes one `;` when it is the last non-whitespace character. A removed `;` makes `ast` a one-element array, as Peggy returns. A declined input goes to Peggy with the original text.
+- `||` is OR (default sql_mode), parsed at the OR level in both `pegjs/mysql.pegjs` (`or_expr`) and `expressions.ts` (`matchOr`), as MySQL 8.4 does. Tests compare `||` inputs through `difftest/or-reference.mts`, which derives the expected tree from the reference's OR spelling.
 - `src/mysql-fast/` holds the grammar. `parser.ts` is its public entry and re-exports the rest:
 
   | File | Contents |
@@ -57,7 +59,7 @@ node bench/manifest.mjs verify
 npm run build            # eslint, strict tsc on the fast path (tsconfig.src.json), rollup
 npm run test:only        # mocha suite on the source grammar hook (1,756 passing, 1 pending)
 npm run test:types:mysql # regenerates the shape guards, runs the type tests (1,095 pass)
-npm run difftest         # differential tests, see below
+npm run difftest         # differential tests (difftest:a then difftest:b), see below
 npm run bench:gates      # whole-corpus correctness gates, see below
 ```
 
@@ -99,7 +101,7 @@ Pass `--candidate-build <file.mjs>` to test a bundle other than `build/mysql.mjs
 Every command must finish or time out. Nothing here takes more than a few minutes.
 
 - The Bash tool backgrounds any call that runs past its own `timeout` parameter (120 s by default). Pass `timeout` in milliseconds to the tool for long checks, for example 600000 for `npm run difftest`, together with the shell `timeout`.
-- Run each check in the foreground with an explicit timeout, for example `timeout 600 npm run bench:gates > /tmp/x.log 2>&1; echo exit=$?`. Expected durations: build under 1 minute, `test:only` about 10 seconds, `test:types:mysql` about 1 minute, one `difftest/bNN.mts` under 1 minute, full `npm run difftest` under 10 minutes, `bench:gates` under 5 minutes. A command that runs past twice its expected time is stuck: stop it, report it and do not retry in a loop.
+- Run each check in the foreground with an explicit timeout, for example `timeout 600 npm run bench:gates > /tmp/x.log 2>&1; echo exit=$?`. Expected durations: build under 1 minute, `test:only` about 10 seconds, `test:types:mysql` about 1 minute, one `difftest/bNN.mts` under 1 minute, `npm run difftest:a` (slice1 to b40) about 5 minutes and `npm run difftest:b` (b41 to b84, then the T15 and T22 replays) about 6.5 minutes; run them as two separate commands, since the combined `npm run difftest` takes about 11 minutes, `bench:gates` under 5 minutes. A command that runs past twice its expected time is stuck: stop it, report it and do not retry in a loop.
 - Do not start a check in the background and then poll for it. Never write `while pgrep -f ...` or `until ! pgrep -f ...`. `pgrep -f` matches the polling shell's own command line, so the loop never ends. If a wait is unavoidable, use `timeout 300 bash -c '...'` and check a log file or an exit status, never a process name.
 - Run one build or test at a time. Builds write `build/`, so two agents building at once corrupt each other's results.
 - When you cannot finish a step in time, stop and report which step and what you saw. Do not wait for it.

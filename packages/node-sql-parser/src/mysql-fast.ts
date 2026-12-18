@@ -11,7 +11,7 @@
 //   The release path passes undefined.
 // - The default export wrapMysql(peggyParse) keeps the public parse signature.
 
-import { parseSelectWithoutFrom, parseDropTable, parseInsertTable, parseUpdateTable, parseDeleteTable, parseCreateTable, parseShow, parseUseText, parseSetText, parseTransactionText, selectAst } from './mysql-fast/parser'
+import { parseSelectWithoutFrom, parseSelectAstOnly, RESTART, parseDropTable, parseInsertTable, parseUpdateTable, parseDeleteTable, parseCreateTable, parseShow, parseUseText, parseSetText, parseTransactionText, selectAst } from './mysql-fast/parser'
 import { parseAlterTable, parseOptimizeTable, parseDescTable } from './mysql-fast/alter'
 import type { AlterTableParse, OptimizeParse, DescParse } from './mysql-fast/alter'
 import type { CreateParse, DeleteParse, DropDatabaseParse, DropParse, InsertParse, SetParse, ShowParse, TransactionParse, UpdateParse, UseParse } from './mysql-fast/parser'
@@ -394,10 +394,37 @@ function tryTransaction(input: string, diag?: Diag): TransactionResult | Unsuppo
   return parsed
 }
 
-export default function wrapMysql(peggyParse: PeggyParser['parse']): PeggyParser['parse'] {
-  return function parse(input: string, parseOptions?: unknown): unknown {
+// The AST of `parse(input, parseOptions)`, for `astify`. A flat top-level SELECT is parsed
+// without building the column and table lists, which astify discards. Anything else, including
+// every input the AST-only route cannot finish, goes through the full `parse` unchanged, so the
+// result is always the `ast` that `parse` would return.
+function astOnly(input: unknown, parseOptions: unknown, parse: PeggyParser['parse']): unknown {
+  if (typeof input === 'string' && isDefaultOptions(parseOptions)) {
+    const stripped = stripClientWrapping(input)
+    if (stripped !== null && leadingKeyword(stripped.text) === 'SELECT') {
+      const body = parseSelectAstOnly(stripped.text)
+      if (body !== RESTART) {
+        const ast = selectAst(body)
+        return stripped.terminated ? [ast] : ast
+      }
+    }
+  }
+  const result = parse(input as string, parseOptions) as { ast?: unknown } | null | undefined
+  return result && result.ast
+}
+
+export interface MysqlParse {
+  (input: string, parseOptions?: unknown): unknown
+  // Internal: the AST-only entry used by Parser.astify. Not part of the public API.
+  astOnly(input: string, parseOptions?: unknown): unknown
+}
+
+export default function wrapMysql(peggyParse: PeggyParser['parse']): MysqlParse {
+  const parse = function parse(input: string, parseOptions?: unknown): unknown {
     const result = tryFast(input, parseOptions)
     if (result === UNSUPPORTED) return peggyParse(input, parseOptions)
     return result
-  }
+  } as MysqlParse
+  parse.astOnly = (input: string, parseOptions?: unknown): unknown => astOnly(input, parseOptions, parse)
+  return parse
 }

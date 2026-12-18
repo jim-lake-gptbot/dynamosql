@@ -71,8 +71,11 @@ function climbFrom(p: ParseContext, first: Expr): ExprResult {
   return chainFrom(p, e, parseXor, matchOr)
 }
 
+// `||` is OR in the default sql_mode, at the OR level (see or_expr in mysql.pegjs).
 function matchOr(token: Token | undefined): string | null {
-  return isWord(token, 'OR') ? 'OR' : null
+  if (isWord(token, 'OR')) return 'OR'
+  if (isOp(token, '||')) return '||'
+  return null
 }
 
 function matchXor(token: Token | undefined): string | null {
@@ -346,20 +349,19 @@ function parseLikeRight(p: ParseContext, left: Expr, operator: string): ExprResu
   const literalLength = likeLiteralLength(p)
   if (literalLength > 0) {
     const next = p.peekAt(literalLength)
-    const ends = isWord(next, 'AND') || isWord(next, 'OR') || isWord(next, 'XOR') || isOp(next, '&&')
+    const ends = isWord(next, 'AND') || isWord(next, 'OR') || isOp(next, '||') || isWord(next, 'XOR') || isOp(next, '&&')
     if (next !== undefined && !ends && (mayExtend(next) || isWord(next, 'COLLATE') || isWord(next, 'ESCAPE'))) {
       return p.fail('like-operand', next)
     }
   }
   // MySQL 8.4 rejects an arithmetic, bitwise, DIV, MOD or IN tail after a signed 0x or 0b literal in
   // LIKE and NOT LIKE (`+ 1`, `- 1`, `* 2`, `/ 2`, `DIV 2`, `MOD 2`, `| 3`, `& 1`, `^ 1`, `<< 1`,
-  // `IN (1, 2)`, `||`). Those tails decline here so Peggy decides. `&&`, AND, OR and XOR end or
-  // continue the operand as MySQL does, so they are not declined. `||` is declined because the fast
-  // tree puts it inside the LIKE pattern, while MySQL groups it as OR below LIKE. SOUNDS LIKE is not declined.
+  // `IN (1, 2)`). Those tails decline here so Peggy decides. `&&`, AND, OR, `||` and XOR end or
+  // continue the operand as MySQL does, so they are not declined. SOUNDS LIKE is not declined.
   // Comparison tails (`= 1`, `IS NULL`) decline in parseLikeOperand as they did before.
   if (operator !== 'SOUNDS LIKE' && isSignedZeroXOrBit(p)) {
     const next = p.peekAt(2)
-    const passes = isWord(next, 'AND') || isWord(next, 'OR') || isWord(next, 'XOR') || isOp(next, '&&')
+    const passes = isWord(next, 'AND') || isWord(next, 'OR') || isOp(next, '||') || isWord(next, 'XOR') || isOp(next, '&&')
     if (next !== undefined && !passes && mayExtend(next)) return p.fail('like-operand', next)
   }
   if (pattern.kind !== 'string' && pattern.kind !== 'dq') {
@@ -391,7 +393,7 @@ function parseLikeOperand(p: ParseContext): Expr | NoMatch {
   if (operand === NO_MATCH) return NO_MATCH
   if (isRow(operand)) return p.fail('like-operand', p.current())
   const next = p.current()
-  if (isWord(next, 'AND') || isWord(next, 'OR') || isWord(next, 'XOR') || isOp(next, '&&')) return operand
+  if (isWord(next, 'AND') || isWord(next, 'OR') || isOp(next, '||') || isWord(next, 'XOR') || isOp(next, '&&')) return operand
   if (mayExtend(next) || isWord(next, 'ESCAPE')) return p.fail('like-operand', next ?? null)
   return operand
 }
@@ -475,14 +477,12 @@ function matchMultiplicative(token: Token | undefined): string | null {
   if (isOp(token, '*')) return '*'
   if (isOp(token, '/')) return '/'
   if (isOp(token, '%')) return '%'
-  if (isOp(token, '||')) return '||'
   if (isWord(token, 'DIV')) return 'DIV'
   if (isWord(token, 'MOD')) return 'MOD'
   return null
 }
 
-// multiplicative_expr: `*`, `/`, `%`, DIV, MOD and `||`. The grammar puts `||`
-// at this level, not at the OR level.
+// multiplicative_expr: `*`, `/`, `%`, DIV and MOD. `||` is at the OR level.
 function parseMultiplicative(p: ParseContext): ExprResult {
   return chain(p, parseBitXor, matchMultiplicative)
 }
@@ -725,13 +725,16 @@ function parseColumnRef(p: ParseContext): ExprResult {
   if (collate === NO_MATCH) return NO_MATCH
   const column = parts[parts.length - 1].text
   if (parts.length === 1) {
-    p.addColumnEntry(`select::null::${column}`)
+    if (p.collectMeta) p.addColumnEntry(`select::null::${column}`)
     return { type: 'column_ref', table: null, column, collate }
   }
   if (parts.length === 2) {
     p.addColumnEntry(`select::${parts[0].text}::${column}`)
     return { type: 'column_ref', table: quotedOrPlain(parts[0]), column, collate }
   }
+  // finishColumnList reads the first part as the qualifier of a three-part entry and declines an
+  // Object.prototype member there. The AST-only route keeps no entries, so it restarts here.
+  if (!p.collectMeta && OBJECT_PROTOTYPE_NAMES.has(parts[0].text)) return p.fail('ast-only', first)
   p.addColumnEntry(`select::${parts[0].text}::${parts[1].text}::${column}`)
   return { type: 'column_ref', db: quotedOrPlain(parts[0]), table: quotedOrPlain(parts[1]), column, collate }
 }

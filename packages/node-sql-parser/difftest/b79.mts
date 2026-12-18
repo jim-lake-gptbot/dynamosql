@@ -28,6 +28,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { assertOrAdapter, orCorrected } from './or-reference.mts'
 import { eachAst, holdsForAll } from './guard-util.mts'
 import {
   isAlter,
@@ -55,7 +56,9 @@ interface ParserLike {
 }
 const { Parser: BaseParser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = new BaseParser()
+// `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
+const baseline = orCorrected(new BaseParser())
+assertOrAdapter(new BaseParser(), { database: 'mysql' })
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [

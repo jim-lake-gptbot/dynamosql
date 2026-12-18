@@ -2,7 +2,7 @@
 // NO_MATCH), constants.ts, tokens.ts, context.ts, expressions.ts, functions.ts, select.ts and
 // ddl.ts.
 export * from './ast'
-export { parseSelectWithoutFrom } from './select'
+export { parseSelectWithoutFrom, parseSelectAstOnly } from './select'
 export { parseDropTable } from './ddl'
 export type { DropParse, DropDatabaseParse } from './ddl'
 export { parseInsertTable } from './insert'

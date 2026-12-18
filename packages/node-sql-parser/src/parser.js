@@ -6,6 +6,16 @@ import { DEFAULT_OPT, setParserOpt } from './util'
 
 class Parser {
   astify(sql, opt = DEFAULT_OPT) {
+    // The MySQL parser has an AST-only entry that skips the lists astify discards. It is used
+    // only when parse is not overridden, so a subclass or instance override still sees the call.
+    if (this.parse === Parser.prototype.parse) {
+      const { database = (PARSER_NAME || 'mysql') } = opt
+      const parser = parsers[database.toLowerCase()]
+      if (parser && parser.astOnly) {
+        setParserOpt(opt)
+        return parser.astOnly(opt.trimQuery === false ? sql : sql.trim(), opt.parseOptions || DEFAULT_OPT.parseOptions)
+      }
+    }
     const astInfo = this.parse(sql, opt)
     return astInfo && astInfo.ast
   }

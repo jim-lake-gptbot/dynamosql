@@ -19,6 +19,7 @@
 
 import path from 'node:path'
 import { BASELINE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts'
+import { assertOrAdapter, orCorrected } from './or-reference.mts'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
 import { recordTypesIssue, typesIssueTotals, writeTypesIssues } from './types-issue.mts'
@@ -31,7 +32,9 @@ const { tryFast, UNSUPPORTED } = (await import(CAND_BUNDLE)) as {
   UNSUPPORTED: symbol
 }
 const { Parser } = (await import(BASELINE_BUILD)) as { Parser: new () => { parse(sql: string, opts?: unknown): { ast: unknown } } & Record<string, any> }
-const baselineParser = new Parser()
+// `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
+const baselineParser = orCorrected(new Parser())
+assertOrAdapter(new Parser(), { database: 'mysql' })
 const { loadCorpus } = (await import(path.join(PKG_DIR, 'bench/corpus.mjs'))) as { loadCorpus: () => { files: { relPath: string, statements: string[] }[] } }
 
 const baseline = baselineParser

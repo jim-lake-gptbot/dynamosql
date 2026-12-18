@@ -22,6 +22,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts'
+import { assertOrAdapter, orCorrected } from './or-reference.mts'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
 import { recordTypesIssue, typesIssueTotals, writeTypesIssues } from './types-issue.mts'
@@ -39,7 +40,9 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
 const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): { ast: unknown, tableList: string[], columnList: string[] } } & Record<string, any>
 }
-const baseline = new Parser()
+// `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
+const baseline = orCorrected(new Parser())
+assertOrAdapter(new Parser(), { database: 'mysql' })
 const candParser = new (await import(pathToFileURL(CAND_BUNDLE_PARSER).href)).Parser() as { parse(sql: string, opts?: unknown): any }
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
 const peggyParse = (sql: string) => baseline.parse(sql, PARSE_OPTS)

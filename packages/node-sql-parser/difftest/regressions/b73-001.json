@@ -1,0 +1,4 @@
+{
+  "sql": "SELECT 1 && 0 || 1 AS static_precedence",
+  "note": "T30: `||` is OR in MySQL 8.4 (default sql_mode), at the OR level. MySQL 8.4.11 returns 1. Expected tree: ((1 && 0) || 1). Frozen Peggy gave (1 && (0 || 1)). Corpus ID expression/operator_logical_alias.sql#15."
+}
