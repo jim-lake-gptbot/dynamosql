@@ -1,25 +1,25 @@
 # Next MySQL parser run
 
-Optimize fresh SQL through [DynamoSQL's astify call](../../apps/dynamosql/src/query.ts) on one Node 24 thread. Target 50 ms for 25,610 calls (1.95 µs/call). The current tree runs about 500 to 510 ms per pass, so the target is roughly 10 times away. Complete the [correctness tasks](BENCH_TODO_STATUS.md) first. Rank changes by **milliseconds saved per mixed pass**.
+Make nested MySQL queries carry their AST without `tableList` or `columnList`. Remove the work those snapshots impose on DynamoSQL's [astify call](../../apps/dynamosql/src/query.ts). Deliver the contract change even if its timing is neutral. Measure subsequent optimizations independently.
 
-## 1. Find where the time goes
+Use the [runbook](FAST_PARSER.md) to save a control before edits. Follow the [migration tests](BENCH_TODO_STATUS.md) throughout. Keep consumer, contract and optional speed changes reviewable separately.
 
-- [ ] Restore first AST-only restart cause and first Peggy decline reason in [route-report.mts](bench/route-report.mts). The built bundles drop `diag` (`declineWith` ignores it), so these reasons are not recorded now.
-- [ ] Time the minor direct-full kinds (DROP, SHOW, DELETE, USE, SET) and the minor Peggy kinds. Their cost is about 45 ms and 31 ms per pass, inferred from group totals, not measured.
-- [ ] Add an automated assertion for the route totals (13,579 AST-only, 11,497 full, 534 Peggy on the pre-recovery tree). The check is currently done by hand.
+## 1. Move the query boundary first
 
-## 2. Stop formatting discarded metadata
+- [ ] In [walkColumnRefs](../../apps/dynamosql/src/lib/helpers/ast_helper.ts), replace the `'tableList' in object` stop condition with the existing [isSelectSubquery](../../apps/dynamosql/src/lib/expression/evaluate.ts) check. Audit its callers and any other list checks on this branch. Avoid a runtime import cycle. Leave the behavior of independent traversals such as `dependsOnRow` alone.
+- [ ] Test old and new wrappers before changing output. For `SELECT a FROM t WHERE b IN (SELECT c FROM u)` the outer walk sees `a,b` once each, an explicit walk of the inner AST sees `c`. Include a sibling after the subquery and shadowed names. Test actual query execution with the local build.
 
-- [ ] INSERT list construction: `parseAssignedValue` and `value-column-ref` read `p.columnList`. They need their own state so the lists can be omitted on that path. Keep semantic checks independent. Cover wide and mixed rows, expressions, row aliases, duplicate-key updates and malformed tails.
-- [ ] If INSERT still dominates, test deferring `parseRow` lookahead until `DEFAULT` appears, and a literal loop with expression handoff. Measure each step against the post-fix control, with wide INSERTs, UPDATEs, restarted SELECTs, ordinary SELECTs and full `parse` timed separately. Include misses.
+## 2. Remove snapshots on every MySQL path
 
-## 3. Pick one larger experiment by measured cost
+- [ ] Split nested query types from the outer `TableColumnAst` in [mysql.d.ts](types/mysql.d.ts). Cover expression unions, `TableExpr.expr`, `With.stmt`, fast internal types and regenerated guards. Keep top-level lists required. Preserve wrapper identity, `ast` and all other fields, including grouping flags. Leave existing bare SELECTs bare.
+- [ ] Trace [Peggy](pegjs/mysql.pegjs) from `multiple_stmt` through `set_op_stmt`, CTEs, derived tables and expressions. Build nested wrappers without list snapshots. Keep the public result's final lists and their order, including inner references. Verify fallback, location-enabled and multi-statement results. Keep common fragments compatible with other dialects.
+- [ ] In [select.ts](src/mysql-fast/select.ts), remove snapshots in `parseDerivedOperand` and `parseSubqueryOperand`. Migrate `parseJoinDerived`, `leadingDerivedTables` and `collectTables` off `expr.tableList` before removing it. Keep full-parse accumulation private, including aliases and first-seen deduplication. Avoid recursively walking or deleting fields from the finished AST. Update the test comparators in the same change.
+- [ ] Verify the new shape and full public lists before broadening acceptance. Freeze this build separately if you need to isolate further speed changes.
 
-- **Peggy still dominates (about 200 ms per pass before the recovery work, now lower).** Remaining candidates from [peggy-blockers.md](bench-results/peggy-blockers.md), using control-build medians:
-  - Derived tables and joins, about 64 ms per pass over 134 calls. Hard. The derived-table alias-list part is done. Reuse `parseUnionChain` where safe.
-  - Function and expression forms, about 41 ms per pass. Moderate. `LIKE ... ESCAPE` is done. Remaining: `reserved-word` in function names, JSON_TABLE column types, `row`, `collate`, `char-charset`, `cast-target`.
-  - DDL, DML, SET and SHOW forms, about 37 ms per pass. Moderate. Spread over many small reasons.
-  - Three CTAS IDs still on Peggy: `ctas_types/json_functions.sql#20`, `ctas_types/new_function_nullability.sql#40`, `ctas_types/operators.sql#96` (COLLATE and MEMBER OF).
-- **Scanning dominates (untouched).** AST-only SELECT takes about 99 ms per pass over 13,579 calls. Measure lookahead depth, rewind distances and token lifetimes. Prototype one current token plus one lookahead slot with buffered spill for deeper reads and rewinds. Preserve subquery sharing, exact offsets and lazy lexical errors. Measure spill rate, allocations, retained memory and latency on short, long and invalid SQL.
+## 3. Use the simpler contract to save work
 
-Apply the [acceptance rules](FAST_PARSER.md#timing) to every candidate. Keep tests and reproducible tooling. Remove inconclusive production changes. Put evidence and rejected ideas in the PR. Delete completed tasks here and leave only actionable work.
+- [ ] Propagate AST-only mode into child SELECTs. Remove the unconditional `!p.collectMeta` exits for supported derived tables and subqueries. Keep alias and lexical validation independent of metadata. Assert no list serialization, parent-list copies, restart or Peggy call on new fast hits. Exercise [CREATE AS SELECT](src/mysql-fast/create.ts) early. Of 1,104 frozen corpus results with nested lists, 696 are CREATE statements.
+- [ ] Revisit `subquery-second`, `subquery-derived`, `derived-inner-from` and `subquery-alias` individually. Remove a restriction only when its remaining purpose was snapshot parity. Check sibling and nested queries, joins, invalid tails and alias scope. Keep the full path conservative wherever list order is unresolved. Use actual route changes to select the next group.
+- [ ] If time remains, separate [INSERT](src/mysql-fast/insert.ts) validation from list output. `parseAssignedValue` reads newly added qualifiers and `value-column-ref` inspects the list length. Track references at parse time, including repeated ones, row aliases, `VALUES()` and duplicate-key updates. Skip constructing discarded entries at the producer. `tryFastRoute(..., false)` already skips final formatting.
+
+Defer lexer rewrites, token strings, Peggy compiler changes and unrelated grammar coverage until a fresh mixed profile justifies one. Report remaining slow IDs and why they declined. Do not repeat completed NUL, CTAS UNION, derived alias-list or LIKE ESCAPE investigations.

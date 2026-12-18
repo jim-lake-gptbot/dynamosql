@@ -1,22 +1,22 @@
-// Untimed route report over every manifest occurrence (BENCH_TODO "Find where the time goes" 1).
+// Untimed route report over every manifest occurrence.
 //
-// Usage: node_modules/.bin/tsx bench/route-report.mts --build <path to built mysql.mjs> [--out <dir>]
+// Usage: npm run bench:routes -- [--build build/mysql.mjs] [--out <dir>]
 //        (default --out is bench-results/route; copy the outputs before the next run)
 //
 // The report does not read src/. It copies the built bundle, applies small text patches to the
-// copy, and calls the copy's own astOnly entry (parsers.mysql.astOnly) for every occurrence.
+// copy, and calls the public Parser.astify entry for every occurrence.
 // Each patch anchor must match exactly once, or the run stops. Two patch sets exist:
 //   candidate  bundles whose astOnly calls tryFastRoute(..., false) for writes and restarted SELECTs
 //   control    the release bundle, whose astOnly sends those calls through parse (the tryFast wrapper)
 // The hooks record:
 //   final    route that produced the result: ast-only, full or peggy
-//   writes   route writes in the call (must be 1 when a route was set, 0 otherwise)
+//   writes   route writes in the call (must be 1)
 //   restart  the AST-only SELECT returned RESTART
 // Decline reasons are not recorded: the built bundles drop them (declineWith ignores diag and most
 // call sites pass no arguments). The report therefore has no restart-cause or Peggy-reason tables.
 //
-// Each outcome is compared with the uninstrumented control release (bench-results/compare.CLrV0G/control.mjs):
-// the digest of the returned AST (util.inspect, which keeps undefined keys) or 'error' must match.
+// Compare with the exact same bundle before instrumentation. The separate gates compare
+// against frozen Peggy. This report only checks the hooks and classifies calls.
 //
 // Output (in --out):
 //   route-report.json  one entry per occurrence in manifest order, plus group and kind totals
@@ -28,25 +28,19 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { inspect } from 'node:util'
+import { captureOutcome } from './investigation/task15-semantics.mjs'
+import { encodeValue } from './oracle.mjs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildCorpusManifest, readFrozenIdentity } from './manifest.mjs'
 import { familyOf } from './corpus.mjs'
 
 const BENCH_DIR = path.dirname(fileURLToPath(import.meta.url))
 const PKG_DIR = path.resolve(BENCH_DIR, '..')
-const CONTROL_BUILD = path.join(PKG_DIR, 'bench-results', 'compare.CLrV0G', 'control.mjs')
-const CONTROL_SHA256 = 'b64e35ea0c90d0a54c14698a4870cf8f7d92e6b08eaa452d05e1bcc4473111c2'
-const OPTIONS = { includeLocations: false }
-const CONTROL_OPTIONS = { database: 'MySQL' }
 const EXPECTED_CALLS = 25610
 const MIN_KIND_ROUTE_CALLS = 100
 const GROUP_ORDER = ['ast-only', 'full', 'peggy', 'exception', 'restarts'] as const
 
 const sha256 = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex')
-const digestOf = (value: unknown): string => sha256(inspect(value, {
-  depth: null, maxArrayLength: null, maxStringLength: null, breakLength: Infinity, compact: false,
-})).slice(0, 16)
 
 // First word of the statement after leading /* */ comments, upper-cased. Used only for grouping.
 const statementKind = (sql: string): string => {
@@ -58,7 +52,7 @@ const statementKind = (sql: string): string => {
 type Patch = [string, string]
 
 const TRACE_INIT = 'var __routeTrace = { final: null, writes: 0, restart: false };\n'
-const TRACE_EXPORT = '\nexport { __routeTrace, parsers };\n'
+const TRACE_EXPORT = '\nexport { __routeTrace };\n'
 
 // Both patch sets: the SELECT attempt and the ast-only success.
 const SHARED: Patch[] = [
@@ -106,7 +100,6 @@ function instrumentBundle(build: string, text: string): string {
 
 type Route = 'ast-only' | 'full' | 'peggy' | 'exception'
 interface Trace { final: string | null, writes: number, restart: boolean }
-interface MysqlWrap { astOnly(input: string, parseOptions?: unknown): unknown }
 interface ControlParser { astify(sql: string, opts: unknown): unknown }
 
 interface Occurrence {
@@ -132,15 +125,11 @@ function argValue(args: string[], name: string): string | null {
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2)
-  const buildArg = argValue(args, '--build')
-  if (!buildArg) throw new Error('--build <path to built mysql.mjs> is required')
-  const BUILD = path.resolve(buildArg)
+  const BUILD = path.resolve(argValue(args, '--build') ?? path.join(PKG_DIR, 'build', 'mysql.mjs'))
   const OUT = path.resolve(argValue(args, '--out') ?? path.join(PKG_DIR, 'bench-results', 'route'))
 
   const buildText = readFileSync(BUILD, 'utf8')
   const buildSha = sha256(buildText)
-  const controlSha = sha256(readFileSync(CONTROL_BUILD))
-  if (controlSha !== CONTROL_SHA256) throw new Error(`control sha256 ${controlSha} != expected ${CONTROL_SHA256}`)
 
   const frozen = readFrozenIdentity()
   const manifest = buildCorpusManifest()
@@ -149,15 +138,16 @@ async function main(): Promise<void> {
 
   mkdirSync(OUT, { recursive: true })
   const instrumentedPath = path.join(OUT, 'instrumented.mjs')
+  if (instrumentedPath === BUILD) throw new Error('Instrumented output would overwrite the input build')
   writeFileSync(instrumentedPath, instrumentBundle(BUILD, buildText))
 
   const mod = (await import(pathToFileURL(instrumentedPath).href)) as {
     __routeTrace: Trace
-    parsers: { mysql: MysqlWrap }
+    Parser: new () => ControlParser
   }
   const trace = mod.__routeTrace
-  const mysql = mod.parsers.mysql
-  const { Parser: Control } = (await import(pathToFileURL(CONTROL_BUILD).href)) as { Parser: new () => ControlParser }
+  const mysql = new mod.Parser()
+  const { Parser: Control } = (await import(pathToFileURL(BUILD).href)) as { Parser: new () => ControlParser }
   const control = new Control()
 
   const occurrences: Occurrence[] = []
@@ -169,28 +159,16 @@ async function main(): Promise<void> {
     trace.writes = 0
     trace.restart = false
 
-    let outcome: Occurrence['outcome'] = 'ok'
-    let value: unknown
-    try {
-      value = mysql.astOnly(input.sql.trim(), OPTIONS)
-    } catch {
-      outcome = trace.final === 'peggy' ? 'rejected' : 'exception'
+    const actual = captureOutcome(mysql, input.sql)
+    if (trace.writes !== 1 || !trace.final || (!actual.ok && trace.final !== 'peggy')) {
+      throw new Error(`Invalid route for ${input.id}: ${JSON.stringify(trace)}, success=${actual.ok}`)
     }
-    const route: Route = outcome === 'exception' || trace.final === null ? 'exception' : (trace.final as Route)
-
-    // Hook check: one route write per call that set a route, none otherwise.
-    if (trace.writes !== (trace.final === null ? 0 : 1)) {
-      throw new Error(`route hook wrote ${trace.writes} times for ${input.id} (final ${trace.final})`)
-    }
-
-    const digest = outcome === 'ok' ? digestOf(value) : 'error'
-    let controlDigest: string
-    try {
-      controlDigest = digestOf(control.astify(input.sql, CONTROL_OPTIONS))
-    } catch {
-      controlDigest = 'error'
-    }
-    if (controlDigest !== digest) mismatches.push(input.id)
+    const route = trace.final as Route
+    const outcome = actual.ok ? 'ok' : 'rejected'
+    const encoded = JSON.stringify(encodeValue(actual))
+    const expected = captureOutcome(control, input.sql)
+    if (encoded !== JSON.stringify(encodeValue(expected))) mismatches.push(input.id)
+    const digest = sha256(encoded).slice(0, 16)
 
     occurrences.push({
       id: input.id,
@@ -207,8 +185,6 @@ async function main(): Promise<void> {
   if (mismatches.length > 0) {
     throw new Error(`${mismatches.length} outcome(s) differ from the uninstrumented release, first ${mismatches.slice(0, 5).join(', ')}`)
   }
-  const exceptions = occurrences.filter((o) => o.route === 'exception')
-  if (exceptions.length > 0) process.stderr.write(`WARNING: ${exceptions.length} fast-path exception(s), first ${exceptions[0].id}\n`)
 
   const routeCalls = (route: Route): number => occurrences.filter((o) => o.route === route).length
   const restartCount = (route: Route): number => occurrences.filter((o) => o.restart && o.route === route).length
@@ -289,11 +265,11 @@ async function main(): Promise<void> {
     distinctSql: manifest.totals.distinctSql,
     totalUtf8Bytes: manifest.totals.totalUtf8Bytes,
     buildSha256: buildSha,
-    controlSha256: controlSha,
+    controlSha256: buildSha,
     instrumentation: 'text patches on a copy of the build (instrumented.mjs in the output directory); build sources not read',
-    assumption: 'parsers.mysql.astOnly(sql.trim(), { includeLocations: false }) on the instrumented copy; control astify(raw sql, { database: MySQL }) on the release build',
+    assumption: 'Parser.astify(raw sql, { database: MySQL }) on instrumented and original copies of the same build',
     outcomeCheck: { compared: occurrences.length, mismatches: 0 },
-    hookCheck: 'one route write per call that set a route; zero for exceptions before a route',
+    hookCheck: 'one route write per call, only Peggy may reject',
     routeCounts: Object.fromEntries(['ast-only', 'full', 'peggy', 'exception'].map((r) => [r, routeCalls(r as Route)])),
     restartCounts: { full: restartCount('full'), peggy: restartCount('peggy') },
     groupCounts: Object.fromEntries(GROUP_ORDER.map((g) => [g, groups.get(g)!.length])),
@@ -310,7 +286,7 @@ async function main(): Promise<void> {
   const pct = (n: number): string => `${((100 * n) / occurrences.length).toFixed(2)}%`
   const lines: string[] = []
   lines.push(`build ${buildSha.slice(0, 12)} ${path.basename(BUILD)}, calls ${occurrences.length} (distinct SQL ${manifest.totals.distinctSql}), bytes ${manifest.totals.totalUtf8Bytes}, manifest ${manifest.identitySha256.slice(0, 12)}`)
-  lines.push('outcome digests match the uninstrumented release for every call; one route hook write per routed call')
+  lines.push('encoded outcomes match the uninstrumented release for every call; one route hook write per routed call')
   lines.push('route        calls      share   bytes        restarts  restart bytes')
   for (const route of ['ast-only', 'full', 'peggy', 'exception'] as Route[]) {
     const b = byRoute.get(route) ?? emptyBucket()
