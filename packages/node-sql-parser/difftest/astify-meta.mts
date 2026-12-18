@@ -2,8 +2,8 @@
 // AST-only route now handles without the top-level columnList formatting. Also counts, outside any
 // timed code, how often the public column-list formatter runs on each entry point.
 //
-// The counted copy is a throwaway bundle in a temp directory with one hook at the publicLists test
-// in tryFastStatement. build/ and src/ are not changed.
+// The counted copy is a throwaway bundle in a temp directory with hooks for the publicLists test
+// and actual Peggy calls. build/ and src/ are not changed.
 //
 // Usage (from the package dir, on Node 24): tsx difftest/astify-meta.mts
 // Exit 1 on any mismatch, any unexpected counter value, or a route that falls back to Peggy.
@@ -26,15 +26,23 @@ type ParserCtor = new () => ParserLike
 // The counted copy records, per call, whether the public formatter was requested.
 const bundle = readFileSync(CANDIDATE_BUILD, 'utf8')
 assert.equal(bundle.split(NEEDLE).length - 1, 1, 'expected exactly one publicLists test in the candidate bundle')
+const WRAPPER = 'function wrapMysql(peggyParse) {'
+assert.equal(bundle.split(WRAPPER).length - 1, 1, 'expected one MySQL wrapper in the candidate bundle')
 const countedDir = mkdtempSync(path.join(os.tmpdir(), 'astify-meta-'))
 const COUNTED_BUILD = path.join(countedDir, 'astify-meta-counted.mjs')
 writeFileSync(
   COUNTED_BUILD,
-  bundle.replace(NEEDLE, `globalThis.__astifyMetaPublic?.(publicLists); ${NEEDLE}`),
+  bundle
+    .replace(WRAPPER, `${WRAPPER}
+    const originalPeggy = peggyParse;
+    peggyParse = (...args) => { globalThis.__astifyMetaFallback(); return originalPeggy(...args); };`)
+    .replace(NEEDLE, `globalThis.__astifyMetaPublic?.(publicLists); ${NEEDLE}`),
 )
 const { Parser } = (await import(pathToFileURL(COUNTED_BUILD).href)) as { Parser: ParserCtor }
 rmSync(countedDir, { recursive: true, force: true })
 
+let fallbacks = 0
+globalThis.__astifyMetaFallback = () => { fallbacks += 1 }
 let publicCalls = 0
 let internalCalls = 0
 globalThis.__astifyMetaPublic = (publicLists: boolean) => {
@@ -93,10 +101,16 @@ function errorShape(fn: () => unknown): { message: string; location: unknown } |
 }
 
 const parser = new Parser()
+// Prove that the fallback hook fires before requiring fast hits on valid shapes.
+parser.astify('SELECT 1', { parseOptions: { includeLocations: true } })
+assert.equal(fallbacks, 1, 'location requests must use Peggy')
+fallbacks = 0
 let checks = 0
 for (const sql of SHAPES) {
   const viaAstify = parser.astify(sql)
+  assert.equal(fallbacks, 0, `astify fell back to Peggy for: ${sql}`)
   const viaParse = (parser.parse(sql) as { ast: unknown }).ast
+  assert.equal(fallbacks, 0, `parse fell back to Peggy for: ${sql}`)
   assert.equal(encode(viaAstify), encode(viaParse), `astify differs from parse().ast for: ${sql}`)
   checks += 1
 }
@@ -133,6 +147,6 @@ for (const { sql, astify, parse } of counterRows) {
   }
   checks += 1
 }
-const fastShapes = counterRows.filter((row) => row.astify.internal === 1).length
+const internalShapes = counterRows.filter((row) => row.astify.internal === 1).length
 
-console.log(`astify-meta: ${checks} checks passed (${SHAPES.length} shapes, ${MALFORMED.length} malformed), ${fastShapes} shapes on the fast route in astify`)
+console.log(`astify-meta: ${checks} checks passed (${SHAPES.length} shapes, ${MALFORMED.length} malformed), ${internalShapes} via tryFastRoute in astify`)
