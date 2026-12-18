@@ -1,50 +1,30 @@
-# T29 · Skip discarded MySQL metadata in astify
+# MySQL parser work queue
 
-**Implement and measure an AST-only path for ordinary SELECTs through the existing `Parser.astify` call.** DynamoSQL and the frozen benchmark both call `astify(sql, { database: 'MySQL' })`. Keep that call unchanged. The [T28 review](BENCH_TODO_STATUS.md#t28-review) explains the opportunity and the limits of the preliminary timings.
+Optimize one Node 24 thread parsing fresh SQL through DynamoSQL’s existing `parser.astify(sql, { database: 'MySQL' })` call. Rank work by milliseconds saved across all 25,610 calls. Aim for 50 ms/pass (about 2 µs/call). Keep verified incremental gains.
 
-## 1. Save a control and establish what the caller sees
+## Do first
 
-Work in `packages/node-sql-parser` on Node 24. Start clean, record the revision, Node version and machine load, then keep the release control outside `build/`.
+- [ ] Fix the [four blockers](BENCH_TODO_STATUS.md) in order. Commit regression tests and fixes separately from speed changes. Establish a clean [release control](FAST_PARSER.md#measure-speed) after those fixes.
+- [ ] Build a reusable, untimed route report. Classify every manifest occurrence once by final path (AST-only, full fast, Peggy) and tag restarts separately. Include statement family, input bytes, first decline reason and offset. Verify duplicate occurrences and total calls. Adapt `difftest/subset-timing.mts` to accept explicit builds and fixed IDs instead of local control paths.
+- [ ] Time each fixed subset on the release control, then the mixed pass. Separate failed fast attempts from fallback work. Profile CPU and allocations in separate warmed runs, excluding startup and classification. Rank opportunities by time, including the cost of misses. Reconcile the subset sum with the mixed result.
 
-```sh
-npm ci
-node bench/manifest.mjs verify
-npm run build
-mkdir -p bench-results/t29
-cp build/mysql.mjs bench-results/t29/control.mjs
-sha256sum bench-results/t29/control.mjs
-npm run bench:gates
-node difftest/replay-t26.mjs --all
-```
+## First experiments
 
-- [x] Trace [DynamoSQL](../../apps/dynamosql/src/query.ts), [the public methods](src/parser.js), [the MySQL bundle](rollup.config.js) and [the fast wrapper](src/mysql-fast.ts). Search the app and types for `tableList`, `columnList` and `loc`, including nested reads. Record which values reach execution, error reporting and the front end.
-- [x] In an untimed run, classify the frozen inputs by occurrence ID. Count plain SELECTs eligible for the first experiment, complex SELECTs, other fast hits and Peggy calls. Record how many eligible calls have qualifiers, aliases or repeated columns. Verify 25,610 total, with 25,061 hits and 549 declines on the T28 control. Measure the eligible subset's control ms per original pass. This bounds what optimizing that subset can save.
-- [x] Add a release-level differential test before changing code. Compare candidate `astify` with saved control `astify` and with candidate `parse(...).ast` on success. Compare full `parse` results separately to control. Preserve key order, own properties with `undefined`, array vs scalar, nested metadata, errors and fresh results after mutation. Use the existing differential encoder. Include a failing control that removes a nested list.
+Run each against the same control. Measure the first two independently before combining winners. Use the report to pick the largest remaining cost for the next prototype.
 
-## 2. Implement one narrow optimization
+1. **Remove duplicate dispatch.** In [mysql-fast.ts](src/mysql-fast.ts), `astOnly` checks options, strips wrappers and reads the leading keyword. Non-SELECTs and restarts repeat this in `tryFast`. Pass the prepared input and statement kind to one shared dispatcher. Preserve original arguments for Peggy and wrap a final semicolon exactly once. Measure non-SELECTs, SELECT hits and late failures separately.
+2. **Finish skipping metadata.** Skip building even temporary two- and three-part metadata in `parseColumnRef` when `collectMeta` is false. Avoid allocating empty lists and a `Map` on the AST-only path when there are no possible alias conflicts. Try a single plain table first. Keep qualifier checks independent of metadata. Compare allocations and time on qualified joins, unqualified reads and full `parse`.
+3. **Fuse common expressions.** In [expressions.ts](src/mysql-fast/expressions.ts), count frequent operand and follower pairs. Prototype reading a plain identifier or small unsigned decimal directly into a fresh AST node at a known expression boundary. Start with projection lists and simple equality predicates. Consume only proven boundaries. Reuse `climbFrom` with the existing left operand for continuations. Preserve cursor, lookahead and metadata on a miss. Test `a.b`, `a(1)`, `1e3`, `1+2*3`, `- 1`, `a = 1 OR b = 2` and truncated tails. Measure complete calls including misses. Token replay alone misses grammar dispatch and allocation savings.
+4. **Reduce Peggy time.** Run `node_modules/.bin/tsx difftest/reasons.mts`. Use its baseline weights to shortlist cases, then time the current release on those IDs. Trace later blockers before extending a rule. Pick the highest recoverable group, add must-hit and near-miss cases, and report newly handled IDs. For derived JOINs verify cumulative list snapshots. For metadata-only declines prove AST and error parity before relaxing any guard.
 
-- [x] Route the default MySQL `astify` case through an internal AST-only mode. Share the grammar with the full path. Keep `parse`, `tableList`, `columnList` and `whiteListCheck` on the full path. Preserve other dialects, parser options, trimming, client wrappers and calls through overridden `parse` methods. Verify the actual release bundle exercises the new mode with temporary counters outside timing.
-- [x] Start with one top-level SELECT using simple column references, an optional plain table and simple predicates. In [expressions.ts](src/mysql-fast/expressions.ts) and [select.ts](src/mysql-fast/select.ts), guard metadata **before** interpolating strings. Skip deduplication, alias rewriting and table collection when safe. Avoid building a result wrapper only to discard it. Check allocations in [context.ts](src/mysql-fast/context.ts). Preserve syntax checks and decline decisions, including prototype-name and alias conflicts. Where list state drives control flow, retain the check or leave that input on the existing path.
-- [x] If a later token requires metadata, restart with the original full fast parser on the original input and options, including normal Peggy fallback. Do not jump straight to Peggy on a specialization miss. It can undo MySQL corrections. Count restarts and measure their cost. Avoid a second full scan just to decide eligibility.
-- [x] Keep subqueries, derived tables, UNION chains, INSERT SELECT and other complex forms on the full route initially. A nested SELECT may expose names already seen outside it. In `SELECT a FROM t WHERE b IN (SELECT c FROM u)`, the wrapper at `where.right.value[0]` contains `tableList` with `select::null::u` and `columnList` with `select::null::a`, `select::null::b`, `select::null::c` in that order. A switch to collecting metadata only at the inner SELECT loses the first two entries.
+## Further experiments by measured cost
 
-## 3. Protect the two API contracts
+- **Restarts.** Reuse the scanned prefix on complex SELECTs with fresh parser state. Preserve lazy failure timing, shared streams and rewinds. Compare early and late restarts against the memory cost on ordinary hits.
+- **INSERT VALUES.** In `parseRow` defer lookahead until `DEFAULT` is seen. Test a literal loop that hands off to expression parsing for computed values. Cover wide rows, mixed values, row aliases and `ON DUPLICATE KEY UPDATE`.
+- **Other statement families.** Extend AST-only parsing to the costliest metadata-heavy write family. Identify every list read that affects validation first. Keep nested SELECT wrappers intact.
+- **Allocation hot spots.** Test scalar fields for the common one-part name in `parseColumnRef`, a direct integer path with exact overflow handling, or a lazy membership set for wide ordered lists. Measure each separately on short and wide queries.
+- **Token storage.** If allocation samples implicate tokens, prototype a cursor with one lookahead slot and spill to a buffer only on deeper lookahead. Audit backward reads and subquery sharing first. Measure spill frequency, retained bytes and failed scans.
+- **Fallback grammar.** Profile recurring failed alternatives. Factor one expensive shared prefix or dispatch on a proven leading token. Check error expectations, invalid-input latency, bundle size and cold start.
+- **Client SQL.** Measure inline comments and placeholders with `difftest/client-sql.mts` plus a separate representative sample. If costly, handle one form at a time. Preserve hints, executable comments, quoting and parameter order. Keep this workload separate from the frozen score.
 
-- [x] Test bare and qualified columns, repeats, stars, aliases, conflicting qualifiers, joins, late subqueries, UNION, INSERT SELECT with ON DUPLICATE KEY UPDATE, malformed tails, leading comments, a final semicolon and `trimQuery: false`. Alternate `parse` and `astify` on one parser across successes, mutations and failures. Compare ordered list helpers and allow/deny outcomes on the full path.
-- [x] In [b80](difftest/b80.mts), select corrections by the structured `exact` field instead of comment wording. Pin all 23 corrections on both public option sets. For `tryFast` and `parse`, independently expect an empty table list and `['select::null::a']`, appending `'select::null::b'` for the `AND b` cases. Assert that deleting one such entry fails the test. Keep exact AST checks on both APIs. Preserve b77 and b81–b82.
-- [x] Keep source locations opt-in. `includeLocations: true` already goes to Peggy. Check a successful located parse, default output without `loc`, and multiline errors with the same line and column used by DynamoSQL. Preserve adjacency for `SELECT -1, - 1`, signed LIMIT and signed defaults. Leave token offsets alone in this experiment. A caller that needs locations can explicitly reparse, but a Peggy tree may disagree with a corrected fast tree.
-- [x] Run [all package checks](FAST_PARSER.md#running-the-checks) after rebuilding. Require zero unexpected differences on the 25,610 calls, 115,990 semantic variants and edge cases. T15 and T22 must stay clean. Check T26 `--all` by SQL and by API against the control, including 18 LIKE, 45 CHANGE and zero alias differences. Preserve all seven corpus errors. Track the confirmed `LIKE … ||` grouping issue separately from this timing comparison.
-
-## 4. Decide on whole-pass savings
-
-Use the [existing timed worker](bench/mysql.mjs). For each invocation substitute the absolute control or rebuilt candidate path for `BUILD`.
-
-```sh
-ID=$(node -p "require('./bench/manifest.identity.json').identitySha256")
-BUILD="$PWD/bench-results/t29/control.mjs"
-node bench/mysql.mjs --worker --manifest-identity "$ID" --timed --passes-per-sample 2 --build "$BUILD"
-```
-
-- [x] On an idle host compare control to itself, then control to candidate. Alternate order over five fresh pairs, then reverse the starting order and repeat. If any sample is below 500 ms, increase passes for both and restart. Record build hashes, paired ratios, median ms/pass, spread and drift. Use uninstrumented releases and keep the manifest, oracle, caller and timed loop frozen.
-- [x] Report savings on eligible calls, overhead on misses and restarts, full-pass savings and changed IDs. Run `npm run bench:time -- --passes-per-sample 2` against frozen Peggy for the official result. Keep the optimization only if both orders reliably beat measured control noise and all compatibility checks pass. T28's roughly 20 ms variation is a reference, not a fixed threshold.
-- [x] Append results and the decision to [the log](BENCH_TODO_STATUS.md). If the gain holds, rank additional statement families and metadata-only declines by recoverable ms/pass. Prove AST and error parity for each before widening coverage. If the gain disappears, isolate restart and dispatch overhead before expanding scope. Keep a fused expression experiment separate so its effect can be measured independently.
+Apply the [acceptance rules](FAST_PARSER.md#measure-speed) to each experiment. Put measurements and rejected alternatives in the PR. Remove completed items here and keep only actionable work.
