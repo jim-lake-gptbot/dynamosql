@@ -1,169 +1,260 @@
-// Untimed route report over every manifest occurrence (BENCH_TODO "Do first" 2).
+// Untimed route report over every manifest occurrence (BENCH_TODO "Find where the time goes" 1).
 //
-// Usage: node_modules/.bin/tsx bench/route-report.mts   (npm run bench:routes)
+// Usage: node_modules/.bin/tsx bench/route-report.mts --build <path to built mysql.mjs> [--out <dir>]
+//        (default --out is bench-results/route; copy the outputs before the next run)
 //
-// The report runs the MySQL wrapper's astOnly entry on a COPY of src/mysql-fast.ts. The copy
-// is rebuilt on every run under bench-results/route/. Five small text patches add a `trace`
-// object that records the final route, the restart flag and the first decline of the full fast
-// attempt. Production src/ is not read or changed. Peggy calls go to the committed baseline
-// build, so Peggy outcomes (ok or rejected) are real.
+// The report does not read src/. It copies the built bundle, applies small text patches to the
+// copy, and calls the copy's own astOnly entry (parsers.mysql.astOnly) for every occurrence.
+// Each patch anchor must match exactly once, or the run stops. Two patch sets exist:
+//   candidate  bundles whose astOnly calls tryFastRoute(..., false) for writes and restarted SELECTs
+//   control    the release bundle, whose astOnly sends those calls through parse (the tryFast wrapper)
+// The hooks record:
+//   final    route that produced the result: ast-only, full or peggy
+//   writes   route writes in the call (must be 1 when a route was set, 0 otherwise)
+//   restart  the AST-only SELECT returned RESTART
+// Decline reasons are not recorded: the built bundles drop them (declineWith ignores diag and most
+// call sites pass no arguments). The report therefore has no restart-cause or Peggy-reason tables.
 //
-// Route per occurrence:
-//   ast-only   AST-only SELECT parse finished without restart
-//   full       full fast parse (AST-only SELECT restarted, or a non-SELECT statement)
-//   peggy      Peggy parse (fast path returned UNSUPPORTED)
-//   exception  the fast path threw before a route was set (a bug; counted, never hidden)
-// Restart tag: the call started on the AST-only route and restarted into full or peggy.
+// Each outcome is compared with the uninstrumented control release (bench-results/compare.CLrV0G/control.mjs):
+// the digest of the returned AST (util.inspect, which keeps undefined keys) or 'error' must match.
 //
-// Output: bench-results/route/route-report.json (one entry per occurrence in manifest order),
-// bench-results/route/subsets.json (fixed ID lists per route, for subset-timing --ids) and a
-// summary table on stdout.
+// Output (in --out):
+//   route-report.json  one entry per occurrence in manifest order, plus group and kind totals
+//   subsets.json       disjoint ID lists (ast-only, full, peggy, exception, restarts), concatenated
+//                      orders (grouped, grouped-reverse), and per-kind lists (kr:<kind>:<route>) for
+//                      difftest/subset-timing.mts --ids
+//   instrumented.mjs   the patched copy that was run
 
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { inspect } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildCorpusManifest, readFrozenIdentity } from './manifest.mjs'
 import { familyOf } from './corpus.mjs'
 
 const BENCH_DIR = path.dirname(fileURLToPath(import.meta.url))
 const PKG_DIR = path.resolve(BENCH_DIR, '..')
-const ROUTE_DIR = path.join(PKG_DIR, 'bench-results', 'route')
-const COPY_SRC = path.join(ROUTE_DIR, 'src')
-const BUNDLE = path.join(ROUTE_DIR, 'fast-instrumented.mjs')
-const BASELINE_BUILD = path.join(BENCH_DIR, 'baseline', 'mysql.mjs')
-const BASELINE_IDENTITY = path.join(BENCH_DIR, 'baseline', 'identity.json')
+const CONTROL_BUILD = path.join(PKG_DIR, 'bench-results', 'compare.CLrV0G', 'control.mjs')
+const CONTROL_SHA256 = 'b64e35ea0c90d0a54c14698a4870cf8f7d92e6b08eaa452d05e1bcc4473111c2'
 const OPTIONS = { includeLocations: false }
-const TOP_REASONS = 12
+const CONTROL_OPTIONS = { database: 'MySQL' }
 const EXPECTED_CALLS = 25610
+const MIN_KIND_ROUTE_CALLS = 100
+const GROUP_ORDER = ['ast-only', 'full', 'peggy', 'exception', 'restarts'] as const
 
 const sha256 = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex')
+const digestOf = (value: unknown): string => sha256(inspect(value, {
+  depth: null, maxArrayLength: null, maxStringLength: null, breakLength: Infinity, compact: false,
+})).slice(0, 16)
 
-// Builds the instrumented copy. Each patch must match exactly once, or the build stops.
-function buildInstrumentedCopy(): void {
-  rmSync(ROUTE_DIR, { recursive: true, force: true })
-  mkdirSync(COPY_SRC, { recursive: true })
-  cpSync(path.join(PKG_DIR, 'src', 'mysql-fast'), path.join(COPY_SRC, 'mysql-fast'), { recursive: true })
-  copyFileSync(path.join(PKG_DIR, 'src', 'mysql-fast.ts'), path.join(COPY_SRC, 'mysql-fast.ts'))
-  const file = path.join(COPY_SRC, 'mysql-fast.ts')
-  let text = readFileSync(file, 'utf8')
-  const patches: [string, string][] = [
-    [
-      "export const UNSUPPORTED: unique symbol = Symbol('mysql-fast:unsupported')",
-      "export const UNSUPPORTED: unique symbol = Symbol('mysql-fast:unsupported')\n"
-        + '// Route trace (bench copy only).\n'
-        + 'export const trace: { final: string | null, restart: boolean, diag: { reason?: string, pos?: number | null, token?: string | null } | null } = { final: null, restart: false, diag: null }',
-    ],
-    [
-      '      if (body !== RESTART) {\n        const ast = selectAst(body)',
-      "      if (body !== RESTART) {\n        trace.final = 'ast-only'\n        const ast = selectAst(body)",
-    ],
-    [
-      '      }\n    }\n  }\n  const result = parse(input as string, parseOptions)',
-      '      }\n      trace.restart = true\n    }\n  }\n  const result = parse(input as string, parseOptions)',
-    ],
-    [
-      '    const result = tryFast(input, parseOptions)\n    if (result === UNSUPPORTED) return peggyParse(input, parseOptions)\n    return result',
-      "    const diag: Diag = {}\n    const result = tryFast(input, parseOptions, diag)\n    trace.diag = diag\n    if (result === UNSUPPORTED) { trace.final = 'peggy'; return peggyParse(input, parseOptions) }\n    trace.final = 'full'\n    return result",
-    ],
-  ]
+// First word of the statement after leading /* */ comments, upper-cased. Used only for grouping.
+const statementKind = (sql: string): string => {
+  const body = sql.trim().replace(/^(\/\*[\s\S]*?\*\/\s*)+/, '')
+  const m = /^([A-Za-z]+)/.exec(body)
+  return m ? m[1].toUpperCase() : '(none)'
+}
+
+type Patch = [string, string]
+
+const TRACE_INIT = 'var __routeTrace = { final: null, writes: 0, restart: false };\n'
+const TRACE_EXPORT = '\nexport { __routeTrace, parsers };\n'
+
+// Both patch sets: the SELECT attempt and the ast-only success.
+const SHARED: Patch[] = [
+  [
+    '      const body = parseSelectAstOnly(stripped.text);',
+    '      const body = parseSelectAstOnly(stripped.text);\n      if (body === RESTART) __routeTrace.restart = true;',
+  ],
+  [
+    '      if (body !== RESTART) {\n        const ast = selectAst(body);',
+    '      if (body !== RESTART) {\n        __routeTrace.final = "ast-only";\n        __routeTrace.writes += 1;\n        const ast = selectAst(body);',
+  ],
+]
+
+// Candidate bundles: astOnly calls tryFastRoute directly for writes and restarted SELECTs.
+const CANDIDATE_ANCHOR = '    const fast = tryFastRoute(input, parseOptions, void 0, false);\n    if (fast !== UNSUPPORTED) return fast.ast;'
+const CANDIDATE: Patch[] = [[
+  CANDIDATE_ANCHOR,
+  '    const fast = tryFastRoute(input, parseOptions, void 0, false);\n    __routeTrace.writes += 1;\n    __routeTrace.final = fast !== UNSUPPORTED ? "full" : "peggy";\n    if (fast !== UNSUPPORTED) return fast.ast;',
+]]
+
+// Release bundle: astOnly falls through to parse, which is the wrapMysql parse function.
+const CONTROL: Patch[] = [[
+  '    const result = tryFast(input, parseOptions);\n    if (result === UNSUPPORTED) return peggyParse(input, parseOptions);',
+  '    const result = tryFast(input, parseOptions);\n    __routeTrace.writes += 1;\n    __routeTrace.final = result === UNSUPPORTED ? "peggy" : "full";\n    if (result === UNSUPPORTED) return peggyParse(input, parseOptions);',
+]]
+
+function applyPatches(label: string, input: string, patches: Patch[]): string {
+  let text = input
   for (const [from, to] of patches) {
     const count = text.split(from).length - 1
-    if (count !== 1) throw new Error(`instrumentation patch matched ${count} times: ${from.slice(0, 60)}`)
+    if (count !== 1) throw new Error(`${label} instrumentation patch matched ${count} times: ${from.slice(0, 60)}`)
     text = text.replace(from, () => to)
   }
-  writeFileSync(file, text)
-  const esbuild = path.join(PKG_DIR, 'node_modules', '.bin', 'esbuild')
-  execFileSync(esbuild, [file, '--bundle', '--format=esm', '--platform=node', '--log-level=warning', `--outfile=${BUNDLE}`], {
-    cwd: PKG_DIR,
-    encoding: 'utf8',
-    timeout: 120000,
-  })
+  return text
 }
 
-interface Trace { final: string | null, restart: boolean, diag: { reason?: string, pos?: number | null, token?: string | null } | null }
-interface MysqlWrap {
-  (input: string, parseOptions?: unknown): unknown
-  astOnly(input: string, parseOptions?: unknown): unknown
+function instrumentBundle(build: string, text: string): string {
+  const candidateCount = text.split(CANDIDATE_ANCHOR).length - 1
+  if (candidateCount > 1) throw new Error(`candidate anchor matched ${candidateCount} times`)
+  const set = candidateCount === 1 ? CANDIDATE : CONTROL
+  const label = candidateCount === 1 ? 'candidate' : 'control'
+  const patched = applyPatches(`${label} (${path.basename(build)})`, text, [...SHARED, ...set])
+  return `${TRACE_INIT}${patched}${TRACE_EXPORT}`
 }
-interface BaselineParser { parse(sql: string, opts: unknown): unknown }
+
+type Route = 'ast-only' | 'full' | 'peggy' | 'exception'
+interface Trace { final: string | null, writes: number, restart: boolean }
+interface MysqlWrap { astOnly(input: string, parseOptions?: unknown): unknown }
+interface ControlParser { astify(sql: string, opts: unknown): unknown }
 
 interface Occurrence {
   id: string
   family: string
+  kind: string
   bytes: number
-  route: 'ast-only' | 'full' | 'peggy' | 'exception'
+  route: Route
   restart: boolean
   outcome: 'ok' | 'rejected' | 'exception'
-  reason: string | null
-  pos: number | null
-  token: string | null
+  digest: string
+}
+
+const idsOf = (list: Occurrence[]): string[] => list.map((o) => o.id)
+
+function argValue(args: string[], name: string): string | null {
+  const i = args.indexOf(name)
+  if (i < 0) return null
+  const v = args[i + 1]
+  if (!v || v.startsWith('--')) throw new Error(`${name} needs a value`)
+  return v
 }
 
 async function main(): Promise<void> {
-  const identity = JSON.parse(readFileSync(BASELINE_IDENTITY, 'utf8')) as { baseline: { sha256: string } }
-  const baselineSha = sha256(readFileSync(BASELINE_BUILD))
-  if (baselineSha !== identity.baseline.sha256) throw new Error(`baseline sha256 ${baselineSha} != identity.json`)
+  const args = process.argv.slice(2)
+  const buildArg = argValue(args, '--build')
+  if (!buildArg) throw new Error('--build <path to built mysql.mjs> is required')
+  const BUILD = path.resolve(buildArg)
+  const OUT = path.resolve(argValue(args, '--out') ?? path.join(PKG_DIR, 'bench-results', 'route'))
+
+  const buildText = readFileSync(BUILD, 'utf8')
+  const buildSha = sha256(buildText)
+  const controlSha = sha256(readFileSync(CONTROL_BUILD))
+  if (controlSha !== CONTROL_SHA256) throw new Error(`control sha256 ${controlSha} != expected ${CONTROL_SHA256}`)
 
   const frozen = readFrozenIdentity()
   const manifest = buildCorpusManifest()
   if (manifest.identitySha256 !== frozen.identitySha256) throw new Error('manifest drift')
   if (manifest.inputs.length !== EXPECTED_CALLS) throw new Error(`expected ${EXPECTED_CALLS} calls, got ${manifest.inputs.length}`)
 
-  buildInstrumentedCopy()
-  const fast = (await import(pathToFileURL(BUNDLE).href)) as {
-    default: (peggyParse: (input: string, opts?: unknown) => unknown) => MysqlWrap
-    trace: Trace
+  mkdirSync(OUT, { recursive: true })
+  const instrumentedPath = path.join(OUT, 'instrumented.mjs')
+  writeFileSync(instrumentedPath, instrumentBundle(BUILD, buildText))
+
+  const mod = (await import(pathToFileURL(instrumentedPath).href)) as {
+    __routeTrace: Trace
+    parsers: { mysql: MysqlWrap }
   }
-  const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => BaselineParser }
-  const peggy = new Parser()
-  const mysql = fast.default((sql) => peggy.parse(sql, { database: 'MySQL', includeLocations: false }))
-  const trace = fast.trace
+  const trace = mod.__routeTrace
+  const mysql = mod.parsers.mysql
+  const { Parser: Control } = (await import(pathToFileURL(CONTROL_BUILD).href)) as { Parser: new () => ControlParser }
+  const control = new Control()
 
   const occurrences: Occurrence[] = []
+  const mismatches: string[] = []
   manifest.inputs.forEach((input, index) => {
     const record = manifest.records[index]
     if (record.id !== input.id) throw new Error(`record/input order mismatch at ${index}`)
     trace.final = null
+    trace.writes = 0
     trace.restart = false
-    trace.diag = null
+
     let outcome: Occurrence['outcome'] = 'ok'
+    let value: unknown
     try {
-      mysql.astOnly(input.sql.trim(), OPTIONS)
+      value = mysql.astOnly(input.sql.trim(), OPTIONS)
     } catch {
       outcome = trace.final === 'peggy' ? 'rejected' : 'exception'
     }
-    const route: Occurrence['route'] = outcome === 'exception' || trace.final === null
-      ? 'exception'
-      : (trace.final as Occurrence['route'])
-    const reason = route === 'peggy' ? (trace.diag?.reason ?? null) : null
+    const route: Route = outcome === 'exception' || trace.final === null ? 'exception' : (trace.final as Route)
+
+    // Hook check: one route write per call that set a route, none otherwise.
+    if (trace.writes !== (trace.final === null ? 0 : 1)) {
+      throw new Error(`route hook wrote ${trace.writes} times for ${input.id} (final ${trace.final})`)
+    }
+
+    const digest = outcome === 'ok' ? digestOf(value) : 'error'
+    let controlDigest: string
+    try {
+      controlDigest = digestOf(control.astify(input.sql, CONTROL_OPTIONS))
+    } catch {
+      controlDigest = 'error'
+    }
+    if (controlDigest !== digest) mismatches.push(input.id)
+
     occurrences.push({
       id: input.id,
       family: familyOf(record.file),
+      kind: statementKind(input.sql),
       bytes: record.utf8Bytes,
       route,
       restart: trace.restart,
       outcome,
-      reason,
-      pos: route === 'peggy' ? (trace.diag?.pos ?? null) : null,
-      token: route === 'peggy' ? (trace.diag?.token ?? null) : null,
+      digest,
     })
   })
 
-  // Totals and checks. Each occurrence is counted once, duplicates included.
-  const total = occurrences.length
-  const routeTotal = occurrences.reduce((sum, o) => sum + 1, 0)
-  if (total !== EXPECTED_CALLS || routeTotal !== EXPECTED_CALLS) throw new Error(`route total ${routeTotal}, expected ${EXPECTED_CALLS}`)
-  const distinct = manifest.totals.distinctSql
+  if (mismatches.length > 0) {
+    throw new Error(`${mismatches.length} outcome(s) differ from the uninstrumented release, first ${mismatches.slice(0, 5).join(', ')}`)
+  }
   const exceptions = occurrences.filter((o) => o.route === 'exception')
   if (exceptions.length > 0) process.stderr.write(`WARNING: ${exceptions.length} fast-path exception(s), first ${exceptions[0].id}\n`)
 
+  const routeCalls = (route: Route): number => occurrences.filter((o) => o.route === route).length
+  const restartCount = (route: Route): number => occurrences.filter((o) => o.restart && o.route === route).length
+
+  // Disjoint groups: every restart goes in `restarts`, every other call goes in its route group.
+  const groupOf = (o: Occurrence): string => (o.restart ? 'restarts' : o.route)
+  const groups = new Map<string, number[]>(GROUP_ORDER.map((g) => [g, []]))
+  occurrences.forEach((o, i) => groups.get(groupOf(o))!.push(i))
+  const covered = GROUP_ORDER.flatMap((g) => groups.get(g)!)
+  if (covered.length !== EXPECTED_CALLS || new Set(covered).size !== EXPECTED_CALLS) {
+    throw new Error(`disjoint groups cover ${covered.length} entries with ${new Set(covered).size} distinct, expected ${EXPECTED_CALLS}`)
+  }
+  for (const g of GROUP_ORDER) {
+    const idx = groups.get(g)!
+    if (idx.some((v, k) => k > 0 && v <= idx[k - 1])) throw new Error(`group ${g} is out of manifest order`)
+  }
+  const idsByGroup = (g: string): string[] => idsOf(groups.get(g)!.map((i) => occurrences[i]))
+  const perKindIds: Record<string, string[]> = {}
+  const kindRouteCounts = new Map<string, number>()
+  for (const o of occurrences) kindRouteCounts.set(`${o.kind}|${o.route}`, (kindRouteCounts.get(`${o.kind}|${o.route}`) ?? 0) + 1)
+  for (const [key, count] of kindRouteCounts) {
+    if (count < MIN_KIND_ROUTE_CALLS) continue
+    const [kind, route] = key.split('|')
+    perKindIds[`kr:${kind}:${route}`] = idsOf(occurrences.filter((o) => o.kind === kind && o.route === route))
+  }
+  const grouped = GROUP_ORDER.flatMap((g) => idsByGroup(g))
+  const groupedReverse = [...GROUP_ORDER].reverse().flatMap((g) => idsByGroup(g))
+  const subsets = {
+    schema: 'node-sql-parser-route-subsets/v3',
+    manifestIdentitySha256: manifest.identitySha256,
+    buildSha256: buildSha,
+    all: idsOf(occurrences),
+    'ast-only': idsByGroup('ast-only'),
+    full: idsByGroup('full'),
+    peggy: idsByGroup('peggy'),
+    exception: idsByGroup('exception'),
+    restarts: idsByGroup('restarts'),
+    hits: idsOf(occurrences.filter((o) => o.route === 'ast-only' || o.route === 'full')),
+    declines: idsOf(occurrences.filter((o) => o.route === 'peggy')),
+    grouped,
+    'grouped-reverse': groupedReverse,
+    ...perKindIds,
+  }
+
   interface Bucket { calls: number, bytes: number, restarts: number, restartBytes: number }
   const emptyBucket = (): Bucket => ({ calls: 0, bytes: 0, restarts: 0, restartBytes: 0 })
-  const byRoute = new Map<string, Bucket>()
-  const byFamily = new Map<string, Map<string, Bucket>>()
-  const byReason = new Map<string, { calls: number, bytes: number, firstPos: number | null, firstId: string, tokens: Map<string, number> }>()
   const addTo = (bucket: Bucket, o: Occurrence): void => {
     bucket.calls += 1
     bucket.bytes += o.bytes
@@ -172,82 +263,64 @@ async function main(): Promise<void> {
       bucket.restartBytes += o.bytes
     }
   }
-  for (const o of occurrences) {
-    addTo(byRoute.get(o.route) ?? byRoute.set(o.route, emptyBucket()).get(o.route)!, o)
-    const fam = byFamily.get(o.family) ?? byFamily.set(o.family, new Map()).get(o.family)!
-    addTo(fam.get(o.route) ?? fam.set(o.route, emptyBucket()).get(o.route)!, o)
-    if (o.reason !== null) {
-      const entry = byReason.get(o.reason) ?? byReason.set(o.reason, { calls: 0, bytes: 0, firstPos: o.pos, firstId: o.id, tokens: new Map() }).get(o.reason)!
-      entry.calls += 1
-      entry.bytes += o.bytes
-      const token = o.token ?? '(none)'
-      entry.tokens.set(token, (entry.tokens.get(token) ?? 0) + 1)
+  const bucketMap = <K>(keyOf: (o: Occurrence) => K): Map<K, Bucket> => {
+    const out = new Map<K, Bucket>()
+    for (const o of occurrences) {
+      const key = keyOf(o)
+      const bucket = out.get(key) ?? out.set(key, emptyBucket()).get(key)!
+      addTo(bucket, o)
     }
+    return out
   }
+  const byRoute = bucketMap((o) => o.route)
+  const byKindRoute = bucketMap((o) => `${o.kind}|${o.route}`)
+  const byFamily = bucketMap((o) => `${o.family}|${o.route}`)
+  const byRouteRestart = bucketMap((o) => `${o.route}|${o.restart ? 'restart' : 'direct'}`)
+  const byKindRouteRestart = bucketMap((o) => `${o.kind}|${o.route}|${o.restart ? 'restart' : 'direct'}`)
+
   const sumRoute = [...byRoute.values()].reduce((s, b) => s + b.calls, 0)
   if (sumRoute !== EXPECTED_CALLS) throw new Error(`route buckets sum to ${sumRoute}`)
 
-  // Partition for timing: the four lists below are disjoint and cover every occurrence.
-  // `restarts` holds every call that restarted, whatever its final route. `hits` and `declines`
-  // are the fast-hit and Peggy lists used by subset-timing.mts.
-  const idsWhere = (pick: (o: Occurrence) => boolean): string[] => occurrences.filter(pick).map((o) => o.id)
-  const subsets = {
-    schema: 'node-sql-parser-route-subsets/v1',
-    manifestIdentitySha256: manifest.identitySha256,
-    'ast-only': idsWhere((o) => o.route === 'ast-only' && !o.restart),
-    full: idsWhere((o) => o.route === 'full' && !o.restart),
-    peggy: idsWhere((o) => o.route === 'peggy' && !o.restart),
-    restarts: idsWhere((o) => o.restart),
-    hits: idsWhere((o) => o.route === 'ast-only' || o.route === 'full'),
-    declines: idsWhere((o) => o.route === 'peggy'),
-  }
-  const partitionSize = subsets['ast-only'].length + subsets.full.length + subsets.peggy.length + subsets.restarts.length
-  if (partitionSize !== EXPECTED_CALLS) throw new Error(`timing partition covers ${partitionSize}, expected ${EXPECTED_CALLS}`)
-  const subsetsOut = subsets
-
+  const bucketJson = (map: Map<string, Bucket>): Record<string, Bucket> => Object.fromEntries(map)
   const report = {
-    schema: 'node-sql-parser-route-report/v1',
+    schema: 'node-sql-parser-route-report/v3',
     manifestIdentitySha256: manifest.identitySha256,
-    calls: total,
-    distinctSql: distinct,
+    calls: occurrences.length,
+    distinctSql: manifest.totals.distinctSql,
     totalUtf8Bytes: manifest.totals.totalUtf8Bytes,
-    baselineSha256: baselineSha,
-    instrumentation: 'bench-results/route/src copy of src/mysql-fast.ts with trace patches; production src not changed',
-    assumption: 'trim() then astOnly(sql, { includeLocations: false }), matching difftest/subset-timing.mts classification',
-    routes: Object.fromEntries([...byRoute.entries()]),
-    families: Object.fromEntries([...byFamily.entries()].map(([f, m]) => [f, Object.fromEntries(m)])),
-    reasons: Object.fromEntries([...byReason.entries()].map(([r, e]) => [r, { calls: e.calls, bytes: e.bytes, firstPos: e.firstPos, firstId: e.firstId, tokens: Object.fromEntries(e.tokens) }])),
+    buildSha256: buildSha,
+    controlSha256: controlSha,
+    instrumentation: 'text patches on a copy of the build (instrumented.mjs in the output directory); build sources not read',
+    assumption: 'parsers.mysql.astOnly(sql.trim(), { includeLocations: false }) on the instrumented copy; control astify(raw sql, { database: MySQL }) on the release build',
+    outcomeCheck: { compared: occurrences.length, mismatches: 0 },
+    hookCheck: 'one route write per call that set a route; zero for exceptions before a route',
+    routeCounts: Object.fromEntries(['ast-only', 'full', 'peggy', 'exception'].map((r) => [r, routeCalls(r as Route)])),
+    restartCounts: { full: restartCount('full'), peggy: restartCount('peggy') },
+    groupCounts: Object.fromEntries(GROUP_ORDER.map((g) => [g, groups.get(g)!.length])),
+    routes: bucketJson(byRoute),
+    routeRestart: bucketJson(byRouteRestart),
+    kindRoute: bucketJson(byKindRoute),
+    kindRouteRestart: bucketJson(byKindRouteRestart),
+    families: bucketJson(byFamily),
     occurrences,
   }
-  writeFileSync(path.join(ROUTE_DIR, 'route-report.json'), `${JSON.stringify(report)}\n`)
-  writeFileSync(path.join(ROUTE_DIR, 'subsets.json'), `${JSON.stringify(subsetsOut, null, 2)}\n`)
+  writeFileSync(path.join(OUT, 'route-report.json'), `${JSON.stringify(report)}\n`)
+  writeFileSync(path.join(OUT, 'subsets.json'), `${JSON.stringify(subsets, null, 2)}\n`)
 
-  const pct = (n: number): string => `${((100 * n) / total).toFixed(2)}%`
+  const pct = (n: number): string => `${((100 * n) / occurrences.length).toFixed(2)}%`
   const lines: string[] = []
-  lines.push(`calls ${total} (distinct SQL ${distinct}), bytes ${manifest.totals.totalUtf8Bytes}, manifest ${manifest.identitySha256.slice(0, 12)}`)
+  lines.push(`build ${buildSha.slice(0, 12)} ${path.basename(BUILD)}, calls ${occurrences.length} (distinct SQL ${manifest.totals.distinctSql}), bytes ${manifest.totals.totalUtf8Bytes}, manifest ${manifest.identitySha256.slice(0, 12)}`)
+  lines.push('outcome digests match the uninstrumented release for every call; one route hook write per routed call')
   lines.push('route        calls      share   bytes        restarts  restart bytes')
-  for (const route of ['ast-only', 'full', 'peggy', 'exception']) {
+  for (const route of ['ast-only', 'full', 'peggy', 'exception'] as Route[]) {
     const b = byRoute.get(route) ?? emptyBucket()
     lines.push(`${route.padEnd(12)} ${String(b.calls).padStart(6)}  ${pct(b.calls).padStart(7)}  ${String(b.bytes).padStart(10)}  ${String(b.restarts).padStart(8)}  ${String(b.restartBytes).padStart(10)}`)
   }
   lines.push('')
-  lines.push('family                 route        calls  bytes')
-  for (const [fam, m] of [...byFamily.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    for (const route of ['ast-only', 'full', 'peggy', 'exception']) {
-      const b = m.get(route)
-      if (!b) continue
-      lines.push(`${fam.padEnd(22)} ${route.padEnd(12)} ${String(b.calls).padStart(6)} ${String(b.bytes).padStart(9)}`)
-    }
-  }
-  lines.push('')
-  lines.push('top decline reasons (Peggy calls, by count)')
-  const reasons = [...byReason.entries()].sort((a, b) => b[1].calls - a[1].calls).slice(0, TOP_REASONS)
-  for (const [reason, e] of reasons) {
-    const topToken = [...e.tokens.entries()].sort((a, b) => b[1] - a[1])[0]
-    lines.push(`  ${reason.padEnd(28)} calls ${String(e.calls).padStart(6)}  bytes ${String(e.bytes).padStart(9)}  first pos ${e.firstPos ?? '-'}  top token ${topToken ? JSON.stringify(topToken[0]) : '-'}`)
-  }
+  lines.push('disjoint groups (restarts counted once, in their own group)')
+  for (const g of GROUP_ORDER) lines.push(`  ${g.padEnd(12)} ${String(groups.get(g)!.length).padStart(6)}`)
   console.log(lines.join('\n'))
-  console.log(`wrote ${path.relative(PKG_DIR, path.join(ROUTE_DIR, 'route-report.json'))} and subsets.json`)
+  console.log(`wrote ${path.join(OUT, 'route-report.json')}, subsets.json and instrumented.mjs`)
 }
 
 await main()

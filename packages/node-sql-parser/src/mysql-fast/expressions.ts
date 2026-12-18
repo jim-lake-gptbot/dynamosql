@@ -1,4 +1,4 @@
-import { QSEP } from './ast'
+import { QSEP, escData } from './ast'
 import { NO_MATCH, binaryNode, unaryNode, quotedOrPlain } from './ast'
 import type { CollateNode, DoubleQuoteStringNode, Expr, ExprResult, NoMatch, StringNode } from './ast'
 import type { ParseContext } from './context'
@@ -377,11 +377,46 @@ function parseLikeRight(p: ParseContext, left: Expr, operator: string): ExprResu
   p.index += 1
   const suffix = parseCollateSuffix(p)
   if (suffix === NO_MATCH) return NO_MATCH
-  if (isWord(p.current(), 'ESCAPE')) return p.fail('like-escape', p.current())
+  let escape: LikeEscape | null = null
+  if (isWord(p.current(), 'ESCAPE')) {
+    // Peggy attaches ESCAPE only to LIKE and NOT LIKE with a single-quoted pattern and no COLLATE.
+    if (operator === 'SOUNDS LIKE' || pattern.kind !== 'string' || suffix !== null) return p.fail('like-escape', p.current())
+    const parsed = parseLikeEscape(p)
+    if (parsed === NO_MATCH) return NO_MATCH
+    escape = parsed
+  }
   const right = (pattern.kind === 'string'
     ? withSuffix({ type: 'single_quote_string', value: pattern.value } as StringNode, suffix)
     : withSuffix({ type: 'double_quote_string', value: pattern.value } as DoubleQuoteStringNode, suffix)) as unknown as Expr
+  if (escape !== null) (right as unknown as { escape: LikeEscape }).escape = escape
   return binaryNode(operator, left, right)
+}
+
+// The ESCAPE clause after a LIKE pattern. Peggy's escape_op takes one single-quoted string or NULL,
+// and the node is { type: 'ESCAPE', value }. Any other value declines. So does a following token that
+// the operator loops could extend. AND, OR, XOR, && and || end the clause, as they do in Peggy.
+type LikeEscape = { type: 'ESCAPE', value: { type: 'single_quote_string', value: string } | { type: 'null', value: null } }
+
+function parseLikeEscape(p: ParseContext): LikeEscape | NoMatch {
+  const value = p.peekAt(1)
+  let escapeValue: LikeEscape['value']
+  if (value !== undefined && value.kind === 'string') {
+    // MySQL 8.4 accepts only an empty or one-character escape (ERROR 1210 otherwise). Decline a longer
+    // string so Peggy decides.
+    if ([...value.value].length > 1) return p.fail('like-escape', value)
+    escapeValue = { type: 'single_quote_string', value: value.value }
+  } else if (value !== undefined && isWord(value, 'NULL')) {
+    escapeValue = { type: 'null', value: null }
+  } else {
+    return p.fail('like-escape', value ?? null)
+  }
+  const next = p.peekAt(2)
+  const ends = isWord(next, 'AND') || isWord(next, 'OR') || isOp(next, '||') || isWord(next, 'XOR') || isOp(next, '&&')
+  if (next !== undefined && !ends && (next.kind === 'string' || next.kind === 'dq' || isWord(next, 'COLLATE') || mayExtend(next))) {
+    return p.fail('like-escape', next)
+  }
+  p.index += 2
+  return { type: 'ESCAPE', value: escapeValue }
 }
 
 // The right operand of LIKE when it is not a string literal: a column ref, function call, NULL or
@@ -726,17 +761,17 @@ function parseColumnRef(p: ParseContext): ExprResult {
   if (collate === NO_MATCH) return NO_MATCH
   const column = parts[parts.length - 1].text
   if (parts.length === 1) {
-    if (p.collectMeta) p.addColumnEntry(`select${QSEP}null${QSEP}${column}`)
+    if (p.collectMeta) p.addColumnEntry(`select${QSEP}null${QSEP}${escData(column)}`)
     return { type: 'column_ref', table: null, column, collate }
   }
   if (parts.length === 2) {
-    p.addColumnEntry(`select${QSEP}${parts[0].text}${QSEP}${column}`)
+    p.addColumnEntry(`select${QSEP}${escData(parts[0].text)}${QSEP}${escData(column)}`)
     return { type: 'column_ref', table: quotedOrPlain(parts[0]), column, collate }
   }
   // finishColumnList reads the first part as the qualifier of a three-part entry and declines an
   // Object.prototype member there. The AST-only route keeps no entries, so it restarts here.
   if (!p.collectMeta && OBJECT_PROTOTYPE_NAMES.has(parts[0].text)) return p.fail('ast-only', first)
-  p.addColumnEntry(`select${QSEP}${parts[0].text}${QSEP}${parts[1].text}${QSEP}${column}`)
+  p.addColumnEntry(`select${QSEP}${escData(parts[0].text)}${QSEP}${escData(parts[1].text)}${QSEP}${escData(column)}`)
   return { type: 'column_ref', db: quotedOrPlain(parts[0]), table: quotedOrPlain(parts[1]), column, collate }
 }
 

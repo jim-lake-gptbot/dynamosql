@@ -11,6 +11,7 @@ import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import {
   APPROVALS_PATH,
+  checkCorpusOracles,
   checkCorrections,
   loadApprovals,
   type Approval,
@@ -140,6 +141,61 @@ test('loadApprovals rejects a duplicated entry in the committed file', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Checked mode must fail closed: a missing, unparseable or wrong-schema approvals file throws,
+// so no caller can treat an unreadable file as an empty pin list.
+function withTempFile(contents: string | null, fn: (file: string) => void): void {
+  const dir = mkdtempSync(path.join(tmpdir(), 'checked-selftest-'));
+  try {
+    const file = path.join(dir, 'approved-corrections.json');
+    if (contents !== null) writeFileSync(file, contents);
+    fn(file);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('checked mode fails closed when the approvals file is missing', () => {
+  withTempFile(null, (file) => {
+    assert.throws(() => loadApprovals(file), /ENOENT/);
+  });
+});
+
+test('checked mode fails closed on invalid JSON in the approvals file', () => {
+  withTempFile('{"schema": "node-sql-parser-approved-corrections/v1", "approvals": [', (file) => {
+    assert.throws(() => loadApprovals(file), SyntaxError);
+  });
+});
+
+test('checked mode fails closed on a wrong schema', () => {
+  withTempFile(JSON.stringify({ schema: 'node-sql-parser-approved-corrections/v0', approvals: [] }), (file) => {
+    assert.throws(() => loadApprovals(file), /unexpected schema/);
+  });
+});
+
+test('checked mode fails closed when approvals is not an array', () => {
+  withTempFile(JSON.stringify({ schema: 'node-sql-parser-approved-corrections/v1', approvals: {} }), (file) => {
+    assert.throws(() => loadApprovals(file), /approvals must be an array/);
+  });
+});
+
+// Strict comparison must work with no approvals file at all. It passes an empty pin list, so
+// it never reads bench/approved-corrections.json.
+test('strict corpus comparison passes with no pins and no approvals file', () => {
+  const line = '{"id":"a","ok":true,"result":1}';
+  const result = checkCorpusOracles({ lines: [line] }, { lines: [line] }, () => 'SELECT 1', []);
+  assert.equal(result.comparison.differingIds, 0);
+  assert.equal(result.check.raw, 0);
+  assert.equal(result.passed, true);
+});
+
+test('checked corpus comparison with an empty pin list rejects a difference', () => {
+  const baseline = { lines: ['{"id":"a","ok":true,"result":1}'] };
+  const candidate = { lines: ['{"id":"a","ok":true,"result":2}'] };
+  const result = checkCorpusOracles(baseline, candidate, () => 'SELECT 1', []);
+  assert.equal(result.passed, false);
+  assert.equal(result.check.unexplained, 1);
 });
 
 test('the frozen baseline oracle has 25,610 calls with 7 errors', () => {

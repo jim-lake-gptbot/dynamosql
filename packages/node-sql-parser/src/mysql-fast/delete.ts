@@ -1,5 +1,5 @@
 import { QSEP } from './ast'
-import { NO_MATCH } from './ast'
+import { NO_MATCH, escData } from './ast'
 import type { ColumnListEntry, Expr, ExprResult, LimitNode, NoMatch, OrderByItem } from './ast'
 import { ParseContext } from './context'
 import { TokenStream, isWord } from './tokens'
@@ -45,7 +45,7 @@ function checkQualifiers(p: ParseContext, table: string, alias: string | null): 
   for (const entry of p.columnList) {
     const parts = entry.split(QSEP)
     if (parts.length !== 3) return p.fail('column-shape', null)
-    if (parts[1] === 'null' || parts[1] === table || parts[1] === alias) continue
+    if (parts[1] === 'null' || parts[1] === escData(table) || (alias !== null && parts[1] === escData(alias))) continue
     return p.fail('qualified-column', null)
   }
   return null
@@ -57,7 +57,7 @@ function rewriteAliasQualifiers(p: ParseContext, table: string, alias: string): 
   const rewritten: string[] = []
   for (const entry of p.columnList) {
     const parts = entry.split(QSEP)
-    const next = parts[1] === alias ? `${parts[0]}${QSEP}${table}${QSEP}${parts[2]}` : entry
+    const next = parts[1] === escData(alias) ? `${parts[0]}${QSEP}${escData(table)}${QSEP}${parts[2]}` : entry
     if (!rewritten.includes(next)) rewritten.push(next)
   }
   p.columnList.length = 0
@@ -112,7 +112,7 @@ function parseDeleteStatement(p: ParseContext): DeleteParse | NoMatch {
     limit,
   }
   // Peggy's columnList for DELETE lists the WHERE and ORDER BY references, then the table name.
-  p.addColumnEntry(`delete${QSEP}${name.table}${QSEP}(.*)`)
+  p.addColumnEntry(`delete${QSEP}${escData(name.table)}${QSEP}(.*)`)
   return {
     tableList: [`delete::${name.db}::${name.table}`],
     columnList: p.columnList,

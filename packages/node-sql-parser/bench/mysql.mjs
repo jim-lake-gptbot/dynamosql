@@ -49,7 +49,7 @@ import {
   readFrozenIdentity,
 } from './manifest.mjs';
 import { outcomeCounts, parseRaw, readOracleFile, sweepToFile } from './oracle.mjs';
-import { checkCorpusOracles } from './checked-corrections.mts';
+import { checkCorpusOracles, loadScopedApprovals } from './checked-corrections.mts';
 import { familyOf } from './corpus.mjs';
 import { EDGE_FIXTURES_PATH, loadEdgeFixtures, runEdgeCases } from './edge-cases.mjs';
 
@@ -581,7 +581,7 @@ function corpusSqlFor(id) {
   return corpusSqlById.get(id);
 }
 
-function comparisonReport({ baselinePath, candidateBuild, candidateOut }) {
+function comparisonReport({ baselinePath, candidateBuild, candidateOut, checked }) {
   ensureBaselineOracle();
   const metaPath = baselinePath.replace(/\.jsonl$/, '.meta.json');
   const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
@@ -601,7 +601,9 @@ function comparisonReport({ baselinePath, candidateBuild, candidateOut }) {
   }
   // Strict and checked share one comparator. Strict requires zero differing IDs; checked
   // requires every difference to match a pin in bench/approved-corrections.json.
-  const { comparison, check, accounted, passed: checkedPassed } = checkCorpusOracles(baseline, candidate, corpusSqlFor);
+  // Pins are read only in checked mode. Strict mode never opens bench/approved-corrections.json.
+  const pins = checked ? loadScopedApprovals('corpus') : [];
+  const { comparison, check, accounted, passed: checkedPassed } = checkCorpusOracles(baseline, candidate, corpusSqlFor, pins);
   const passed = comparison.sequenceMatch && comparison.differingIds === 0;
   const report = {
     passed,
@@ -648,6 +650,7 @@ function compareMode() {
     baselinePath: path.resolve(flags['--baseline'] ?? BASELINE_PATH),
     candidateBuild: candidate.path,
     candidateOut: path.resolve(flags['--candidate-out'] ?? CANDIDATE_PATH),
+    checked: flags['--checked'],
   });
   console.log(JSON.stringify(report, null, 2));
   process.exitCode = (flags['--checked'] ? report.checked.passed : passed) ? 0 : 1;
@@ -860,6 +863,7 @@ function timingMode(flags) {
     baselinePath: BASELINE_PATH,
     candidateBuild: candidate.path,
     candidateOut: CANDIDATE_PATH,
+    checked: flags['--checked'],
   });
 
   const byRole = (role) => processes.filter((p) => p.role === role).sort((a, b) => a.pair - b.pair);

@@ -1,4 +1,4 @@
-import { QSEP } from './ast'
+import { QSEP, escData } from './ast'
 import { NO_MATCH } from './ast'
 import type { ExprResult, NoMatch } from './ast'
 import { ParseContext } from './context'
@@ -169,7 +169,7 @@ function parseAlterColumnDefault(p: ParseContext): CreateNode | NoMatch {
   if (name === NO_MATCH) return NO_MATCH
   if (isOp(p.peekAt(1), '.')) return p.fail('alter-column-qualified', p.peekAt(1))
   p.index += 1
-  p.addColumnEntry(`select${QSEP}null${QSEP}${name}`)
+  p.addColumnEntry(`select${QSEP}null${QSEP}${escData(name)}`)
   if (!isWord(p.current(), 'SET')) return p.fail('alter-action', p.current())
   p.index += 1
   if (!isWord(p.current(), 'DEFAULT')) return p.fail('alter-action', p.current())
@@ -202,7 +202,7 @@ function parseAddItem(p: ParseContext): CreateNode | NoMatch {
   const { column, definition, resource, ...opts } = cd
   const suffix = parseColumnSuffix(p)
   if (suffix === NO_MATCH) return NO_MATCH
-  if (keywordText !== null) p.addColumnEntry(`select${QSEP}null${QSEP}${keywordText}`)
+  if (keywordText !== null) p.addColumnEntry(`select${QSEP}null${QSEP}${escData(keywordText)}`)
   const action: CreateNode = { action: 'add', column, definition, resource, ...opts }
   if (keywordText !== null) action.keyword = 'COLUMN'
   action.suffix = suffix
@@ -225,7 +225,7 @@ function parseColumnSuffix(p: ParseContext): CreateNode | null | NoMatch {
     if (name === NO_MATCH) return NO_MATCH
     if (isOp(p.peekAt(1), '.')) return p.fail('alter-after-qualified', p.peekAt(1))
     p.index += 1
-    p.addColumnEntry(`select${QSEP}null${QSEP}${name}`)
+    p.addColumnEntry(`select${QSEP}null${QSEP}${escData(name)}`)
     return {
       keyword: word,
       expr: { type: 'column_ref', table: null, column: name, collate: null },
@@ -245,7 +245,7 @@ function parseChangeItem(p: ParseContext): CreateNode | NoMatch {
   if (oldName === NO_MATCH) return NO_MATCH
   if (isOp(p.peekAt(1), '.')) return p.fail('change-qualified', p.peekAt(1))
   p.index += 1
-  p.addColumnEntry(`select${QSEP}null${QSEP}${oldName}`)
+  p.addColumnEntry(`select${QSEP}null${QSEP}${escData(oldName)}`)
   const cd = parseColumn(p, true)
   if (cd === NO_MATCH) return NO_MATCH
   const { column, definition, resource, ...opts } = cd
@@ -280,7 +280,7 @@ function parseDropItem(p: ParseContext): CreateNode | NoMatch {
   if (name === NO_MATCH) return NO_MATCH
   if (isOp(p.peekAt(1), '.')) return p.fail('alter-drop-qualified', p.peekAt(1))
   p.index += 1
-  p.addColumnEntry(`select${QSEP}null${QSEP}${name}`)
+  p.addColumnEntry(`select${QSEP}null${QSEP}${escData(name)}`)
   return {
     action: 'drop',
     column: { type: 'column_ref', table: null, column: name, collate: null },
@@ -357,7 +357,7 @@ function parseDescStatement(p: ParseContext): DescParse | NoMatch {
       if (name === NO_MATCH) return NO_MATCH
       if (isOp(p.peekAt(1), '.')) return p.fail('desc-column-qualified', p.peekAt(1))
       p.index += 1
-      p.addColumnEntry(`select${QSEP}null${QSEP}${name}`)
+      p.addColumnEntry(`select${QSEP}null${QSEP}${escData(name)}`)
       column = { type: 'column_ref', table: null, column: name, collate: null }
     }
   }

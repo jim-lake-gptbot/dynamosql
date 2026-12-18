@@ -223,20 +223,26 @@ function stripClientWrapping(input: string): Stripped | null {
 }
 
 export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): FastResult | TerminatedResult | Unsupported {
+  return tryFastRoute(input, parseOptions, diag, true)
+}
+
+// Shared body of tryFast. With publicLists false, the top-level columnList keeps its internal
+// QSEP form. Only astOnly passes false, and it reads the ast alone. Every other decision is the same.
+function tryFastRoute(input: unknown, parseOptions: unknown, diag: Diag | undefined, publicLists: boolean): FastResult | TerminatedResult | Unsupported {
   if (typeof input !== 'string') return declineWith(diag, 'not-string', null, null)
   if (!isDefaultOptions(parseOptions)) return declineWith(diag, 'options', null, null)
   const stripped = stripClientWrapping(input)
   if (stripped === null) return declineWith(diag, 'comment', null, null)
-  const result = tryFastStatement(stripped.text, diag)
+  const result = tryFastStatement(stripped.text, diag, publicLists)
   if (result === UNSUPPORTED || !stripped.terminated) return result
   return { ...result, ast: [result.ast] } as TerminatedResult
 }
 
 // Every statement result leaves here. Internal columnList entries are QSEP-joined; the public
 // result uses `::` and drops duplicates by that text.
-function tryFastStatement(input: string, diag?: Diag): FastResult | Unsupported {
+function tryFastStatement(input: string, diag: Diag | undefined, publicLists: boolean): FastResult | Unsupported {
   const result = tryFastStatementInner(input, diag)
-  if (result === UNSUPPORTED || !('columnList' in result)) return result
+  if (!publicLists || result === UNSUPPORTED || !('columnList' in result)) return result
   result.columnList = publicColumnList(result.columnList)
   return result
 }
@@ -408,7 +414,7 @@ function tryTransaction(input: string, diag?: Diag): TransactionResult | Unsuppo
 // without building the column and table lists, which astify discards. Anything else, including
 // every input the AST-only route cannot finish, goes through the full `parse` unchanged, so the
 // result is always the `ast` that `parse` would return.
-function astOnly(input: unknown, parseOptions: unknown, parse: PeggyParser['parse']): unknown {
+function astOnly(input: unknown, parseOptions: unknown, peggyParse: PeggyParser['parse']): unknown {
   if (typeof input === 'string' && isDefaultOptions(parseOptions)) {
     const stripped = stripClientWrapping(input)
     if (stripped !== null && leadingKeyword(stripped.text) === 'SELECT') {
@@ -418,8 +424,12 @@ function astOnly(input: unknown, parseOptions: unknown, parse: PeggyParser['pars
         return stripped.terminated ? [ast] : ast
       }
     }
+    // Writes and restarted SELECTs: the fast parser runs without the top-level column list,
+    // which astify never reads. The ast is the same as the complete result.
+    const fast = tryFastRoute(input, parseOptions, undefined, false)
+    if (fast !== UNSUPPORTED) return fast.ast
   }
-  const result = parse(input as string, parseOptions) as { ast?: unknown } | null | undefined
+  const result = peggyParse(input as string, parseOptions) as { ast?: unknown } | null | undefined
   return result && result.ast
 }
 
@@ -435,6 +445,6 @@ export default function wrapMysql(peggyParse: PeggyParser['parse']): MysqlParse 
     if (result === UNSUPPORTED) return peggyParse(input, parseOptions)
     return result
   } as MysqlParse
-  parse.astOnly = (input: string, parseOptions?: unknown): unknown => astOnly(input, parseOptions, parse)
+  parse.astOnly = (input: string, parseOptions?: unknown): unknown => astOnly(input, parseOptions, peggyParse)
   return parse
 }

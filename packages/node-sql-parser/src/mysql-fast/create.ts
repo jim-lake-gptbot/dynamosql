@@ -2,7 +2,7 @@ import { NO_MATCH, isDerived, isGroup, selectAst } from './ast'
 import type { ExprResult, NoMatch, SelectAst, SelectParse } from './ast'
 import { ParseContext } from './context'
 import { TokenStream, isOp, isWord } from './tokens'
-import { parseParenSelectAt, parseSelectAt } from './select'
+import { parseParenSelectAt, parseSelectAt, parseSelectChainAt } from './select'
 import { parseTableName } from './insert'
 import { parseCreateBody } from './create-table'
 import type { CreateNode } from './create-table'
@@ -81,7 +81,7 @@ function parseCreateStatement(p: ParseContext): CreateParse | NoMatch {
   if (isOp(p.current(), '(')) return parseParenthesizedSelect(p, name, temporary, ifNotExists, asKeyword)
   if (!isWord(p.current(), 'SELECT')) return p.fail('create-select', p.current())
   // The select reads to the end of the input, so the statement must end after it.
-  const body = parseSelectAt(p.stream, p.index)
+  const body = parseSelectChainAt(p.stream, p.index)
   if ('decline' in body) {
     if (!p.decline) p.decline = body.decline
     return NO_MATCH

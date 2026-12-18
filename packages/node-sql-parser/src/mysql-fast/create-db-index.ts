@@ -1,4 +1,4 @@
-import { QSEP } from './ast'
+import { QSEP, escData } from './ast'
 import { NO_MATCH } from './ast'
 import type { NoMatch } from './ast'
 import type { ParseContext } from './context'
@@ -153,7 +153,7 @@ function parseIndexColumn(p: ParseContext): CreateIndexColumn | NoMatch {
     orderBy = 'desc'
     p.index += 1
   }
-  p.addColumnEntry(`select${QSEP}null${QSEP}${column}`)
+  p.addColumnEntry(`select${QSEP}null${QSEP}${escData(column)}`)
   return { type: 'column_ref', table: null, column, collate: null, order_by: orderBy }
 }
 

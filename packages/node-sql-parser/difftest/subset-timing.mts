@@ -17,6 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { inspect } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BASELINE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts';
 
@@ -39,6 +40,11 @@ const OPTIONS = { database: 'MySQL' };
 const WORKER_TIMEOUT_MS = 120000;
 
 const sha256File = (file: string): string => createHash('sha256').update(readFileSync(file)).digest('hex');
+const sha256Text = (text: string): string => createHash('sha256').update(text).digest('hex');
+// Same digest as bench/route-report.mts: util.inspect of the returned value, then sha256, first 16 hex.
+const digestOf = (value: unknown): string => createHash('sha256').update(inspect(value, {
+  depth: null, maxArrayLength: null, maxStringLength: null, breakLength: Infinity, compact: false,
+})).digest('hex').slice(0, 16);
 
 // Value after a flag, or null when the flag is absent.
 const argValue = (name: string): string | null => {
@@ -97,45 +103,84 @@ async function workerMain(): Promise<void> {
     if (sql === undefined) throw new Error(`id not in manifest: ${id}`);
     return sql;
   });
+  if (sqls.length === 0) throw new Error(`subset ${subset} is empty`);
 
-  let parseQuery: (sql: string) => unknown[];
+  interface Pass { ok: number, errors: number, elements: number }
+  let sweep: () => Pass;
+  let outcomeOf: (sql: string) => string;
   if (engine === 'fast-attempt') {
-    // The fast attempt alone: tryFast on the trimmed input, with no Peggy fallback. A decline throws,
-    // so it is counted as an error. Built from src/ by esbuild, outside the timed interval.
+    // Source-only tryFast cost: the fast attempt alone, with no Peggy fallback and no astify wrapper.
+    // A decline returns UNSUPPORTED and is counted in `errors`. Any exception is unexpected and
+    // propagates. Built from src/ by esbuild, outside the timed interval.
     const fastMod = (await import(pathToFileURL(await buildFastBundle()).href)) as {
       tryFast: (sql: string, opts?: unknown) => unknown, UNSUPPORTED: symbol,
     };
-    parseQuery = (sql: string): unknown[] => {
-      if (fastMod.tryFast(sql.trim(), PARSE_OPTIONS) === fastMod.UNSUPPORTED) throw new Error('declined');
-      return [];
+    outcomeOf = (sql: string): string => {
+      const r = fastMod.tryFast(sql.trim(), PARSE_OPTIONS);
+      return r === fastMod.UNSUPPORTED ? 'UNSUPPORTED' : digestOf(r);
+    };
+    sweep = (): Pass => {
+      let ok = 0;
+      let errors = 0;
+      for (const sql of sqls) {
+        if (fastMod.tryFast(sql.trim(), PARSE_OPTIONS) === fastMod.UNSUPPORTED) errors += 1;
+        else ok += 1;
+      }
+      return { ok, errors, elements: 0 };
     };
   } else {
     const mod = (await import(pathToFileURL(build).href)) as { Parser: new () => { astify(sql: string, opts: object): unknown } };
     const parser = new mod.Parser();
-    parseQuery = (sql: string): unknown[] => {
+    const parseQuery = (sql: string): unknown[] => {
       const result = parser.astify(sql, { ...OPTIONS });
       return Array.isArray(result) ? result : [result];
     };
+    outcomeOf = (sql: string): string => {
+      try {
+        return digestOf(parseQuery(sql));
+      } catch {
+        return 'error';
+      }
+    };
+    // A Peggy rejection is a real outcome for astify, so it is counted as an error here.
+    sweep = (): Pass => {
+      let ok = 0;
+      let errors = 0;
+      let elements = 0;
+      for (const sql of sqls) {
+        try {
+          elements += parseQuery(sql).length;
+          ok += 1;
+        } catch {
+          errors += 1;
+        }
+      }
+      return { ok, errors, elements };
+    };
   }
 
-  interface Pass { ok: number, errors: number, elements: number }
-  const sweep = (): Pass => {
-    let ok = 0;
-    let errors = 0;
-    let elements = 0;
-    for (const sql of sqls) {
-      try {
-        elements += parseQuery(sql).length;
-        ok += 1;
-      } catch {
-        errors += 1;
-      }
-    }
-    return { ok, errors, elements };
-  };
+  // Fixed expectation for the fast attempt: classify each ID once, outside timing, with the same
+  // tryFast call the sweep uses. Every pass must then report exactly that many declines.
+  let expectedFastErrors = -1;
+  if (engine === 'fast-attempt') {
+    const classifier = (await import(pathToFileURL(await buildFastBundle()).href)) as {
+      tryFast: (sql: string, opts?: unknown) => unknown, UNSUPPORTED: symbol,
+    };
+    expectedFastErrors = sqls.filter((sql) => classifier.tryFast(sql.trim(), PARSE_OPTIONS) === classifier.UNSUPPORTED).length;
+  }
 
   const now = (): number => Number(process.hrtime.bigint()) / 1e6;
-  for (let w = 0; w < WARMUP_PASSES; w += 1) sweep();
+  // Each pass must account for every call once. On the fast attempt, it must also decline exactly
+  // the IDs counted before timing. The check is a comparison on the pass result, made outside the
+  // per-call loop.
+  const checkPass = (pass: Pass): Pass => {
+    if (pass.ok + pass.errors !== sqls.length) throw new Error(`pass counts ${pass.ok}+${pass.errors} != ${sqls.length} calls`);
+    if (engine === 'fast-attempt' && pass.errors !== expectedFastErrors) {
+      throw new Error(`fast attempt declined ${pass.errors}, expected ${expectedFastErrors} (classified before timing)`);
+    }
+    return pass;
+  };
+  for (let w = 0; w < WARMUP_PASSES; w += 1) checkPass(sweep());
 
   const samples: number[] = [];
   let firstPass: Pass | undefined;
@@ -144,13 +189,19 @@ async function workerMain(): Promise<void> {
     const start = now();
     let elapsed = 0;
     do {
-      const pass = sweep();
+      const pass = checkPass(sweep());
       if (firstPass === undefined) firstPass = pass;
       passes += 1;
       elapsed = now() - start;
     } while (elapsed < MIN_SAMPLE_MS);
     samples.push(elapsed / passes);
   }
+
+  // Outcome checksum, computed after timing. Sorted by ID, so any group order gives the same value.
+  const outcomeLines = ids.map((id, i) => `${id}\t${outcomeOf(sqls[i])}`).sort();
+  const outcomeSha256 = sha256Text(outcomeLines.join('\n'));
+  const outcomesPath = argValue('--outcomes');
+  if (outcomesPath !== null) writeFileSync(path.resolve(outcomesPath), `${outcomeLines.join('\n')}\n`);
 
   const sorted = [...samples].sort((x, y) => x - y);
   console.log(JSON.stringify({
@@ -160,6 +211,7 @@ async function workerMain(): Promise<void> {
     build,
     buildSha256: engine === 'astify' ? sha256File(build) : null,
     calls: sqls.length,
+    outcomeSha256,
     warmupPasses: WARMUP_PASSES,
     samplesMsPerPass: samples,
     medianMsPerPass: sorted[Math.floor(sorted.length / 2)],
@@ -186,13 +238,36 @@ async function explicitDriver(): Promise<void> {
   const manifest = manifestMod.assertManifestIdentity(frozen.identitySha256);
   const buildSha = build === null ? null : sha256File(path.resolve(build));
   const runs: (WorkerResult & { key: string })[] = [];
+  const outcomeDir = outPath === null ? null : `${path.resolve(outPath)}.outcomes`;
+  if (outcomeDir !== null) mkdirSync(outcomeDir, { recursive: true });
   for (const [index, subset] of subsetNames.entries()) {
     const args = ['--import', 'tsx', SELF, '--worker', '--role', role, '--subset', subset, '--engine', engine, '--ids', path.resolve(idsPath)];
     if (build !== null) args.push('--build', path.resolve(build));
+    if (outcomeDir !== null) args.push('--outcomes', path.join(outcomeDir, `${index}-${subset}.tsv`));
     const out = execFileSync(process.execPath, args, { cwd: PKG_DIR, encoding: 'utf8', timeout: WORKER_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
     const result = JSON.parse(out) as WorkerResult;
     runs.push({ key: String(index), ...result });
     console.error(`${subset} (${engine}): ${result.medianMsPerPass.toFixed(2)} ms/pass over ${result.calls} calls`);
+  }
+  // Outcome consistency: an ID that appears in several subsets must have one outcome everywhere.
+  // Outcomes are checked outside timing, from the files each worker wrote after sampling.
+  let outcomeConsistent: boolean | null = null;
+  if (outcomeDir !== null) {
+    const seen = new Map<string, string>();
+    let consistent = true;
+    for (const [index, subset] of subsetNames.entries()) {
+      const lines = readFileSync(path.join(outcomeDir, `${index}-${subset}.tsv`), 'utf8').split('\n').filter(Boolean);
+      for (const line of lines) {
+        const tab = line.indexOf('\t');
+        const id = line.slice(0, tab);
+        const outcome = line.slice(tab + 1);
+        const prior = seen.get(id);
+        if (prior === undefined) seen.set(id, outcome);
+        else if (prior !== outcome) consistent = false;
+      }
+    }
+    outcomeConsistent = consistent;
+    if (!consistent) throw new Error('an ID has different outcomes across subsets');
   }
   const summary = {
     schema: 'node-sql-parser-subset-timing-explicit/v1',
@@ -201,6 +276,7 @@ async function explicitDriver(): Promise<void> {
     buildSha256: buildSha,
     idsFile: path.resolve(idsPath),
     protocol: { warmupPasses: WARMUP_PASSES, samples: SAMPLES, minSampleMs: MIN_SAMPLE_MS, unit: 'ms per original pass' },
+    outcomeConsistent,
     runs: runs.map(({ key, ...rest }) => ({ key, ...rest })),
     msPerPass: Object.fromEntries(runs.map((r) => [r.subset, r.medianMsPerPass])),
   };
@@ -218,6 +294,7 @@ interface WorkerResult {
   build: string,
   buildSha256: string,
   calls: number,
+  outcomeSha256: string,
   warmupPasses: number,
   samplesMsPerPass: number[],
   medianMsPerPass: number,

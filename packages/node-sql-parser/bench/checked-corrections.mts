@@ -224,10 +224,12 @@ export function loadScopedApprovals(scope: Scope): Approval[] {
 }
 
 // Corpus-level check of two oracle files. Uses the same comparator as the strict gate.
+// The caller supplies the corpus pins, so strict callers pass none and never read the file.
 export function checkCorpusOracles(
   baseline: { lines: string[] },
   candidate: { lines: string[] },
   sqlFor: (id: string) => string,
+  pins: Approval[],
 ) {
   const observed: Observed[] = [];
   const comparison = compareOracles(baseline, candidate, {
@@ -242,7 +244,7 @@ export function checkCorpusOracles(
       });
     },
   });
-  const check = checkCorrections('corpus', observed, loadScopedApprovals('corpus'));
+  const check = checkCorrections('corpus', observed, pins);
   const accounted = comparison.identicalIds + comparison.orderOnlyIds + comparison.differingIds === comparison.ids;
   return { comparison, check, accounted, passed: comparison.sequenceMatch && accounted && check.passed };
 }

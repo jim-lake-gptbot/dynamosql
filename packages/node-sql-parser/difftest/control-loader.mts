@@ -10,7 +10,7 @@ import { PKG_DIR } from './build-candidate.mts'
 
 export const CONTROL_FIXTURE = path.join(PKG_DIR, 'difftest', 'fixtures', 't29-control.mjs')
 
-// Must equal CONTROL_SHA256 in difftest/t29-time.mts.
+// The pin used by difftest/t29-time.mts and the control-loader checks.
 export const CONTROL_SHA256 = 'f258a4bd40830a131ca6ccf2678ce74289312138abedf242b266b0d18926a1bf'
 
 export function sha256File(file: string): string {

@@ -1,4 +1,4 @@
-import { QSEP } from './ast'
+import { QSEP, unescData } from './ast'
 import { NO_MATCH } from './ast'
 import type { ColumnListEntry, Expr, ExprResult, FromNode, NoMatch } from './ast'
 import { ParseContext } from './context'
@@ -117,7 +117,7 @@ function finishStatement(p: ParseContext, ast: ShowAst, tableName: string | null
   if (!p.atEnd()) return p.fail('trailing-token', p.current())
   if (tableName !== null && OBJECT_PROTOTYPE_NAMES.has(tableName)) return p.fail('prototype-name', null)
   for (const entry of p.columnList) {
-    const qualifier = entry.split(QSEP)[1]
+    const qualifier = unescData(entry.split(QSEP)[1])
     if (qualifier && OBJECT_PROTOTYPE_NAMES.has(qualifier)) return p.fail('prototype-name', null)
   }
   return { tableList, columnList: p.columnList, ast }

@@ -1,4 +1,4 @@
-import { NO_MATCH, QSEP, isDerived, isDual, isGroup, isJsonTable, publicColumnList, selectAst } from './ast'
+import { NO_MATCH, QSEP, escData, isDerived, isDual, isGroup, isJsonTable, publicColumnList, selectAst, unescData } from './ast'
 import type { SelectInto } from './ast'
 import type {
   ColumnNode, ColumnRefNode, DerivedNode, ExprResult, Expr, FromItem, FromNode, GroupByModifier, GroupByNode, GroupNode, JoinKeyword,
@@ -227,10 +227,10 @@ function parseStarItem(p: ParseContext): ColumnNode | NoMatch | null {
   if (!p.collectMeta && OBJECT_PROTOTYPE_NAMES.has(parts[0].text)) return p.fail('ast-only', p.current())
   p.index = index
   if (parts.length === 1) {
-    if (p.collectMeta) p.addColumnEntry(`select${QSEP}${parts[0].text}${QSEP}(.*)`)
+    if (p.collectMeta) p.addColumnEntry(`select${QSEP}${escData(parts[0].text)}${QSEP}(.*)`)
     return { expr: { type: 'column_ref', table: parts[0].text, column: '*' } as ColumnRefNode, as: null }
   }
-  if (p.collectMeta) p.addColumnEntry(`select${QSEP}${parts[0].text}${QSEP}${parts[1].text}${QSEP}(.*)`)
+  if (p.collectMeta) p.addColumnEntry(`select${QSEP}${escData(parts[0].text)}${QSEP}${escData(parts[1].text)}${QSEP}(.*)`)
   return { expr: { type: 'column_ref', db: parts[0].text, table: parts[1].text, column: '*' } as ColumnRefNode, as: null }
 }
 
@@ -243,7 +243,7 @@ function parseItem(p: ParseContext): ColumnNode | NoMatch {
   const alias = parseAlias(p)
   if (alias === NO_MATCH) return NO_MATCH
   if (p.collectMeta && (expr.type === 'single_quote_string' || expr.type === 'double_quote_string')) {
-    p.addColumnEntry(`select${QSEP}null${QSEP}${expr.value}`)
+    p.addColumnEntry(`select${QSEP}null${QSEP}${escData(expr.value)}`)
   }
   return { expr, as: alias }
 }
@@ -670,8 +670,15 @@ function parseJoinDerived(p: FastSelectParser, join: JoinKeyword, lateral = fals
   const alias = parseAlias(p)
   if (alias === NO_MATCH) return NO_MATCH
   if (alias === null) return p.fail('derived-alias', p.current())
-  // A column alias list on a derived JOIN operand is not modeled, so it declines here.
-  if (isOp(p.current(), '(')) return p.fail('derived-alias-list-join', p.current())
+  // A column alias list on a derived JOIN operand is checked by parseDerivedColumnAliases. A LATERAL
+  // operand with an alias list is not modeled, so it declines here.
+  let columnAliases: string[] | undefined
+  if (isOp(p.current(), '(')) {
+    if (lateral) return p.fail('derived-alias-list-join', p.current())
+    const names = parseDerivedColumnAliases(p, operand.expr.ast)
+    if (names === NO_MATCH) return NO_MATCH
+    columnAliases = names
+  }
   // A second derived operand is modeled only after a leading derived table. A derived operand
   // that a later join follows already declines (derived-not-last), so a join operand can only
   // be preceded by the leading table. Peggy's tableList for this operand starts with the leading
@@ -690,7 +697,9 @@ function parseJoinDerived(p: FastSelectParser, join: JoinKeyword, lateral = fals
     operand.expr.tableList = merged
   }
   // Peggy puts `prefix: 'LATERAL'` after the alias and before the join keys.
-  const joined: DerivedNode = lateral ? { expr: operand.expr, as: alias, prefix: 'LATERAL', join } : { expr: operand.expr, as: alias, join }
+  const joined: DerivedNode = lateral
+    ? { expr: operand.expr, as: alias, prefix: 'LATERAL', join }
+    : columnAliases === undefined ? { expr: operand.expr, as: alias, join } : { expr: operand.expr, as: alias, column_aliases: columnAliases, join }
   if (isWord(p.current(), 'USING')) return p.fail('derived-using', p.current())
   if (isWord(p.current(), 'ON')) {
     p.index += 1
@@ -730,8 +739,6 @@ function parseFrom(p: FastSelectParser, inDerived = false, parenClose = false): 
       }
       return [derived]
     }
-    // A column alias list on a leading derived table that a join follows is not verified, so it declines.
-    if (isDerived(derived) && derived.column_aliases !== undefined) return p.fail('derived-alias-list-join', p.current())
     leadingDerived = derived
     // The leading derived table counts as the list's one derived operand. A later derived JOIN
     // operand may follow it (see parseJoinDerived), and its tableList starts with these names.
@@ -1190,13 +1197,13 @@ function finishColumnList(p: ParseContext, from: FromItem[] | null): ColumnListE
   const entries: string[] = []
   for (const entry of p.columnList) {
     const parts = entry.split(QSEP)
-    const qualifier = parts[1]
+    const qualifier = unescData(parts[1])
     if (qualifier !== '') {
       // The grammar reads aliases from a plain object, so a qualifier that names an
       // Object.prototype member gets a prototype value there. Such input declines.
       if (OBJECT_PROTOTYPE_NAMES.has(qualifier)) return p.fail('prototype-name', null)
       const real = alias.get(qualifier)
-      if (real !== undefined && real !== qualifier) parts[1] = real
+      if (real !== undefined && real !== qualifier) parts[1] = escData(real)
     }
     entries.push(parts.join(QSEP))
   }
@@ -1334,6 +1341,12 @@ export function parseSelectAstOnly(input: string): SelectBody | typeof RESTART {
 // Parses one top-level select that starts at token index `start` and must end the input. Other
 // statements (CREATE TABLE ... AS SELECT) call this on their own stream, so the select shares it.
 // When `aliases` is given, the table aliases of the select (including subqueries) are appended to it.
+// A select body for CREATE ... AS SELECT. It accepts a UNION chain, which parseSelectAt does not.
+// A single select with no UNION gives the same result as parseSelectAt.
+export function parseSelectChainAt(stream: TokenStream, start: number): SelectParse | SelectDecline {
+  return parseUnionChain(stream, start)
+}
+
 export function parseSelectAt(stream: TokenStream, start: number, aliases?: string[]): SelectParse | SelectDecline {
   const parser = new FastSelectParser(stream)
   parser.index = start

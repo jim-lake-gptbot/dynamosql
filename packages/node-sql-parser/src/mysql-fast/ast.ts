@@ -129,17 +129,29 @@ export type ExprResult = Expr | NoMatch
 export type ColumnListEntry = string
 
 // Separator between the parts of an internal column entry (`action QSEP qualifier QSEP column`).
-// MySQL identifiers cannot contain U+0000, so splitting on it always yields whole identifiers.
-// Only the public boundary turns it back into `::`.
-export const QSEP = '\u0000'
+// A literal U+0000 in data (a string value, a name, a qualifier) is written as NUL + 'n' by escData.
+// So a NUL in an entry is always followed by 'n' (data) or 's' (separator), and splitting is unambiguous.
+// Only the public boundary turns entries back into `::`.
+export const QSEP = '\u0000s'
+const DATA_NUL = '\u0000n'
 
-// The public columnList for internal entries. Each entry's QSEP parts are joined with `::`, duplicates
-// by joined text are dropped, and the first occurrence keeps its place, as the grammar's Set does.
+// Encodes arbitrary data for use inside an internal entry. Every producer wraps each data part.
+export function escData(text: string): string {
+  return text.split('\u0000').join(DATA_NUL)
+}
+
+// Reverses escData. Consumers use it before comparing a qualifier with a raw table or alias name.
+export function unescData(text: string): string {
+  return text.split(DATA_NUL).join('\u0000')
+}
+
+// The public columnList for internal entries. Each entry's QSEP parts are unescaped and joined with `::`,
+// duplicates by joined text are dropped, and the first occurrence keeps its place, as the grammar's Set does.
 export function publicColumnList(list: readonly string[]): ColumnListEntry[] {
   const seen = new Set<string>()
   const out: ColumnListEntry[] = []
   for (const entry of list) {
-    const text = entry.split(QSEP).join('::')
+    const text = entry.split(QSEP).map(unescData).join('::')
     if (!seen.has(text)) {
       seen.add(text)
       out.push(text)

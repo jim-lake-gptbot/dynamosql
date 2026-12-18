@@ -172,6 +172,7 @@ const CATS = [
   'api-multiline',
   'api-adjacency',
   'qualifier',
+  'nul',
   'failing-control',
 ] as const
 type Cat = typeof CATS[number]
@@ -548,6 +549,42 @@ for (const c of QUALIFIER_CASES) {
   const got = run(() => candidate.astify(repro, DEFAULT_OPT))
   const gotCols = got.ok ? (got.value as { columns?: unknown }).columns : undefined
   check('qualifier', 'reproducer astify columns are signed hex with null alias', deepEq(gotCols, expectedColumns), () => diffText(got, { ok: true, value: expectedColumns }))
+}
+
+// 3k. Literal NUL characters and other data in column entries (BENCH_TODO_STATUS.md section 1). Each SQL string
+// holds real U+0000 characters. Every case compares parse and astify with the control. A case with a columnList
+// also checks the expected public list, and `fast` cases check that the AST-only route answered.
+const NUL = '\u0000'
+const NUL_CASES: { sql: string, columnList?: string[], fast?: boolean }[] = [
+  { sql: `SELECT 'a${NUL}b', 'a::b'`, columnList: [`select::null::a${NUL}b`, 'select::null::a::b'], fast: true },
+  { sql: `SELECT 'a${NUL}${NUL}b', 'a${NUL}${NUL}b', 'a${NUL}${NUL}b'`, columnList: [`select::null::a${NUL}${NUL}b`], fast: true },
+  { sql: `SELECT 'a${NUL}n', 'a\\0n', 'a${NUL}nn'`, columnList: [`select::null::a${NUL}n`, 'select::null::a\\0n', `select::null::a${NUL}nn`], fast: true },
+  { sql: "SELECT '', '', ''", columnList: ['select::null::'], fast: true },
+  { sql: "SELECT 'a`b', `t`.`a` FROM t", columnList: ['select::null::a`b', 'select::t::a'], fast: true },
+  { sql: "SELECT 'a::b', 'a::b' FROM t", columnList: ['select::null::a::b'], fast: true },
+  { sql: `SELECT 'a${NUL}b';`, columnList: [`select::null::a${NUL}b`], fast: true },
+  { sql: `SELECT 'a${NUL}b' FROM t WHERE c IN (SELECT d FROM u)` },
+  { sql: `SELECT 'a${NUL}b' FROM (SELECT 1) d` },
+]
+for (const c of NUL_CASES) {
+  compareOne('nul', c.sql, DEFAULT_OPT)
+  compareOne('nul', c.sql, NOTRIM_OPT)
+  if (c.columnList) {
+    const dP = run(() => candidate.parse(c.sql, DEFAULT_OPT))
+    const cols = dP.ok ? (dP.value as { columnList?: unknown }).columnList : undefined
+    check('nul', `parse columnList ${JSON.stringify(c.sql)}`, deepEq(cols, c.columnList), () => `expected ${JSON.stringify(c.columnList)} got ${JSON.stringify(cols)}`)
+  }
+  if (c.fast) {
+    const r = routeOf(c.sql, DEFAULT_OPT)
+    check('nul', `fast route ${JSON.stringify(c.sql)}`, r === 'ast', () => `route=${r}`)
+  }
+}
+{
+  // The derived table's inner columnList keeps the NUL entry (section 1, second case).
+  const nested = `SELECT 'a${NUL}b' FROM (SELECT 1) d`
+  const got = run(() => candidate.astify(nested, DEFAULT_OPT))
+  const inner = got.ok ? (got.value as { from?: Array<{ expr?: { columnList?: unknown } }> }).from?.[0]?.expr?.columnList : undefined
+  check('nul', 'derived table columnList keeps NUL entry', deepEq(inner, [`select::null::a${NUL}b`]), () => `got ${JSON.stringify(inner)}`)
 }
 
 // 4. Failing controls: each mutated copy must be reported as different from its original.

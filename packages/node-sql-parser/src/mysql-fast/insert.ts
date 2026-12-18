@@ -1,5 +1,5 @@
 import { QSEP } from './ast'
-import { NO_MATCH, isDerived, isDual, isGroup, isJsonTable } from './ast'
+import { NO_MATCH, isDerived, isDual, isGroup, isJsonTable, escData, unescData } from './ast'
 import type { ColumnListEntry, Expr, ExprResult, FromItem, FromNode, NoMatch, SelectAst } from './ast'
 import { selectAst } from './ast'
 import { ParseContext } from './context'
@@ -246,7 +246,7 @@ function parseAssignedValue(p: ParseContext, rowAlias: string | null, selectQual
   p.allowValuesCall = saved
   if (value === NO_MATCH) return NO_MATCH
   for (const entry of p.columnList.slice(start)) {
-    const qualifier = entry.split(QSEP)[1]
+    const qualifier = unescData(entry.split(QSEP)[1])
     if (qualifier !== 'null' && qualifier !== rowAlias && !selectQualifiers.includes(qualifier)) return p.fail('qualified-column', null)
   }
   return value
@@ -358,7 +358,7 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
     }
     if (!p.atEnd()) return p.fail('trailing-token', p.current())
     if (OBJECT_PROTOTYPE_NAMES.has(table)) return p.fail('prototype-name', null)
-    p.addColumnEntry(`insert${QSEP}${table}${QSEP}(.*)`)
+    p.addColumnEntry(`insert${QSEP}${escData(table)}${QSEP}(.*)`)
     const from: FromNode[] = [{ db: name.db, table, as: null }]
     const ast: InsertSetAst | ReplaceSetAst = isReplace
       ? { type: 'replace', table: from, columns: null, partition: null, prefix, on_duplicate_update: null, set }
@@ -397,9 +397,9 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
     }
     if (!p.atEnd()) return p.fail('trailing-token', p.current())
     if (columns === null || columns.length === 0) {
-      p.addColumnEntry(`insert${QSEP}${table}${QSEP}(.*)`)
+      p.addColumnEntry(`insert${QSEP}${escData(table)}${QSEP}(.*)`)
     } else {
-      for (const column of columns) p.addColumnEntry(`insert${QSEP}${table}${QSEP}${column}`)
+      for (const column of columns) p.addColumnEntry(`insert${QSEP}${escData(table)}${QSEP}${escData(column)}`)
     }
     const values: SelectAst = selectAst(body)
     const ast: InsertSelectAst | ReplaceSelectAst = isReplace
@@ -453,9 +453,9 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
     if (!p.atEnd()) return p.fail('trailing-token', p.current())
   }
   if (columns === null || columns.length === 0) {
-    p.addColumnEntry(`insert${QSEP}${table}${QSEP}(.*)`)
+    p.addColumnEntry(`insert${QSEP}${escData(table)}${QSEP}(.*)`)
   } else {
-    for (const column of columns) p.addColumnEntry(`insert${QSEP}${table}${QSEP}${column}`)
+    for (const column of columns) p.addColumnEntry(`insert${QSEP}${escData(table)}${QSEP}${escData(column)}`)
   }
   const values = { type: 'values' as const, values: rows }
   const ast: InsertValuesAst | ReplaceValuesAst = isReplace

@@ -14,11 +14,11 @@
 //   reports ms per pass.
 
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PKG_DIR } from './build-candidate.mts';
+import { CONTROL_FIXTURE, CONTROL_SHA256, sha256File } from './control-loader.mts';
 
 interface ManifestModule {
   readFrozenIdentity: () => { identitySha256: string };
@@ -27,8 +27,7 @@ interface ManifestModule {
 
 const SELF = fileURLToPath(import.meta.url);
 const T29_DIR = path.join(PKG_DIR, 'bench-results', 't29');
-const CONTROL_BUILD = path.join(T29_DIR, 'control.mjs');
-const CONTROL_SHA256 = 'f258a4bd40830a131ca6ccf2678ce74289312138abedf242b266b0d18926a1bf';
+const CONTROL_BUILD = CONTROL_FIXTURE;
 const CLASSES_PATH = path.join(T29_DIR, 'classes.json');
 const RESULT_PATH = path.join(T29_DIR, 'control-timing.json');
 const WARMUP_PASSES = 3;
@@ -38,7 +37,6 @@ const REPEATS = 3;
 const OPTIONS = { database: 'MySQL' };
 const WORKER_TIMEOUT_MS = 240000;
 
-const sha256File = (file: string): string => createHash('sha256').update(readFileSync(file)).digest('hex');
 const median = (xs: number[]): number => {
   const sorted = [...xs].sort((x, y) => x - y);
   return sorted[Math.floor(sorted.length / 2)];

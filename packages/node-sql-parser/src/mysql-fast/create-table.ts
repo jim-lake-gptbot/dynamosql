@@ -1,4 +1,4 @@
-import { QSEP } from './ast'
+import { QSEP, escData } from './ast'
 import { NO_MATCH } from './ast'
 import type { NoMatch } from './ast'
 import type { ParseContext } from './context'
@@ -411,10 +411,10 @@ export function parseColumn(p: ParseContext, inAlter = false): CreateNode | NoMa
   if (definition === NO_MATCH) return NO_MATCH
   // Peggy adds the select entry before the option expressions, which can name other columns, and
   // the create entry after them.
-  p.addColumnEntry(`select${QSEP}null${QSEP}${name}`)
+  p.addColumnEntry(`select${QSEP}null${QSEP}${escData(name)}`)
   const opts = parseColumnOptions(p, inAlter)
   if (opts === NO_MATCH) return NO_MATCH
-  p.addColumnEntry(`create${QSEP}null${QSEP}${name}`)
+  p.addColumnEntry(`create${QSEP}null${QSEP}${escData(name)}`)
   return {
     column: { type: 'column_ref', table: null, column: name, collate: null },
     definition,
