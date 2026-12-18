@@ -326,12 +326,21 @@ export interface LockRowsParams {
 export interface LockRowsResult {
   acquired: RowKey[][];
   skipped: RowKey[][];
-  waited: boolean;
 }
 export interface UnlockRowsParams {
   session: Session;
   transaction: Transaction;
   locks: Omit<RowLockList, 'mode'>[];
+}
+
+export interface RowTrackParams {
+  session: Session;
+  tables: { database: string; table: string }[];
+}
+export interface RowTrackResult {
+  database: string;
+  table: string;
+  rowKeys: RowKey[];
 }
 
 export interface Engine {
@@ -340,6 +349,7 @@ export interface Engine {
   commit(params: CommitParams): Promise<void>;
   rollback(params: CommitParams): Promise<void>;
   beginWrite(params: BeginWriteParams): Promise<void>;
+  startRowTrack(params: RowTrackParams): () => RowTrackResult[];
   getTableList(params: TableListParams): Promise<TableList>;
   createTable(params: CreateTableParams): Promise<void>;
   dropTable(params: DropTableParams): Promise<void>;
@@ -363,6 +373,9 @@ const NullEngine: Engine = {
   },
   beginWrite: async () => {
     throw new Error('unsupported');
+  },
+  startRowTrack: () => {
+    return () => [];
   },
   getTableList: async () => {
     throw new Error('unsupported');
@@ -429,6 +442,9 @@ export function getDatabaseError(database: string): Engine {
     beginWrite: async () => {
       throw error;
     },
+    startRowTrack: () => {
+      return () => [];
+    },
     getTableList: async () => {
       throw error;
     },
@@ -479,6 +495,9 @@ export function getTableError(table: string): Engine {
     },
     beginWrite: async () => {
       throw error;
+    },
+    startRowTrack: () => {
+      return () => [];
     },
     getTableList: async () => {
       throw error;

@@ -14,6 +14,8 @@ import type { Session } from '@/session';
 
 import { cellConvert } from '../helpers/cell_convert';
 
+import { recordRowTrack } from './row_track';
+
 import type { CellConvertFlags } from '../helpers/cell_convert';
 import type { CellValue, ColumnDef, CellRow } from '../index';
 
@@ -481,6 +483,7 @@ export function applyDelta(data: TableData, delta: Delta): void {
     data.row_map.set(key, row);
     _addToIndexes(data.indexList, row, key);
   }
+  recordRowTrack(data, delta);
 }
 
 function _setViewRow(

@@ -3,6 +3,8 @@ import type {
   CommitParams,
   OptimizeMessage,
   OptimizeTableParams,
+  RowTrackParams,
+  RowTrackResult,
 } from '../index';
 
 export * from './ddl';
@@ -16,6 +18,10 @@ export async function commit(_params: CommitParams): Promise<void> {}
 export async function rollback(_params: CommitParams): Promise<void> {}
 
 export async function beginWrite(_params: BeginWriteParams): Promise<void> {}
+
+export function startRowTrack(_params: RowTrackParams): () => RowTrackResult[] {
+  return () => [];
+}
 
 export async function optimizeTable(
   _params: OptimizeTableParams

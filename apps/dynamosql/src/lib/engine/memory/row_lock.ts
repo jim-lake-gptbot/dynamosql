@@ -183,10 +183,9 @@ export async function lockRows(
         throw new SQLError('ER_LOCK_NOWAIT');
       }
     }
-    return { acquired, skipped, waited: false };
+    return { acquired, skipped };
   }
   const deadline = Date.now() + params.timeoutSeconds * 1000;
-  let waited = false;
   for (;;) {
     let blocked:
       { state: LockState; mode: LockMode; blockers: Transaction[] } | undefined;
@@ -248,14 +247,13 @@ export async function lockRows(
       timeoutSeconds: remaining,
       signal,
     });
-    waited = true;
   }
   for (const request of requests) {
     if (grant(owner, request)) {
       acquired[request.list]?.push(request.key);
     }
   }
-  return { acquired, skipped, waited };
+  return { acquired, skipped };
 }
 
 function unlockRequests(owner: Transaction, requests: Request[]): void {

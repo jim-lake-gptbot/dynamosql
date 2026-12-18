@@ -872,6 +872,444 @@ async function readCommittedRelease(lib: Lib, config: Config): Promise<void> {
   }
 }
 
+type Table = 't' | 'u' | 'g';
+
+const ROW_IDS: Record<Table, number[]> = {
+  t: [1, 2, 3, 4, 5],
+  u: [1, 2, 3, 4],
+  g: [1, 2, 3, 4, 5],
+};
+
+async function setupTables(
+  lib: Lib,
+  config: Config,
+  db: string
+): Promise<PoolConnection> {
+  const admin = await setupFive(lib, config, db);
+  await run(
+    admin,
+    `CREATE TABLE ${db}.u (id INT PRIMARY KEY, t_id INT, c INT) ${engineOf(config)}`
+  );
+  await run(
+    admin,
+    `INSERT INTO ${db}.u VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3), (4, 4, 4)`
+  );
+  await run(
+    admin,
+    `CREATE TABLE ${db}.g (id INT PRIMARY KEY, grp INT, v INT) ${engineOf(config)}`
+  );
+  await run(
+    admin,
+    `INSERT INTO ${db}.g VALUES (1, 1, 10), (2, 1, 20), (3, 2, 30), (4, 2, 40), (5, 3, 50)`
+  );
+  return admin;
+}
+
+async function expectLocked(
+  holder: PoolConnection,
+  probe: PoolConnection,
+  db: string,
+  lockSql: string,
+  locked: Partial<Record<Table, number[]>>
+): Promise<void> {
+  await run(holder, 'START TRANSACTION');
+  await run(holder, lockSql);
+  for (const table of Object.keys(ROW_IDS) as Table[]) {
+    const ids = ROW_IDS[table];
+    const held = locked[table] ?? [];
+    const expected: (number | null)[] = [];
+    const actual: (number | null)[] = [];
+    for (const id of ids) {
+      expected.push(held.includes(id) ? NOWAIT : null);
+      actual.push(
+        errnoOf(
+          await attempt(
+            probe,
+            `SELECT id FROM ${db}.${table} WHERE id = ${id} FOR UPDATE NOWAIT`
+          )
+        )
+      );
+    }
+    assert.deepEqual(actual, expected, `${lockSql} (${table})`);
+  }
+  await run(holder, 'ROLLBACK');
+}
+
+function pairsOf(
+  outcome: Outcome,
+  left: string,
+  right: string
+): [number, number][] {
+  if ('errno' in outcome) {
+    throw new Error(`statement failed with errno ${outcome.errno}`);
+  }
+  return outcome.rows
+    .map((row): [number, number] => [Number(row[left]), Number(row[right])])
+    .sort(([x], [y]) => x - y);
+}
+
+async function aggregateLocks(lib: Lib, config: Config): Promise<void> {
+  const db = 'rl_agg';
+  const admin = await setupTables(lib, config, db);
+  const holder = await openSession(lib, config);
+  const probe = await openSession(lib, config);
+  try {
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `SELECT DISTINCT a FROM ${db}.t WHERE b >= 300 FOR UPDATE`,
+      { t: [3, 4, 5] }
+    );
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `SELECT grp, SUM(v) FROM ${db}.g WHERE v >= 20 GROUP BY grp FOR UPDATE`,
+      { g: [2, 3, 4, 5] }
+    );
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `SELECT grp, SUM(v) AS s FROM ${db}.g WHERE v >= 20 GROUP BY grp HAVING s > 50 FOR UPDATE`,
+      { g: [2, 3, 4, 5] }
+    );
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `SELECT COUNT(*) FROM ${db}.t WHERE b >= 300 FOR UPDATE`,
+      { t: [3, 4, 5] }
+    );
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `SELECT MAX(b) FROM ${db}.t WHERE b < 400 FOR UPDATE`,
+      { t: [1, 2, 3] }
+    );
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `SELECT id, SUM(v) OVER (PARTITION BY grp) AS s FROM ${db}.g WHERE v >= 20 FOR UPDATE`,
+      { g: [2, 3, 4, 5] }
+    );
+  } finally {
+    await cleanup(db, admin, [holder, probe]);
+  }
+}
+
+async function skipLockedGrouping(lib: Lib, config: Config): Promise<void> {
+  const db = 'rl_skip_group';
+  const admin = await setupTables(lib, config, db);
+  const blocker = await openSession(lib, config);
+  const skipper = await openSession(lib, config);
+  try {
+    await run(blocker, 'START TRANSACTION');
+    await run(blocker, `SELECT id FROM ${db}.g WHERE id = 2 FOR UPDATE`);
+    assert.deepEqual(
+      pairsOf(
+        await attempt(
+          skipper,
+          `SELECT grp, SUM(v) AS s FROM ${db}.g GROUP BY grp FOR UPDATE SKIP LOCKED`
+        ),
+        'grp',
+        's'
+      ),
+      [
+        [1, 10],
+        [2, 70],
+        [3, 50],
+      ]
+    );
+    await run(blocker, 'ROLLBACK');
+
+    await run(blocker, 'START TRANSACTION');
+    await run(blocker, `SELECT id FROM ${db}.g WHERE id IN (1, 2) FOR UPDATE`);
+    assert.deepEqual(
+      valuesOf(
+        await attempt(
+          skipper,
+          `SELECT DISTINCT grp FROM ${db}.g FOR UPDATE SKIP LOCKED`
+        ),
+        'grp'
+      ).sort((x, y) => x - y),
+      [2, 3]
+    );
+    await run(blocker, 'ROLLBACK');
+
+    await run(blocker, 'START TRANSACTION');
+    await run(blocker, `SELECT id FROM ${db}.g WHERE id = 3 FOR UPDATE`);
+    assert.deepEqual(
+      pairsOf(
+        await attempt(
+          skipper,
+          `SELECT id, SUM(v) OVER (PARTITION BY grp) AS s FROM ${db}.g WHERE v >= 20 FOR UPDATE SKIP LOCKED`
+        ),
+        'id',
+        's'
+      ),
+      [
+        [2, 20],
+        [4, 40],
+        [5, 50],
+      ]
+    );
+    await run(blocker, 'ROLLBACK');
+  } finally {
+    await cleanup(db, admin, [blocker, skipper]);
+  }
+}
+
+async function unionCteDerivedLocks(lib: Lib, config: Config): Promise<void> {
+  const db = 'rl_compose';
+  const admin = await setupTables(lib, config, db);
+  const holder = await openSession(lib, config);
+  const probe = await openSession(lib, config);
+  try {
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `SELECT id FROM ${db}.t WHERE b = 200 UNION SELECT t_id FROM ${db}.u WHERE c = 4 FOR UPDATE`,
+      { u: [4] }
+    );
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `(SELECT id FROM ${db}.t WHERE b = 200 FOR UPDATE) UNION (SELECT t_id FROM ${db}.u WHERE c = 4 FOR UPDATE)`,
+      { t: [2], u: [4] }
+    );
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `SELECT * FROM (SELECT * FROM ${db}.t WHERE b >= 300) d WHERE d.b < 500 FOR UPDATE`,
+      {}
+    );
+  } finally {
+    await cleanup(db, admin, [holder, probe]);
+  }
+}
+
+async function subqueryLocks(lib: Lib, config: Config): Promise<void> {
+  const db = 'rl_subquery';
+  const admin = await setupTables(lib, config, db);
+  const holder = await openSession(lib, config);
+  const probe = await openSession(lib, config);
+  try {
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `SELECT * FROM ${db}.t WHERE id IN (SELECT t_id FROM ${db}.u WHERE c >= 3) FOR UPDATE`,
+      { t: [3, 4] }
+    );
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `SELECT * FROM ${db}.t WHERE EXISTS (SELECT 1 FROM ${db}.u WHERE c = 2) FOR UPDATE`,
+      { t: [1, 2, 3, 4, 5] }
+    );
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `SELECT * FROM ${db}.t WHERE b = (SELECT MAX(c) * 100 FROM ${db}.u) FOR UPDATE`,
+      { t: [4] }
+    );
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `SELECT * FROM ${db}.t WHERE id IN (SELECT t_id FROM ${db}.u WHERE c >= 3 FOR UPDATE)`,
+      { u: [3, 4] }
+    );
+  } finally {
+    await cleanup(db, admin, [holder, probe]);
+  }
+}
+
+async function dmlLocks(lib: Lib, config: Config): Promise<void> {
+  const db = 'rl_dml';
+  const admin = await setupTables(lib, config, db);
+  const holder = await openSession(lib, config);
+  const probe = await openSession(lib, config);
+  try {
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `UPDATE ${db}.t t JOIN ${db}.u u ON u.t_id = t.id SET t.a = t.a WHERE u.c = 2`,
+      { t: [2], u: [2] }
+    );
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `DELETE ${db}.t FROM ${db}.t JOIN ${db}.u u ON u.t_id = ${db}.t.id WHERE u.c = 2`,
+      { t: [2], u: [2] }
+    );
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `DELETE FROM ${db}.t WHERE id IN (SELECT t_id FROM ${db}.u WHERE c = 2)`,
+      { t: [2], u: [2] }
+    );
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `INSERT INTO ${db}.u (id, t_id, c) SELECT 100 + id, id, 0 FROM ${db}.t WHERE b = 300`,
+      {}
+    );
+    await run(holder, 'START TRANSACTION');
+    await run(
+      holder,
+      `INSERT INTO ${db}.u (id, t_id, c) SELECT 100 + id, id, 0 FROM ${db}.t WHERE b = 300`
+    );
+    const blocked = startBlocked(
+      probe,
+      `INSERT INTO ${db}.u VALUES (103, 3, 0)`
+    );
+    await sleep(50);
+    assert.isFalse(blocked.state.done, 'insert of the new row waits');
+    await run(holder, 'ROLLBACK');
+    assert.isNull(errnoOf(await blocked.outcome));
+  } finally {
+    await cleanup(db, admin, [holder, probe]);
+  }
+}
+
+async function leftJoinLocks(lib: Lib, config: Config): Promise<void> {
+  const db = 'rl_left';
+  const admin = await setupTables(lib, config, db);
+  const holder = await openSession(lib, config);
+  const probe = await openSession(lib, config);
+  try {
+    await expectLocked(
+      holder,
+      probe,
+      db,
+      `SELECT t.id, u.id FROM ${db}.t t LEFT JOIN ${db}.u u ON u.t_id = t.id AND u.c = 99 WHERE t.b <= 300 FOR UPDATE`,
+      { t: [1, 2, 3] }
+    );
+  } finally {
+    await cleanup(db, admin, [holder, probe]);
+  }
+}
+
+async function ddlWaitsForRowLocks(lib: Lib, config: Config): Promise<void> {
+  const db = 'rl_ddl_waits';
+  const admin = await setup(lib, config, db);
+  const holder = await openSession(lib, config);
+  const ddl = await openSession(lib, config);
+  const changes = [
+    `DROP TABLE ${db}.t`,
+    `ALTER TABLE ${db}.t ADD COLUMN w INT`,
+  ];
+  try {
+    for (const lock of ['FOR UPDATE', 'FOR SHARE']) {
+      for (const change of changes) {
+        await run(admin, `DROP TABLE IF EXISTS ${db}.t`);
+        await run(
+          admin,
+          `CREATE TABLE ${db}.t (id INT PRIMARY KEY, v INT) ${engineOf(config)}`
+        );
+        await run(admin, `INSERT INTO ${db}.t VALUES (1, 10)`);
+        await run(holder, 'START TRANSACTION');
+        await run(holder, `SELECT v FROM ${db}.t WHERE id = 1 ${lock}`);
+        const blocked = startBlocked(ddl, change);
+        await sleep(50);
+        assert.isFalse(blocked.state.done, `${change} after ${lock}`);
+        await run(holder, 'COMMIT');
+        assert.isNull(
+          errnoOf(await blocked.outcome),
+          `${change} after ${lock}`
+        );
+      }
+    }
+  } finally {
+    await cleanup(db, admin, [holder, ddl]);
+  }
+}
+
+async function unlockedReadRace(lib: Lib, config: Config): Promise<void> {
+  const db = 'rl_race';
+  const admin = await setup(lib, config, db);
+  const holder = await openSession(lib, config);
+  const waiter = await openSession(lib, config);
+  try {
+    await run(holder, 'START TRANSACTION');
+    await run(holder, `UPDATE ${db}.t SET v = 2 WHERE id = 1`);
+    await run(waiter, 'START TRANSACTION');
+    const blocked = startBlocked(
+      waiter,
+      `SELECT id, v FROM ${db}.t WHERE id = 1 AND SLEEP(0.2) = 0 FOR UPDATE`
+    );
+    await sleep(50);
+    await run(holder, 'COMMIT');
+    assert.deepEqual(valuesOf(await blocked.outcome, 'v'), [2]);
+    await run(waiter, 'COMMIT');
+  } finally {
+    await cleanup(db, admin, [holder, waiter]);
+  }
+}
+
+async function unlockedUpdateRace(lib: Lib, config: Config): Promise<void> {
+  const db = 'rl_race_update';
+  const admin = await setup(lib, config, db);
+  const holder = await openSession(lib, config);
+  const waiter = await openSession(lib, config);
+  try {
+    await run(holder, 'START TRANSACTION');
+    await run(holder, `UPDATE ${db}.t SET v = 2 WHERE id = 1`);
+    await run(waiter, 'START TRANSACTION');
+    const blocked = startBlocked(
+      waiter,
+      `UPDATE ${db}.t SET v = v + 1 WHERE id = 1 AND SLEEP(0.2) = 0`
+    );
+    await sleep(50);
+    await run(holder, 'COMMIT');
+    assert.isNull(errnoOf(await blocked.outcome), 'UPDATE after race');
+    await run(waiter, 'COMMIT');
+    assert.deepEqual(await valueOfRow(admin, db, 'id = 1'), [3]);
+  } finally {
+    await cleanup(db, admin, [holder, waiter]);
+  }
+}
+
+async function ddlWaitsForJoinedShare(lib: Lib, config: Config): Promise<void> {
+  const db = 'rl_ddl_join';
+  const admin = await setup(lib, config, db);
+  await run(
+    admin,
+    `CREATE TABLE ${db}.u (id INT PRIMARY KEY, t_id INT, c INT) ${engineOf(config)}`
+  );
+  await run(admin, `INSERT INTO ${db}.u VALUES (1, 1, 2), (2, 2, 1)`);
+  const holder = await openSession(lib, config);
+  const ddl = await openSession(lib, config);
+  try {
+    await run(holder, 'START TRANSACTION');
+    await run(
+      holder,
+      `UPDATE ${db}.t JOIN ${db}.u ON t.id = u.t_id SET t.v = t.v WHERE u.c = 2`
+    );
+    const blocked = startBlocked(ddl, `ALTER TABLE ${db}.u ADD COLUMN z INT`);
+    await sleep(50);
+    assert.isFalse(blocked.state.done, 'ALTER TABLE u after joined UPDATE');
+    await run(holder, 'COMMIT');
+    assert.isNull(errnoOf(await blocked.outcome), 'ALTER TABLE u after COMMIT');
+  } finally {
+    await cleanup(db, admin, [holder, ddl]);
+  }
+}
+
 const scenarios: {
   name: string;
   run: (lib: Lib, config: Config) => Promise<void>;
@@ -887,6 +1325,22 @@ const scenarios: {
   {
     name: 'blocked FOR UPDATE rereads the row after the holder changes it',
     run: rereadAfterChange,
+  },
+  {
+    name: 'DROP TABLE and ALTER TABLE wait for row locks held by another transaction, and proceed after COMMIT',
+    run: ddlWaitsForRowLocks,
+  },
+  {
+    name: 'an unlocked read that races a COMMIT is redone under the lock, for SELECT FOR UPDATE',
+    run: unlockedReadRace,
+  },
+  {
+    name: 'an UPDATE that races a COMMIT is redone under the lock and keeps the holder change',
+    run: unlockedUpdateRace,
+  },
+  {
+    name: 'ALTER TABLE waits for share locks taken by an UPDATE ... JOIN on the altered table',
+    run: ddlWaitsForJoinedShare,
   },
   {
     name: 'FOR UPDATE does not block a plain SELECT in another session',
@@ -935,6 +1389,30 @@ const scenarios: {
   {
     name: 'READ-COMMITTED keeps only matching rows locked and keeps locks held before the statement',
     run: readCommittedRelease,
+  },
+  {
+    name: 'GROUP BY, HAVING, DISTINCT, aggregates and window functions lock every WHERE-matching row',
+    run: aggregateLocks,
+  },
+  {
+    name: 'SKIP LOCKED drops locked rows before GROUP BY, DISTINCT and window functions see them',
+    run: skipLockedGrouping,
+  },
+  {
+    name: 'a trailing FOR UPDATE on UNION locks only the last SELECT, and CTEs and derived tables lock nothing',
+    run: unionCteDerivedLocks,
+  },
+  {
+    name: 'subqueries in WHERE lock the rows they reach, and a locking clause inside a subquery locks only its rows',
+    run: subqueryLocks,
+  },
+  {
+    name: 'multi-table UPDATE and DELETE lock the target rows X and the other table rows S, and INSERT ... SELECT locks only new rows',
+    run: dmlLocks,
+  },
+  {
+    name: 'a LEFT JOIN with no partner locks the outer row and no inner row',
+    run: leftJoinLocks,
   },
 ];
 
@@ -1132,6 +1610,55 @@ async function twoTableWait(): Promise<void> {
   }
 }
 
+async function waitReturnsUnchangedRow(): Promise<void> {
+  const db = 'rl_rule_unchanged';
+  const admin = await ruleSetup(db);
+  const holder = await openSession(DynamoSQL, RULE_CONFIG);
+  const waiter = await openSession(DynamoSQL, RULE_CONFIG);
+  try {
+    await run(holder, 'START TRANSACTION');
+    await run(holder, `SELECT id FROM ${db}.t WHERE id = 2 FOR UPDATE`);
+    await run(waiter, 'START TRANSACTION');
+    const pending = startBlocked(
+      waiter,
+      `SELECT id, b FROM ${db}.t WHERE id = 2 FOR UPDATE`
+    );
+    await sleep(50);
+    assert.isFalse(pending.state.done);
+    await run(holder, 'COMMIT');
+    assert.deepEqual(valuesOf(await pending.outcome, 'b'), [200]);
+    assert.deepEqual(await lockedIds(db, 't', [2]), [2]);
+    await run(waiter, 'COMMIT');
+  } finally {
+    await cleanup(db, admin, [holder, waiter]);
+  }
+}
+
+async function waitRereadsChangedRow(): Promise<void> {
+  const db = 'rl_rule_changed';
+  const admin = await ruleSetup(db);
+  const holder = await openSession(DynamoSQL, RULE_CONFIG);
+  const waiter = await openSession(DynamoSQL, RULE_CONFIG);
+  try {
+    await run(holder, 'START TRANSACTION');
+    await run(holder, `SELECT id FROM ${db}.t WHERE id = 2 FOR UPDATE`);
+    await run(holder, `UPDATE ${db}.t SET b = 999 WHERE id = 2`);
+    await run(waiter, 'START TRANSACTION');
+    const pending = startBlocked(
+      waiter,
+      `SELECT id FROM ${db}.t WHERE b = 200 FOR UPDATE`
+    );
+    await sleep(50);
+    assert.isFalse(pending.state.done);
+    await run(holder, 'COMMIT');
+    assert.deepEqual(valuesOf(await pending.outcome, 'id'), []);
+    assert.deepEqual(await lockedIds(db, 't', [2]), []);
+    await run(waiter, 'COMMIT');
+  } finally {
+    await cleanup(db, admin, [holder, waiter]);
+  }
+}
+
 describe('Row lock rule where DynamoSQL deliberately differs from InnoDB', function () {
   this.timeout(15000);
 
@@ -1142,6 +1669,14 @@ describe('Row lock rule where DynamoSQL deliberately differs from InnoDB', funct
   it(
     'a wait-mode locking read re-runs after the wait and keeps only its result rows locked',
     waitReruns
+  );
+  it(
+    'a wait-mode locking read keeps a waited-on row that the holder did not change',
+    waitReturnsUnchangedRow
+  );
+  it(
+    'a wait-mode locking read re-reads a waited-on row that the holder changed',
+    waitRereadsChangedRow
   );
   it(
     'a failed NOWAIT statement releases the locks it took and keeps earlier ones',

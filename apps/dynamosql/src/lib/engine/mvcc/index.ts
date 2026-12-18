@@ -28,6 +28,8 @@ import type {
   OptimizeTableParams,
   RowListParams,
   RowListResult,
+  RowTrackParams,
+  RowTrackResult,
   TableInfoParams,
   TableList,
   TableListParams,
@@ -68,6 +70,10 @@ export async function beginWrite(params: BeginWriteParams): Promise<void> {
     },
     params.transaction
   );
+}
+
+export function startRowTrack(_params: RowTrackParams): () => RowTrackResult[] {
+  return () => [];
 }
 
 export async function getTableList(

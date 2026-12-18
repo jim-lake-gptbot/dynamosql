@@ -14,6 +14,7 @@ export * from './delete';
 export * from './insert';
 export { lockRows, unlockRows } from './row_lock';
 export * from './select';
+export { startRowTrack } from './row_track';
 export * from './update';
 
 export async function beginWrite(params: BeginWriteParams): Promise<void> {

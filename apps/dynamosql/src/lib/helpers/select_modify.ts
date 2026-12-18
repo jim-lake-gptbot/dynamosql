@@ -72,6 +72,7 @@ export async function runSelect(
     ast,
     lockSpecs,
     skip_resolve: true,
+    lockSubqueries: true,
     columnRefMap,
     isWrite: ast.type !== 'select',
     isIgnore: 'ignore' in ast && Boolean(ast.ignore),

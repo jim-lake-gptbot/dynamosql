@@ -56,7 +56,7 @@ import type {
 } from './handler_types';
 import type { ColumnRefInfo } from './helpers/column_ref_helper';
 import type { LateralSource } from './helpers/lateral';
-import type { LockSpec, LockStage } from './helpers/lock_stage';
+import type { LockLedger, LockSpec, LockStage } from './helpers/lock_stage';
 import type { QueryColumn } from './helpers/query_columns';
 import type { SelectModifyAST } from './helpers/select_modify';
 import type { Transaction } from './transaction_manager';
@@ -216,6 +216,8 @@ export interface InternalQueryParams {
   isIgnore?: boolean;
   rowKeyFroms?: Set<From>;
   lockSpecs?: Map<From, LockSpec>;
+  lockSubqueries?: boolean;
+  lockLedger?: LockLedger;
 }
 export interface InternalQueryResult {
   rows: MysqlValue[][];
@@ -246,7 +248,7 @@ export async function collectScalarSubqueries(
   expr: Binary['left'] | Column['expr'] | ConvertDataType | null | undefined,
   params: Pick<
     InternalQueryParams,
-    'dynamodb' | 'session' | 'signal' | 'transaction'
+    'dynamodb' | 'session' | 'signal' | 'transaction' | 'lockLedger'
   >,
   values: SubqueryValues
 ): Promise<void> {
@@ -257,6 +259,7 @@ export async function collectScalarSubqueries(
       session: params.session,
       signal: params.signal,
       transaction: params.transaction,
+      lockLedger: params.lockLedger,
       ast:
         ast.limit || ast._next
           ? ast
@@ -309,6 +312,7 @@ export async function collectScalarSubqueries(
       session: params.session,
       signal: params.signal,
       transaction: params.transaction,
+      lockLedger: params.lockLedger,
       ast:
         ast.limit || ast._next
           ? ast
@@ -351,6 +355,7 @@ export async function collectScalarSubqueries(
       session: params.session,
       signal: params.signal,
       transaction: params.transaction,
+      lockLedger: params.lockLedger,
       ast: lookup.ast,
     });
     if (columns.length !== 1) {
@@ -480,14 +485,17 @@ export async function iterQuery(
   return lockedQuery({
     ast,
     lockSpecs: params.lockSpecs,
+    lockSubqueries: params.lockSubqueries,
+    lockLedger: params.lockLedger,
     session,
     dynamodb,
     signal,
     transaction: params.transaction,
     rowKeyFroms: params.rowKeyFroms,
-    build: async (rowKeyFroms, lockStage) => {
+    build: async (rowKeyFroms, lockStage, subqueryLedger) => {
       const subqueryValues: SubqueryValues = new Map();
-      await collectScalarSubqueries(ast.where, params, subqueryValues);
+      const scalarParams = { ...params, lockLedger: subqueryLedger };
+      await collectScalarSubqueries(ast.where, scalarParams, subqueryValues);
       if (ast.type === 'select') {
         await collectScalarSubqueries(ast.having, params, subqueryValues);
         if (Array.isArray(ast.columns)) {
