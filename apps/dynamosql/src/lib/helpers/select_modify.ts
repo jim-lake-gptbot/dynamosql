@@ -1,10 +1,13 @@
 import { ROW_KEY } from '../engine';
 import { internalQuery } from '../select_handler';
 
+import { isBaseFrom } from './ast_helper';
+
 import type { RowKey, TableInfoMap } from '../engine';
 import type { HandlerParams, SourceRowResult } from '../handler_types';
 import type { Transaction } from '../transaction_manager';
 import type { RequestInfo } from './column_ref_helper';
+import type { LockSpec } from './lock_stage';
 import type { Select, Delete, From, Update } from 'node-sql-parser/build/mysql';
 
 export interface KeyRowResult {
@@ -43,11 +46,31 @@ export async function runSelect(
     }
   }
 
+  const modified = new Set<From>(
+    ast.type === 'update'
+      ? params.setListMap.values()
+      : ast.type === 'delete'
+        ? ((ast.table ?? []) as unknown as { from?: From }[]).flatMap((item) =>
+            item.from ? [item.from] : []
+          )
+        : []
+  );
+  const lockSpecs = new Map<From, LockSpec>();
+  for (const object of from_list) {
+    if (isBaseFrom(object)) {
+      lockSpecs.set(object, {
+        mode: modified.has(object) ? 'X' : 'S',
+        wait: 'wait',
+      });
+    }
+  }
+
   const opts = {
     dynamodb,
     session,
     signal,
     ast,
+    lockSpecs,
     skip_resolve: true,
     columnRefMap,
     isWrite: ast.type !== 'select',

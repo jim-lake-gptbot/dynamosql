@@ -22,7 +22,12 @@ export async function query(
     const isReadOnly = Boolean(
       ast.expr.modes?.some((mode) => mode.value.toLowerCase() === 'read only')
     );
-    startTransaction({ session, auto_commit: false, read_only: isReadOnly });
+    startTransaction({
+      session,
+      auto_commit: false,
+      read_only: isReadOnly,
+      signal,
+    });
   } else if (action === 'commit') {
     await commit({ dynamodb, session, signal });
   } else if (action === 'rollback') {
@@ -32,7 +37,10 @@ export async function query(
 
 export class Transaction {
   _dataMap = new Map<string, unknown>();
+  _endCallbacks: (() => void)[] = [];
+  _ended = false;
   _isAutoCommit: boolean;
+  _rollbackRequired = false;
   readOnly: boolean;
 
   constructor(auto_commit: boolean, read_only: boolean) {
@@ -50,6 +58,28 @@ export class Transaction {
   }
   public setData(name: string, data: unknown) {
     this._dataMap.set(name, data);
+  }
+  public onEnd(callback: () => void) {
+    this._endCallbacks.push(callback);
+  }
+  public requireRollback() {
+    this._rollbackRequired = true;
+  }
+  public isRollbackRequired(): boolean {
+    return this._rollbackRequired;
+  }
+  public isEnded(): boolean {
+    return this._ended;
+  }
+  public runEndCallbacks() {
+    this._ended = true;
+    for (const callback of this._endCallbacks.splice(0)) {
+      try {
+        callback();
+      } catch (err) {
+        logger.error('transaction end callback err:', err);
+      }
+    }
   }
 }
 
@@ -74,16 +104,21 @@ export async function run<R, S extends HandlerParams<R>, T>(
     session,
     auto_commit,
     read_only: false,
+    signal,
   });
   const owns_autocommit = owns_transaction && transaction.isAutoCommit();
   try {
     const result = await func({ ...params, transaction });
     if (owns_autocommit) {
+      signal.throwIfAborted();
       await commit({ dynamodb, session, signal, transaction });
     }
     return result;
   } catch (err) {
-    if (owns_autocommit && session.getTransaction() === transaction) {
+    const must_roll_back = owns_autocommit
+      ? !signal.aborted
+      : transaction.isRollbackRequired();
+    if (must_roll_back && session.getTransaction() === transaction) {
       await rollback({
         dynamodb,
         session,
@@ -110,9 +145,12 @@ export interface StartTransactionParams {
   session: Session;
   auto_commit: boolean;
   read_only: boolean;
+  signal: AbortSignal;
 }
 export function startTransaction(params: StartTransactionParams): Transaction {
-  const { session, auto_commit, read_only } = params;
+  const { session, auto_commit, read_only, signal } = params;
+  // An aborted statement's transaction may already be detached; never join or start another.
+  signal.throwIfAborted();
   const existing = session.getTransaction();
   if (existing) {
     return existing;
@@ -154,6 +192,7 @@ export async function commit(params: InternalCommitParams): Promise<void> {
     if (params.session.getTransaction() === params.transaction) {
       params.session.setTransaction(null);
     }
+    params.transaction?.runEndCallbacks();
   }
 }
 export async function rollback(params: InternalCommitParams): Promise<void> {
@@ -170,6 +209,7 @@ export async function rollback(params: InternalCommitParams): Promise<void> {
     if (params.session.getTransaction() === params.transaction) {
       params.session.setTransaction(null);
     }
+    params.transaction?.runEndCallbacks();
   }
 }
 type TxEachCallback<T> = (params: CommitParams<T>) => Promise<void>;

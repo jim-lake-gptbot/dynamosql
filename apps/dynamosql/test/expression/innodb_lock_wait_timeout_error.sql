@@ -1,0 +1,14 @@
+SET SESSION sql_mode = 'STRICT_ALL_TABLES,NO_ENGINE_SUBSTITUTION';
+SET SESSION innodb_lock_wait_timeout = 'abc';
+SET SESSION innodb_lock_wait_timeout = 1.5;
+SET SESSION innodb_lock_wait_timeout = '5';
+SET @@global.innodb_lock_wait_timeout = 'abc';
+SET @@global.innodb_lock_wait_timeout = 1.5;
+SET @@global.innodb_lock_wait_timeout = '0';
+SET SESSION innodb_lock_wait_timeout = 0;
+SET SESSION innodb_lock_wait_timeout = 1073741825;
+SET SESSION innodb_lock_wait_timeout = -5;
+SET @@global.innodb_lock_wait_timeout = 0;
+SET @@global.innodb_lock_wait_timeout = 1073741825;
+SET @@global.innodb_lock_wait_timeout = -5;
+SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION';

@@ -2,13 +2,18 @@ import { randomUUID } from 'node:crypto';
 
 import { COLLATIONS } from './constants/mysql';
 import {
+  INNODB_LOCK_WAIT_TIMEOUT_DEFAULT,
   LOCK_WAIT_TIMEOUT_DEFAULT,
   SYSTEM_VARIABLE_TYPES,
+  TRANSACTION_ISOLATION_DEFAULT,
+  toInnodbLockWaitTimeout,
   toLockWaitTimeout,
+  toTransactionIsolation,
 } from './constants/system_variables';
 import { SQLError } from './error';
 import { collationName, getCollation } from './lib/helpers/collation';
 
+import type { TransactionIsolation } from './constants/system_variables';
 import type { MysqlValue } from './lib/types/value_type';
 
 const SYSTEM_TIME_ZONE = _getSystemTimezone();
@@ -21,6 +26,9 @@ class GlobalSettings {
   private _divPrecisionIncrement = 4;
   private _groupConcatMaxLen = 1024;
   private _lockWaitTimeout = LOCK_WAIT_TIMEOUT_DEFAULT;
+  private _innodbLockWaitTimeout = INNODB_LOCK_WAIT_TIMEOUT_DEFAULT;
+  private _transactionIsolation: TransactionIsolation =
+    TRANSACTION_ISOLATION_DEFAULT;
   private _sqlMode = 'NO_ENGINE_SUBSTITUTION';
   private _timeZone = process.env.TZ ?? SYSTEM_TIME_ZONE;
 
@@ -35,6 +43,12 @@ class GlobalSettings {
   }
   public get lockWaitTimeout() {
     return this._lockWaitTimeout;
+  }
+  public get innodbLockWaitTimeout() {
+    return this._innodbLockWaitTimeout;
+  }
+  public get transactionIsolation() {
+    return this._transactionIsolation;
   }
   public get timeZone() {
     return this._timeZone;
@@ -65,6 +79,10 @@ class GlobalSettings {
         return this.groupConcatMaxLen;
       case 'LOCK_WAIT_TIMEOUT':
         return this.lockWaitTimeout;
+      case 'INNODB_LOCK_WAIT_TIMEOUT':
+        return this.innodbLockWaitTimeout;
+      case 'TRANSACTION_ISOLATION':
+        return this.transactionIsolation;
       case 'TIME_ZONE':
         return this.timeZone;
       case 'SQL_MODE':
@@ -96,6 +114,15 @@ class GlobalSettings {
         return;
       case 'LOCK_WAIT_TIMEOUT':
         this._lockWaitTimeout = toLockWaitTimeout(value, strictAllTables);
+        return;
+      case 'INNODB_LOCK_WAIT_TIMEOUT':
+        this._innodbLockWaitTimeout = toInnodbLockWaitTimeout(
+          value,
+          strictAllTables
+        );
+        return;
+      case 'TRANSACTION_ISOLATION':
+        this._transactionIsolation = toTransactionIsolation(value);
         return;
       case 'TIME_ZONE':
         this._timeZone = String(value);

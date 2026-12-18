@@ -6,7 +6,11 @@ import * as SqlString from 'sql-escaper';
 import { NEVER_ABORT } from '@/tools/never_abort';
 
 import { SERVER_STATUS } from './constants/mysql';
-import { toLockWaitTimeout } from './constants/system_variables';
+import {
+  toInnodbLockWaitTimeout,
+  toLockWaitTimeout,
+  toTransactionIsolation,
+} from './constants/system_variables';
 import { SQLError } from './error';
 import GlobalSettings from './global_settings';
 import * as DynamoDB from './lib/dynamodb';
@@ -19,6 +23,7 @@ import * as TransactionManager from './lib/transaction_manager';
 import { Query } from './query';
 
 import type { COLLATIONS } from './constants/mysql';
+import type { TransactionIsolation } from './constants/system_variables';
 import type { DynamoDBWithCacheConstructorParams } from './lib/dynamodb';
 import type { UserVariable } from './lib/helpers/user_variable';
 import type { HeldLease } from './lib/lock';
@@ -98,6 +103,8 @@ export class Session extends SQLMode implements PoolConnection {
   private _divPrecisionIncrement: number;
   private _groupConcatMaxLen: number;
   private _lockWaitTimeout: number;
+  private _innodbLockWaitTimeout: number;
+  private _transactionIsolation: TransactionIsolation;
   private _timeZone: string;
   private _lcMessages = 'en_US';
   private _timestamp = 0;
@@ -121,6 +128,12 @@ export class Session extends SQLMode implements PoolConnection {
   }
   public get lockWaitTimeout() {
     return this._lockWaitTimeout;
+  }
+  public get innodbLockWaitTimeout() {
+    return this._innodbLockWaitTimeout;
+  }
+  public get transactionIsolation() {
+    return this._transactionIsolation;
   }
   public get timeZone() {
     return this._timeZone;
@@ -192,6 +205,8 @@ export class Session extends SQLMode implements PoolConnection {
     this._divPrecisionIncrement = GlobalSettings.divPrecisionIncrement;
     this._groupConcatMaxLen = GlobalSettings.groupConcatMaxLen;
     this._lockWaitTimeout = GlobalSettings.lockWaitTimeout;
+    this._innodbLockWaitTimeout = GlobalSettings.innodbLockWaitTimeout;
+    this._transactionIsolation = GlobalSettings.transactionIsolation;
     this._timeZone = GlobalSettings.timeZone;
     sessionRegistry.add(this);
 
@@ -278,6 +293,10 @@ export class Session extends SQLMode implements PoolConnection {
         return this.groupConcatMaxLen;
       case 'LOCK_WAIT_TIMEOUT':
         return this.lockWaitTimeout;
+      case 'INNODB_LOCK_WAIT_TIMEOUT':
+        return this.innodbLockWaitTimeout;
+      case 'TRANSACTION_ISOLATION':
+        return this.transactionIsolation;
       case 'TIME_ZONE':
         return this.timeZone;
       case 'SQL_MODE':
@@ -356,6 +375,15 @@ export class Session extends SQLMode implements PoolConnection {
           value,
           this.strictAllTablesMode
         );
+        return;
+      case 'INNODB_LOCK_WAIT_TIMEOUT':
+        this._innodbLockWaitTimeout = toInnodbLockWaitTimeout(
+          value,
+          this.strictAllTablesMode
+        );
+        return;
+      case 'TRANSACTION_ISOLATION':
+        this._transactionIsolation = toTransactionIsolation(value);
         return;
       case 'TIME_ZONE':
         if (offsetAtTime(String(value), Date.now() / 1000) === null) {

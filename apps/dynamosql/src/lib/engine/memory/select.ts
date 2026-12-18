@@ -20,7 +20,7 @@ import type {
   CellRow,
   CellValue,
 } from '..';
-import type { TableData } from './storage';
+import type { TableData, TableView } from './storage';
 import type { BaseFrom, ExpressionValue } from 'node-sql-parser/build/mysql';
 
 const BATCH_SIZE = 1000;
@@ -52,14 +52,16 @@ export async function getRowList(
   const tableInfoMap: RowListResult['tableInfoMap'] = new Map();
   const orderMap: RowListResult['orderMap'] = new Map();
   for (const from of list) {
-    const { entries, tableInfo, order } = _getFromTable({ ...params, from });
+    const found = _getFromTable({ ...params, from });
+    const { tableInfo, order } = found;
     const keyed = params.rowKeyFroms?.has(from) ?? false;
     const stats = tableIoFor(
       from.db ?? params.session.getCurrentDatabase(),
       from.table,
       'MEMORY'
     );
-    sourceMap.set(from, countReads(_mapToIterator(entries, keyed), stats));
+    const batches = _mapToIterator(found.entries, keyed);
+    sourceMap.set(from, countReads(batches, stats));
     tableInfoMap.set(from, tableInfo);
     if (order) {
       orderMap.set(from, order);
@@ -67,11 +69,14 @@ export async function getRowList(
   }
   return { sourceMap, tableInfoMap, orderMap };
 }
-function _getFromTable(params: RowListParams & { from: BaseFrom }): {
+interface FromTable {
+  view: TableView;
   entries: Iterable<[RowKey, CellRow]>;
   tableInfo: QueryTableInfo;
   order?: OrderBySpec;
-} {
+}
+
+function _getFromTable(params: RowListParams & { from: BaseFrom }): FromTable {
   const { session, signal, from, list, where, orderBy, transaction } = params;
   const { db, table } = from;
   const view = Storage.getView(db ?? '', table, session, transaction);
@@ -101,7 +106,7 @@ function _getFromTable(params: RowListParams & { from: BaseFrom }): {
     const pkCells = pkNames.map((name) => pkRow[name] ?? null);
     const key = Storage.lookupKeyOf(data, pkCells, session.timeZone);
     const row = Storage.viewGet(view, key);
-    return { entries: row ? [[key, row]] : [], tableInfo };
+    return { view, entries: row ? [[key, row]] : [], tableInfo };
   }
 
   for (const index of data.indexList) {
@@ -112,6 +117,7 @@ function _getFromTable(params: RowListParams & { from: BaseFrom }): {
       const key = Storage.viewIndexFind(view, index, index.keyOf(indexRow, ''));
       const row = key === undefined ? undefined : Storage.viewGet(view, key);
       return {
+        view,
         entries: row && key !== undefined ? [[key, row]] : [],
         tableInfo,
       };
@@ -142,13 +148,15 @@ function _getFromTable(params: RowListParams & { from: BaseFrom }): {
   if (orderSpec && orderedIndex) {
     const desc = orderSpec[0]?.direction === 'DESC';
     return {
+      view,
       entries: Storage.viewOrderedEntries(view, orderedIndex, desc),
       tableInfo,
       order: orderSpec,
     };
   }
-  return { entries: Storage.viewEntries(view), tableInfo };
+  return { view, entries: Storage.viewEntries(view), tableInfo };
 }
+
 function _probeRow(
   names: string[],
   cells: Map<string, CellValue>

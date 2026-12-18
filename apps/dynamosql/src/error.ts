@@ -328,6 +328,16 @@ const ERROR_MAP: Record<string, ErrorMapEntry> = {
     code: 'ER_LOCK_WAIT_TIMEOUT',
     sqlMessage: 'Lock wait timeout exceeded; try restarting transaction',
   },
+  ER_LOCK_DEADLOCK: {
+    code: 'ER_LOCK_DEADLOCK',
+    sqlMessage:
+      'Deadlock found when trying to get lock; try restarting transaction',
+  },
+  ER_LOCK_NOWAIT: {
+    code: 'ER_LOCK_NOWAIT',
+    sqlMessage:
+      'Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.',
+  },
   ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION: {
     code: 'ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION',
     sqlMessage: errStr`Cannot execute statement in a READ ONLY transaction`,

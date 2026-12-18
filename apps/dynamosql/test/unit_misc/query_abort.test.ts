@@ -157,4 +157,73 @@ describe('Statement abort and timeout', () => {
       conn.destroy();
     }
   });
+
+  it('aborted autocommit statement leaves no transaction behind for the next statement', async () => {
+    const conn = await openSession();
+    const other = await openSession();
+    try {
+      await conn.query('DROP TABLE IF EXISTS qa_auto');
+      await conn.query(
+        'CREATE TABLE qa_auto (id INT PRIMARY KEY, v INT) ENGINE=MEMORY'
+      );
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 300);
+      const code = await errorCode(() =>
+        conn.query({
+          sql: 'INSERT INTO qa_auto (id, v) SELECT 1, SLEEP(30)',
+          signal: controller.signal,
+        })
+      );
+      expect(code).to.equal('ER_QUERY_INTERRUPTED');
+      await conn.query('INSERT INTO qa_auto (id, v) VALUES (2, 2)');
+      const [rows] = await other.query('SELECT id FROM qa_auto ORDER BY id');
+      expect(rows.map((row: { id: number }) => Number(row.id))).to.deep.equal([
+        2,
+      ]);
+    } finally {
+      conn.destroy();
+      other.destroy();
+    }
+  });
+
+  it('aborted autocommit locking select detaches its transaction and releases its row lock once settled', async () => {
+    const conn = await openSession();
+    const other = await openSession();
+    try {
+      await conn.query('DROP TABLE IF EXISTS qa_lock');
+      await conn.query(
+        'CREATE TABLE qa_lock (id INT PRIMARY KEY, v INT) ENGINE=MEMORY'
+      );
+      await conn.query('INSERT INTO qa_lock (id, v) VALUES (1, 1)');
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 300);
+      const code = await errorCode(() =>
+        conn.query({
+          sql: 'SELECT id, SLEEP(2) FROM qa_lock WHERE id = 1 FOR UPDATE',
+          signal: controller.signal,
+        })
+      );
+      expect(code).to.equal('ER_QUERY_INTERRUPTED');
+      await conn.query('INSERT INTO qa_lock (id, v) VALUES (2, 2)');
+      let locked = true;
+      const started = Date.now();
+      while (locked && Date.now() - started < 8000) {
+        const probe = await errorCode(() =>
+          other.query('SELECT id FROM qa_lock WHERE id = 1 FOR UPDATE NOWAIT')
+        );
+        locked = probe !== 'resolved';
+        if (locked) {
+          await sleep(200);
+        }
+      }
+      expect(locked).to.equal(false);
+      const [rows] = await other.query('SELECT id FROM qa_lock ORDER BY id');
+      expect(rows.map((row: { id: number }) => Number(row.id))).to.deep.equal([
+        1, 2,
+      ]);
+    } finally {
+      conn.destroy();
+      other.destroy();
+    }
+  });
 });

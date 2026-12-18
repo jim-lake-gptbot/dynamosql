@@ -12,6 +12,7 @@ export * from './alter';
 export * from './ddl';
 export * from './delete';
 export * from './insert';
+export { lockRows, unlockRows } from './row_lock';
 export * from './select';
 export * from './update';
 

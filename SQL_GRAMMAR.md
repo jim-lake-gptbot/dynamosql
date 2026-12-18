@@ -188,12 +188,12 @@ Source: MySQL 8.4 Reference Manual, chapter 15 (SQL statements), chapter 11 (lan
 
 | Feature                            | Supported | Notes |
 | :--------------------------------- | :-------: | ----- |
-| `FOR UPDATE`                       |    ❌     |       |
-| `FOR UPDATE OF tbl`                |    ❌     |       |
-| `FOR SHARE` and `FOR SHARE OF tbl` |    ❌     |       |
-| `LOCK IN SHARE MODE`               |    ❌     |       |
-| `NOWAIT`                           |    ❌     |       |
-| `SKIP LOCKED`                      |    ❌     |       |
+| `FOR UPDATE`                       |    ✅     | Memory engine; `test/lock/row_lock.test.ts`, `test/memory/memory_locking_read.sql` |
+| `FOR UPDATE OF tbl`                |    ✅     | Memory engine; `test/lock/row_lock.test.ts`, `test/memory/memory_locking_read.sql` |
+| `FOR SHARE` and `FOR SHARE OF tbl` |    ✅     | Memory engine; `test/lock/row_lock.test.ts`, `test/memory/memory_locking_read.sql` |
+| `LOCK IN SHARE MODE`               |    ✅     | Memory engine; `test/memory/memory_locking_read.sql` |
+| `NOWAIT`                           |    ✅     | Memory engine; `test/lock/row_lock.test.ts`, `test/memory/memory_locking_read.sql` |
+| `SKIP LOCKED`                      |    ✅     | Memory engine; `test/lock/row_lock.test.ts`, `test/memory/memory_locking_read.sql` |
 
 ### Set operators
 
@@ -732,7 +732,8 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 | `SET NAMES {'cs' [COLLATE 'co'] \| DEFAULT}`                                         |    ❌     |                                                                    |
 | `SET [GLOBAL \| SESSION] TRANSACTION ISOLATION LEVEL ...`                            |    ❌     |                                                                    |
 | `SET [GLOBAL \| SESSION] TRANSACTION READ {WRITE \| ONLY}`                           |    ❌     |                                                                    |
-| `SET [GLOBAL \| SESSION] transaction_isolation = ...`, `transaction_read_only = ...` |    ❌     |                                                                    |
+| `SET [GLOBAL \| SESSION] transaction_isolation = ...`                                |    ✅     | `REPEATABLE-READ`, `READ-COMMITTED`; `test/expression/transaction_isolation.sql` |
+| `SET [GLOBAL \| SESSION] transaction_read_only = ...`                                |    ❌     |                                                                    |
 | `SET PASSWORD [FOR user] auth_option [REPLACE ...] [RETAIN CURRENT PASSWORD]`        |    ❌     |                                                                    |
 | `SET PASSWORD [FOR user] = 'auth_string'`, `SET PASSWORD [FOR user] TO RANDOM`       |    ❌     |                                                                    |
 | `SET ROLE DEFAULT / NONE / ALL / ALL EXCEPT role / role [, role]`                    |    ❌     |                                                                    |

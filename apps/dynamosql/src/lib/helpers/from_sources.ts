@@ -56,6 +56,7 @@ export interface FromSourcesParams {
   columnRefMap: Map<ColumnRef, ColumnRefInfo>;
   subqueryValues: SubqueryValues;
   rowKeyFroms?: Set<From>;
+  isWrite?: boolean;
   runQuery: (params: InternalQueryParams) => Promise<IterQueryResults>;
 }
 

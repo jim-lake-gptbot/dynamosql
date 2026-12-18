@@ -1,4 +1,4 @@
-import { SQLError } from '@/error';
+import { waitInQueue } from '@/lib/lock_wait';
 import type { Transaction } from '@/lib/transaction_manager';
 import type { Session } from '@/session';
 
@@ -12,8 +12,6 @@ interface LockState {
   writer: { token: object; owner: string } | null;
   queue: Waiter[];
 }
-
-const MAX_TIMER_MS = 2_147_483_647;
 
 const g_locks = new Map<string, LockState>();
 const g_held = new WeakMap<Transaction, Set<string>>();
@@ -78,40 +76,14 @@ function waitFor(
   session: Session,
   signal: AbortSignal
 ): Promise<void> {
-  signal.throwIfAborted();
-  return new Promise<void>((resolve, reject) => {
-    const waiter: Waiter & { cleanup?: () => void } = {
-      ...holder,
-      waitStart: Date.now(),
-      grant: () => {
-        waiter.cleanup?.();
-        resolve();
-      },
-    };
-    function fail(err: Error): void {
-      waiter.cleanup?.();
-      const state = stateOf(key);
-      state.queue = state.queue.filter((item) => item !== waiter);
+  return waitInQueue({
+    queue: stateOf(key).queue,
+    createWaiter: (grant) => ({ ...holder, waitStart: Date.now(), grant }),
+    onLeave: () => {
       grantPass(key);
-      reject(err);
-    }
-    const timer = setTimeout(
-      () => {
-        fail(new SQLError('ER_LOCK_WAIT_TIMEOUT'));
-      },
-      Math.min(session.lockWaitTimeout * 1000, MAX_TIMER_MS)
-    );
-    function onAbort(): void {
-      fail(
-        signal.reason instanceof Error ? signal.reason : new Error('aborted')
-      );
-    }
-    waiter.cleanup = () => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', onAbort);
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    stateOf(key).queue.push(waiter);
+    },
+    timeoutSeconds: session.lockWaitTimeout,
+    signal,
   });
 }
 

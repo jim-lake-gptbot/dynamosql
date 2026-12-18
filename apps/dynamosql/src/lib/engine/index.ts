@@ -309,7 +309,34 @@ export interface OptimizeMessage {
   msgText: string;
 }
 
+export interface RowLockList {
+  database: string;
+  table: string;
+  rowKeys: RowKey[];
+  mode: 'S' | 'X';
+}
+export interface LockRowsParams {
+  session: Session;
+  transaction: Transaction;
+  locks: RowLockList[];
+  wait: 'wait' | 'nowait' | 'skip';
+  timeoutSeconds: number;
+  signal: AbortSignal;
+}
+export interface LockRowsResult {
+  acquired: RowKey[][];
+  skipped: RowKey[][];
+  waited: boolean;
+}
+export interface UnlockRowsParams {
+  session: Session;
+  transaction: Transaction;
+  locks: Omit<RowLockList, 'mode'>[];
+}
+
 export interface Engine {
+  lockRows?(params: LockRowsParams): Promise<LockRowsResult>;
+  unlockRows?(params: UnlockRowsParams): void;
   commit(params: CommitParams): Promise<void>;
   rollback(params: CommitParams): Promise<void>;
   beginWrite(params: BeginWriteParams): Promise<void>;

@@ -61,26 +61,28 @@ export async function* dedupRows<T extends SourceRow>(
   }
 }
 
+export function limitBounds(limit: Limit): { skip: number; send: number } {
+  if (limit.seperator === 'offset') {
+    return {
+      skip: limit.value[1]?.value ?? 0,
+      send: limit.value[0]?.value ?? 0,
+    };
+  }
+  if (limit.value.length > 1) {
+    return {
+      skip: limit.value[0]?.value ?? 0,
+      send: limit.value[1]?.value ?? 0,
+    };
+  }
+  return { skip: 0, send: limit.value[0]?.value ?? 0 };
+}
 export async function* makeLimit(
   iter: AsyncIterable<SourceRow[]>,
   limit: Limit
 ): AsyncIterableIterator<SourceRow[]> {
-  let skip_count = 0;
-  let send_count: number;
-  if (limit.seperator === 'offset') {
-    const offsetValue = limit.value[1];
-    const limitValue = limit.value[0];
-    skip_count = offsetValue ? offsetValue.value : 0;
-    send_count = limitValue ? limitValue.value : 0;
-  } else if (limit.value.length > 1) {
-    const offsetValue = limit.value[0];
-    const limitValue = limit.value[1];
-    skip_count = offsetValue ? offsetValue.value : 0;
-    send_count = limitValue ? limitValue.value : 0;
-  } else {
-    const limitValue = limit.value[0];
-    send_count = limitValue ? limitValue.value : 0;
-  }
+  const bounds = limitBounds(limit);
+  let skip_count = bounds.skip;
+  let send_count = bounds.send;
   for await (const batch of iter) {
     if (skip_count >= batch.length) {
       skip_count -= batch.length;

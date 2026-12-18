@@ -22,6 +22,11 @@ describe('Temp', function () {
     path.join(__dirname, 'memory_multi_table_composite_pk.sql'),
     { checkChanged: true, verify_field_types: true }
   );
+  runTests(
+    'memory_locking_read.sql',
+    path.join(__dirname, 'memory_locking_read.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
   runTests('temp.sql', path.join(__dirname, 'temp.sql'), {
     checkChanged: true,
     verify_field_types: true,

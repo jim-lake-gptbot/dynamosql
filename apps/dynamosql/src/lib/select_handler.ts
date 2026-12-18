@@ -1,6 +1,9 @@
+import { logger } from '@dynamosql/shared';
+
 import { COLLATIONS } from '../constants/mysql';
 import { FAMILY_BY_MYSQL_TYPE, STRING_FAMILIES } from '../constants/mysql_type';
 import { SQLError } from '../error';
+import { NEVER_ABORT } from '../tools/never_abort';
 import { Types } from '../types';
 
 import { isSelectSubquery } from './expression';
@@ -24,12 +27,15 @@ import { resolveReferences } from './helpers/column_ref_helper';
 import { loadFromSources } from './helpers/from_sources';
 import { containsNode, groupStage } from './helpers/group';
 import { formJoin } from './helpers/join';
+import { lockedQuery } from './helpers/lock_stage';
+import { parseLockingRead } from './helpers/locking_read';
 import { expandStarColumns, calcColumns } from './helpers/query_columns';
 import { columnDefs, dedupRows, makeLimit } from './helpers/row_pipeline';
 import { sort } from './helpers/sort';
 import { convertNum, convertTruthValue } from './helpers/sql_conversion';
 import { iterUnion } from './helpers/union';
 import { windowStage } from './helpers/window';
+import { commit, rollback, startTransaction } from './transaction_manager';
 
 import type { Session } from '../session';
 import type { FieldInfo } from '../types';
@@ -50,6 +56,7 @@ import type {
 } from './handler_types';
 import type { ColumnRefInfo } from './helpers/column_ref_helper';
 import type { LateralSource } from './helpers/lateral';
+import type { LockSpec, LockStage } from './helpers/lock_stage';
 import type { QueryColumn } from './helpers/query_columns';
 import type { SelectModifyAST } from './helpers/select_modify';
 import type { Transaction } from './transaction_manager';
@@ -208,6 +215,7 @@ export interface InternalQueryParams {
   isWrite?: boolean;
   isIgnore?: boolean;
   rowKeyFroms?: Set<From>;
+  lockSpecs?: Map<From, LockSpec>;
 }
 export interface InternalQueryResult {
   rows: MysqlValue[][];
@@ -378,7 +386,71 @@ export interface IterQueryResults {
 export async function iterQuery(
   params: InternalQueryParams
 ): Promise<IterQueryResults> {
-  const { ast, session, signal, dynamodb } = params;
+  const { ast, session } = params;
+  if (
+    ast.type === 'select' &&
+    session.autocommit &&
+    !session.getTransaction() &&
+    parseLockingRead(ast.locking_read).length > 0
+  ) {
+    const { dynamodb, signal } = params;
+    const transaction = startTransaction({
+      session,
+      auto_commit: true,
+      read_only: false,
+      signal,
+    });
+    let result: IterQueryResults;
+    try {
+      result = await iterQuery({ ...params, transaction });
+    } catch (err) {
+      if (!signal.aborted) {
+        await rollback({
+          dynamodb,
+          session,
+          signal: NEVER_ABORT,
+          transaction,
+        }).catch((rollbackErr: unknown) => {
+          logger.error('select: autocommit rollback err:', rollbackErr);
+        });
+      }
+      throw err;
+    }
+    const source = result.resultIter;
+    return {
+      ...result,
+      resultIter: (async function* () {
+        let failed = false;
+        try {
+          yield* source;
+        } catch (err) {
+          failed = true;
+          throw err;
+        } finally {
+          if (failed && !signal.aborted) {
+            await rollback({
+              dynamodb,
+              session,
+              signal: NEVER_ABORT,
+              transaction,
+            }).catch((rollbackErr: unknown) => {
+              logger.error('select: autocommit rollback err:', rollbackErr);
+            });
+          } else if (!signal.aborted) {
+            await commit({
+              dynamodb,
+              session,
+              signal: NEVER_ABORT,
+              transaction,
+            }).catch((commitErr: unknown) => {
+              logger.error('select: autocommit commit err:', commitErr);
+            });
+          }
+        }
+      })(),
+    };
+  }
+  const { signal, dynamodb } = params;
   if (ast.type === 'select' && ast._next) {
     return iterUnion({ ...params, ast }, iterQuery);
   }
@@ -395,31 +467,6 @@ export async function iterQuery(
   } else if (ast.type === 'select' && ast.from && 'joins' in ast.from) {
     ast.from = _flattenFromList([...ast.from.expr, ...ast.from.joins]);
   }
-  const subqueryValues: SubqueryValues = new Map();
-  await collectScalarSubqueries(ast.where, params, subqueryValues);
-  if (ast.type === 'select') {
-    await collectScalarSubqueries(ast.having, params, subqueryValues);
-    if (Array.isArray(ast.columns)) {
-      for (const column of ast.columns) {
-        await collectScalarSubqueries(column.expr, params, subqueryValues);
-      }
-    }
-    if (Array.isArray(ast.from)) {
-      for (const item of ast.from) {
-        if ('on' in item) {
-          await collectScalarSubqueries(item.on, params, subqueryValues);
-        }
-        if (isOuterGroupLeader(item)) {
-          await collectScalarSubqueries(
-            item.outerGroup.on,
-            params,
-            subqueryValues
-          );
-        }
-      }
-    }
-  }
-
   const current_database = session.getCurrentDatabase();
   let requestSets = new Map<From, Set<string>>();
   let requestAll = new Map<From, boolean>();
@@ -430,29 +477,67 @@ export async function iterQuery(
     requestAll = requestInfo.requestAll;
     columnRefMap = requestInfo.columnRefMap;
   }
-  const { sourceMap, tableInfoMap, iterOrder, laterals } =
-    await loadFromSources({
-      ast,
-      session,
-      signal,
-      dynamodb,
-      requestSets,
-      requestAll,
-      columnRefMap,
-      subqueryValues,
-      transaction: params.transaction,
-      rowKeyFroms: params.rowKeyFroms,
-      runQuery: iterQuery,
-    });
-  return _evaluateReturn({
-    ...params,
-    sourceMap,
-    tableInfoMap,
-    laterals,
-    requestSets,
-    columnRefMap,
-    subqueryValues,
-    iterOrder,
+  return lockedQuery({
+    ast,
+    lockSpecs: params.lockSpecs,
+    session,
+    dynamodb,
+    signal,
+    transaction: params.transaction,
+    rowKeyFroms: params.rowKeyFroms,
+    build: async (rowKeyFroms, lockStage) => {
+      const subqueryValues: SubqueryValues = new Map();
+      await collectScalarSubqueries(ast.where, params, subqueryValues);
+      if (ast.type === 'select') {
+        await collectScalarSubqueries(ast.having, params, subqueryValues);
+        if (Array.isArray(ast.columns)) {
+          for (const column of ast.columns) {
+            await collectScalarSubqueries(column.expr, params, subqueryValues);
+          }
+        }
+        if (Array.isArray(ast.from)) {
+          for (const item of ast.from) {
+            if ('on' in item) {
+              await collectScalarSubqueries(item.on, params, subqueryValues);
+            }
+            if (isOuterGroupLeader(item)) {
+              await collectScalarSubqueries(
+                item.outerGroup.on,
+                params,
+                subqueryValues
+              );
+            }
+          }
+        }
+      }
+
+      const { sourceMap, tableInfoMap, iterOrder, laterals } =
+        await loadFromSources({
+          ast,
+          session,
+          signal,
+          dynamodb,
+          requestSets,
+          requestAll,
+          columnRefMap,
+          subqueryValues,
+          transaction: params.transaction,
+          rowKeyFroms,
+          isWrite: params.isWrite,
+          runQuery: iterQuery,
+        });
+      return _evaluateReturn({
+        ...params,
+        sourceMap,
+        tableInfoMap,
+        laterals,
+        requestSets,
+        columnRefMap,
+        subqueryValues,
+        iterOrder,
+        lockStage,
+      });
+    },
   });
 }
 interface EvaluateReturnParams {
@@ -470,6 +555,7 @@ interface EvaluateReturnParams {
   iterOrder: OrderBySpec | undefined;
   isWrite?: boolean;
   isIgnore?: boolean;
+  lockStage?: LockStage;
 }
 const COMPUTED_STRING_TYPES = new Set<MysqlType>([
   'VARCHAR',
@@ -495,6 +581,7 @@ async function _evaluateReturn(
     iterOrder,
     isWrite,
     isIgnore,
+    lockStage,
   } = params;
   for (const [ref, info] of columnRefMap) {
     const bound = info.from ? tableInfoMap.get(info.from) : undefined;
@@ -672,13 +759,20 @@ async function _evaluateReturn(
     };
   });
 
-  let group_iter: AsyncIterable<SourceRow[]> = rowIter;
-  if (
+  const isGrouped =
     groupKeys.length > 0 ||
     (ast.type === 'select' &&
       (containsNode(ast.columns, isAggregateNode) ||
-        containsNode(ast.having, isAggregateNode)))
-  ) {
+        containsNode(ast.having, isAggregateNode)));
+  const lockBeforeProjection =
+    isGrouped ||
+    windows.length > 0 ||
+    (ast.type === 'select' && ast.distinct === 'DISTINCT');
+  let group_iter: AsyncIterable<SourceRow[]> =
+    lockStage && lockBeforeProjection
+      ? lockStage.beforeGroup(rowIter)
+      : rowIter;
+  if (isGrouped) {
     group_iter = groupStage({
       iter: group_iter,
       aggregates,
@@ -768,7 +862,9 @@ async function _evaluateReturn(
       iterOrder,
     });
   }
-  if (ast.limit) {
+  if (lockStage && !lockBeforeProjection) {
+    resultIter = lockStage.atLimit(resultIter, ast.limit);
+  } else if (ast.limit) {
     resultIter = makeLimit(resultIter, ast.limit);
   }
 

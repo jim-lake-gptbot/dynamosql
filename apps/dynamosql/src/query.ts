@@ -3,6 +3,8 @@ import { EventEmitter } from 'node:events';
 import { logger } from '@dynamosql/shared';
 import { Parser } from 'node-sql-parser/build/mysql';
 
+import { NEVER_ABORT } from '@/tools/never_abort';
+
 import { SQLError } from './error';
 import * as AlterHandler from './lib/alter_handler';
 import * as CreateHandler from './lib/create_handler';
@@ -132,6 +134,7 @@ export class Query extends EventEmitter {
       ].filter((source): source is AbortSignal => source !== undefined)
     );
     let stopListening: (() => void) | undefined;
+    let workerSettled: Promise<void> | undefined;
     try {
       if (signal.aborted) {
         throw _abortError(signal);
@@ -146,13 +149,14 @@ export class Query extends EventEmitter {
         };
       });
       const worker = this._run(signal);
-      const workerSettled = worker.then(
+      const settled = worker.then(
         () => undefined,
         () => undefined
       );
-      this._session.workerSettled = workerSettled;
-      void workerSettled.then(() => {
-        if (this._session.workerSettled === workerSettled) {
+      workerSettled = settled;
+      this._session.workerSettled = settled;
+      void settled.then(() => {
+        if (this._session.workerSettled === settled) {
           this._session.workerSettled = undefined;
         }
       });
@@ -160,6 +164,33 @@ export class Query extends EventEmitter {
       this.emit('end');
       return result;
     } catch (e) {
+      const transaction = this._session.getTransaction();
+      if (signal.aborted && transaction?.isAutoCommit()) {
+        this._session.setTransaction(null);
+        void (workerSettled ?? Promise.resolve())
+          .then(() => {
+            if (!transaction.isEnded()) {
+              return TransactionManager.rollback({
+                dynamodb: this._session.dynamodb,
+                session: this._session,
+                signal: NEVER_ABORT,
+                transaction,
+              });
+            }
+          })
+          .catch((err: unknown) => {
+            logger.error('query: aborted autocommit rollback err:', err);
+          });
+      } else if (this._session.getTransaction()?.isRollbackRequired()) {
+        await workerSettled;
+        await TransactionManager.rollback({
+          dynamodb: this._session.dynamodb,
+          session: this._session,
+          signal: NEVER_ABORT,
+        }).catch((err: unknown) => {
+          logger.error('query: deadlock rollback err:', err);
+        });
+      }
       this.emit('error', e);
       this.emit('end');
       throw e;
@@ -343,6 +374,7 @@ export class Query extends EventEmitter {
             session,
             auto_commit: false,
             read_only: false,
+            signal: params.signal,
           })
         : session.getTransaction();
     return await this._query(ast, { ...params, transaction });

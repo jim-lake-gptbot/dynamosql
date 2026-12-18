@@ -49,6 +49,7 @@ free_specs=(
   test/ctas_types/ctas_types.test.js
   test/memory/memory.test.js
   test/memory/memory_multi_commit.test.ts
+  test/lock/row_lock.test.ts
 )
 lock_specs=( test/lock/ddl_lock.test.ts )
 raw_specs=(
