@@ -243,6 +243,8 @@ export interface DerivedNode {
     parentheses: true
   }
   as: string
+  // Column alias list, `AS alias (c1, ..., cn)`. Set only on a sole derived FROM item that has one.
+  column_aliases?: string[]
   // Set on a LATERAL derived table. Peggy keeps it after the alias and before the join keys.
   prefix?: 'LATERAL'
   join?: JoinKeyword

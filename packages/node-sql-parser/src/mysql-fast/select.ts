@@ -3,7 +3,7 @@ import type { SelectInto } from './ast'
 import type {
   ColumnNode, ColumnRefNode, DerivedNode, ExprResult, Expr, FromItem, FromNode, GroupByModifier, GroupByNode, GroupNode, JoinKeyword,
   JsonTableColumn, JsonTableNode,
-  LimitNode, LimitSeparator, NoMatch, SelectBody, SelectDecline, SelectDistinct, SelectParse,
+  LimitNode, LimitSeparator, NoMatch, SelectAst, SelectBody, SelectDecline, SelectDistinct, SelectParse,
   ColumnListEntry, SetOp, UsingColumn,
 } from './ast'
 import { ParseContext } from './context'
@@ -666,6 +666,8 @@ function parseJoinDerived(p: FastSelectParser, join: JoinKeyword, lateral = fals
   const alias = parseAlias(p)
   if (alias === NO_MATCH) return NO_MATCH
   if (alias === null) return p.fail('derived-alias', p.current())
+  // A column alias list on a derived JOIN operand is not modeled, so it declines here.
+  if (isOp(p.current(), '(')) return p.fail('derived-alias-list-join', p.current())
   // A second derived operand is modeled only after a leading derived table. A derived operand
   // that a later join follows already declines (derived-not-last), so a join operand can only
   // be preceded by the leading table. Peggy's tableList for this operand starts with the leading
@@ -724,6 +726,8 @@ function parseFrom(p: FastSelectParser, inDerived = false, parenClose = false): 
       }
       return [derived]
     }
+    // A column alias list on a leading derived table that a join follows is not verified, so it declines.
+    if (isDerived(derived) && derived.column_aliases !== undefined) return p.fail('derived-alias-list-join', p.current())
     leadingDerived = derived
     // The leading derived table counts as the list's one derived operand. A later derived JOIN
     // operand may follow it (see parseJoinDerived), and its tableList starts with these names.
@@ -826,7 +830,44 @@ function parseDerived(p: FastSelectParser): FromItem | NoMatch {
   const alias = parseAlias(p)
   if (alias === NO_MATCH) return NO_MATCH
   if (alias === null) return p.fail('derived-alias', p.current())
-  return { expr: derived.expr, as: alias }
+  if (!isOp(p.current(), '(')) return { expr: derived.expr, as: alias }
+  const columnAliases = parseDerivedColumnAliases(p, derived.expr.ast)
+  if (columnAliases === NO_MATCH) return NO_MATCH
+  return { expr: derived.expr, as: alias, column_aliases: columnAliases }
+}
+
+// The column alias list of a derived table, `AS alias (c1, ..., cn)`. MySQL 8.4 requires one name
+// per column of the inner select (error 1353 otherwise), and the names must differ
+// case-insensitively (error 1060). Peggy accepts both, so this declines unless the count matches
+// and the names are distinct ASCII plain names. A star in the inner select makes the count unknown,
+// so it declines too. Names are kept as typed, as Peggy keeps them.
+function parseDerivedColumnAliases(p: FastSelectParser, inner: SelectAst): string[] | NoMatch {
+  if (inner.columns.some((column) => column.expr.type === 'column_ref' && column.expr.column === '*')) {
+    return p.fail('derived-alias-list-star', p.current())
+  }
+  p.index += 1
+  const names: string[] = []
+  for (;;) {
+    const token = p.current()
+    let name: string | null = null
+    if (token?.kind === 'word' && !RESERVED_WORDS.has(token.upper)) name = token.text
+    else if (token?.kind === 'qident') name = token.value
+    if (name === null || !/^[\x00-\x7f]+$/.test(name)) return p.fail('derived-alias-name', token)
+    names.push(name)
+    p.index += 1
+    if (!isOp(p.current(), ',')) break
+    p.index += 1
+  }
+  if (!isOp(p.current(), ')')) return p.fail('derived-alias-list', p.current())
+  p.index += 1
+  if (names.length !== inner.columns.length) return p.fail('derived-alias-count', p.current())
+  const seen = new Set<string>()
+  for (const name of names) {
+    const key = name.toLowerCase()
+    if (seen.has(key)) return p.fail('derived-alias-duplicate', p.current())
+    seen.add(key)
+  }
+  return names
 }
 
 // The parenthesized inner select of a derived table, from `(` through `)`. The outer parser
