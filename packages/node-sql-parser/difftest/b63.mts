@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Function-argument combinations, production 9 of the MySQL fast path (T15 function-arguments family).
 //
 // The cross product covers function names (an ordinary scalar function, a second ordinary function,
@@ -35,7 +36,7 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
 type ParserLike = { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = new Parser()
+const baseline = referenceParser(new Parser())
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
 const FAST_OPTS = { includeLocations: false }

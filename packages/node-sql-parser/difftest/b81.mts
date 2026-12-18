@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Regression and divergence test for ALTER TABLE statements whose column name is `column` followed by
 // a digit (`column1`, `column9x`, `COLUMN1`) in a plain CHANGE or ADD item (no COLUMN keyword).
 //
@@ -66,7 +67,7 @@ interface ParserLike {
 }
 const { Parser: BaseParser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = new BaseParser()
+const baseline = referenceParser(new BaseParser())
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [

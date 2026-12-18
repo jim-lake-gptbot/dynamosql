@@ -6,12 +6,7 @@
 
 export interface With {
   name: { value: string };
-  stmt: {
-    _parentheses?: boolean;
-    tableList: string[];
-    columnList: string[];
-    ast: Select;
-  };
+  stmt: NestedQueryAst;
   columns: ColumnRef[] | null;
 }
 /** Position within the parsed source. */
@@ -47,6 +42,19 @@ export interface TableColumnAst {
   tableList: string[];
   columnList: string[];
   ast: AST[] | AST;
+  parentheses?: boolean;
+  escape?: LikeEscape;
+  collate?: CollateExpr | null;
+  loc?: LocationRange;
+}
+/**
+ * A nested query wrapper, such as a subquery, derived table, CTE body, EXISTS operand or
+ * INSERT ... SELECT source. It has no tableList or columnList. The outer statement result
+ * carries the lists for the whole statement.
+ */
+export interface NestedQueryAst {
+  ast: Select;
+  _parentheses?: boolean;
   parentheses?: boolean;
   escape?: LikeEscape;
   collate?: CollateExpr | null;
@@ -89,12 +97,7 @@ export interface Values {
 }
 
 export interface TableExpr {
-  expr: {
-    tableList: string[];
-    columnList: string[];
-    ast: Select;
-    parentheses: boolean;
-  } | Values | JsonTable;
+  expr: (NestedQueryAst & { parentheses: boolean }) | Values | JsonTable;
   as: string | null;
   /** `LATERAL` keyword before a derived table, kept in the case the source used (`LATERAL`, `lateral`, `Lateral`). Absent otherwise. */
   prefix?: string;
@@ -475,7 +478,7 @@ export type ExpressionValue =
   | Binary
   | Unary
   | Cast
-  | TableColumnAst;
+  | NestedQueryAst;
 
 export type ExprList = {
   type: "expr_list";

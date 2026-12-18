@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Targeted parity for the fused operand read (BENCH_TODO experiment 3). Compares the candidate
 // build with the frozen control for astify and parse, with key order, undefined and error text.
 // Usage (package dir): tsx difftest/exp3-parity.mts. Exit 1 on any difference.
@@ -13,7 +14,7 @@ interface ParserLike {
 const CandidateCtor = (await import(CANDIDATE_BUILD)).Parser as new () => ParserLike
 const ControlCtor = await loadControlCtor<ParserLike>()
 const candidate = new CandidateCtor()
-const control = new ControlCtor()
+const control = referenceParser(new ControlCtor())
 
 // Encodes a value with key order and undefined preserved.
 function encode(value: unknown): string {

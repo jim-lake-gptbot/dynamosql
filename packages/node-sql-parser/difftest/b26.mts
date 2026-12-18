@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Regression replay for increment B26 of the MySQL fast path. Replays every
 // difftest/regressions/b26-*.json case.
 //
@@ -32,7 +33,7 @@ const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = new Parser()
+const baseline = referenceParser(new Parser())
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
 const candOpts = { includeLocations: false }

@@ -1,9 +1,9 @@
 {
-  "sql": "SELECT id, CAST(other AS DECIMAL) FROM _dynamodb.foo WHERE CAST(id AS SIGNED) > 100 ORDER BY id",
+  "sql": "SELECT a FROM in_err_outer WHERE a IN (SELECT a, b FROM in_err_src)",
   "messages": [
-    "parse-mismatch at $.ast.columns.1.expr.target.0(keys): \"SELECT id, CAST(other AS DECIMAL) FROM _dynamodb.foo WHERE CAST(id AS SIGNED) > 100 ORDER BY id\"",
-    "astify-mismatch at $.columns.1.expr.target.0(keys): \"SELECT id, CAST(other AS DECIMAL) FROM _dynamodb.foo WHERE CAST(id AS SIGNED) > 100 ORDER BY id\"",
-    "sequence-first-differs: \"SELECT id, CAST(other AS DECIMAL) FROM _dynamodb.foo WHERE CAST(id AS SIGNED) > 100 ORDER BY id\"",
-    "reparse-after-mutation at $.ast.columns.1.expr.target.0(keys): \"SELECT id, CAST(other AS DECIMAL) FROM _dynamodb.foo WHERE CAST(id AS SIGNED) > 100 ORDER BY id\""
+    "parse-mismatch at $.ast.where.right.value.0(keys): \"SELECT a FROM in_err_outer WHERE a IN (SELECT a, b FROM in_err_src)\"",
+    "astify-mismatch at $.where.right.value.0(keys): \"SELECT a FROM in_err_outer WHERE a IN (SELECT a, b FROM in_err_src)\"",
+    "sequence-first-differs: \"SELECT a FROM in_err_outer WHERE a IN (SELECT a, b FROM in_err_src)\"",
+    "reparse-after-mutation at $.ast.where.right.value.0(keys): \"SELECT a FROM in_err_outer WHERE a IN (SELECT a, b FROM in_err_src)\""
   ]
 }

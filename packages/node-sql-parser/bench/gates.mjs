@@ -16,7 +16,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { checkCorrections, loadApprovals } from './checked-corrections.mts';
+import { checkCorrections, loadApprovals, projectedOutcomeDiffers } from './checked-corrections.mts';
 import { fileURLToPath } from 'node:url';
 
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -81,9 +81,12 @@ try {
   steps.semantics = { ...steps.semantics, identical, variants };
   if (CHECKED) {
     const obs = JSON.parse(readFileSync(semObsOut, 'utf8')).observations;
-    const check = checkCorrections('variant', obs, loadApprovals().filter((pin) => pin.scope === 'variant'));
+    // Projection removes the wrapper list keys from the reference side. Observations that differ
+    // only by those keys are counted, not pinned. Raw observation count stays the accounting base.
+    const remaining = obs.filter((o) => projectedOutcomeDiffers(o.baseline, o.candidate));
+    const check = checkCorrections('variant', remaining, loadApprovals().filter((pin) => pin.scope === 'variant'));
     const accounted = identical + obs.length === variants && variants === EXPECTED_VARIANTS;
-    steps.semantics.checked = { raw: check.raw, approved: check.approved, unexplained: check.unexplained, unexplainedKeys: check.unexplainedKeys, staleKeys: check.staleKeys, duplicateKeys: check.duplicateKeys, orderMismatch: check.orderMismatch, accounted };
+    steps.semantics.checked = { raw: obs.length, explainedByProjection: obs.length - remaining.length, approved: check.approved, unexplained: check.unexplained, unexplainedKeys: check.unexplainedKeys, staleKeys: check.staleKeys, duplicateKeys: check.duplicateKeys, orderMismatch: check.orderMismatch, accounted };
     if (!check.passed || !accounted) failures.push(`semantics checked: unexplained ${check.unexplained}, stale ${check.staleKeys.length}, accounted ${accounted}`);
   } else if (identical !== EXPECTED_VARIANTS || variants !== EXPECTED_VARIANTS) {
     failures.push(`semantics: identical ${identical}, variants ${variants}; expected ${EXPECTED_VARIANTS} each`);

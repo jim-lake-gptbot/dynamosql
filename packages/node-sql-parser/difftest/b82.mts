@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Regression and divergence test for INSERT ... SELECT ... ON DUPLICATE KEY UPDATE with table aliases
 // in the SELECT, including aliases named `null`, `NULL`, and the backtick forms.
 //
@@ -54,7 +55,7 @@ interface ParserLike {
 }
 const { Parser: BaseParser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = new BaseParser()
+const baseline = referenceParser(new BaseParser())
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [

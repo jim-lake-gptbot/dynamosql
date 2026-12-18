@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // TRIM differential check for increment B36 of the MySQL fast path.
 //
 // Generated calls cover TRIM(str), TRIM(remstr FROM str) and TRIM({BOTH|LEADING|TRAILING}
@@ -52,7 +53,7 @@ const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = new Parser()
+const baseline = referenceParser(new Parser())
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }

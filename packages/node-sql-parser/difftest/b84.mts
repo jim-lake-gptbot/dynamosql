@@ -17,6 +17,7 @@ import { pathToFileURL } from 'node:url'
 import { CANDIDATE_BUILD } from './build-candidate.mts'
 import { CONTROL_FIXTURE, loadControlCtor } from './control-loader.mts'
 import { assertOrAdapter, orCorrected } from './or-reference.mts'
+import { projectOutcome } from './nested-projection.mts'
 
 const NEEDLE = 'if (body !== RESTART) {'
 
@@ -136,6 +137,25 @@ function removeNested(v: unknown): boolean {
   if (Array.isArray(hit.columnList)) delete hit.columnList
   else delete hit.tableList
   return true
+}
+// Nested query wrappers carry `ast` and no lists. A list that leaks onto a wrapper must be reported.
+function leakNestedList(v: unknown): boolean {
+  const hit = findObject(v, (o, root) => !root && o.ast !== undefined)
+  if (!hit) return false
+  hit.tableList = []
+  return true
+}
+// A nested wrapper with its `ast` removed must be reported.
+function removeNestedAst(v: unknown): boolean {
+  const hit = findObject(v, (o, root) => !root && o.ast !== undefined)
+  if (!hit) return false
+  delete hit.ast
+  return true
+}
+// The baseline (control) result is projected with the shared reference-only projection. The
+// candidate is never projected.
+function runControl(api: 'parse' | 'astify', fn: () => unknown): Outcome {
+  return projectOutcome(api, run(fn)) as Outcome
 }
 function reorderFirst(v: unknown): boolean {
   const hit = findObject(v, (o) => Object.keys(o).length >= 2)
@@ -290,10 +310,10 @@ for (const from of ['u `null`', 'u AS `null`', 'u `null` JOIN v ON v.id=`null`.i
 // Compares astify and parse on the candidate with the control, plus the embedded parse ast and error identity.
 function compareOne(cat: Cat, sql: string, opt: Record<string, unknown>): void {
   const label = `${JSON.stringify(sql)} ${JSON.stringify(opt)}`
-  const cAst = run(() => control.astify(sql, opt))
+  const cAst = runControl('astify', () => control.astify(sql, opt))
   const dAst = run(() => candidate.astify(sql, opt))
   check(cat, `astify ${label}`, same(dAst, cAst), () => diffText(dAst, cAst))
-  const cParse = run(() => control.parse(sql, opt))
+  const cParse = runControl('parse', () => control.parse(sql, opt))
   const dParse = run(() => candidate.parse(sql, opt))
   check(cat, `parse ${label}`, same(dParse, cParse), () => diffText(dParse, cParse))
   if (dParse.ok) {
@@ -327,13 +347,28 @@ for (const sql of ELIGIBLE) {
     check('route-eligible', `route=${r} ${JSON.stringify(sql)} ${JSON.stringify(opt)}`, r === 'ast', () => r)
   }
 }
+// Supported subquery and derived-table forms take the fast route with no restart. Each must hit ast.
+const MUST_HIT_AST = new Set([
+  'SELECT a FROM t WHERE b IN (SELECT c FROM u)',
+  'SELECT a FROM t WHERE b IN (1, 2) AND c NOT IN (SELECT d FROM u)',
+  'SELECT a FROM t WHERE EXISTS (SELECT c FROM u WHERE u.x = t.a)',
+  'SELECT (SELECT c FROM u) FROM t',
+  'SELECT a FROM (SELECT b FROM u) AS d',
+])
+let mustHitCount = 0
 for (const sql of NEARMISS) {
   for (const opt of OPTIONS) {
     const r = routeOf(sql, opt)
     routeCounts[`nearmiss:${r}`] = (routeCounts[`nearmiss:${r}`] ?? 0) + 1
-    check('route-nearmiss', `route=${r} ${JSON.stringify(sql)} ${JSON.stringify(opt)}`, r === 'restart', () => r)
+    if (MUST_HIT_AST.has(sql)) {
+      mustHitCount += 1
+      check('route-nearmiss', `route=${r} ${JSON.stringify(sql)} ${JSON.stringify(opt)}`, r === 'ast', () => r)
+    } else {
+      check('route-nearmiss', `route=${r} ${JSON.stringify(sql)} ${JSON.stringify(opt)}`, r === 'restart', () => r)
+    }
   }
 }
+if (mustHitCount !== MUST_HIT_AST.size * OPTIONS.length) throw new Error(`must-hit coverage ${mustHitCount}`)
 for (const sql of MALFORMED) {
   for (const opt of OPTIONS) {
     const r = routeOf(sql, opt)
@@ -344,10 +379,10 @@ for (const sql of MALFORMED) {
 
 // 3. T26 inputs: astify and parse compared separately with the control (expected 0 differences).
 for (const sql of T26) {
-  const cAst = run(() => control.astify(sql, DEFAULT_OPT))
+  const cAst = runControl('astify', () => control.astify(sql, DEFAULT_OPT))
   const dAst = run(() => candidate.astify(sql, DEFAULT_OPT))
   check('t26-astify', JSON.stringify(sql), same(dAst, cAst), () => diffText(dAst, cAst))
-  const cParse = run(() => control.parse(sql, DEFAULT_OPT))
+  const cParse = runControl('parse', () => control.parse(sql, DEFAULT_OPT))
   const dParse = run(() => candidate.parse(sql, DEFAULT_OPT))
   check('t26-parse', JSON.stringify(sql), same(dParse, cParse), () => diffText(dParse, cParse))
 }
@@ -358,8 +393,8 @@ for (const sql of T26) {
   const inst = new CandidateCtor()
   for (const sql of seq) {
     for (const opt of OPTIONS) {
-      const expectParse = encode(run(() => control.parse(sql, opt)))
-      const expectAst = encode(run(() => control.astify(sql, opt)))
+      const expectParse = encode(runControl('parse', () => control.parse(sql, opt)))
+      const expectAst = encode(runControl('astify', () => control.astify(sql, opt)))
       const p1 = run(() => inst.parse(sql, opt))
       if (p1.ok) mutateDeep(p1.value)
       run(() => inst.astify(BAD_SQL, opt))
@@ -387,7 +422,7 @@ for (const sql of T26) {
     const before = calls
     const sub = new SubParser()
     const got = run(() => sub.astify(sql, DEFAULT_OPT))
-    const want = run(() => control.astify(sql, DEFAULT_OPT))
+    const want = runControl('astify', () => control.astify(sql, DEFAULT_OPT))
     check('api-subclass', `calls parse for ${JSON.stringify(sql)}`, calls === before + 1, () => `calls=${calls - before}`)
     check('api-subclass', `astify equals control ${JSON.stringify(sql)}`, same(got, want), () => diffText(got, want))
   }
@@ -405,7 +440,7 @@ for (const sql of T26) {
   for (const sql of ['SELECT a FROM t', 'SELECT * FROM t']) {
     const before = calls
     const got = run(() => inst.astify(sql, DEFAULT_OPT))
-    const want = run(() => control.astify(sql, DEFAULT_OPT))
+    const want = runControl('astify', () => control.astify(sql, DEFAULT_OPT))
     check('api-instance', `own parse called for ${JSON.stringify(sql)}`, calls === before + 1, () => `calls=${calls - before}`)
     check('api-instance', `astify equals control ${JSON.stringify(sql)}`, same(got, want), () => diffText(got, want))
   }
@@ -441,7 +476,7 @@ for (const sql of HELPER_SQL) {
 // 3f. includeLocations goes to Peggy: astify must equal control and carry loc.
 for (const sql of ['SELECT a FROM t', 'SELECT t.a, b FROM t WHERE c = 1']) {
   const opt = { database: 'MySQL', parseOptions: { includeLocations: true } }
-  const cAst = run(() => control.astify(sql, opt))
+  const cAst = runControl('astify', () => control.astify(sql, opt))
   const dAst = run(() => candidate.astify(sql, opt))
   check('api-located', `astify equals control ${JSON.stringify(sql)}`, same(dAst, cAst), () => diffText(dAst, cAst))
   check('api-located', `loc present ${JSON.stringify(sql)}`, dAst.ok && hasKey(dAst.value, 'loc'))
@@ -457,7 +492,7 @@ for (const sql of [...ELIGIBLE, ...NEARMISS]) {
 
 // 3h. Multiline syntax error: same message, line and column on both builds.
 {
-  const cE = run(() => control.astify(MULTI_SQL, DEFAULT_OPT))
+  const cE = runControl('astify', () => control.astify(MULTI_SQL, DEFAULT_OPT))
   const dE = run(() => candidate.astify(MULTI_SQL, DEFAULT_OPT))
   check('api-multiline', 'astify error identical', same(dE, cE), () => diffText(dE, cE))
   const cStart = (cE.ok ? undefined : (cE.error.location as { start: { line: number, column: number } }).start)
@@ -473,9 +508,9 @@ for (const sql of ['SELECT -1, - 1', 'SELECT a FROM t LIMIT -1', 'CREATE TABLE t
   compareOne('api-adjacency', sql, DEFAULT_OPT)
 }
 {
-  const ok1 = run(() => control.parse('SELECT -1, - 1', DEFAULT_OPT)).ok
+  const ok1 = runControl('parse', () => control.parse('SELECT -1, - 1', DEFAULT_OPT)).ok
   check('api-adjacency', 'control accepts SELECT -1, - 1', ok1)
-  const create = run(() => control.astify('CREATE TABLE t (a INT DEFAULT -1)', DEFAULT_OPT))
+  const create = runControl('astify', () => control.astify('CREATE TABLE t (a INT DEFAULT -1)', DEFAULT_OPT))
   check('api-adjacency', 'control CREATE TABLE default -1 is in the output', create.ok && encode(create.value).includes('-1'))
 }
 
@@ -580,11 +615,15 @@ for (const c of NUL_CASES) {
   }
 }
 {
-  // The derived table's inner columnList keeps the NUL entry (section 1, second case).
+  // The derived table's wrapper has no lists. The NUL entry sits in the outer columnList.
   const nested = `SELECT 'a${NUL}b' FROM (SELECT 1) d`
   const got = run(() => candidate.astify(nested, DEFAULT_OPT))
-  const inner = got.ok ? (got.value as { from?: Array<{ expr?: { columnList?: unknown } }> }).from?.[0]?.expr?.columnList : undefined
-  check('nul', 'derived table columnList keeps NUL entry', deepEq(inner, [`select::null::a${NUL}b`]), () => `got ${JSON.stringify(inner)}`)
+  const from = got.ok ? (got.value as { from?: Array<{ expr?: Record<string, unknown> }> }).from : undefined
+  const wrapper = from?.[0]?.expr
+  check('nul', 'derived wrapper has no list keys', wrapper !== undefined && !('tableList' in wrapper) && !('columnList' in wrapper), () => `got ${JSON.stringify(wrapper)}`)
+  const outer = run(() => candidate.parse(nested, DEFAULT_OPT))
+  const outerList = outer.ok ? (outer.value as { columnList?: unknown }).columnList : undefined
+  check('nul', 'outer columnList keeps NUL entry', deepEq(outerList, [`select::null::a${NUL}b`]), () => `got ${JSON.stringify(outerList)}`)
 }
 
 // 4. Failing controls: each mutated copy must be reported as different from its original.
@@ -594,7 +633,8 @@ for (const c of NUL_CASES) {
   const undef = run(() => candidate.parse('SELECT UTC_DATE', DEFAULT_OPT))
   assert.ok(nested.ok && reordered.ok && undef.ok, 'failing-control sources must parse')
   const controls: { label: string, original: unknown, mutate: (c: unknown) => boolean }[] = [
-    { label: 'nested list removed', original: (nested.value as { ast?: unknown }).ast, mutate: removeNested },
+    { label: 'nested list leaked onto wrapper', original: (nested.value as { ast?: unknown }).ast, mutate: leakNestedList },
+    { label: 'nested ast removed', original: (nested.value as { ast?: unknown }).ast, mutate: removeNestedAst },
     { label: 'key order changed', original: (reordered.value as { ast?: unknown }).ast, mutate: reorderFirst },
     { label: 'undefined own property dropped', original: undef.value, mutate: dropUndefined },
   ]
@@ -604,7 +644,7 @@ for (const c of NUL_CASES) {
     check('failing-control', ctl.label, applied && !same(copy, ctl.original), () => 'the comparator did not report the change')
   }
   // Expected-value control: the multiline error line number changed by one must be reported.
-  const mErr = run(() => control.astify(MULTI_SQL, DEFAULT_OPT))
+  const mErr = runControl('astify', () => control.astify(MULTI_SQL, DEFAULT_OPT))
   if (!mErr.ok) {
     const copy = structuredClone(mErr)
     ;((copy.error.location as { start: { line: number } }).start).line += 1
@@ -613,7 +653,7 @@ for (const c of NUL_CASES) {
     check('failing-control', 'multiline line number off by one', false, () => 'control did not fail')
   }
   // Expected-value control: a changed literal in a parse result must be reported.
-  const lit = run(() => control.astify('SELECT 1', DEFAULT_OPT))
+  const lit = runControl('astify', () => control.astify('SELECT 1', DEFAULT_OPT))
   const litCopy = structuredClone(lit)
   mutateDeep(litCopy)
   check('failing-control', 'mutated literal value', !same(litCopy, lit), () => 'the comparator did not report the change')

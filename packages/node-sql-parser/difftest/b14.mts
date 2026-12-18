@@ -1,3 +1,4 @@
+import { projectReference } from './nested-projection.mts'
 // Differential check for the CAST targets added in group C of the MySQL fast path: CHAR(n),
 // DECIMAL(p[,s]), DOUBLE [PRECISION], SIGNED/UNSIGNED [INTEGER], DATE and DATETIME. Each target is
 // checked in a select list, WHERE, ORDER BY, GROUP BY, HAVING, JOIN ON and a derived table.
@@ -37,8 +38,8 @@ const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href
 const baseline = new Parser()
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
-const peggyParse = (sql: string) => baseline.parse(sql, PARSE_OPTS)
-const peggyAstify = (sql: string) => baseline.astify(sql, PARSE_OPTS)
+const peggyParse = (sql: string) => projectReference('parse', baseline.parse(sql, PARSE_OPTS))
+const peggyAstify = (sql: string) => projectReference('astify', baseline.astify(sql, PARSE_OPTS))
 const candOpts = { includeLocations: false }
 
 function encode(value: any): string {

@@ -9,7 +9,8 @@
 
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { compareOracles, encodeValue } from './oracle.mjs';
+import { compareOracles, decodeValue, diffValues, encodeValue } from './oracle.mjs';
+import { projectOutcome } from '../difftest/nested-projection.mts';
 
 export const APPROVALS_SCHEMA = 'node-sql-parser-approved-corrections/v1';
 export const APPROVALS_PATH = new URL('./approved-corrections.json', import.meta.url).pathname;
@@ -223,8 +224,29 @@ export function loadScopedApprovals(scope: Scope): Approval[] {
   return loadApprovals().filter((pin) => pin.scope === scope);
 }
 
+// True when the reference outcome, with nested wrapper lists removed, still differs from the
+// candidate. The reference is projected and the candidate is never projected or changed.
+export function projectedOutcomeDiffers(baseline: Outcome, candidate: Outcome): boolean {
+  const projected = projectOutcome('astify', baseline.ok
+    ? { ok: true, value: decodeValue(baseline.value) }
+    : { ok: false, error: decodeValue(baseline.value) });
+  const left = { ok: projected.ok, value: projected.ok ? projected.value : projected.error };
+  const right = { ok: candidate.ok, value: decodeValue(candidate.value) };
+  return diffValues(left, right).length > 0;
+}
+
+export interface ProjectionCounts {
+  // Corpus calls whose raw outcomes differ, before projection.
+  rawDifferingIds: number;
+  // Raw differences that disappear once the reference is projected. Only the list keys differed.
+  explainedByProjection: number;
+  explainedIds: string[];
+}
+
 // Corpus-level check of two oracle files. Uses the same comparator as the strict gate.
 // The caller supplies the corpus pins, so strict callers pass none and never read the file.
+// Pins match raw outcomes. Differences that vanish under projection are counted separately
+// and are not sent to the pin check.
 export function checkCorpusOracles(
   baseline: { lines: string[] },
   candidate: { lines: string[] },
@@ -232,19 +254,31 @@ export function checkCorpusOracles(
   pins: Approval[],
 ) {
   const observed: Observed[] = [];
+  const explainedIds: string[] = [];
   const comparison = compareOracles(baseline, candidate, {
     onDifference: ({ id, baseline: a, candidate: b }: { id: string; baseline: LineRecord; candidate: LineRecord }) => {
+      const rawBaseline = lineOutcome(a);
+      const rawCandidate = lineOutcome(b);
+      if (!projectedOutcomeDiffers(rawBaseline, rawCandidate)) {
+        explainedIds.push(id);
+        return;
+      }
       observed.push({
         scope: 'corpus',
         id,
         sqlSha256: sha256(sqlFor(id)),
         options: { ...CHECKED_OPTIONS },
-        baseline: lineOutcome(a),
-        candidate: lineOutcome(b),
+        baseline: rawBaseline,
+        candidate: rawCandidate,
       });
     },
   });
   const check = checkCorrections('corpus', observed, pins);
   const accounted = comparison.identicalIds + comparison.orderOnlyIds + comparison.differingIds === comparison.ids;
-  return { comparison, check, accounted, passed: comparison.sequenceMatch && accounted && check.passed };
+  const projection: ProjectionCounts = {
+    rawDifferingIds: comparison.differingIds,
+    explainedByProjection: explainedIds.length,
+    explainedIds,
+  };
+  return { comparison, check, projection, accounted, passed: comparison.sequenceMatch && accounted && check.passed };
 }

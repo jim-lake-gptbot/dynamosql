@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Differential test for a column alias list on a sole derived FROM item: `FROM (SELECT ...) [AS] alias(c1, ..., cn)`.
 //
 // Frozen Peggy keeps the list as `column_aliases` on the derived from item and takes the names as typed. It does not
@@ -46,7 +47,7 @@ interface ParserLike {
 }
 const { Parser: BaseParser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = new BaseParser()
+const baseline = referenceParser(new BaseParser())
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [
@@ -102,7 +103,7 @@ function reference(sql: string, api: 'parse' | 'astify', opts: Record<string, un
 function firstFromAliases(parsed: unknown): unknown {
   const ast = (parsed as { ast?: unknown }).ast
   const root = (Array.isArray(ast) ? ast[0] : ast) as { from?: { column_aliases?: unknown }[] } | undefined
-  return root?.from?.[0]?.column_aliases
+  return root?.from?.find((item) => item.column_aliases !== undefined)?.column_aliases
 }
 
 // Shape guard for SELECT statements.
@@ -205,16 +206,12 @@ function buildMismatched(): string[] {
   return [...out]
 }
 
-// Forms the fast path declines by design. MySQL accepts each one (checked on 8.4). The count-mismatch cases are not
-// here: MySQL rejects those with 1353, so they belong in the count-or-duplicate group.
-const DECLINED_BY_DESIGN = [
-  'SELECT u.id, s.lo FROM t u JOIN (SELECT 2, 3) AS s(lo, hi) ON s.hi = 3 ORDER BY u.id',
-  'SELECT s.lo FROM (SELECT 1, 2) AS s(lo, hi) JOIN t ON t.id = s.lo',
-]
-
 // Must-hit controls: the fast path must handle each form and give the expected column_aliases.
+// The two JOIN forms were once declined. MySQL 8.4 accepts them, and their parse and astify output matches Peggy.
 const MUST_HIT: { sql: string, aliases: string[] }[] = [
   { sql: 'SELECT * FROM (SELECT 1, 2) AS bounds(lo, hi)', aliases: ['lo', 'hi'] },
+  { sql: 'SELECT u.id, s.lo FROM t u JOIN (SELECT 2, 3) AS s(lo, hi) ON s.hi = 3 ORDER BY u.id', aliases: ['lo', 'hi'] },
+  { sql: 'SELECT s.lo FROM (SELECT 1, 2) AS s(lo, hi) JOIN t ON t.id = s.lo', aliases: ['lo', 'hi'] },
   { sql: 'SELECT * FROM (SELECT 1, 2) bounds(lo, hi)', aliases: ['lo', 'hi'] },
   { sql: 'SELECT lo + hi AS total FROM (SELECT 1, 2) bounds(lo, hi)', aliases: ['lo', 'hi'] },
   { sql: 'SELECT s.k, s.n FROM (SELECT id, name FROM t) AS s(k, n) ORDER BY s.k', aliases: ['k', 'n'] },
@@ -240,7 +237,6 @@ const groups: Record<string, string[]> = {
   valid,
   'comment-declined': built.commented,
   'count-or-duplicate': mismatched,
-  'declined-by-design': DECLINED_BY_DESIGN,
   'must-hit': MUST_HIT.map((c) => c.sql),
   'must-decline': MUST_DECLINE,
 }
@@ -398,7 +394,6 @@ for (const [name, list] of Object.entries(groups)) {
 const coverage: [string, number][] = [
   ['valid handled', tallyFor('valid').handled],
   ['count-or-duplicate declined', tallyFor('count-or-duplicate').declined + tallyFor('count-or-duplicate').rejected],
-  ['declined-by-design declined', tallyFor('declined-by-design').declined + tallyFor('declined-by-design').rejected],
   ['must-hit handled', MUST_HIT.length],
   ['must-decline declined', tallyFor('must-decline').declined + tallyFor('must-decline').rejected],
 ]

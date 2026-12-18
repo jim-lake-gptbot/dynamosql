@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Combination suite for the MySQL fast path (BENCH_TODO section 2): a bounded, seeded cross product
 // of grammar operands with the contexts that consume them.
 //
@@ -52,7 +53,7 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
 type ParserLike = { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = new Parser()
+const baseline = referenceParser(new Parser())
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 

@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Window frame bounds and PARTITION BY / ORDER BY key lists, the T15 window-frames and metadata family.
 //
 // The cross product covers ROWS and RANGE, PRECEDING and FOLLOWING, single bounds and BETWEEN, with
@@ -34,7 +35,7 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
 type ParserLike = { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = new Parser()
+const baseline = referenceParser(new Parser())
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
 const FAST_OPTS = { includeLocations: false }

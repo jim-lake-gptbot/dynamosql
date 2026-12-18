@@ -1,4 +1,4 @@
-import { NO_MATCH, QSEP, escData, isDerived, isDual, isGroup, isJsonTable, publicColumnList, selectAst, unescData } from './ast'
+import { NO_MATCH, QSEP, escData, isDerived, isDual, isGroup, isJsonTable, selectAst, unescData } from './ast'
 import type { SelectInto } from './ast'
 import type {
   ColumnNode, ColumnRefNode, DerivedNode, ExprResult, Expr, FromItem, FromNode, GroupByModifier, GroupByNode, GroupNode, JoinKeyword,
@@ -23,9 +23,14 @@ import type { StringToken, Token, WordToken } from './scanner'
 
 type AliasResult = string | null | NoMatch
 
-// Deepest derived-table nesting the fast path handles. Each level is a wrapper with its own
-// tableList and columnList. Peggy's output was checked for up to three wrappers.
+// Deepest derived-table nesting the fast path handles. Peggy's output was checked for up to
+// three wrappers.
 const MAX_DERIVED_DEPTH = 3
+
+// Table names of each derived operand, keyed by its wrapper `expr` object. The wrapper itself
+// carries no tableList, so the outer tableList and a JOIN operand's merge read these names from
+// here. The map is private to this module and is never written to the finished AST.
+const operandTables = new WeakMap<object, string[]>()
 
 const SELECT_QUANTIFIERS: ReadonlySet<string> = new Set(['DISTINCT', 'DISTINCTROW', 'ALL'])
 
@@ -691,10 +696,10 @@ function parseJoinDerived(p: FastSelectParser, join: JoinKeyword, lateral = fals
   p.derivedJoinCount += 1
   if (p.leadingDerivedTables !== null) {
     const merged = p.leadingDerivedTables.slice()
-    for (const name of operand.expr.tableList) {
+    for (const name of operandTables.get(operand.expr) ?? []) {
       if (!merged.includes(name)) merged.push(name)
     }
-    operand.expr.tableList = merged
+    operandTables.set(operand.expr, merged)
   }
   // Peggy puts `prefix: 'LATERAL'` after the alias and before the join keys.
   const joined: DerivedNode = lateral
@@ -744,7 +749,7 @@ function parseFrom(p: FastSelectParser, inDerived = false, parenClose = false): 
     // operand may follow it (see parseJoinDerived), and its tableList starts with these names.
     p.derivedJoinCount += 1
     if (isDerived(derived)) {
-      p.leadingDerivedTables = derived.expr.tableList
+      p.leadingDerivedTables = operandTables.get(derived.expr) ?? []
       p.leadingDerivedAlias = derived.as
     }
   }
@@ -882,14 +887,13 @@ function parseDerivedColumnAliases(p: FastSelectParser, inner: SelectAst): strin
 }
 
 // The parenthesized inner select of a derived table, from `(` through `)`. The outer parser
-// is left on the token after `)`, where the alias starts. The result holds the inner
-// select's tableList and columnList snapshot, as Peggy's wrapper shows them. The snapshot is
-// taken when the inner select finishes, before the outer parser adds anything after it.
+// is left on the token after `)`, where the alias starts. The inner select's table names are
+// kept in operandTables, not on the returned node.
 function parseDerivedOperand(p: FastSelectParser, joinOperand = false): { expr: DerivedNode['expr'] } | NoMatch {
-  if (!p.collectMeta) return p.fail('ast-only', p.current())
   p.index += 1
   if (!isWord(p.current(), 'SELECT')) return p.fail('derived-not-select', p.current())
   const inner = new FastSelectParser(p.stream)
+  inner.collectMeta = p.collectMeta
   inner.index = p.index
   inner.derivedDepth = p.derivedDepth + 1
   inner.joinOperand = joinOperand
@@ -906,19 +910,11 @@ function parseDerivedOperand(p: FastSelectParser, joinOperand = false): { expr: 
   if (!isOp(inner.current(), ')')) return p.fail('derived-close', inner.current())
   inner.index += 1
   p.index = inner.index
-  // Peggy's inner columnList is the list as it stands at the close of the derived table.
-  // Outer WHERE, ORDER BY and LIMIT entries are added later, so they do not appear there.
-  const innerColumnList = publicColumnList(inner.columnList)
   // The outer list continues with the inner entries, in the same order Peggy's one set uses.
   for (const entry of inner.columnList) p.addColumnEntry(entry)
-  return {
-    expr: {
-      tableList: collectTables(body.from),
-      columnList: innerColumnList,
-      ast: selectAst(body),
-      parentheses: true,
-    },
-  }
+  const expr: DerivedNode['expr'] = { ast: selectAst(body), parentheses: true }
+  operandTables.set(expr, collectTables(body.from))
+  return { expr }
 }
 
 // The operand of `expr IN (SELECT ...)`, from `(` through `)`. The subset is one plain table with
@@ -926,12 +922,11 @@ function parseDerivedOperand(p: FastSelectParser, joinOperand = false): { expr: 
 // tableList, a snapshot of the inner columnList, and the inner ast. The inner entries join the
 // outer columnList in parse order, as for a derived table.
 function parseSubqueryOperand(p: FastSelectParser): ExprResult {
-  if (!p.collectMeta) return p.fail('ast-only', p.current())
   if (p.inCreateParen) return p.fail('subquery-create', p.current())
   if (p.subqueryDepth > 0) return p.fail('subquery-nested', p.current())
   // Peggy's tableList for a later subquery also carries the tables of earlier subqueries in the
   // statement. That cumulative state is not modeled, so a second subquery declines.
-  if (p.subqueryTables.length > 0 || p.sawSubquery) return p.fail('subquery-second', p.current())
+  if (p.collectMeta && (p.subqueryTables.length > 0 || p.sawSubquery)) return p.fail('subquery-second', p.current())
   if (!isOp(p.current(), '(')) return p.fail('subquery', p.current())
   p.index += 1
   if (!isWord(p.current(), 'SELECT')) return p.fail('subquery-not-select', p.current())
@@ -940,6 +935,7 @@ function parseSubqueryOperand(p: FastSelectParser): ExprResult {
   // subquery whose first item starts with `(` declines in every context.
   if (isOp(p.peekAt(1), '(')) return p.fail('subquery-paren-first', p.peekAt(1))
   const inner = new FastSelectParser(p.stream)
+  inner.collectMeta = p.collectMeta
   inner.index = p.index
   inner.subqueryDepth = p.subqueryDepth + 1
   // joinOperand makes the inner FROM decline a derived table.
@@ -957,13 +953,12 @@ function parseSubqueryOperand(p: FastSelectParser): ExprResult {
   // The inner select stopped on its closing parenthesis, which parseSelectStatement checked.
   inner.index += 1
   p.index = inner.index
-  const innerColumnList = publicColumnList(inner.columnList)
   for (const entry of inner.columnList) p.addColumnEntry(entry)
   const tables = collectTables(body.from)
   for (const name of tables) {
     if (!p.subqueryTables.includes(name)) p.subqueryTables.push(name)
   }
-  return { tableList: tables, columnList: innerColumnList, ast: selectAst(body) } as unknown as Expr
+  return { ast: selectAst(body) } as unknown as Expr
 }
 
 // select_stmt for the subset: SELECT, comma-separated items, an optional FROM list,
@@ -1085,7 +1080,7 @@ function parseSelectStatement(p: FastSelectParser, inDerived = false, parenClose
     if (!isOp(p.current(), ')')) return p.fail('derived-close', p.current())
     // The inner FROM must be one table: a plain table with no alias and no join, or one derived
     // table (nested). No comma list. Peggy's inner tableList and columnList would differ otherwise.
-    if (from !== null) {
+    if (p.collectMeta && from !== null) {
       const only = from[0]
       if (from.length !== 1 || isGroup(only) || (!isDerived(only) && !isDual(only) && (only.as !== null || only.join !== undefined))) {
         return p.fail('derived-inner-from', null)
@@ -1094,7 +1089,7 @@ function parseSelectStatement(p: FastSelectParser, inDerived = false, parenClose
     const hasStar = columns.some((column) => column.expr.type === 'column_ref' && column.expr.column === '*')
     if (hasStar && columns.length > 1) return p.fail('star-with-items', null)
     // A derived table's tableList is a snapshot of its own tables. IN subqueries are not modeled there.
-    if (p.subqueryTables.length > 0) return p.fail('subquery-derived', null)
+    if (p.collectMeta && p.subqueryTables.length > 0) return p.fail('subquery-derived', null)
     return { distinct, columns, from, where, groupby, having, orderby, limit, into }
   }
   if (parenClose) {
@@ -1109,7 +1104,7 @@ function parseSelectStatement(p: FastSelectParser, inDerived = false, parenClose
   if (hasBareStar && columns.length > 1) return p.fail('star-with-items', null)
   // A subquery's column entries keep the qualifiers they were parsed with. An alias in the
   // outer FROM would rewrite the outer entries only, so an aliased FROM with a subquery declines.
-  if (p.subqueryTables.length > 0 && from !== null && from.some((item) => isDerived(item) || (!isGroup(item) && !isDual(item) && item.as !== null))) {
+  if (p.collectMeta && p.subqueryTables.length > 0 && from !== null && from.some((item) => isDerived(item) || (!isGroup(item) && !isDual(item) && item.as !== null))) {
     return p.fail('subquery-alias', null)
   }
   // In a UNION chain, the earlier branches' FROM items come first, so the alias map and the
@@ -1217,7 +1212,7 @@ function collectTables(from: FromItem[] | null, subqueryTables: readonly string[
   const set = new Set<string>()
   for (const item of from ?? []) {
     if (!isDerived(item)) continue
-    for (const name of item.expr.tableList) set.add(name)
+    for (const name of operandTables.get(item.expr) ?? []) set.add(name)
   }
   // IN subquery tables follow the derived tables and come before the plain tables.
   for (const name of subqueryTables) set.add(name)

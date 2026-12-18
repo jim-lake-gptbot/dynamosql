@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Two derived tables in one FROM list: a leading derived table followed by a derived JOIN operand.
 // Peggy's second derived operand has a tableList that starts with the leading table's names, then
 // its own inner names, each once. Its columnList is the shared outer list at the close of the
@@ -57,7 +58,7 @@ interface ParserLike {
 }
 const { Parser: BaseParser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = new BaseParser()
+const baseline = referenceParser(new BaseParser())
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [

@@ -1,9 +1,9 @@
 {
-  "sql": "SELECT CAST(a AS DECIMAL) FROM t",
+  "sql": "SELECT * FROM (SELECT 'a') x",
   "messages": [
-    "parse-mismatch at $.ast.columns.0.expr.target.0(keys): \"SELECT CAST(a AS DECIMAL) FROM t\"",
-    "astify-mismatch at $.columns.0.expr.target.0(keys): \"SELECT CAST(a AS DECIMAL) FROM t\"",
-    "sequence-first-differs: \"SELECT CAST(a AS DECIMAL) FROM t\"",
-    "reparse-after-mutation at $.ast.columns.0.expr.target.0(keys): \"SELECT CAST(a AS DECIMAL) FROM t\""
+    "parse-mismatch at $.ast.from.0.expr(keys): \"SELECT * FROM (SELECT 'a') x\"",
+    "astify-mismatch at $.from.0.expr(keys): \"SELECT * FROM (SELECT 'a') x\"",
+    "sequence-first-differs: \"SELECT * FROM (SELECT 'a') x\"",
+    "reparse-after-mutation at $.ast.from.0.expr(keys): \"SELECT * FROM (SELECT 'a') x\""
   ]
 }

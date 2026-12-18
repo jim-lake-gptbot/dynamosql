@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Differential check for increment B35 of the MySQL fast path: UNION, UNION ALL and UNION DISTINCT
 // chains of plain SELECTs at the top level, with an optional trailing ORDER BY and LIMIT on the
 // last branch.
@@ -59,7 +60,7 @@ const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = new Parser()
+const baseline = referenceParser(new Parser())
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }

@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Differential check for increment B42 of the MySQL fast path.
 //
 // Part 1 (words): DIV- and MOD-prefixed words in operand, operator, alias, table, column, SET
@@ -53,7 +54,7 @@ const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = new Parser()
+const baseline = referenceParser(new Parser())
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }

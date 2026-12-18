@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // First-decline groups converted to fast-path hits, one section per group. Section default-value covers
 // column DEFAULT options in CREATE TABLE and ALTER TABLE ... ADD COLUMN: literals, CURRENT_TIMESTAMP
 // with and without precision, and DEFAULT (expr). Each section compares every generated input and every
@@ -39,7 +40,7 @@ const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href
 const { buildCorpusManifest } = (await import(pathToFileURL(path.join(PKG_DIR, 'bench/manifest.mjs')).href)) as {
   buildCorpusManifest: () => { inputs: { id: string, sql: string }[] }
 }
-const baseline = new BaseParser()
+const baseline = referenceParser(new BaseParser())
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [

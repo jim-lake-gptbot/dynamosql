@@ -270,12 +270,10 @@ export function selectAst(parsed: SelectBody): SelectAst {
 }
 
 // Derived table `(SELECT ...) alias`. It is the sole FROM item, or a JOIN operand with `join`
-// and `on` set as for a base table. Peggy gives the inner select's lists, its AST, and
-// parentheses true, with the alias in `as`.
+// and `on` set as for a base table. Peggy gives the inner select's AST and parentheses true, with
+// the alias in `as`. The inner select's table names are not on the node. select.ts keeps them.
 export interface DerivedNode {
   expr: {
-    tableList: string[]
-    columnList: ColumnListEntry[]
     ast: SelectAst
     parentheses: true
   }

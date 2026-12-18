@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // MEMBER OF (json), REGEXP, RLIKE and NOT REGEXP for increment B45 of the MySQL fast path.
 //
 // Peggy's comparison_expr is `bit_or_expr [comparison_op_right] (comparison_op_right)*` and folds
@@ -51,7 +52,7 @@ type ParserLike = { parse(sql: string, opts?: unknown): any, astify(sql: string,
 const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
 // `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
-const baseline = orCorrected(new Parser())
+const baseline = referenceParser(orCorrected(new Parser()))
 assertOrAdapter(new Parser(), { database: 'mysql' })
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()

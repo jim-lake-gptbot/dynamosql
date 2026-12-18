@@ -1,3 +1,4 @@
+import { projectReference } from './nested-projection.mts'
 // Differential check for increment B2 of the MySQL fast path: FROM clause with plain
 // table references (db.tbl, backticks, alias with and without AS), comma lists, the
 // tableList and columnList alias rewrite, and the prototype-name decline.
@@ -45,8 +46,8 @@ const baseline = orCorrected(new Parser())
 assertOrAdapter(new Parser(), { database: 'mysql' })
 const candParser = new (await import(pathToFileURL(CAND_BUNDLE_PARSER).href)).Parser() as { parse(sql: string, opts?: unknown): any }
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
-const peggyParse = (sql: string) => baseline.parse(sql, PARSE_OPTS)
-const peggyAstify = (sql: string) => baseline.astify(sql, PARSE_OPTS)
+const peggyParse = (sql: string) => projectReference('parse', baseline.parse(sql, PARSE_OPTS))
+const peggyAstify = (sql: string) => projectReference('astify', baseline.astify(sql, PARSE_OPTS))
 // The fast path accepts only { includeLocations: false }.
 const candOpts = { includeLocations: false }
 

@@ -1,3 +1,4 @@
+import { projectReference } from './nested-projection.mts'
 // Differential check for increment B8 of the MySQL fast path: CREATE [TEMPORARY] TABLE
 // [IF NOT EXISTS] [db.]tbl (column definitions and table-level PRIMARY KEY) [ENGINE=name]
 //
@@ -36,8 +37,8 @@ const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href
 const baseline = new Parser()
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
-const peggyParse = (sql: string) => baseline.parse(sql, PARSE_OPTS)
-const peggyAstify = (sql: string) => baseline.astify(sql, PARSE_OPTS)
+const peggyParse = (sql: string) => projectReference('parse', baseline.parse(sql, PARSE_OPTS))
+const peggyAstify = (sql: string) => projectReference('astify', baseline.astify(sql, PARSE_OPTS))
 const candOpts = { includeLocations: false }
 
 function encode(value: any): string {

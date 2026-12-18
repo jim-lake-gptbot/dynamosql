@@ -1,7 +1,9 @@
 {
-  "sql": "SELECT\tx.k, x.k\tFrom\t`my db`.x1AS y  inner  join dualas  b ON @v",
+  "sql": "SELECT * FROM a JOIN LATERAL (SELECT 1) x ON 1",
   "messages": [
-    "peggy-threw-fast-handled: \"SELECT\\tx.k, x.k\\tFrom\\t`my db`.x1AS y  inner  join dualas  b ON @v\"",
-    "sequence-first-differs: \"SELECT\\tx.k, x.k\\tFrom\\t`my db`.x1AS y  inner  join dualas  b ON @v\""
+    "parse-mismatch at $.ast.from.1.expr(keys): \"SELECT * FROM a JOIN LATERAL (SELECT 1) x ON 1\"",
+    "astify-mismatch at $.from.1.expr(keys): \"SELECT * FROM a JOIN LATERAL (SELECT 1) x ON 1\"",
+    "sequence-first-differs: \"SELECT * FROM a JOIN LATERAL (SELECT 1) x ON 1\"",
+    "reparse-after-mutation at $.ast.from.1.expr(keys): \"SELECT * FROM a JOIN LATERAL (SELECT 1) x ON 1\""
   ]
 }

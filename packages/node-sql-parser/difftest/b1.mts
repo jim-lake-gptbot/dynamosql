@@ -1,3 +1,4 @@
+import { projectReference } from './nested-projection.mts'
 // Differential check for increment B1 of the MySQL fast path: lexical and column
 // coverage for SELECT without FROM (backtick and double-quoted names, string escapes,
 // comments, trailing semicolons, column refs, qualified names, star items).
@@ -37,8 +38,8 @@ const { Parser } = (await import(BASELINE_BUILD)) as {
 }
 const baseline = new Parser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
-const peggyParse = (sql: string) => baseline.parse(sql, PARSE_OPTS)
-const peggyAstify = (sql: string) => baseline.astify(sql, PARSE_OPTS)
+const peggyParse = (sql: string) => projectReference('parse', baseline.parse(sql, PARSE_OPTS))
+const peggyAstify = (sql: string) => projectReference('astify', baseline.astify(sql, PARSE_OPTS))
 // The fast path accepts only { includeLocations: false }. Its results are compared with Peggy
 // run under PARSE_OPTS, so the fast path never sees database or trimQuery.
 const candOpts = { includeLocations: false }

@@ -1,3 +1,4 @@
+import { projectReference } from './nested-projection.mts'
 // Differential check for increment B10 of the MySQL fast path: UPDATE with a single table.
 // UPDATE tbl SET col = expr [, col = expr]* [WHERE expr] [ORDER BY ...] [LIMIT ...]
 //
@@ -36,8 +37,8 @@ const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href
 const baseline = new Parser()
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
-const peggyParse = (sql: string) => baseline.parse(sql, PARSE_OPTS)
-const peggyAstify = (sql: string) => baseline.astify(sql, PARSE_OPTS)
+const peggyParse = (sql: string) => projectReference('parse', baseline.parse(sql, PARSE_OPTS))
+const peggyAstify = (sql: string) => projectReference('astify', baseline.astify(sql, PARSE_OPTS))
 const candOpts = { includeLocations: false }
 
 function encode(value: any): string {

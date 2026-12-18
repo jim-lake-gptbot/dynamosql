@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // TIMESTAMPDIFF differential check for increment B31 of the MySQL fast path.
 //
 // Generated calls use a bare-word unit from INTERVAL_UNITS as the first argument, with two or
@@ -51,7 +52,7 @@ const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = new Parser()
+const baseline = referenceParser(new Parser())
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }

@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Source-level guard against the three T22 bug classes recurring elsewhere in the MySQL fast path.
 //   1. LIKE, NOT LIKE, SOUNDS LIKE and REGEXP operands (literals, signed and prefixed numbers, typed
 //      literals, strings in both quote styles, columns, functions) followed by adjacent operators, in
@@ -57,7 +58,7 @@ interface ParserLike {
 const { Parser: BaseParser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
 // `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
-const baseline = orCorrected(new BaseParser())
+const baseline = referenceParser(orCorrected(new BaseParser()))
 assertOrAdapter(new BaseParser(), { database: 'mysql' })
 const candidate = new CandParser()
 

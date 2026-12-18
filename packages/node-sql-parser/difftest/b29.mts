@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Generic function-call differential for increment B29 of the MySQL fast path.
 //
 // Names added to SIMPLE_FUNCTIONS (ADDED) and names left out on purpose (EXCLUDED, with the reason
@@ -84,7 +85,7 @@ const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = new Parser()
+const baseline = referenceParser(new Parser())
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }

@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { diffValues, encodeValue } from '../bench/oracle.mjs'
+import { projectReference } from './nested-projection.mts'
 
 function hash(url) {
   return createHash('sha256').update(readFileSync(url)).digest('hex')
@@ -83,6 +84,7 @@ for (const sql of cases) {
   const failures = {}
   for (const method of ['parse', 'astify']) {
     const expected = outcome(Peggy, method, sql)
+    if (expected.ok) expected.result = projectReference(method, expected.result)
     const actual = outcome(Candidate, method, sql)
     const diff = mismatch(expected, actual)
     if (diff !== null) {

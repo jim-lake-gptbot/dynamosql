@@ -603,7 +603,7 @@ function comparisonReport({ baselinePath, candidateBuild, candidateOut, checked 
   // requires every difference to match a pin in bench/approved-corrections.json.
   // Pins are read only in checked mode. Strict mode never opens bench/approved-corrections.json.
   const pins = checked ? loadScopedApprovals('corpus') : [];
-  const { comparison, check, accounted, passed: checkedPassed } = checkCorpusOracles(baseline, candidate, corpusSqlFor, pins);
+  const { comparison, check, projection, accounted, passed: checkedPassed } = checkCorpusOracles(baseline, candidate, corpusSqlFor, pins);
   const passed = comparison.sequenceMatch && comparison.differingIds === 0;
   const report = {
     passed,
@@ -631,6 +631,8 @@ function comparisonReport({ baselinePath, candidateBuild, candidateOut, checked 
       staleKeys: check.staleKeys,
       duplicateKeys: check.duplicateKeys,
       orderMismatch: check.orderMismatch,
+      rawDifferingIds: projection.rawDifferingIds,
+      explainedByProjection: projection.explainedByProjection,
     },
   };
   return { report, passed };

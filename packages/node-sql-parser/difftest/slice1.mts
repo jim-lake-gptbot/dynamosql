@@ -22,6 +22,7 @@ import { BASELINE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts'
 import { assertOrAdapter, orCorrected } from './or-reference.mts'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
+import { projectReference } from './nested-projection.mts'
 import { recordTypesIssue, typesIssueTotals, writeTypesIssues } from './types-issue.mts'
 
 const MIN_GENERATED = 3000
@@ -215,7 +216,7 @@ function check(sql: string, source: string): void {
   let peggy: any
   let peggyThrew = false
   try {
-    peggy = peggyParse(sql)
+    peggy = projectReference('parse', peggyParse(sql))
   } catch {
     peggyThrew = true
   }

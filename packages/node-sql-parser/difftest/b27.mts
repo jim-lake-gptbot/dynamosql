@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Keyword-boundary differential check for increment B27 of the MySQL fast path.
 //
 // Keywords and ordinary words are placed in contexts where the grammar decides whether a
@@ -50,7 +51,7 @@ const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = new Parser()
+const baseline = referenceParser(new Parser())
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }

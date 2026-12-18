@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // JSON path operators `->` and `->>` for increment B44 of the MySQL fast path.
 //
 // Peggy's jsonb_expr is `primary (arrow primary)* [COLLATE]` at the unary level, so a unary operator
@@ -57,7 +58,7 @@ const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
 // `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
-const baseline = orCorrected(new Parser())
+const baseline = referenceParser(orCorrected(new Parser()))
 assertOrAdapter(new Parser(), { database: 'mysql' })
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()

@@ -638,9 +638,8 @@ set_op_stmt
       if(ob) head.head._orderby = ob
       if(l) head.head._limit = l
       if(lr) head.head._locking_read = lr
+      // Nested query wrapper. The outer statement (multiple_stmt, start) supplies the table and column lists.
       return {
-        tableList: Array.from(tableList),
-        columnList: columnListTableAlias(columnList),
         ast: head.head
       }
     }

@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // Client wrapping on the MySQL fast path (BENCH_TODO 4z). A trailing `;` ends a single statement, and
 // leading `/* ... */` comments are skipped at the start only. Everything else declines.
 //
@@ -43,7 +44,7 @@ const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href
 const { buildCorpusManifest } = (await import(pathToFileURL(path.join(PKG_DIR, 'bench/manifest.mjs')).href)) as {
   buildCorpusManifest: () => { inputs: { id: string, sql: string }[] }
 }
-const baseline = new BaseParser()
+const baseline = referenceParser(new BaseParser())
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [

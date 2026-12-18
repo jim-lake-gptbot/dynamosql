@@ -1,3 +1,4 @@
+import { projectReference } from './nested-projection.mts'
 // Differential check for increment B3 of the MySQL fast path: SELECT set quantifiers
 // (DISTINCT, DISTINCTROW, ALL) and DROP TABLE.
 //
@@ -38,8 +39,8 @@ const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href
 const baseline = new Parser()
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
-const peggyParse = (sql: string) => baseline.parse(sql, PARSE_OPTS)
-const peggyAstify = (sql: string) => baseline.astify(sql, PARSE_OPTS)
+const peggyParse = (sql: string) => projectReference('parse', baseline.parse(sql, PARSE_OPTS))
+const peggyAstify = (sql: string) => projectReference('astify', baseline.astify(sql, PARSE_OPTS))
 const candOpts = { includeLocations: false }
 
 function encode(value: any): string {

@@ -14,6 +14,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CANDIDATE_BUILD } from './build-candidate.mts'
 import { CONTROL_FIXTURE, loadControlCtor } from './control-loader.mts'
+import { projectReference } from './nested-projection.mts'
 
 // Route hooks. Each occurrence of the Peggy fallback in the bundle is counted separately.
 const PARSE_NEEDLE = '    if (result === UNSUPPORTED) return peggyParse(input, parseOptions);'
@@ -180,7 +181,7 @@ for (const section of SECTIONS) {
   let sectionFallbacks = 0
   for (const sql of section.sql) {
     for (const api of ['astify', 'parse'] as const) {
-      const expected = run(() => (api === 'astify' ? control.astify(sql, CONTROL_OPTS) : control.parse(sql, CONTROL_OPTS)))
+      const expected = run(() => projectReference(api, api === 'astify' ? control.astify(sql, CONTROL_OPTS) : control.parse(sql, CONTROL_OPTS)))
       fallbacks = []
       const actual = run(() => (api === 'astify' ? counted.astify(sql, OPTS) : counted.parse(sql, OPTS)))
       checks += 1

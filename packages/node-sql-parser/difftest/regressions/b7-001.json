@@ -1,9 +1,9 @@
 {
-  "sql": "CREATE TABLE t2 AS (SELECT a FROM t1 WHERE a IN (SELECT 1 FROM t3))",
+  "sql": "Create  table `t` SELECT d.a FROM (SELECT a from a) t1",
   "messages": [
-    "parse-mismatch at $.ast.query_expr.where.right.value.0.tableList(keys): \"CREATE TABLE t2 AS (SELECT a FROM t1 WHERE a IN (SELECT 1 FROM t3))\"",
-    "astify-mismatch at $.query_expr.where.right.value.0.tableList(keys): \"CREATE TABLE t2 AS (SELECT a FROM t1 WHERE a IN (SELECT 1 FROM t3))\"",
-    "sequence-first-differs: \"CREATE TABLE t2 AS (SELECT a FROM t1 WHERE a IN (SELECT 1 FROM t3))\"",
-    "reparse-after-mutation at $.ast.query_expr.where.right.value.0.tableList(keys): \"CREATE TABLE t2 AS (SELECT a FROM t1 WHERE a IN (SELECT 1 FROM t3))\""
+    "parse-mismatch at $.ast.query_expr.from.0.expr(keys): \"Create  table `t` SELECT d.a FROM (SELECT a from a) t1\"",
+    "astify-mismatch at $.query_expr.from.0.expr(keys): \"Create  table `t` SELECT d.a FROM (SELECT a from a) t1\"",
+    "sequence-first-differs: \"Create  table `t` SELECT d.a FROM (SELECT a from a) t1\"",
+    "reparse-after-mutation at $.ast.query_expr.from.0.expr(keys): \"Create  table `t` SELECT d.a FROM (SELECT a from a) t1\""
   ]
 }

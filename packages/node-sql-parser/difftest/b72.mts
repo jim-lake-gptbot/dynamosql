@@ -1,3 +1,4 @@
+import { referenceParser } from './nested-projection.mts'
 // First-decline groups converted to fast-path hits, one section per group. Section function-not covers
 // `NOT (expr)` as a generic function named NOT, which Peggy parses as a primary, so it can take
 // OVER, COLLATE and a comparison or predicate after it. Each section compares every generated input and
@@ -39,7 +40,7 @@ const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href
 const { buildCorpusManifest } = (await import(pathToFileURL(path.join(PKG_DIR, 'bench/manifest.mjs')).href)) as {
   buildCorpusManifest: () => { inputs: { id: string, sql: string }[] }
 }
-const baseline = new BaseParser()
+const baseline = referenceParser(new BaseParser())
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [
