@@ -1,6 +1,6 @@
 # Next MySQL parser run
 
-Work from `fast-parser` at `a8e7335` or its successor. Deliver the fixes, tests and coverage work below in order. Keep optional performance experiments separable. Use the [acceptance checklist](BENCH_TODO_STATUS.md) and [runbook](FAST_PARSER.md). Check the actual tree first, especially the app, which may advance independently.
+Only `packages/node-sql-parser` will be taken from `fast-parser` into `master`. Keep all edits, tests and verification in this package. Ignore changes elsewhere on the branch. Deliver the fixes, tests and coverage work below in order. Keep optional performance experiments separable. Use the [acceptance checklist](BENCH_TODO_STATUS.md) and [runbook](FAST_PARSER.md).
 
 ## 1. Make verification reproducible
 
@@ -8,9 +8,8 @@ Work from `fast-parser` at `a8e7335` or its successor. Deliver the fixes, tests 
 - [ ] Fix both directions of the checked comparison as specified in [the checklist](BENCH_TODO_STATUS.md). The real gate fails on the nested edge case and misses a complete reversion of the nested contract.
 - [ ] Keep tracked regression inputs read-only during tests. Separate replay from mismatch output across the differential suites. Write bounded examples and total counts under a unique ignored directory, including type diagnostics. Review `b12-001`, `b2-001`, `b2-002`, `b5-001` and `b7-001` against `49f29d1` for overwritten cases. Preserve useful SQL in explicit tests. Prove an induced failure cannot overwrite fixtures or flood the tree.
 
-## 2. Fix scope and inconsistent results
+## 2. Align parser results and MySQL types
 
-- [ ] The committed [walkColumnRefs](../../apps/dynamosql/src/lib/helpers/ast_helper.ts) still checks `tableList`. The reported app test is absent. Stop at a nested SELECT wrapper before descending. Audit [isSelectSubquery](../../apps/dynamosql/src/lib/expression/evaluate.ts), which checks only for `ast`. Share a cycle-free guard that distinguishes a SELECT from arbitrary payloads. Check callers including [column resolution](../../apps/dynamosql/src/lib/helpers/column_ref_helper.ts). Keep `dependsOnRow` independent. Follow app instructions where in scope. If local instructions restrict work to the parser, report the consumer fix separately and continue all package work.
 - [ ] Reproduce the [signed LIKE disagreement](BENCH_TODO_STATUS.md) before extending coverage. Trace the AST-only hit, full metadata decline and [Peggy](pegjs/mysql.pegjs) `like_op_right` literal choice. Fix the signed operand at its source, including forced Peggy. Preserve valid aliases, outer lists, locations and precedence. Do not route the correct tree back to the faulty parser. Test siblings, inner and outer aliases, and forced fallbacks with independent expectations. Revise the stale flat-SELECT comments above `parseSelectAstOnly` and the old snapshot comments as you touch those paths.
 - [ ] Close all 32 observed [MySQL type gaps](types/mysql.d.ts) and add the corpus guard check to final verification. Check the emitted nodes before changing types. Fix the producer when it is wrong. Keep runtime, internal types, exported declarations and generated guards aligned.
 

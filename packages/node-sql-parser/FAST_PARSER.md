@@ -1,6 +1,6 @@
 # MySQL parser runbook
 
-Read the [work order](BENCH_TODO.md) and [acceptance checks](BENCH_TODO_STATUS.md). Use Node 24 and the lockfile in `packages/node-sql-parser`. Run `npm ci` there once on a fresh checkout or dependency change. Respect the root and applicable local AGENTS instructions.
+Read the [work order](BENCH_TODO.md) and [acceptance checks](BENCH_TODO_STATUS.md). Run all commands from `packages/node-sql-parser` with Node 24 and the package lockfile. Only this directory is in scope. The existing benchmark may read the SQL corpus as input. Keep new fixtures and checks inside the package. Run `npm ci` there once on a fresh checkout or dependency change. Respect the root and applicable local AGENTS instructions.
 
 ## Save the control before editing
 
@@ -31,7 +31,7 @@ Use `routeCounts` for totals. `subsets.json` separates 379 restarts, so use `dec
 ## Iterate cheaply
 
 - Run a focused file with `node --import tsx difftest/<name>.mts`. Rebuild once after bundle edits. `npm run test:mysql:quick` includes the MySQL build. Repair `nested-lists` first. For gate changes use `checked-gate-selftest`, `task15-semantics-single-call` and `nested-projection-selftest` with small fixtures. `node bench/mysql.mjs --compare --checked` covers just the corpus.
-- After declaration edits run `npm run generate:guards:mysql` before guard-dependent slices. For app changes follow [app checks](../../apps/dynamosql/AGENTS.md) from that directory. Verify the resolved MySQL module matches the local build. Register new specs with the app runner and use its npm test scripts only. Report unavailable services separately.
+- After declaration edits run `npm run generate:guards:mysql` before guard-dependent slices.
 - Recheck affected IDs before running the entire suite. Keep timing, coverage, CPU profiling and allocation sampling separate. Use a warm release process with profiling enabled only around measured passes. Separate scanner, token access, parsing, metadata, Peggy and GC. Exclude startup and loader samples from cost estimates.
 
 ## Experiments after coverage changes
