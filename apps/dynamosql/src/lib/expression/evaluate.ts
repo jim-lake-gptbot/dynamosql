@@ -8,6 +8,7 @@ import type {
   SourceRowGroup,
   SourceRowResultGroup,
 } from '../handler_types';
+import type { SelectSubquery } from '../helpers/ast_helper';
 import type { ColumnRefInfo } from '../helpers/column_ref_helper';
 import type { MysqlValue } from '../types/value_type';
 import type { ExprResult } from './collation/types';
@@ -17,7 +18,6 @@ import type {
   ColumnRef,
   From,
   Function as FunctionExpr,
-  Select,
 } from 'node-sql-parser/build/mysql';
 
 export interface EvaluationState {
@@ -118,12 +118,6 @@ export interface WindowRegistration {
     state: EvaluationState,
     row: SourceRow
   ) => void | Promise<void>;
-}
-export interface SelectSubquery {
-  ast: Select;
-}
-export function isSelectSubquery(expr: unknown): expr is SelectSubquery {
-  return typeof expr === 'object' && expr !== null && 'ast' in expr;
 }
 export type SubqueryValues = Map<
   SelectSubquery,

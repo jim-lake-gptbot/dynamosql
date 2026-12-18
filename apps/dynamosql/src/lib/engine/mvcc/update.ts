@@ -1,9 +1,8 @@
 import { NoSingleOperationError, SQLError } from '@/error';
 import { cellConvert, cellValueEqual } from '@/lib/engine/helpers/cell_convert';
-import { isSelectSubquery } from '@/lib/expression/evaluate';
 import type { EvaluationState } from '@/lib/expression/evaluate';
 import type { SourceRow } from '@/lib/handler_types';
-import { isDefaultValue } from '@/lib/helpers/ast_helper';
+import { isDefaultValue, isSelectSubquery } from '@/lib/helpers/ast_helper';
 import { lowerKeys } from '@/lib/helpers/duplicate_update';
 import { evaluateCell } from '@/lib/helpers/run_value';
 import type { ItemRecord } from '@/tools/dynamodb_helper';

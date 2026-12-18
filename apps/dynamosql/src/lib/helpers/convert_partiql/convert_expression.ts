@@ -4,7 +4,7 @@ import {
   getExprCollation,
 } from '@/lib/expression/collation';
 import type { ExprArgument } from '@/lib/expression/collation';
-import { isSelectSubquery } from '@/lib/expression/evaluate';
+import { isSelectSubquery } from '@/lib/helpers/ast_helper';
 
 import { isCaseInsensitive, isPadCollation } from '../collation';
 import { staticCell } from '../run_value';

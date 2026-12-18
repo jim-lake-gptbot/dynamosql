@@ -22,6 +22,13 @@ export interface OuterGroup {
 }
 export type OuterGroupLeader = From & { outerGroup: OuterGroup };
 
+export interface SelectSubquery {
+  ast: Select;
+}
+export function isSelectSubquery(expr: unknown): expr is SelectSubquery {
+  return typeof expr === 'object' && expr !== null && 'ast' in expr;
+}
+
 export function isOuterGroupLeader(from: From): from is OuterGroupLeader {
   return 'outerGroup' in from;
 }
@@ -157,7 +164,7 @@ export function walkColumnRefs(
     object.type === 'column_ref'
   ) {
     cb(object);
-  } else if (!(object && typeof object === 'object' && 'tableList' in object)) {
+  } else if (!isSelectSubquery(object)) {
     let array;
     if (Array.isArray(object)) {
       array = object;

@@ -6,7 +6,7 @@ import GlobalSettings from '../global_settings';
 import { getExprCollation } from './expression/collation';
 import { getExprMysqlType } from './expression/mysql_type';
 import { compileAsync } from './expression/value';
-import { isDefaultValue } from './helpers/ast_helper';
+import { isDefaultValue, isSelectSubquery } from './helpers/ast_helper';
 import { toUserVariable } from './helpers/user_variable';
 import * as SelectHandler from './select_handler';
 import * as TransactionManager from './transaction_manager';
@@ -16,24 +16,7 @@ import type { MysqlTypeInfo } from './expression/mysql_type';
 import type { HandlerParams } from './handler_types';
 import type { Transaction } from './transaction_manager';
 import type { MysqlValue } from './types/value_type';
-import type {
-  SetStatement,
-  SetAssign,
-  Select,
-  ExpressionValue,
-  ExtractFunc,
-  FulltextSearch,
-} from 'node-sql-parser/build/mysql';
-
-interface SelectSubquery {
-  ast: Select;
-}
-
-function isSelectSubquery(
-  value: ExpressionValue | ExtractFunc | FulltextSearch
-): value is ExpressionValue & SelectSubquery {
-  return 'ast' in value;
-}
+import type { SetStatement, SetAssign } from 'node-sql-parser/build/mysql';
 
 export async function query(
   params: HandlerParams<SetStatement> & { transaction: Transaction | null }

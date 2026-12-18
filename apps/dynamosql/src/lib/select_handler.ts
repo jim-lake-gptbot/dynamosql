@@ -6,7 +6,6 @@ import { SQLError } from '../error';
 import { NEVER_ABORT } from '../tools/never_abort';
 import { Types } from '../types';
 
-import { isSelectSubquery } from './expression';
 import {
   COERCIBILITY,
   getExprCoercibility,
@@ -20,6 +19,7 @@ import {
   getNullableFroms,
   isAggregateNode,
   isOuterGroupLeader,
+  isSelectSubquery,
   isWindowNode,
   walkColumnRefs,
 } from './helpers/ast_helper';

@@ -1,9 +1,8 @@
-import { isSelectSubquery } from '@/lib/expression';
 import type { SubqueryValues } from '@/lib/expression';
 import type { BoundValueNode } from '@/lib/expression/value/leaf_values';
 import type { Session } from '@/session';
 
-import { getFunctionName } from '../ast_helper';
+import { getFunctionName, isSelectSubquery } from '../ast_helper';
 import { staticCell } from '../run_value';
 
 import ConvertExpression from './convert_expression';

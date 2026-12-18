@@ -2,11 +2,9 @@ import { CHARSETS, COLLATIONS } from '@/constants/mysql';
 import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
 import { SQLError } from '@/error';
 import type { QueryColumnInfo } from '@/lib/engine';
-import { getFunctionName } from '@/lib/helpers/ast_helper';
+import { getFunctionName, isSelectSubquery } from '@/lib/helpers/ast_helper';
 import { COLLATION_CHARSET_MAP, charsetName } from '@/lib/helpers/charset';
 import { collationName, getCollation } from '@/lib/helpers/collation';
-
-import { isSelectSubquery } from '../evaluate';
 
 import {
   aggregateRules,

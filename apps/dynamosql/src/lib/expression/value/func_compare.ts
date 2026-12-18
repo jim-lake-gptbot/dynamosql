@@ -2,6 +2,7 @@ import { COLLATIONS } from '@/constants/mysql';
 import { NUMERIC_FAMILIES, FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
 import type { SourceRow } from '@/lib/handler_types';
 import { assertArgCount } from '@/lib/helpers/arg_count';
+import { isSelectSubquery } from '@/lib/helpers/ast_helper';
 import { stringCompare } from '@/lib/helpers/collation';
 import { jsonCompare } from '@/lib/helpers/json_compare';
 import { convertNum, convertTruthValue } from '@/lib/helpers/sql_conversion';
@@ -9,7 +10,6 @@ import { SQLJson } from '@/lib/types/sql_json';
 import type { MysqlValue } from '@/lib/types/value_type';
 
 import { getExprCollation } from '../collation';
-import { isSelectSubquery } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
 
 import { coerceValue } from './convert';

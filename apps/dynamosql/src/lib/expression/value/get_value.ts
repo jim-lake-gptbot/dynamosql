@@ -1,6 +1,6 @@
 import { SQLError } from '@/error';
 import type { SourceRow } from '@/lib/handler_types';
-import { getFunctionName } from '@/lib/helpers/ast_helper';
+import { getFunctionName, isSelectSubquery } from '@/lib/helpers/ast_helper';
 import {
   convertDate,
   convertDateTime,
@@ -13,7 +13,7 @@ import { MAX_TIME_SECONDS } from '@/lib/types/sql_time';
 import type { MysqlValue } from '@/lib/types/value_type';
 import { toBigInt } from '@/tools/safe_convert';
 
-import { isSelectSubquery, unescapeLiteral } from '../evaluate';
+import { unescapeLiteral } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type/mysql_type_expression';
 
 import { AggregateFunctions } from './aggregates';

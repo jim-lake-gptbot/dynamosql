@@ -12,7 +12,7 @@ import {
 import { SYSTEM_VARIABLE_TYPES } from '@/constants/system_variables';
 import { SQLError } from '@/error';
 import type { QueryColumnInfo } from '@/lib/engine';
-import { getFunctionName } from '@/lib/helpers/ast_helper';
+import { getFunctionName, isSelectSubquery } from '@/lib/helpers/ast_helper';
 import { normalizeFloat } from '@/lib/helpers/column_type_helper';
 import { integerDigits, integerInfo } from '@/lib/helpers/merge_types';
 import { getDecimals } from '@/lib/helpers/sql_conversion';
@@ -23,7 +23,6 @@ import {
   getExprCoercibility,
   getExprCollation,
 } from '../collation';
-import { isSelectSubquery } from '../evaluate';
 
 import { aggregateRules, functionRules } from './functions';
 
