@@ -30,6 +30,18 @@ export NO_COLOR=1
 export PATH="$PWD/../../node_modules/.bin:$PATH"
 
 runner=(node --env-file-if-exists=.env --require tsx/cjs ../../node_modules/mocha/bin/mocha.js)
+if [ -n "${TEST_BUILD_DIR:-}" ]; then
+  runner=(node --env-file-if-exists=.env ../../node_modules/mocha/bin/mocha.js)
+  mapped=()
+  for arg in "$@"; do
+    case "$arg" in
+      test/*.ts) mapped+=("$TEST_BUILD_DIR/${arg%.ts}.js") ;;
+      test/*.js) mapped+=("$TEST_BUILD_DIR/$arg") ;;
+      *) mapped+=("$arg") ;;
+    esac
+  done
+  set -- "${mapped[@]}"
+fi
 env_loader=()
 coverage_json=""
 if [ "${TEST_COVER:-0}" = "1" ]; then

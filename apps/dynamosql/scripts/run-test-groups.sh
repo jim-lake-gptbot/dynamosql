@@ -15,6 +15,7 @@ set -uo pipefail
 # fixtures and cannot see each other. Slow work that needs the fixtures runs in
 # the raw process.
 # Each process writes its own /tmp log, combined into one log at the end.
+# Extra arguments (for example --grep <pattern>) are passed to every mocha process.
 # Prints the combined log path and one summary line.
 
 cd "$(dirname "$0")/.."
@@ -24,6 +25,10 @@ label=test
 [ "${TEST_RUN_SLOW:-}" = "1" ] && label=slow
 combined="/tmp/dynamosql-${label}-$(date +%Y%m%d-%H%M%S)-$$.txt"
 
+extra_args=("$@")
+rm -rf .build
+node scripts/build-tests.cjs "$PWD/.build" || { echo "FAIL 0/0 (test build failed)"; exit 1; }
+export TEST_BUILD_DIR="$PWD/.build"
 shards=${TEST_FREE_SHARDS:-3}
 env_spec=test/environment.test.js
 
@@ -147,7 +152,7 @@ launch() {
   done
   shift
   names+=("$name")
-  env "${envs[@]}" bash scripts/run-tests.sh "test-$name" "$env_spec" "$@" > "$tmp/$name.out" 2>&1 &
+  env "${envs[@]}" bash scripts/run-tests.sh "test-$name" "$env_spec" "$@" "${extra_args[@]}" > "$tmp/$name.out" 2>&1 &
   pids+=($!)
   if [[ "$name" == raw* || "$name" == mvcc ]]; then
     blockers+=($!)
@@ -204,7 +209,7 @@ for pid in "${pids[@]}"; do
 done
 
 names+=(globals)
-env "${exclusive_env[@]}" bash scripts/run-tests.sh test-globals "$env_spec" "${globals_specs[@]}" > "$tmp/globals.out" 2>&1 || status=1
+env "${exclusive_env[@]}" bash scripts/run-tests.sh test-globals "$env_spec" "${globals_specs[@]}" "${extra_args[@]}" > "$tmp/globals.out" 2>&1 || status=1
 
 optimize_prefixes=(t_raw1_ t_free_)
 if [ "${TEST_RUN_SLOW:-}" = "1" ]; then
