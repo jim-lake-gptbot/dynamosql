@@ -1,4 +1,6 @@
-import { DynamoDB } from '@/tools/dynamodb';
+import { createHash } from 'node:crypto';
+
+import { DynamoDB, resolveRegion } from '@/tools/dynamodb';
 import type {
   DynamoDBConstructorParams,
   DescribeTableCommandOutput,
@@ -9,6 +11,10 @@ import type {
 
 const TABLE_CACHE_TTL_MS = 5 * 60 * 1000;
 const TABLE_LIST_CACHE_TTL_MS = 30 * 1000;
+const SWEEP_INTERVAL_MS = 10 * 60 * 1000;
+
+const g_instances = new Map<string, DynamoDBWithCache>();
+let g_sweepTimer: NodeJS.Timeout | undefined;
 
 interface TableCacheEntry {
   last_updated: number;
@@ -24,22 +30,24 @@ export type DynamoDBWithCacheConstructorParams = DynamoDBConstructorParams;
 export class DynamoDBWithCache extends DynamoDB {
   private readonly _tableCache = new Map<string, TableCacheEntry>();
   private _tableListCache: TableListCacheEntry | undefined;
+  private _generation = 0;
 
   override async getTable(
     table: string,
     signal: AbortSignal
   ): Promise<DescribeTableCommandOutput> {
+    const generation = this._generation;
     try {
       const result = await super.getTable(table, signal);
       if (result.Table?.TableStatus === 'DELETING') {
-        this._tableCache.delete(table);
-      } else {
+        this.invalidateTable(table);
+      } else if (generation === this._generation) {
         this._tableCache.set(table, { last_updated: Date.now(), result });
       }
       return result;
     } catch (err: unknown) {
       if (err instanceof Error && err.message === 'resource_not_found') {
-        this._tableCache.delete(table);
+        this.invalidateTable(table);
       }
       throw err;
     }
@@ -55,8 +63,11 @@ export class DynamoDBWithCache extends DynamoDB {
     return this.getTable(table, signal);
   }
   override async getTableList(signal: AbortSignal): Promise<string[]> {
+    const generation = this._generation;
     const result = await super.getTableList(signal);
-    this._tableListCache = { last_updated: Date.now(), result };
+    if (generation === this._generation) {
+      this._tableListCache = { last_updated: Date.now(), result };
+    }
     return result;
   }
   async getTableListCached(signal: AbortSignal): Promise<string[]> {
@@ -70,51 +81,106 @@ export class DynamoDBWithCache extends DynamoDB {
     params: CreateTableParams,
     signal: AbortSignal
   ): Promise<void> {
-    this._tableCache.delete(params.table);
-    this._tableListCache = undefined;
+    this.invalidateTable(params.table);
+    this.invalidateTableList();
     try {
       await super.createTable(params, signal);
     } finally {
-      this._tableCache.delete(params.table);
-      this._tableListCache = undefined;
+      this.invalidateTable(params.table);
+      this.invalidateTableList();
     }
   }
   override async createIndex(
     params: CreateIndexParams,
     signal: AbortSignal
   ): Promise<void> {
-    this._tableCache.delete(params.table);
+    this.invalidateTable(params.table);
     try {
       await super.createIndex(params, signal);
     } finally {
-      this._tableCache.delete(params.table);
+      this.invalidateTable(params.table);
     }
   }
   override async deleteIndex(
     params: DeleteIndexParams,
     signal: AbortSignal
   ): Promise<void> {
-    this._tableCache.delete(params.table);
+    this.invalidateTable(params.table);
     try {
       await super.deleteIndex(params, signal);
     } finally {
-      this._tableCache.delete(params.table);
+      this.invalidateTable(params.table);
     }
   }
   override async deleteTable(
     table: string,
     signal: AbortSignal
   ): Promise<void> {
-    this._tableCache.delete(table);
-    this._tableListCache = undefined;
+    this.invalidateTable(table);
+    this.invalidateTableList();
     try {
       await super.deleteTable(table, signal);
     } finally {
-      this._tableCache.delete(table);
+      this.invalidateTable(table);
+      this.invalidateTableList();
+    }
+  }
+  evictExpired(): void {
+    const now = Date.now();
+    for (const [table, entry] of this._tableCache) {
+      if (now - entry.last_updated >= TABLE_CACHE_TTL_MS) {
+        this._tableCache.delete(table);
+      }
+    }
+    const listEntry = this._tableListCache;
+    if (listEntry && now - listEntry.last_updated >= TABLE_LIST_CACHE_TTL_MS) {
       this._tableListCache = undefined;
     }
   }
+  private invalidateTable(table: string): void {
+    this._generation++;
+    this._tableCache.delete(table);
+  }
+  private invalidateTableList(): void {
+    this._generation++;
+    this._tableListCache = undefined;
+  }
 }
+
 export function createDynamoDB(params?: DynamoDBConstructorParams) {
-  return new DynamoDBWithCache(params);
+  const credentials = params?.credentials;
+  if (typeof credentials === 'function') {
+    return new DynamoDBWithCache(params);
+  }
+  const credentialKey = credentials
+    ? createHash('sha256')
+        .update(
+          JSON.stringify([
+            credentials.accessKeyId,
+            credentials.secretAccessKey,
+            credentials.sessionToken ?? '',
+            credentials.expiration ? +new Date(credentials.expiration) : '',
+          ])
+        )
+        .digest('hex')
+    : 'default';
+  const key = [
+    resolveRegion(params) ?? '',
+    credentialKey,
+    params?.namespace ?? '',
+  ].join('\u0000');
+  let instance = g_instances.get(key);
+  if (instance === undefined) {
+    instance = new DynamoDBWithCache(params);
+    g_instances.set(key, instance);
+    if (g_sweepTimer === undefined) {
+      g_sweepTimer = setInterval(() => {
+        for (const registered of g_instances.values()) {
+          registered.evictExpired();
+        }
+      }, SWEEP_INTERVAL_MS);
+      g_sweepTimer.unref();
+    }
+  }
+  return instance;
 }

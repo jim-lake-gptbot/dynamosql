@@ -189,15 +189,17 @@ export type TransactWriteEntry =
         values?: ItemRecord;
       };
     };
+export function resolveRegion(params?: DynamoDBConstructorParams) {
+  return (
+    params?.region ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION
+  );
+}
 export class DynamoDB {
   protected readonly client: DynamoDBClient;
   public readonly namespace: string;
 
   constructor(params?: DynamoDBConstructorParams) {
-    const region =
-      params?.region ??
-      process.env.AWS_REGION ??
-      process.env.AWS_DEFAULT_REGION;
+    const region = resolveRegion(params);
     if (params?.credentials) {
       const opts: DynamoDBClientConfig = {
         region,

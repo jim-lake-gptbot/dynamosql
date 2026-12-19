@@ -74,6 +74,7 @@ raw_unit_specs=(
   test/client_opts/option_smoke.test.js
   test/client_opts/promise_api.test.js
   test/unit_misc/raw_ctas_no_pk.test.ts
+  test/unit_misc/shared_instance_reads.test.ts
   test/unit_misc/show_raw_format.test.ts
 )
 mvcc_specs=(
@@ -107,6 +108,9 @@ slow_raw_ddl_specs=(
   test/insert/insert.test.js
   test/join/join.test.js
 )
+slow_shared_ddl_specs=(
+  test/unit_misc/shared_instance_ddl.test.ts
+)
 slow_raw_ddl_fixture_sql=default_insert_raw.sql
 globals_specs=(
   test/expression/expression_globals.test.js
@@ -132,7 +136,7 @@ exclusive_specs=(
   test/mvcc_select/mvcc_boot_optimize.test.ts
 )
 
-assigned=" ${free_unit_specs[*]} ${free_specs[*]} ${lock_specs[*]} ${raw_specs[*]} ${raw_unit_specs[*]} ${mvcc_specs[*]} ${slow_mvcc_specs[*]} ${slow_mvcc_misc_specs[*]} ${slow_raw_only_specs[*]} ${exclusive_specs[*]} ${globals_specs[*]} ${namespace_optimize_specs[*]} "
+assigned=" ${free_unit_specs[*]} ${free_specs[*]} ${lock_specs[*]} ${raw_specs[*]} ${raw_unit_specs[*]} ${mvcc_specs[*]} ${slow_mvcc_specs[*]} ${slow_mvcc_misc_specs[*]} ${slow_raw_only_specs[*]} ${slow_shared_ddl_specs[*]} ${exclusive_specs[*]} ${globals_specs[*]} ${namespace_optimize_specs[*]} "
 unassigned=()
 while IFS= read -r spec; do
   [[ "$assigned" == *" $spec "* ]] || unassigned+=("$spec")
@@ -176,6 +180,7 @@ if [ "${TEST_RUN_SLOW:-}" = "1" ]; then
     "vacuum 1 test/mvcc/mvcc_vacuum.test.ts"
     "rawonly 2 ${slow_raw_only_specs[*]}"
     "ddl 1 ${slow_raw_ddl_specs[*]}"
+    "shared_ddl 1 ${slow_shared_ddl_specs[*]}"
   )
   for job in "${slow_jobs[@]}"; do
     read -r job_name job_shards job_specs <<< "$job"
