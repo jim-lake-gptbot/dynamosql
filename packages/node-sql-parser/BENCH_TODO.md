@@ -1,21 +1,21 @@
-# Short round after `8be9134` — simplify MySQL verification
+# Finish the MySQL verification cleanup
 
-Make a correct result easy to verify. A normal edit should need one focused check. A completed change should need one full verification. Keep all changes under `packages/node-sql-parser`. Start with the [runbook](FAST_PARSER.md) and record results in the [checklist](BENCH_TODO_STATUS.md).
+Work only in `packages/node-sql-parser`. Start with the [reproductions](FAST_PARSER.md) and record results in the [checklist](BENCH_TODO_STATUS.md). Keep parser behavior, public types, workload and committed expectations unchanged. Defer lexer work, new fast paths, Peggy retirement and app changes.
 
-## 1. Build a trustworthy reference
+## 1. Make the next Peggy refresh work
 
-- Add `npm run build:mysql:peggy` alongside the normal MySQL build. Reuse the [Rollup configuration](rollup.config.js), grammar expansion, parser API and options. Bind `mysql` directly to `grammar.parse`. Exclude the fast parser from the bundle and verify that from the build's module list. Write to an ignored staging directory. Leave the release and tracked baseline untouched.
-- Reproduce the [starting comparison](BENCH_TODO_STATUS.md#starting-evidence). Review the old-to-new differences once, grouped by cause. Keep independent expected trees and rejection tests for the corrections. A shared bug can pass a differential test.
-- Correct demonstrated grammar errors in Peggy while it serves production fallbacks. Fix affected fast paths in the same change. Limit this round to the [known correctness checks](FAST_PARSER.md#correctness-checks) needed for a reliable baseline. Use MySQL 8.4 evidence and the consumer contract to decide disagreements. Avoid expanding the supported grammar.
+- In [reference.mjs](bench/reference.mjs), validate the installed files against each other. Stage the Peggy-only ESM bundle, compressed oracle, fixture manifest and identity together. Bind the staged manifest to the staged bundle. Check fixture inputs for drift independently of the bundle hash.
+- Preview raw outcome changes against the **installed correctness reference** by ID, with the SQL and first differing field. Remove the one-time migration classifiers and keyword veto. Keep `bench/baseline/` for historical timing only. Preserve independent correctness tests and require review of semantic changes before an explicit write.
+- Keep preview read-only outside ignored staging. Validate all four files before installation, publish the identity last and restore the previous set on write failure. Test the real refresh path in a temporary directory, including a changed bundle hash, a changed outcome, failed validation and a repeat write. Leave the tracked reference alone this round.
 
-## 2. Refresh once and delete the workarounds
+## 2. Finish migrating the tests
 
-- Generate the reference bundle, compressed `astify` outcomes and [identity](bench/baseline/identity.json) together from the reviewed Peggy-only build. Keep the workload SQL, IDs, order and multiplicity fixed. Commit the refreshed artifacts with their provenance. Update dependent fixture identities and expected totals. Keep the original speed reference accessible separately.
-- Compare raw outcomes directly. Remove `bench/approved-corrections.json`, approval writers, checked-only comparison branches, nested-list projections and their special timing flags. Migrate affected suites to the new reference. Retain their useful assertions and independent regression inputs. Replace tests of deleted machinery with small tests proving the simpler checks fail on real changes.
-- Store the actual `astify` result, including array shape and errors. Nested query wrappers no longer carry `tableList` or `columnList`. Fail if those fields return there. Never strip fields to manufacture equality. Preserve and separately verify top-level `parse()` metadata and list APIs.
+- Start with `union-mixed.mts` and `api-parity.mts`. Audit both `difftest:a` and `difftest:b` for uses of the historical bundle, projections and deviation classifiers. Compare directly with `bench/reference/mysql.mjs`. Replace tests of the workarounds with explicit SQL expectations, then remove unused helpers and stale scripts.
+- Keep unique cases covering fast-path routing, API options, parser reuse, metadata, errors and AST shape. Preserve guard and type checks. Consolidate repeated sweeps and batch small tests. Include retained checks in [verify.mjs](bench/verify.mjs) and prove a failure propagates to its exit status. Keep focused reruns available.
+- Check that each release comparison uses the selected candidate. Identify source-only checks separately. Repair the broken corpus reader check if needed for input validation. Guard coverage alone cannot establish that the SQL reader still produces the same inputs.
 
-## 3. Shorten the edit loop
+## 3. Cut repeated work and stop
 
-- Give the next agent one quick command and one final command. Reuse existing scripts where possible. Make focused reruns by test file or failing ID straightforward. See the [verification workflow](FAST_PARSER.md#verification-workflow).
-- Time the existing quick path before editing. Measure the new quick path and final stages on the same machine. Remove duplicate builds, repeated sweeps, unnecessary process launches and large success logs. Keep failures actionable. Demonstrate a shorter routine check with equivalent targeted assertions.
-- Update these instructions to match the commands that shipped. Stop once the [acceptance checks](BENCH_TODO_STATUS.md) pass. Defer fallback batches, lexer and AST optimization, broad coverage campaigns, Peggy retirement and parser speed trials to later rounds.
+- In [quick.mts](difftest/quick.mts), verify file hashes and bindings cheaply. Keep full decompression, ID/order checks and nested-list scans in reference verification, refresh and final verification.
+- Profile [variant comparison](bench/investigation/task15-semantics.mjs). Reuse reference results only for identical SQL and options within a run. Bound memory, preserve every candidate call in order and attribute failures to the original cases. Keep full error detail including `found` and ordered `expected`. The workload oracle omits those fields.
+- Measure before and after on the same machine. Keep improvements that simplify verification. Skip persistent caches, new dependencies and throughput experiments. Update the runbook to describe what actually ships, complete the checklist and stop.

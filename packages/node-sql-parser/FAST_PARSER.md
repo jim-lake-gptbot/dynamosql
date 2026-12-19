@@ -1,64 +1,43 @@
 # MySQL verification runbook
 
-Run from `packages/node-sql-parser` with Node 24 and the package lockfile. Use `npm ci` on a fresh checkout. This page describes the commands that shipped in the [short round](BENCH_TODO.md). Results are recorded in the [checklist](BENCH_TODO_STATUS.md).
+Use Node 24 in `packages/node-sql-parser`. Run `npm ci` there on a fresh checkout. The [work order](BENCH_TODO.md) covers one cleanup round after `6fa1549`. Keep logs and temporary files under ignored `bench-results/`.
 
-## Commands
+## Reproduce the gaps
 
-| When | Command | Work |
-| --- | --- | --- |
-| One failing check | the `rerun:` line printed with the failure, for example `node --import tsx difftest/corrections.mts [build]` | Runs one check file. Reuses the current build. Rebuild first after source changes. |
-| During edits | `npm run test:mysql:quick` | Builds only when `build/mysql.*` is older than `src/`, `pegjs/`, `scripts/`, the rollup configs or `package.json` (`bench/ensure-build.mjs`). Then runs `reference.mjs verify`, `corrections`, `compare-selftest`, `astify-meta`, `peggy-recover`, `nested-lists` and `fast-hits` in one process (`difftest/quick.mts`). About 4 s warm and 8 s after a rebuild. |
-| Before handoff | `npm run verify:mysql` | Builds the release and the Peggy-only bundle once, then runs every stage in `bench/verify.mjs`. Exits nonzero if any stage fails, and prints stage times, build hashes, reference identity and counts. About 200 s on 2 CPUs. |
+Run `npm run test:mysql:quick` first to ensure a current release. Run these checks individually so the first failure cannot mask the second.
 
-Quick runs `corrections` against `NODE_SQL_PARSER_BUILD` when that variable is set. The other quick checks use `build/mysql.mjs`.
-
-## Reference
-
-The committed reference lives in `bench/reference/`: `mysql.mjs` (the Peggy-only bundle), `oracle.jsonl.gz` (raw `astify` outcomes for every workload ID, in manifest order) and `identity.json` (hashes, counts, grammar provenance). The old speed control stays in `bench/baseline/` and is timed against its own totals.
-
-```bash
-npm run build:mysql:peggy      # Peggy-only bundle in bench-results/peggy-build/, fast parser excluded
-npm run reference:preview      # read-only: stages outcomes, prints totals and old-to-new causes
-npm run reference:write        # intentional write of bench/reference/ and the fixture manifest binding
-npm run reference:verify       # hashes, counts, order, manifest binding, nested-list scan
-npm run reference:verify -- --grammar   # also rebuilds from current grammar sources
+```sh
+node --import tsx difftest/union-mixed.mts
+node --import tsx difftest/api-parity.mts
 ```
 
-Refresh only after a reviewed reference change. Fast-parser-only edits reuse the committed reference. Repeating `reference:write` from the same source leaves no tracked diff. Bundle byte-reproducibility depends on the same toolchain.
+Both fail at `6fa1549` even though `npm run verify:mysql` passes. Both compare with the old bundle via [build-candidate.mts](difftest/build-candidate.mts). Switching to the corrected reference fixes all 170 mixed UNION checks. API parity then expects an obsolete TRIM classification.
 
-`astify` results are stored as returned. Nested query wrappers carry no `tableList` or `columnList`, and `verify` fails if those keys return. Top-level `parse()` still reports both lists.
+- For `(SELECT id FROM ua WHERE v IS NOT NULL ORDER BY id LIMIT 2) UNION SELECT id FROM ub ORDER BY id`, keep branch-local clauses local and the final order in the head's `_orderby`. The workload example is `memory/memory_union.sql#59`.
+- Assert valid `TRIM(a)` and invalid `TRIM()` and `TRIM(a,b)` directly. Keep [independent expectations](difftest/corrections.mts) on both builds for precedence, incomplete CTAS, CHARACTER comments and nested queries. Nested wrappers omit both lists. Public `parse()` and the list APIs still expose metadata.
+- If both parsers agree on questionable SQL, isolate the smallest case and document MySQL 8.4 behavior and SQL mode before changing expectations. Never derive expected output from the fast parser.
 
-## What `verify:mysql` covers
+## Exercise refresh in isolation
 
-Each population is swept once against the reference:
+Use a disposable copy with the installed reference and fixture manifest. Rename the local `last` in the UNION action in `pegjs/mysql.pegjs` and its uses to `lastOperand`. Confirm the rebuilt bundle hash changes while raw outcomes remain identical.
 
-| Population | Cases | Stage |
-| --- | ---: | --- |
-| Workload | 25,610 | `gates` compare |
-| Generated variants | 115,990 | `gates` semantics |
-| Fixtures (`astify` and `parse`) | 3,603 | `peggy-vs-release --only fixtures,edge,parse` |
-| Edge cases | 10 | `gates` edge and `peggy-vs-release` |
+```sh
+npm run build:mysql:peggy
+npm run reference:preview
+npm run reference:write
+npm run reference:verify -- --grammar
+```
 
-Other stages: lint, type check, mocha (alone), `test:types:mysql`, `reference verify --grammar --peggy-bundle`, `corrections` on both builds, `compare-selftest`, `astify-meta`, `peggy-recover`, `b84`, `nested-lists`, `fast-hits`, route and fixture-route checks, corpus guards, and one timing-worker smoke check (alone). Run `node bench/peggy-vs-release.mjs` with no arguments for the full six-way sweep.
+At `6fa1549`, write refuses because the installed fixture manifest still names the previous bundle. Rebuilding that manifest against the installed bundle repeats the mismatch. The staged manifest already exists in memory in `stage()`. Save and validate it alongside the other artifacts.
 
-`VERIFY_CANDIDATE_BUILD=<path>` points the release under test at another bundle. Use it to prove a failing build fails.
+After the fix, repeat the write with identical inputs and compare all four files byte for byte. In a separate test, introduce a controlled outcome change, verify preview identifies it, install it in isolation and confirm the next preview reports no changes. Corrupt a staged input and verify refusal leaves installed files intact. Keep these refresh exercises out of the quick loop.
 
-## Correctness checks
+## Daily workflow
 
-`difftest/corrections.mts` holds hand-written expectations. It runs on both builds. Check new cases against MySQL 8.4 first, and diagnose syntax separately from name resolution and execution errors.
+| When | Command | Scope |
+| --- | --- | --- |
+| During edits | `npm run test:mysql:quick` | Rebuild when stale and run focused checks. Time warm runs separately. |
+| On failure | Use the printed rerun command | Reuse the current build. Rebuild first if parser sources changed. |
+| Before handoff | `npm run verify:mysql` | Build release and Peggy-only once. Record stage times, hashes, counts and failures. |
 
-- `0 && 0 || 1` with `PIPES_AS_CONCAT` off parses with `||` outermost.
-- `TRIM()` and `TRIM(a,b)` are rejected. `TRIM(a)` parses.
-- `CREATE TABLE t AS` is rejected. `CREATE TABLE t AS SELECT 1` parses.
-- `CHARACTER /* varying */` equals `CHARACTER`. `CHARACTER VARYING` without a length is rejected.
-- For a parenthesized first branch, trailing `ORDER BY` and `LIMIT` of a union sit in the head's `_orderby` and `_limit`. Branch-local clauses stay in the branch. This matches [DynamoSQL's UNION reader](https://github.com/jim-lake/dynamosql/blob/master/apps/dynamosql/src/lib/helpers/union.ts#L35-L61).
-- Nested query wrappers have no lists for a derived table, a CTE, an expression subquery and a multi-statement input. `parse()`, `tableList()`, `columnList()` and `whiteListCheck()` still work.
-
-`difftest/compare-selftest.mts` shows the comparison fails on a changed AST, a changed rejection, a missing, duplicate or reordered ID, and a restored nested list.
-
-When resolving a discrepancy, record the smallest SQL, the MySQL 8.4 version and mode, the expected meaning and the test. If evidence is inconclusive, report it and keep the disputed change out of the refresh. Never turn candidate output into expected output.
-
-## Known gaps
-
-- `bench/corpus-check.mjs` crashes on `ts.ScriptTarget` (TypeScript 7 has no compiler API export). It is not part of `verify:mysql`. `difftest/corpus-guards.mts` is.
-- `difftest/nested-projection.mts` is still imported by about 100 `difftest/b*.mts` files, and two classifiers are still imported by six difftests. Retire them in a later round.
+During migration, run both differential halves once or their consolidated equivalent. After integration, let final verification run those checks once. Avoid repeating full sweeps, grammar builds or timing runs. Ordinary checks must leave tracked expectations untouched.
