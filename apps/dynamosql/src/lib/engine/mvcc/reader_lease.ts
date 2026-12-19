@@ -7,7 +7,14 @@ import type { TransactWriteEntry } from '@/tools/dynamodb';
 import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 import { NEVER_ABORT } from '@/tools/never_abort';
 
-import { MVCC_TABLES, isConditionFailed, readAttr } from './storage';
+import {
+  MAX_COMMIT_ATTEMPTS,
+  MVCC_TABLES,
+  cancellationCodes,
+  isConditionFailed,
+  readAttr,
+  readSnapshot,
+} from './storage';
 
 import type { MvccContext, Snapshot } from './storage';
 
@@ -79,19 +86,41 @@ export function startLease(
   ctx: MvccContext,
   transaction: Transaction,
   ready: Promise<Snapshot>
-): ReaderLease {
+): { lease: ReaderLease; leased: Promise<Snapshot> } {
   const lease = newLease(ctx, transaction, 0);
-  lease.created = ready.then(async (snapshot) => {
-    lease.head = snapshot.head;
-    const sentAt = performance.now();
-    await lease.ctx.dynamodb.transactWriteItems(
-      leaseEntries(lease),
-      NEVER_ABORT
-    );
-    confirmLease(lease, sentAt);
-  });
+  const leased = (async (): Promise<Snapshot> => {
+    let snapshot = await ready;
+    for (let attempt = 1; ; attempt++) {
+      lease.head = snapshot.head;
+      const sentAt = performance.now();
+      try {
+        await lease.ctx.dynamodb.transactWriteItems(
+          leaseEntries(lease),
+          NEVER_ABORT
+        );
+        confirmLease(lease, sentAt);
+        return snapshot;
+      } catch (err) {
+        const codes = cancellationCodes(err);
+        if (
+          (codes.at(-1) !== 'ConditionalCheckFailed' &&
+            !codes.includes('TransactionConflict')) ||
+          attempt >= MAX_COMMIT_ATTEMPTS
+        ) {
+          throw err;
+        }
+      }
+      const fresh = await readSnapshot(lease.ctx, true);
+      if (fresh === undefined) {
+        throw new Error(`mvcc ${MVCC_TABLES.state} has no row`);
+      }
+      snapshot = fresh;
+    }
+  })();
+  lease.created = leased.then(() => undefined);
   lease.created.catch(() => undefined);
-  return lease;
+  leased.catch(() => undefined);
+  return { lease, leased };
 }
 
 export function confirmLease(lease: ReaderLease, sentAt: number): void {

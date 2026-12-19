@@ -8,7 +8,6 @@ import { SQLDateTime } from '@/lib/types/sql_datetime';
 import { SQLTime } from '@/lib/types/sql_time';
 import { escapeIdentifier } from '@/tools/dynamodb_helper';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
-import { NEVER_ABORT } from '@/tools/never_abort';
 import { parallelLimit } from '@/tools/parallel_limit';
 
 import { ROW_KEY } from '../index';
@@ -17,7 +16,6 @@ import { findTable, primaryColumnsOf, toTableInfo } from './catalog';
 import { leaseLive, startLease } from './reader_lease';
 import {
   cachedSnapshot,
-  cancellationCodes,
   firstVisibleVersion,
   isVisible,
   readAttr,
@@ -87,74 +85,81 @@ export async function getRowList(
   if (state.lease !== undefined && !leaseLive(state.lease)) {
     throw new SQLError('ER_LOCK_DEADLOCK');
   }
-  const lease = (state.lease ??= startLease(ctx, transaction, state.ready));
-  const result = await openRowList(
-    params,
-    state.tx?.view ?? (await state.ready)
-  );
+  let leased: Promise<Snapshot> | undefined;
+  let launch: Snapshot;
+  const pinned = state.tx !== undefined || state.reads.size > 0;
+  if (state.lease === undefined) {
+    const cached = pinned ? undefined : cachedSnapshot(ctx);
+    launch =
+      state.tx?.view ??
+      (cached !== undefined &&
+      params.list.every(
+        (from) =>
+          findTable(cached.catalog, from.db ?? '', from.table) !== undefined
+      )
+        ? cached
+        : await state.ready);
+    const started = startLease(ctx, transaction, Promise.resolve(launch));
+    state.lease = started.lease;
+    leased = started.leased;
+    if (!pinned) {
+      state.ready = leased;
+    }
+  } else {
+    launch = state.tx?.view ?? (await state.ready);
+  }
+  const lease = state.lease;
+  const result = await openRowList(params, launch);
+  if (leased === undefined) {
+    return result;
+  }
+  const leasedSnapshot = leased;
   for (const [from, source] of result.sourceMap) {
     result.sourceMap.set(
       from,
       (async function* (): AsyncIterable<CellRow[]> {
         let iterator = source[Symbol.asyncIterator]();
-        let pending = lease;
-        for (let attempt = 1; ; attempt++) {
-          const first = iterator.next();
-          first.catch(() => undefined);
-          try {
-            await pending.created;
-          } catch (err) {
-            void iterator.return?.();
-            if (
-              cancellationCodes(err).at(-1) !== 'ConditionalCheckFailed' ||
-              attempt >= MAX_READ_ATTEMPTS
-            ) {
-              if (state.lease === pending) {
-                state.lease = undefined;
-              }
-              throw err;
-            }
-            if (state.tx !== undefined || state.reads.size > 0) {
-              throw new SQLError('ER_LOCK_DEADLOCK');
-            }
-            if (state.lease === pending) {
-              state.ready = readSnapshot(
-                { ...ctx, signal: NEVER_ABORT },
-                true
-              ).then((fresh) => {
-                if (fresh === undefined) {
-                  throw new Error(SCHEMA_CHANGED_MESSAGE);
-                }
-                return fresh;
-              });
-              state.ready.catch(() => undefined);
-              state.lease = startLease(ctx, transaction, state.ready);
-            }
-            pending = state.lease ?? pending;
-            const reopened = await openRowList(params, await state.ready);
-            const next = reopened.sourceMap.get(from);
-            if (next === undefined) {
-              throw new Error(SCHEMA_CHANGED_MESSAGE, { cause: err });
-            }
-            iterator = next[Symbol.asyncIterator]();
-            continue;
+        let pending: Promise<IteratorResult<CellRow[]>> | undefined =
+          iterator.next();
+        pending.catch(() => undefined);
+        let snapshot: Snapshot;
+        try {
+          snapshot = await leasedSnapshot;
+        } catch (err) {
+          void iterator.return?.();
+          if (state.lease === lease) {
+            state.lease = undefined;
           }
-          let exhausted = false;
-          try {
-            for (
-              let page = await first;
-              page.done !== true;
-              page = await iterator.next()
-            ) {
-              yield page.value;
-            }
-            exhausted = true;
-          } finally {
-            if (!exhausted) {
-              await iterator.return?.();
-            }
+          throw err;
+        }
+        if (snapshot.head !== launch.head) {
+          void iterator.return?.();
+          if (pinned) {
+            throw new SQLError('ER_LOCK_DEADLOCK');
           }
-          return;
+          const next = (await openRowList(params, snapshot)).sourceMap.get(
+            from
+          );
+          if (next === undefined) {
+            throw new Error(SCHEMA_CHANGED_MESSAGE);
+          }
+          iterator = next[Symbol.asyncIterator]();
+          pending = undefined;
+        }
+        let exhausted = false;
+        try {
+          for (
+            let page = await (pending ?? iterator.next());
+            page.done !== true;
+            page = await iterator.next()
+          ) {
+            yield page.value;
+          }
+          exhausted = true;
+        } finally {
+          if (!exhausted) {
+            await iterator.return?.();
+          }
         }
       })()
     );
