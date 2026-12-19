@@ -1,19 +1,23 @@
 {
   "schema": "node-sql-parser-fixture-manifest/v1",
-  "identitySha256": "188dc67f29d1fa2722d3a0a7faaaaa9275631593c125c0b0f721fad6b2c75379",
+  "identitySha256": "9a1afde6148c3fa1b8738d07fda21910d2944895812b9b83a28027e20c802e28",
   "identityDefinition": "SHA-256 over field(tag) then, per entry in order, field(id), field(sql) and field(expected). field(x) = 8-byte big-endian UTF-8 length + UTF-8 bytes. Tag = schema name.",
   "idFormat": "<file>#<one-based ordinal after split>",
   "splitRule": "content.split(';\\n').filter((s) => s.trim().length > 0), files sorted by name",
-  "baseline": {
+  "reference": {
+    "file": "bench/reference/mysql.mjs",
+    "sha256": "f54f24eeae34ada763831a57a861270d8878799cc4dd5a21ea8ee63ef8b0bc35"
+  },
+  "speedControl": {
     "file": "bench/baseline/mysql.mjs",
     "sha256": "10816231fb57a3bcbe4b72d8c16e67dd63ff5b9691cb866e6024dd0fdcc94729"
   },
   "totals": {
     "files": 35,
-    "calls": 3596,
-    "distinctSql": 3397,
-    "totalUtf8Bytes": 173366,
-    "expectedOk": 3596,
+    "calls": 3603,
+    "distinctSql": 3404,
+    "totalUtf8Bytes": 173663,
+    "expectedOk": 3603,
     "expectedRejected": 0
   },
   "entries": [
@@ -9456,6 +9460,24 @@
       "occurrence": 1,
       "utf8Bytes": 35,
       "sha256": "51759f00b5932359f385528809f62af3366d6fbd692476d1e36cfa1d0893131f",
+      "expected": "ok"
+    },
+    {
+      "id": "create.sql#616",
+      "file": "create.sql",
+      "ordinal": 616,
+      "occurrence": 1,
+      "utf8Bytes": 42,
+      "sha256": "2d9d1b9a9b9d37678ae2b034ca99449e2cb44328e104c56b572af51f7dc3666a",
+      "expected": "ok"
+    },
+    {
+      "id": "create.sql#617",
+      "file": "create.sql",
+      "ordinal": 617,
+      "occurrence": 1,
+      "utf8Bytes": 40,
+      "sha256": "b659d78888e8a75f515439e35226153f37edf5f582bc29e9bb0c13553b9432a2",
       "expected": "ok"
     },
     {
@@ -27240,6 +27262,51 @@
       "occurrence": 1,
       "utf8Bytes": 45,
       "sha256": "52df387c93ac9c922f4d5e91f560c5f80fb3a08c5c138dde6eef822722549fc7",
+      "expected": "ok"
+    },
+    {
+      "id": "select.sql#1152",
+      "file": "select.sql",
+      "ordinal": 1152,
+      "occurrence": 1,
+      "utf8Bytes": 37,
+      "sha256": "6cb15ddee27b3023f17f0a8a715d8a13c6cdcec69661f71b8e7be8ec2f1f51c2",
+      "expected": "ok"
+    },
+    {
+      "id": "select.sql#1153",
+      "file": "select.sql",
+      "ordinal": 1153,
+      "occurrence": 1,
+      "utf8Bytes": 48,
+      "sha256": "41835524420e98d7cbfd8833e89baf999ffbc2f9c3a11522384d36aabfd09009",
+      "expected": "ok"
+    },
+    {
+      "id": "select.sql#1154",
+      "file": "select.sql",
+      "ordinal": 1154,
+      "occurrence": 1,
+      "utf8Bytes": 45,
+      "sha256": "ad907842f0ae37433c9500856c5b455397bdcc2a72a93be8540613357121835b",
+      "expected": "ok"
+    },
+    {
+      "id": "select.sql#1155",
+      "file": "select.sql",
+      "ordinal": 1155,
+      "occurrence": 1,
+      "utf8Bytes": 39,
+      "sha256": "0efa1d47e94fcd0a5a23acba77a1bcee8c4fe45428e6fb68d074785242ddd3db",
+      "expected": "ok"
+    },
+    {
+      "id": "select.sql#1156",
+      "file": "select.sql",
+      "ordinal": 1156,
+      "occurrence": 1,
+      "utf8Bytes": 46,
+      "sha256": "d956170aaa3240d6b1dbc6f04a4979407375567eab8698e36405eef86f6fbc70",
       "expected": "ok"
     },
     {

@@ -635,8 +635,20 @@ set_op
 
 set_op_stmt
   = head:set_op_chain __ ob: order_by_clause? __ l:limit_clause? __ lr:locking_read? {
-      if(ob) head.head._orderby = ob
-      if(l) head.head._limit = l
+      // An unparenthesized last operand takes a trailing ORDER BY and LIMIT in select_stmt before this
+      // rule runs. When the first operand is parenthesized, MySQL applies those clauses to the whole
+      // union, so they move to the first node. The last operand keeps none of them.
+      const last = head.last
+      let orderby = ob
+      let limit = l
+      if (head.head.parentheses_symbol && last !== head.head && !last.parentheses_symbol && !last._close_parens) {
+        orderby = last.orderby || orderby
+        limit = last.limit || limit
+        last.orderby = null
+        last.limit = null
+      }
+      if(orderby) head.head._orderby = orderby
+      if(limit) head.head._limit = limit
       if(lr) head.head._locking_read = lr
       // Nested query wrapper. The outer statement (multiple_stmt, start) supplies the table and column lists.
       return {
@@ -6007,18 +6019,25 @@ mysql_character_n_type
   }
 
 // MySQL reads a bare CHARACTER as CHAR (char(1)) and rejects CHARACTER VARYING without a length
-// (ERROR 1064). The shared character_string_type writes CHARACTER VARYING for both. This wrapper
-// calls the shared rule once, so the expectations recorded on a failing input are unchanged, and
-// it corrects the result from the matched text.
+// (ERROR 1064). The shared character_string_type writes CHARACTER VARYING for a bare CHARACTER, so
+// this rule reads the VARYING keyword itself. Whitespace and comments between the tokens are
+// skipped by __, so they never change the result.
 mysql_character_string_type
-  = s:mysql_offset t:character_string_type e:mysql_offset
-    &{ return !(t.dataType === 'CHARACTER VARYING' && t.length === undefined && /varying/i.test(input.slice(s, e))) } {
-    if (t.dataType === 'CHARACTER VARYING' && !/varying/i.test(input.slice(s, e))) return { ...t, dataType: 'CHAR' }
-    return t
-  }
+  = mysql_character_keyword_type
+  / !KW_CHARACTER t:character_string_type { return t }
 
-mysql_offset
-  = "" { return offset() }
+mysql_character_keyword_type
+  = KW_CHARACTER __ v:('VARYING'i !ident_part)? num:(__ LPAREN __ [0-9]+ __ RPAREN __ ('ARRAY'i)?)?
+    &{ return v === null || num !== null } {
+    const dataType = v === null ? 'CHAR' : 'CHARACTER VARYING'
+    if (num === null) return { dataType }
+    return {
+      dataType,
+      length: parseInt(num[3].join(''), 10),
+      parentheses: true,
+      suffix: num[7] && ['ARRAY']
+    }
+  }
 
 mysql_national_type
   = 'NATIONAL'i !ident_part __ t:(KW_CHAR / KW_CHARACTER / KW_VARCHAR) __ LPAREN __ l:[0-9]+ __ RPAREN {

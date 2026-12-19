@@ -1,0 +1,145 @@
+{
+  "schema": "node-sql-parser-reference/v1",
+  "sourceRevision": "8d70f9385455fe0cc653c260f3163ec4e19e08b1",
+  "bundle": {
+    "file": "mysql.mjs",
+    "sha256": "f54f24eeae34ada763831a57a861270d8878799cc4dd5a21ea8ee63ef8b0bc35",
+    "bytes": 1344783
+  },
+  "oracle": {
+    "file": "oracle.jsonl.gz",
+    "schema": "node-sql-parser-oracle/v1",
+    "compression": "gzip level 9 (zlib, header mtime 0)",
+    "gzipSha256": "5743dabb809db791f46e5d7a5430060683b0a2f69696ac79f05e5ecec9ca1f35",
+    "gzipBytes": 530748,
+    "sha256": "9b27dd36eea688fb91b692cdfbf18b97347bc58d3bcde933e4418590271e6b98",
+    "bodySha256": "043fd3698a49bfe37229f69ac8413545570c980621b3eeadc30807c256dbf94c",
+    "bytes": 21422734,
+    "lines": 25610
+  },
+  "counts": {
+    "files": 631,
+    "cases": 25610,
+    "success": 25602,
+    "rejections": 8,
+    "statements": 25602,
+    "distinctSql": 23198,
+    "totalUtf8Bytes": 1532878
+  },
+  "manifest": {
+    "file": "bench/manifest.identity.json",
+    "identitySha256": "bd3d81f3f1c316db3a54b7801eba2d86a441fc5e25c0b7af4538e077e5cc7e53"
+  },
+  "fixtures": {
+    "file": "bench/fixture-manifest.json",
+    "identitySha256": "9a1afde6148c3fa1b8738d07fda21910d2944895812b9b83a28027e20c802e28",
+    "referenceFile": "bench/reference/mysql.mjs",
+    "referenceSha256": "f54f24eeae34ada763831a57a861270d8878799cc4dd5a21ea8ee63ef8b0bc35",
+    "calls": 3603
+  },
+  "grammar": {
+    "entry": "pegjs/mysql.pegjs",
+    "expandedSha256": "dcd11b59799b8536356443f0be89fe3ebed5e345cecae3d761d0ebbdaa933439",
+    "inputs": [
+      {
+        "path": "pegjs/common/comment.pegjs",
+        "sha256": "3b15b724e3142a9f0b952f853d5d3f46088716c66d0adc76aa3ebb038ea218cb"
+      },
+      {
+        "path": "pegjs/common/datatype/binary.pegjs",
+        "sha256": "edc614c4d076af4d20876508b5c65fecf0492a05bf615835201d77af5189ec70"
+      },
+      {
+        "path": "pegjs/common/datatype/blob.pegjs",
+        "sha256": "af5878eb3acb41fc8edbb6d0fd0d970977bd973adb42e2bfd87c50d895365183"
+      },
+      {
+        "path": "pegjs/common/datatype/boolean.pegjs",
+        "sha256": "36fc77134b63108e04ddebf768db58de98e0ec4ebbf01226b24fe2fd415cde7b"
+      },
+      {
+        "path": "pegjs/common/datatype/character.pegjs",
+        "sha256": "cc34ca8aa9bcb72ddb6d622af3dd9ec0dd6e2d4100a677a7589d8fbd53770d1d"
+      },
+      {
+        "path": "pegjs/common/datatype/datetime.pegjs",
+        "sha256": "44528220937ffabb8c39700ab8dac50c7bd76dc9816d793cc890610d179ba3b4"
+      },
+      {
+        "path": "pegjs/common/datatype/enum.pegjs",
+        "sha256": "e2cd920af551a352973903b16cd53fe54776bc17b022e91475b471059c275b29"
+      },
+      {
+        "path": "pegjs/common/datatype/geometry.pegjs",
+        "sha256": "26c62ae45199e397da45b98f7d7a4dc3e4e59e8a28ded52f19838bceb0062667"
+      },
+      {
+        "path": "pegjs/common/datatype/json.pegjs",
+        "sha256": "21cf8f71681f5fbda9df420c204161d083d9aec48147ed7281afdbf11cb08941"
+      },
+      {
+        "path": "pegjs/common/datatype/numeric.pegjs",
+        "sha256": "480e7cf4dec8a5fa34a3801994824066f89113f85be59f068cd559bbf8dd61cf"
+      },
+      {
+        "path": "pegjs/common/datatype/size.pegjs",
+        "sha256": "9fae089c8cde95a6561db4730095deeb8c1d51619e3e68a3a1ed399cdd8dcc85"
+      },
+      {
+        "path": "pegjs/common/datatype/text.pegjs",
+        "sha256": "62b39972b21b10f858c371ad91636b9e4c602e1370941c29e928e8de5cc9952a"
+      },
+      {
+        "path": "pegjs/common/datatype/uuid.pegjs",
+        "sha256": "25c10c3e9bae0907ff45afe2999fc94a19f50fcfbe032c5691f8ac7db646196c"
+      },
+      {
+        "path": "pegjs/common/datatype/vector.pegjs",
+        "sha256": "4cf150afa82a7d33b6cf94c9ee66b7aafaff562d42392d8daaade8ca2fd6aae5"
+      },
+      {
+        "path": "pegjs/common/expression/case.pegjs",
+        "sha256": "c77c967466252d900bb79dfeca67fca6cf64e520272f19922c73728d604302be"
+      },
+      {
+        "path": "pegjs/common/initializer/functions-location.pegjs",
+        "sha256": "e55cb243e25efe8c4032d2abb9340e61f1d05465cf1ff4e5b3c79049d130e92e"
+      },
+      {
+        "path": "pegjs/common/initializer/variables.pegjs",
+        "sha256": "c4cfd1dd877c774310172cb8e8593689c16b39d99c1186a22aff8e1ad9d985c1"
+      },
+      {
+        "path": "pegjs/common/keyword/core.pegjs",
+        "sha256": "2c611669e9abdd3719fbd0e0fdb08e4ffd0e1f999351cfa88d9248e2f149b481"
+      },
+      {
+        "path": "pegjs/common/keyword/signedness.pegjs",
+        "sha256": "9bd0fd2578a4fff0ea3214494016c274d26995b340d021ec128d87adf0695e10"
+      },
+      {
+        "path": "pegjs/common/literal/basic.pegjs",
+        "sha256": "f19ff7ea0d7cbeff205a3e607fa2e9938fdc37a14f34726be2cf2386d3f7aa80"
+      },
+      {
+        "path": "pegjs/common/literal/string-basic.pegjs",
+        "sha256": "d61fa390278529cde73e8f812850a55eb9a02b711b2e30009e1ba374b816db8d"
+      },
+      {
+        "path": "pegjs/common/symbol.pegjs",
+        "sha256": "1e28e78b4c3aa562b6208dd67910ee4dde4df08b40f4d87e07287fdb20c046a2"
+      },
+      {
+        "path": "pegjs/mysql.pegjs",
+        "sha256": "cbc00a0f1e08516566e45fe91935e1d3f91976e0ce8c029d2c9da9455528e5ff"
+      }
+    ],
+    "inputsSha256": "ee9b527413c0697800faeac7c3a07e6b24006d63d68c6432ebcdc311126e2568"
+  },
+  "toolchain": {
+    "node": "v24.22.1",
+    "rollup": "4.67.5",
+    "rollupPluginPeggy": "6.2.0",
+    "peggy": "5.1.1"
+  }
+}

@@ -1,29 +1,35 @@
-// BENCH.md section 3, task 15: untimed semantic check of a probe build against the baseline build.
+// BENCH.md section 3, task 15: untimed semantic check of a candidate build against the committed
+// reference build (bench/reference/mysql.mjs).
 //
 // The oracle (bench/mysql.mjs --compare) records result, name, message and location. It does not
 // record the raw `expected` list of a Peggy SyntaxError, `found`, or anything else on the error
 // object. Probes that change expectation tracking can change those fields without changing the
 // oracle. This check runs both builds, in one process, on every distinct corpus string and on four
 // variants of each: the full string, cuts at 25%, 50% and 75%, and a junk token inserted at 50%.
-// It compares success results (encoded as the oracle encodes them), and for errors the name,
-// message, location, found, and the full expected list. It also reports whether an `expected`
-// difference is only duplicate entries (the same list after removing repeats, first occurrence kept).
+// Comparison is strict raw equality. A case is identical only when the encoded outcome matches
+// exactly, including key order, rejection text and the full expected list. For errors the name,
+// message, location, found, and expected list are reported separately. It also reports whether an
+// `expected` difference is only duplicate entries (the same list after removing repeats, first
+// occurrence kept).
 //
-// Each parser is called exactly once per input. The diff and the approval record (--observations)
-// both derive from that one captured outcome, so they cannot disagree.
+// Each parser is called exactly once per input.
 //
-//   node bench/investigation/task15-semantics.mjs --build <probe.mjs> --out <json> [--observations <json>]
+//   node bench/investigation/task15-semantics.mjs [--build <candidate.mjs>] --out <json>
+//
+// --build defaults to build/mysql.mjs. The run exits 1 unless identical and variants both equal
+// EXPECTED_VARIANTS.
 
-import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readReference, REFERENCE_DIR } from '../compare.mjs';
 import { assertManifestIdentity, readFrozenIdentity } from '../manifest.mjs';
 import { diffValues, encodeValue } from '../oracle.mjs';
-import { projectedOutcomeDiffers, sha256 } from '../checked-corrections.mts';
 
 const PACKAGE_DIR = realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
-const BASELINE = path.join(PACKAGE_DIR, 'bench', 'baseline', 'mysql.mjs');
+const REFERENCE_MJS = path.join(REFERENCE_DIR, 'mysql.mjs');
+const DEFAULT_BUILD = path.join(PACKAGE_DIR, 'build', 'mysql.mjs');
+const EXPECTED_VARIANTS = 115990;
 const OPTIONS = { database: 'MySQL' };
 
 export function variantsOf(sql) {
@@ -70,11 +76,6 @@ function diffShape(captured) {
   };
 }
 
-// The shape stored in the approval record. It matches outcomeOfParse in checked-corrections.mts.
-function observationShape(captured) {
-  return { ok: captured.ok, value: encodeValue(captured.value) };
-}
-
 const dedupeEntries = (list) => {
   if (!Array.isArray(list)) return list;
   const seen = new Set();
@@ -87,55 +88,33 @@ const dedupeEntries = (list) => {
 };
 
 // cases: [{ variant, source, sql }]. `source` is the distinct corpus string, `sql` is the input given to both parsers.
-export function runSemantics({ baseParser, candParser, cases, withObservations = false }) {
+export function runSemantics({ refParser, candParser, cases }) {
   const counts = {
     variants: 0,
     identical: 0,
     rawDiffering: 0,
-    explainedByProjection: 0,
-    projectionOnly: 0,
     outcomeKind: 0,
     resultDiffer: 0,
     errorFieldDiffer: { name: 0, message: 0, location: 0, found: 0, expected: 0 },
     expectedDiffersOnlyByDuplicates: 0,
     expectedDiffersBeyondDuplicates: 0,
-    baselineOk: 0,
-    baselineError: 0,
+    referenceOk: 0,
+    referenceError: 0,
   };
   const examples = [];
   const pathCounts = new Map();
-  const observations = [];
 
-  for (const { variant, source, sql } of cases) {
+  for (const { variant, sql } of cases) {
     counts.variants += 1;
-    const baseCap = captureOutcome(baseParser, sql);
-    const candCap = captureOutcome(candParser, sql);
-    const a = diffShape(baseCap);
-    const b = diffShape(candCap);
-    if (a.ok) counts.baselineOk += 1;
-    else counts.baselineError += 1;
-    const rawSame = JSON.stringify(a) === JSON.stringify(b);
-    if (rawSame) counts.identical += 1;
-    else counts.rawDiffering += 1;
-    // Checked comparison. Two successes are compared with the reference's nested wrapper lists removed,
-    // on every case, including raw-equal and key-order-only ones. Other outcomes compare raw.
-    const baseShape = observationShape(baseCap);
-    const candShape = observationShape(candCap);
-    const checkedDiffers = baseCap.ok && candCap.ok ? projectedOutcomeDiffers(baseShape, candShape) : !rawSame;
-    if (!rawSame && !checkedDiffers) counts.explainedByProjection += 1;
-    if (rawSame && checkedDiffers) counts.projectionOnly += 1;
-    if (withObservations && checkedDiffers) {
-      observations.push({
-        scope: 'variant',
-        sourceSha256: sha256(source),
-        variant,
-        sqlSha256: sha256(sql),
-        options: { ...OPTIONS },
-        baseline: baseShape,
-        candidate: candShape,
-      });
+    const a = diffShape(captureOutcome(refParser, sql));
+    const b = diffShape(captureOutcome(candParser, sql));
+    if (a.ok) counts.referenceOk += 1;
+    else counts.referenceError += 1;
+    if (JSON.stringify(a) === JSON.stringify(b)) {
+      counts.identical += 1;
+      continue;
     }
-    if (rawSame) continue;
+    counts.rawDiffering += 1;
     const fields = [];
     if (a.ok !== b.ok) {
       counts.outcomeKind += 1;
@@ -163,7 +142,7 @@ export function runSemantics({ baseParser, candParser, cases, withObservations =
       }
     }
     if (examples.length < 20) {
-      examples.push({ sql: sql.slice(0, 200), variant, fields, baseline: a.ok ? 'ok' : a.message?.slice(0, 160), candidate: b.ok ? 'ok' : b.message?.slice(0, 160) });
+      examples.push({ sql: sql.slice(0, 200), variant, fields, reference: a.ok ? 'ok' : a.message?.slice(0, 160), candidate: b.ok ? 'ok' : b.message?.slice(0, 160) });
     }
   }
 
@@ -171,7 +150,6 @@ export function runSemantics({ baseParser, candParser, cases, withObservations =
     counts,
     examples,
     topResultPaths: [...pathCounts.entries()].sort((x, y) => y[1] - x[1]).slice(0, 10).map(([p, c]) => ({ path: p, count: c })),
-    observations,
   };
 }
 
@@ -181,49 +159,43 @@ async function main() {
     if (at === -1 || at + 1 >= process.argv.length) return null;
     return process.argv[at + 1];
   };
-  const buildArg = argAfter('--build');
+  const buildArg = argAfter('--build') ?? DEFAULT_BUILD;
   const outArg = argAfter('--out');
-  const observationsArg = argAfter('--observations');
-  if (!buildArg || !outArg) throw new Error('usage: --build <probe.mjs> --out <json> [--observations <json>]');
+  if (!outArg) throw new Error('usage: [--build <candidate.mjs>] --out <json>');
 
-  // The committed baseline must match the SHA-256 recorded in bench/baseline/identity.json.
-  const baselineIdentity = JSON.parse(readFileSync(path.join(PACKAGE_DIR, 'bench', 'baseline', 'identity.json'), 'utf8'));
-  const baselineSha256 = createHash('sha256').update(readFileSync(BASELINE)).digest('hex');
-  if (baselineSha256 !== baselineIdentity.baseline.sha256) {
-    throw new Error(`baseline ${BASELINE} has sha256 ${baselineSha256}; identity.json records ${baselineIdentity.baseline.sha256}`);
-  }
+  // Throws on any integrity mismatch of the committed reference (bundle, oracle, workload identity).
+  readReference();
+
   const candidatePath = realpathSync(path.resolve(buildArg));
-
   const frozen = readFrozenIdentity();
   const manifest = assertManifestIdentity(frozen.identitySha256);
   const distinct = [...new Set(manifest.inputs.map((input) => input.sql))];
   const cases = distinct.flatMap((source) => variantsOf(source).map(({ variant, sql }) => ({ variant, source, sql })));
 
-  const baseMod = await import(pathToFileURL(BASELINE).href);
+  const refMod = await import(pathToFileURL(REFERENCE_MJS).href);
   const candMod = await import(pathToFileURL(candidatePath).href);
   const result = runSemantics({
-    baseParser: new baseMod.Parser(),
+    refParser: new refMod.Parser(),
     candParser: new candMod.Parser(),
     cases,
-    withObservations: observationsArg !== null,
   });
+  const passed = result.counts.identical === EXPECTED_VARIANTS && result.counts.variants === EXPECTED_VARIANTS;
 
   const report = {
     schema: 'node-sql-parser-task15-semantics/v1',
-    scored: false,
-    baseline: BASELINE,
+    reference: REFERENCE_MJS,
     candidate: candidatePath,
     distinctSql: distinct.length,
+    expectedVariants: EXPECTED_VARIANTS,
+    passed,
     counts: result.counts,
     topResultPaths: result.topResultPaths,
     examples: result.examples,
   };
   mkdirSync(path.dirname(path.resolve(outArg)), { recursive: true });
   writeFileSync(path.resolve(outArg), `${JSON.stringify(report, null, 2)}\n`);
-  if (observationsArg) {
-    writeFileSync(path.resolve(observationsArg), `${JSON.stringify({ schema: 'node-sql-parser-task15-observations/v1', observations: result.observations }, null, 2)}\n`);
-  }
-  console.log(JSON.stringify({ written: outArg, counts: result.counts }, null, 2));
+  console.log(JSON.stringify({ written: outArg, passed, counts: result.counts }, null, 2));
+  process.exitCode = passed ? 0 : 1;
 }
 
 const isMain = process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));

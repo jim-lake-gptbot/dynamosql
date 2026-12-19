@@ -10,6 +10,9 @@ const { DIALECTS, GRAMMAR_DIR, renderGrammar } = require('./scripts/grammar')
 const root = __dirname
 const srcGlobs = [path.join(root, 'src/**'), path.join(root, 'index.js')]
 const UMD_NAME = 'NodeSQLParser'
+// Set by rollup.mysql-peggy.config.js. When '1', the MySQL bundle binds Peggy directly and
+// leaves out the fast-parser wrapper.
+const PEGGY_ONLY = process.env.NODE_SQL_PARSER_PEGGY_ONLY === '1'
 
 // Expands `@import 'fragment.pegjs';` lines so peggy receives one complete grammar.
 // Must run before rollup-plugin-peggy, which compiles the transformed source.
@@ -53,7 +56,7 @@ const parserVariant = (dialect) => {
     load(id) {
       if (id !== virtualId) return null
       const grammarFile = path.join(GRAMMAR_DIR, `${dialect}.pegjs`)
-      if (dialect === 'mysql') {
+      if (dialect === 'mysql' && !PEGGY_ONLY) {
         const wrapperFile = path.join(root, 'src', 'mysql-fast.ts')
         return [
           `import grammar from ${JSON.stringify(grammarFile)}`,

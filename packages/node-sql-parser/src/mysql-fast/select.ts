@@ -1701,10 +1701,10 @@ export function parseParenUnion(input: string): ParenUnionParse | SelectDecline 
 }
 
 // `(SELECT ...) UNION [ALL | DISTINCT] SELECT ...`: a parenthesized first branch and a bare last
-// branch. The first branch keeps its own ORDER BY and LIMIT. The bare branch takes the trailing
-// ORDER BY and LIMIT as its own clauses, and the top node has no `_orderby` or `_limit`. This is
-// the placement Peggy produces. The last branch is not wrapped in parentheses, so it has no
-// `_open_parens` or `_close_parens`.
+// branch. The first branch keeps its own ORDER BY and LIMIT. A trailing ORDER BY and LIMIT apply to
+// the whole union, so they go on the top node as `_orderby` and `_limit`, and the bare last branch
+// keeps none. The last branch is not wrapped in parentheses, so it has no `_open_parens` or
+// `_close_parens`.
 function parseParenBareUnion(
   stream: TokenStream,
   first: FastSelectParser,
@@ -1740,11 +1740,14 @@ function parseParenBareUnion(
   if (secondResult.columnList.some((entry) => entry.split(QSEP)[1] !== 'null')) {
     return { decline: { reason: 'union-qualifier', pos: null, token: null } }
   }
+  const { orderby, limit, ...lastBranch } = secondResult
   const ast = {
     ...selectAst(firstResult),
     parentheses_symbol: true,
-    _next: selectAst(secondResult),
+    _next: selectAst({ ...lastBranch, orderby: null, limit: null }),
     set_op: op,
+    ...(orderby !== null ? { _orderby: orderby } : {}),
+    ...(limit !== null ? { _limit: limit } : {}),
   } as unknown as SelectAst
   return { tableList: collectTables(chainFrom), columnList: secondResult.columnList, ast }
 }

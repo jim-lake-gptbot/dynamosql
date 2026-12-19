@@ -10,9 +10,11 @@
 //   utf8Bytes    UTF-8 byte length of the SQL
 //   sha256       SHA-256 of the UTF-8 SQL
 //   occurrence   one-based count of this exact SQL string so far in manifest order (duplicates are kept)
-//   expected     `ok` or `rejected`, from the frozen reference bench/baseline/mysql.mjs. The reference
-//                file is checked against its sha256 in bench/baseline/identity.json. A candidate build
-//                never supplies expectations.
+//   expected     `ok` or `rejected`, from the reference bench/reference/mysql.mjs. When the tracked
+//                file is used, it is checked against its sha256 in bench/reference/identity.json. A
+//                candidate build never supplies expectations.
+//   reference    sha256 of the reference bundle the expectations came from. bench/baseline/mysql.mjs
+//                is recorded separately as speedControl and does not supply expectations.
 //
 // Identity: SHA-256 over field(TAG), then for each entry in order field(id), field(sql), field(expected).
 // field(x) is an 8-byte big-endian UTF-8 byte length followed by the UTF-8 bytes of x.
@@ -33,6 +35,9 @@ const PACKAGE_DIR = path.resolve(BENCH_DIR, '..');
 export const FIXTURE_SCHEMA = 'node-sql-parser-fixture-manifest/v1';
 export const FIXTURE_DIR = path.join(PACKAGE_DIR, 'test', 'types', 'mysql');
 export const FIXTURE_MANIFEST_PATH = path.join(BENCH_DIR, 'fixture-manifest.json');
+const REFERENCE_PATH = path.join(BENCH_DIR, 'reference', 'mysql.mjs');
+const REFERENCE_IDENTITY_PATH = path.join(BENCH_DIR, 'reference', 'identity.json');
+// Speed control only. Not the source of expectations.
 const BASELINE_PATH = path.join(BENCH_DIR, 'baseline', 'mysql.mjs');
 const BASELINE_IDENTITY_PATH = path.join(BENCH_DIR, 'baseline', 'identity.json');
 
@@ -57,13 +62,27 @@ function assertWellFormed(text, id) {
   }
 }
 
-// Returns the sha256 of the frozen reference after checking it against bench/baseline/identity.json.
+// Returns the sha256 of the speed-control baseline after checking it against bench/baseline/identity.json.
 export function frozenBaselineSha256() {
   const identity = JSON.parse(readFileSync(BASELINE_IDENTITY_PATH, 'utf8'));
   const expected = identity.baseline?.sha256;
   const actual = sha256Hex(readFileSync(BASELINE_PATH));
   if (actual !== expected) {
     throw new Error(`frozen baseline ${BASELINE_PATH} has sha256 ${actual}, expected ${expected}`);
+  }
+  return actual;
+}
+
+// Returns the sha256 of a reference bundle. For the tracked bench/reference/mysql.mjs, the bytes are
+// checked against bench/reference/identity.json. Other bundles (a staged copy) are only hashed.
+export function referenceSha256(bundlePath = REFERENCE_PATH) {
+  const actual = sha256Hex(readFileSync(bundlePath));
+  if (bundlePath === REFERENCE_PATH) {
+    const identity = JSON.parse(readFileSync(REFERENCE_IDENTITY_PATH, 'utf8'));
+    const expected = identity.bundle?.sha256;
+    if (actual !== expected) {
+      throw new Error(`reference bundle ${REFERENCE_PATH} has sha256 ${actual}, expected ${expected}`);
+    }
   }
   return actual;
 }
@@ -79,9 +98,9 @@ export function outcomeOf(parser, sql) {
 
 // Builds entries, inputs and identity from the fixture directory. Does not write to disk.
 // `inputs` holds the exact SQL for each entry, in manifest order, and is not written to the file.
-export async function buildFixtureManifest({ dir = FIXTURE_DIR } = {}) {
-  frozenBaselineSha256();
-  const { Parser } = await import(pathToFileURL(BASELINE_PATH).href);
+export async function buildFixtureManifest({ dir = FIXTURE_DIR, referenceBundle = REFERENCE_PATH } = {}) {
+  const bundleSha = referenceSha256(referenceBundle);
+  const { Parser } = await import(pathToFileURL(referenceBundle).href);
   const reference = new Parser();
 
   const files = readdirSync(dir).filter((name) => name.endsWith('.sql')).sort();
@@ -127,7 +146,7 @@ export async function buildFixtureManifest({ dir = FIXTURE_DIR } = {}) {
     expectedOk: entries.filter((e) => e.expected === 'ok').length,
     expectedRejected: entries.filter((e) => e.expected === 'rejected').length,
   };
-  return { identitySha256, totals, entries, inputs };
+  return { identitySha256, referenceSha256: bundleSha, totals, entries, inputs };
 }
 
 export function manifestBody(manifest) {
@@ -138,7 +157,8 @@ export function manifestBody(manifest) {
       'SHA-256 over field(tag) then, per entry in order, field(id), field(sql) and field(expected). field(x) = 8-byte big-endian UTF-8 length + UTF-8 bytes. Tag = schema name.',
     idFormat: '<file>#<one-based ordinal after split>',
     splitRule: "content.split(';\\n').filter((s) => s.trim().length > 0), files sorted by name",
-    baseline: { file: 'bench/baseline/mysql.mjs', sha256: frozenBaselineSha256() },
+    reference: { file: 'bench/reference/mysql.mjs', sha256: manifest.referenceSha256 },
+    speedControl: { file: 'bench/baseline/mysql.mjs', sha256: frozenBaselineSha256() },
     totals: manifest.totals,
     entries: manifest.entries,
   };
@@ -152,6 +172,11 @@ export function diffManifest(tracked, fresh) {
   }
   if (tracked.identitySha256 !== fresh.identitySha256) {
     problems.push(`identity: tracked ${tracked.identitySha256}, fresh ${fresh.identitySha256}`);
+  }
+  if (tracked.reference?.sha256 !== fresh.referenceSha256) {
+    problems.push(
+      `reference: tracked ${tracked.reference?.sha256}, current bench/reference/mysql.mjs ${fresh.referenceSha256}`
+    );
   }
 
   const trackedEntries = tracked.entries ?? [];
