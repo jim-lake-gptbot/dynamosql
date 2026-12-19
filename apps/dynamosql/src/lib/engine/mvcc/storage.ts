@@ -813,27 +813,32 @@ export async function allocateId(
   sortKey: string,
   item: (id: number) => ItemRecord,
   ownerUuid?: string,
-  extra?: () => TransactWriteEntry[]
+  extra?: (refresh: boolean) => Promise<TransactWriteEntry[]>
 ): Promise<number> {
   const domain = ctx.session.transactionDomain;
+  let refresh = false;
+  let refreshes = 0;
   for (;;) {
     ctx.signal.throwIfAborted();
-    const [latest] = await ctx.dynamodb.queryQL({
-      sql: `SELECT ${escapeIdentifier(sortKey)} FROM ${escapeIdentifier(table)} WHERE tx_domain = ${escapeValue(domain)} ORDER BY ${escapeIdentifier(sortKey)} DESC`,
-      consistent: true,
-      limit: 1,
-      signal: ctx.signal,
-    });
+    const [[latest], entries] = await Promise.all([
+      ctx.dynamodb.queryQL({
+        sql: `SELECT ${escapeIdentifier(sortKey)} FROM ${escapeIdentifier(table)} WHERE tx_domain = ${escapeValue(domain)} ORDER BY ${escapeIdentifier(sortKey)} DESC`,
+        consistent: true,
+        limit: 1,
+        signal: ctx.signal,
+      }),
+      extra?.(refresh),
+    ]);
     const id =
       (latest === undefined ? 0 : readAttr(latest, table, sortKey, 'N')) + 1;
     try {
-      if (extra === undefined) {
+      if (entries === undefined) {
         await insertIfAbsent(ctx, table, ['tx_domain', sortKey], item(id));
       } else {
         await ctx.dynamodb.transactWriteItems(
           [
             { update: insertUpdate(table, ['tx_domain', sortKey], item(id)) },
-            ...extra(),
+            ...entries,
           ],
           ctx.signal
         );
@@ -841,10 +846,13 @@ export async function allocateId(
       return id;
     } catch (err) {
       const codes = cancellationCodes(err);
-      if (extra !== undefined && codes.length > 0) {
+      if (entries !== undefined && codes.length > 0) {
+        refresh =
+          codes.at(-1) === 'ConditionalCheckFailed' ||
+          codes.includes('TransactionConflict');
         if (
-          codes[0] === 'ConditionalCheckFailed' ||
-          codes.includes('TransactionConflict')
+          (refresh || codes[0] === 'ConditionalCheckFailed') &&
+          (!refresh || ++refreshes < MAX_COMMIT_ATTEMPTS)
         ) {
           continue;
         }

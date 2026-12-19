@@ -179,57 +179,48 @@ export async function stageStatement(
       state.lease === undefined
         ? newLease(ctx, transaction, snapshot.head)
         : undefined;
-    let id: number | undefined;
-    for (let attempt = 1; id === undefined; attempt++) {
-      const parent = snapshot;
-      const sentAt = performance.now();
-      try {
-        id = await allocateId(
-          ctx,
-          MVCC_TABLES.transaction,
-          'tx_id',
-          (txId): ItemRecord => ({
-            tx_domain: { S: domain },
-            tx_id: { N: String(txId) },
-            tx_uuid: { S: uuid },
-            last_alive: { N: String(Math.floor(Date.now() / 1000)) },
-            parent_tx_id: { N: String(parent.head) },
-            schema_id: { N: String(parent.schemaId) },
-            payload_zstd: {
-              B: zstdCompressSync(
-                Buffer.from('{"overflow":false,"changes":[]}')
-              ),
-            },
-          }),
-          uuid,
-          lease === undefined ? undefined : () => leaseEntries(lease)
-        );
-        if (lease !== undefined) {
-          state.lease = lease;
-          confirmLease(lease, sentAt);
-        }
-      } catch (err) {
-        if (
-          lease === undefined ||
-          cancellationCodes(err).at(-1) !== 'ConditionalCheckFailed' ||
-          attempt >= MAX_COMMIT_ATTEMPTS
-        ) {
-          throw err;
-        }
-        if (state.reads.size > 0) {
-          throw new SQLError({ code: 'ER_LOCK_DEADLOCK', cause: err });
-        }
-        state.ready = readSnapshot({ ...ctx, signal: NEVER_ABORT }, true).then(
-          (fresh) => {
-            if (fresh === undefined) {
-              throw new Error(`mvcc ${MVCC_TABLES.state} has no row`);
+    const sentAt = { at: performance.now() };
+    const id = await allocateId(
+      ctx,
+      MVCC_TABLES.transaction,
+      'tx_id',
+      (txId): ItemRecord => ({
+        tx_domain: { S: domain },
+        tx_id: { N: String(txId) },
+        tx_uuid: { S: uuid },
+        last_alive: { N: String(Math.floor(Date.now() / 1000)) },
+        parent_tx_id: { N: String(snapshot.head) },
+        schema_id: { N: String(snapshot.schemaId) },
+        payload_zstd: {
+          B: zstdCompressSync(Buffer.from('{"overflow":false,"changes":[]}')),
+        },
+      }),
+      uuid,
+      lease === undefined
+        ? undefined
+        : async (refresh) => {
+            if (refresh) {
+              const fresh = await readSnapshot(
+                { ...ctx, signal: NEVER_ABORT },
+                true
+              );
+              if (fresh === undefined) {
+                throw new Error(`mvcc ${MVCC_TABLES.state} has no row`);
+              }
+              if (state.reads.size > 0 && fresh.head !== snapshot.head) {
+                throw new SQLError('ER_LOCK_DEADLOCK');
+              }
+              snapshot = fresh;
+              state.ready = Promise.resolve(fresh);
+              lease.head = fresh.head;
             }
-            return fresh;
+            sentAt.at = performance.now();
+            return leaseEntries(lease);
           }
-        );
-        snapshot = await state.ready;
-        lease.head = snapshot.head;
-      }
+    );
+    if (lease !== undefined) {
+      state.lease = lease;
+      confirmLease(lease, sentAt.at);
     }
     tx = { id, uuid, parent: snapshot.head, view: { ...snapshot, ownTx: id } };
     state.tx = tx;
