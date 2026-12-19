@@ -11,6 +11,8 @@ import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { NEVER_ABORT } from '@/tools/never_abort';
 import { parallelLimit } from '@/tools/parallel_limit';
 
+import { ROW_KEY } from '../index';
+
 import { findTable, primaryColumnsOf, toTableInfo } from './catalog';
 import { leaseLive, startLease } from './reader_lease';
 import {
@@ -69,7 +71,7 @@ export async function getRowList(
   params: RowListParams
 ): Promise<RowListResult> {
   const { transaction } = params;
-  if (transaction === null || transaction.isAutoCommit()) {
+  if (transaction === null || transaction.autoCommit) {
     return openRowList(params, undefined);
   }
   const ctx: MvccContext = {
@@ -108,7 +110,7 @@ export async function getRowList(
               }
               throw err;
             }
-            if (state.tx !== undefined) {
+            if (state.tx !== undefined || state.reads.size > 0) {
               throw new SQLError('ER_LOCK_DEADLOCK');
             }
             if (state.lease === pending) {
@@ -217,7 +219,8 @@ async function openRowList(
           launch,
           snapshot,
           equalities,
-          pinned !== undefined
+          pinned !== undefined,
+          params.rowKeyFroms?.has(from) === true
         ),
         tableIoFor(
           from.db ?? params.session.getCurrentDatabase(),
@@ -289,7 +292,8 @@ async function planRead(
   from: FromJoin,
   tableUuid: string,
   snapshot: Snapshot,
-  equalities: Map<string, KeyLiteral>
+  equalities: Map<string, KeyLiteral>,
+  keyed: boolean
 ): Promise<{
   def: TableDef;
   plan: ReadPlan;
@@ -323,7 +327,7 @@ async function planRead(
     const rows =
       version === undefined || version.DELETED?.BOOL === true
         ? []
-        : [decodeRow(def, version)];
+        : [decodeRow(def, version, keyed ? lookup.attr : undefined)];
     return { def, plan: { kind: 'rows', rows } };
   }
   const ranked = [...encoders.secondary].sort(
@@ -414,7 +418,9 @@ async function planRead(
         (version): version is ItemRecord =>
           version !== undefined && version.DELETED?.BOOL !== true
       )
-      .map((version) => decodeRow(def, version));
+      .map((version) =>
+        decodeRow(def, version, keyed ? version[keyName] : undefined)
+      );
     return { def, plan: { kind: 'rows', rows } };
   }
   const pages = ctx.dynamodb.queryQLIter({
@@ -433,20 +439,29 @@ async function* rowBatches(
   launch: Snapshot,
   fresh: Promise<Snapshot>,
   equalities: Map<string, KeyLiteral>,
-  pinned: boolean
+  pinned: boolean,
+  keyed: boolean
 ): AsyncIterable<CellRow[]> {
   const speculative = planRead(
     ctx,
     from,
     launchDef.table_uuid,
     launch,
-    equalities
+    equalities,
+    keyed
   );
   speculative.catch(() => undefined);
   let current = await fresh;
   let read = sameSnapshot(current, launch)
     ? await speculative
-    : await planRead(ctx, from, launchDef.table_uuid, current, equalities);
+    : await planRead(
+        ctx,
+        from,
+        launchDef.table_uuid,
+        current,
+        equalities,
+        keyed
+      );
   for (let attempt = 1; !pinned && read.plan.kind === 'rows'; attempt++) {
     const after = await readSnapshot(ctx, true);
     if (after === undefined) {
@@ -460,7 +475,14 @@ async function* rowBatches(
     }
     ctx.signal.throwIfAborted();
     current = after;
-    read = await planRead(ctx, from, launchDef.table_uuid, current, equalities);
+    read = await planRead(
+      ctx,
+      from,
+      launchDef.table_uuid,
+      current,
+      equalities,
+      keyed
+    );
   }
   const { def, plan } = read;
   if (
@@ -497,7 +519,9 @@ async function* rowBatches(
         continue;
       }
       if (version.DELETED?.BOOL !== true) {
-        batch.push(decodeRow(def, version));
+        batch.push(
+          decodeRow(def, version, keyed ? version[keyName] : undefined)
+        );
       }
       return;
     }
@@ -535,8 +559,22 @@ async function* rowBatches(
   }
 }
 
-export function decodeRow(def: TableDef, version: ItemRecord): CellRow {
+export function decodeRow(
+  def: TableDef,
+  version: ItemRecord,
+  key?: AttributeValue
+): CellRow {
   const row: CellRow = {};
+  if (key !== undefined) {
+    const text =
+      key.B !== undefined
+        ? Buffer.from(key.B).toString('latin1')
+        : (key.S ?? key.N);
+    if (text === undefined) {
+      throw new Error(`mvcc ${def.dynamodb_table} row key has no value`);
+    }
+    row[ROW_KEY] = text;
+  }
   for (const column of def.columns) {
     const attr = version[column.dynamodb_name];
     let value: CellValue;

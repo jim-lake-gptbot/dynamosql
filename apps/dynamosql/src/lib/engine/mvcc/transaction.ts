@@ -12,6 +12,7 @@ import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 import { NEVER_ABORT } from '@/tools/never_abort';
 
+import { findTable } from './catalog';
 import {
   changeIdentity,
   decodePayload,
@@ -36,10 +37,17 @@ import {
   readAttr,
   readSnapshot,
   rememberTxGuess,
+  tableEncoders,
   walkTxChain,
 } from './storage';
 import { changeJson } from './write';
 
+import type {
+  LockRowsParams,
+  LockRowsResult,
+  RowKey,
+  UnlockRowsParams,
+} from '../index';
 import type { Change, Target } from './identity';
 import type { ReaderLease } from './reader_lease';
 import type { MvccContext, Snapshot } from './storage';
@@ -98,6 +106,7 @@ export interface TxState {
   ordinals: Map<string, number>;
   indexKeys: Map<string, AttributeValue>;
   reads: Set<string>;
+  lockedReads: Map<string, string>;
   changes: Map<string, Change>;
   record: PayloadItem;
   overflow: boolean;
@@ -132,6 +141,7 @@ export function txStateFor(
     ordinals: new Map(),
     indexKeys: new Map(),
     reads: new Set(),
+    lockedReads: new Map(),
     changes: new Map(),
     record: { bytes: 0, jsons: new Map() },
     overflow: false,
@@ -206,6 +216,9 @@ export async function stageStatement(
         ) {
           throw err;
         }
+        if (state.reads.size > 0) {
+          throw new SQLError({ code: 'ER_LOCK_DEADLOCK', cause: err });
+        }
         state.ready = readSnapshot({ ...ctx, signal: NEVER_ABORT }, true).then(
           (fresh) => {
             if (fresh === undefined) {
@@ -274,7 +287,7 @@ export async function stageStatement(
     return false;
   }
 
-  const reads = new Set(state.reads);
+  const reads = new Set<string>();
   for (const read of plan.reads) {
     const target = targets.get(read.dynamodbTable);
     const identity =
@@ -286,7 +299,9 @@ export async function stageStatement(
     }
   }
   if (plan.entries.length === 0) {
-    state.reads = reads;
+    for (const read of reads) {
+      state.reads.add(read);
+    }
     return false;
   }
 
@@ -530,7 +545,9 @@ export async function stageStatement(
 
   state.ordinals = ordinals;
   state.indexKeys = indexKeys;
-  state.reads = reads;
+  for (const read of reads) {
+    state.reads.add(read);
+  }
   for (const [key, change] of changes) {
     state.changes.set(key, change);
   }
@@ -539,6 +556,70 @@ export async function stageStatement(
   state.open = open;
   state.nextSpill = nextSpill;
   return true;
+}
+
+export async function lockRows(
+  params: LockRowsParams
+): Promise<LockRowsResult> {
+  const { transaction, locks } = params;
+  const acquired: RowKey[][] = locks.map(() => []);
+  const skipped: RowKey[][] = locks.map(() => []);
+  const state = transaction.getData<TxState>('mvcc');
+  if (state === undefined || transaction.readOnly) {
+    return { acquired, skipped };
+  }
+  const view = state.tx?.view ?? (await state.ready);
+  const targets = (state.targets ??= identityTargets(view.catalog));
+  locks.forEach((lock, index) => {
+    const def = findTable(view.catalog, lock.database, lock.table);
+    const encoders = def === undefined ? undefined : tableEncoders.get(def);
+    const target =
+      def === undefined ? undefined : targets.get(def.dynamodb_table);
+    if (encoders === undefined || target === undefined) {
+      throw new SQLError({ err: 'table_not_found', args: [lock.table] });
+    }
+    const { type } = encoders.primary.key;
+    for (const key of lock.rowKeys) {
+      const text = String(key);
+      const attr: AttributeValue =
+        type === 'B'
+          ? { B: Buffer.from(text, 'latin1') }
+          : type === 'S'
+            ? { S: text }
+            : { N: text };
+      const id = changeIdentity(
+        target,
+        { [target.partName]: attr },
+        undefined
+      )?.id;
+      if (id !== undefined && !state.reads.has(id)) {
+        state.reads.add(id);
+        state.lockedReads.set(
+          JSON.stringify([lock.database, lock.table, text]),
+          id
+        );
+        acquired[index]?.push(key);
+      }
+    }
+  });
+  return { acquired, skipped };
+}
+
+export function unlockRows(params: UnlockRowsParams): void {
+  const state = params.transaction.getData<TxState>('mvcc');
+  if (state === undefined) {
+    return;
+  }
+  for (const lock of params.locks) {
+    for (const key of lock.rowKeys) {
+      const name = JSON.stringify([lock.database, lock.table, String(key)]);
+      const id = state.lockedReads.get(name);
+      if (id !== undefined) {
+        state.lockedReads.delete(name);
+        state.reads.delete(id);
+      }
+    }
+  }
 }
 
 export async function rollbackTransaction(

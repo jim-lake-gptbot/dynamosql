@@ -258,7 +258,7 @@ export async function runWrite(
   messages: CommitMessages,
   planner: CommitPlanner
 ): Promise<boolean> {
-  if (!transaction.isAutoCommit()) {
+  if (!transaction.autoCommit) {
     return stageStatement(ctx, transaction, planner);
   }
   const start = await startWrite(ctx, table);

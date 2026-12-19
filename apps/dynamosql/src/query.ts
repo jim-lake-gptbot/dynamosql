@@ -165,7 +165,7 @@ export class Query extends EventEmitter {
       return result;
     } catch (e) {
       const transaction = this._session.getTransaction();
-      if (signal.aborted && transaction?.isAutoCommit()) {
+      if (signal.aborted && transaction?.autoCommit) {
         this._session.setTransaction(null);
         void (workerSettled ?? Promise.resolve())
           .then(() => {

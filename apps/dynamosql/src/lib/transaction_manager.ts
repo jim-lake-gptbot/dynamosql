@@ -39,16 +39,13 @@ export class Transaction {
   _dataMap = new Map<string, unknown>();
   _endCallbacks: (() => void)[] = [];
   _ended = false;
-  _isAutoCommit: boolean;
   _rollbackRequired = false;
-  readOnly: boolean;
+  readonly autoCommit: boolean;
+  readonly readOnly: boolean;
 
   constructor(auto_commit: boolean, read_only: boolean) {
-    this._isAutoCommit = Boolean(auto_commit);
+    this.autoCommit = Boolean(auto_commit);
     this.readOnly = read_only;
-  }
-  public isAutoCommit(): boolean {
-    return this._isAutoCommit;
   }
   public getEngineNameList() {
     return this._dataMap.keys();
@@ -106,7 +103,7 @@ export async function run<R, S extends HandlerParams<R>, T>(
     read_only: false,
     signal,
   });
-  const owns_autocommit = owns_transaction && transaction.isAutoCommit();
+  const owns_autocommit = owns_transaction && transaction.autoCommit;
   try {
     const result = await func({ ...params, transaction });
     if (owns_autocommit) {

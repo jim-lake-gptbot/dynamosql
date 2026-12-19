@@ -36,6 +36,8 @@ import type {
   UpdateParams,
 } from '../index';
 
+export { lockRows, unlockRows } from './transaction';
+
 export async function commit(params: CommitParams): Promise<void> {
   await commitTransaction(
     {
@@ -59,7 +61,7 @@ export async function rollback(params: CommitParams): Promise<void> {
 }
 
 export async function beginWrite(params: BeginWriteParams): Promise<void> {
-  if (params.transaction.isAutoCommit()) {
+  if (params.transaction.autoCommit) {
     return;
   }
   txStateFor(
