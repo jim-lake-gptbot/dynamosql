@@ -1,10 +1,52 @@
-# Acceptance status after this run
+# MySQL parser acceptance checklist
 
-Starting observations were for `a8e7335`. This file now records the final state, then what remains open, then a per-step log. Logs are in `bench-results/` (run dir `bench-results/compare.hxsPLC`, recorded in `bench-results/CURRENT_RUN.txt`).
+Use the [work order](BENCH_TODO.md) and [runbook](FAST_PARSER.md). Check items only with reproducible evidence. Prioritize correctness and guards, then native coverage, then optional performance work. Add new results above the historical log, identifying the source revision, build hash, commands, denominators, changes, unresolved cases and skipped checks.
 
-## Final state (build `build/mysql.mjs` sha256 c45e030cfaa4, saved as `compare.hxsPLC/final2.mjs`)
+## Next round
 
-All verification commands from the runbook pass on this exact build:
+### Correctness and types
+
+- [ ] Every intentional behavior change has an independent expected result, evidence and a focused regression. Distinguish syntax from runtime errors. Demonstrate that reverting a correction or adding an unrelated difference fails the checked tests. No unexplained differences, stale entries or broad exclusions.
+- [ ] Compare `astify` and `parse().ast` and validate metadata and error positions. Cover default and location-enabled parsing, single and multiple statements, and nested queries. Document any small consumer change with the exact affected reader and an example.
+- [ ] Produce a field-level shape inventory for both populations. Check each successful AST, including every element of array results, with regenerated guards. Report counts by API, route and node kind. Zero unexpected failures. Show valid precision-sensitive values survive.
+- [ ] Strict TypeScript checks include generated guards and positive and negative examples. Zero diagnostics, reproducible generation and no new type escapes. Prove that a string-valued boolean, a missing binary operand and invalid argument shapes fail both runtime and compile-time checks.
+
+### Coverage and native parsing
+
+- [ ] Run [signed-like](difftest/signed-like.mts) and [derived-more](difftest/derived-more.mts) from the regular differential suite. They pass independently (40 and 196 checks respectively) but are absent from the starting npm scripts. Require positive route assertions for CTAS through both APIs.
+- [ ] Report separate release route and guard counts for the fixed workload and the SQL fixtures. Check manifest identity, build identity, order, duplicates and outcomes. Show the tooling fails on a stale report and on missing or reordered IDs. No hook mismatches or unexpected exceptions.
+- [ ] Demonstrate the fast-only test mode traps a known fallback such as `SELECT 1; SELECT 2` on the starting build. Migrate the control if support lands. Run all newly supported cases with Peggy disabled. Test unsupported and malformed input independently. Show each batch's before/after IDs, dispositions, remaining blockers and cost.
+- [ ] Target every reachable branch of changed parser, scanner, guard and diagnostic code. Provide the repeatable coverage command, source-map validation and covered/total counts by file. Exercise hits, restarts, declines, malformed and generated cases. For each miss add a test, remove proven dead code or document the path and proof. Keep unexplained misses open.
+- [ ] Resolve the old coverage discrepancy. The previous run measured 204–207 of 213 changed fast-parser blocks. Check `src/mysql-fast/select.ts` lines 431, 466, 943, 1008 and 1019 and `create-table.ts` line 462 at `6fb9a26`. Reconcile mapped blocks with lines 1012, 1015 and 1016 in `select.ts`. Use code paths if lines move.
+
+### Performance and final verification
+
+- [ ] Profile the final workload again. Record scoped window validation and a separate lexer or AST construction trial, including negative results. Report paired timings by order, noise, memory, malformed inputs and full-parse impact. Drop optional changes without a reproducible benefit. Report correctness wins separately.
+- [ ] Run the complete [final verification](FAST_PARSER.md#verify-the-exact-final-release-once) and new checks on one identified build. Reconcile raw, mapped, intentional and unexplained changes across corpus, variants, edges and T26. Keep tracked fixtures and the frozen reference intact. List outstanding obstacles to a MySQL build without Peggy.
+
+## Starting evidence
+
+`fast-parser` at `6fb9a26` produced `build/mysql.mjs` SHA-256 `c45e030cfaa4b88d5451dea6e5d8891c837691ef83475a722c4ea0ccbb561984`. These are measurements to reproduce. Derive counts from each run.
+
+| Default MySQL `astify` | Calls | Fast | Peggy | Peggy share |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed DynamoSQL workload | 25,610 | 25,307 | 303 | 1.18% |
+| 35 package SQL fixture files | 3,582 | 2,050 | 1,532 | 42.77% |
+
+The fixed workload has 23,198 distinct inputs. Its 14,040 AST-only and 11,267 full fast completions include 157 restarts into full fast. Of 303 Peggy calls, 180 were direct and 123 followed a restart. Both APIs returned 25,603 successes and seven rejections with zero observed guard failures. Verify the 280 total restarts separately from final routes.
+
+The fixture probe counted actual entries into production Peggy. All 3,582 statements parsed and passed `isAST`. Examples of Peggy dependence include 386 of 599 CREATE, 277 of 1,290 SELECT, 246 of 423 ALTER and all 286 EXPLAIN statements. This distribution measures grammar breadth. Keep it separate from workload latency.
+
+### Findings to reproduce
+
+- The current strict project checks `strict-types.check.ts` alone. Compiling the generated file directly under strict settings produced 37 TS7053 errors. The guard accepts a `bool` node carrying `"false"`. Across the two default AST samples, all 535 boolean payloads were booleans, but 676 numeric payloads were strings and 90 null nodes carried a string. Trace source contexts before narrowing.
+- `peggy-blockers.mts` expects 489 Peggy calls and `classify-fallbacks.mts` expects 392. The old breakdown for 392 cannot rank the final 303 reliably. The current AST-only restart loses the reason. Report final routes independently of full-parser declines.
+- In one instrumented mixed pass, [window validation](src/mysql-fast/window.ts) ran 17,319 times and visited 237,210 tokens. 17,092 calls saw no OVER and only 12 found named references. Confirm scope behavior before removing the scan.
+- The release defines 618 expectation constants inside `peg$parse`. A probe counted 187,261 expectation helper calls for 303 Peggy entries. These counts establish frequency only. The old CPU profile used a different build with 324 Peggy calls.
+
+## Previous verification and timing
+
+The previous run reported the following results for `6fb9a26`. Its strict check excluded the generated guards.
 
 - `npm run build` 0. `npm run test:only` 0 (1,762 passing, 1 pending). `npm run test:types:mysql` 0 (1,128 pass, includes the strict `tsc --noEmit` check). `npm run check:guards:corpus` 0 (0 guard failures over 25,603 successes). `npx tsc --noEmit -p tsconfig.src.json` 0. `npm run lint` 0.
 - `npm run difftest:a` 0 and `npm run difftest:b` 0. `difftest/regressions` is unchanged after the run.
@@ -19,7 +61,7 @@ All verification commands from the runbook pass on this exact build:
 
 These match the starting counts, so there is no drift. `target.met` stays tied to the raw oracle and is not changed. The top-level `passed:false` from `bench/mysql.mjs --compare` is this raw count.
 
-Final routes (`final2-routes`), with 0 exceptions and hook outcomes matching the release:
+The previous route report had zero exceptions and matched the release.
 
 | Final route | Start (a8e7335) | Now |
 | --- | ---: | ---: |
@@ -29,7 +71,7 @@ Final routes (`final2-routes`), with 0 exceptions and hook outcomes matching the
 
 186 calls moved off Peggy, and no call moved onto Peggy in any batch.
 
-Release timing against the original control (`start.mjs`), one uninstrumented worker at a time, 2 passes per sample, five pairs per order:
+The previous run compared against `a8e7335` using one uninstrumented worker at a time, two passes per sample and five pairs per order.
 
 | Order | Candidate/control ratios | Median | Median ms saved per pass |
 | --- | --- | ---: | ---: |
@@ -38,28 +80,9 @@ Release timing against the original control (`start.mjs`), one uninstrumented wo
 
 The identical-build noise pair was 0.976. Both orders beat noise by a wide margin: about 9% faster, from roughly 491 to 447 ms per pass (median of `timed.samples[].msPerPass`). The long-term goal of 50 ms per pass is not met.
 
-## Checklist status
+## Historical experiment log through `6fb9a26`
 
-- [x] Checked gates catch both missing and extra changes: corpus and semantics restoration self-tests, projected comparison on every success, edge `nested-query` projection, and `gate-immutability-selftest.mts` for approval and candidate mutants.
-- [x] Signed LIKE: `-0x01` is unary minus over `full_hex_string`. Explicit trees are in `difftest/signed-like.mts` and `b80`. Errors for rejected tails equal frozen Peggy.
-- [x] API parity: `difftest/api-parity.mts` on all 25,610 occurrences, plus the six AST-only/full-decline IDs and the API fixtures.
-- [x] Types: 0 guard failures, strict compile-time positive and negative examples, and `types-issue` separates arrays from invalid SELECTs.
-- [x] Coverage: every changed production has fast-hit, fallback, malformed and generated cases in a focused difftest. Measured block coverage is 204 to 207 of 213 (see open items).
-- [x] Verification reproducible: `nested-lists` uses the committed reference, `fast-hits` requires positive events, mismatch output goes to ignored directories, and the overwritten regression cases are preserved.
-- [x] Fallbacks classified (`difftest/classify-fallbacks.mts`). Nine recovery batches ran. The lexer and Peggy experiments were measured and not kept.
-
-## Open items
-
-1. **Remaining 303 Peggy calls.** They are ranked in `bench-results/fallback-classes/classes.md`; rerun `classify-fallbacks.mts` against `final2-routes` to refresh it. Largest recoverable groups: mixed parenthesized and bare UNION branches (10), JSON_TABLE edge forms (21), the derived-table alias-count, inner-from and nested shapes (about 8), CTAS `create-select` (13), column types and type suffixes (14), INSERT values with column refs (17), charset conversion (15), COLLATE on charset-introducer strings and arrow operands (6). Of those calls, 25 are unsafe ambiguity (20 reserved-word, 5 ODKU/qualified-column) and 8 are legitimate rejections; these stay on Peggy.
-2. **Peggy accepts but MySQL 8.4 rejects with a syntax error:** `LIKE ... ESCAPE 'ab'` (1210), `expression/function_edge_cases_error.sql#8` (1064), and the signed hex/bit cases in `b80`. The fast path matches Peggy. Changing the grammar is a separate correction and needs review.
-3. **Frozen-Peggy precedence difference:** `expression/operator_logical_alias.sql#15` (`1 && 0 || 1`). The candidate matches MySQL. It is recorded in `api-parity.mts`, not repinned.
-4. **Types:** the generated `types.guard.ts` does not compile under `strict` (about 20 TS7053 errors), so the strict check does not import it. Some unions widened in `types/mysql.d.ts` (`Select.where`/`having`, `ExprList.value`, `AggrFunc.args.expr`, `IntervalExprValue`) are looser than the exact emitted shapes. Two `as unknown as` casts remain in `src/mysql-fast/alter.ts`.
-5. **Coverage gaps:** `select.ts:431` is likely unreachable. No reaching input was found for `create-table.ts:462` or `select.ts:466,943,1008,1019`. The block mapper and line counts disagree on `select.ts:1012,1015,1016`.
-6. **Diagnostics not built:** `peggy-blockers` records no AST-only restart reason, because `parseSelectAstOnly` returns a bare RESTART. The restart prefix cost is therefore unmeasured. The semantics restoration check is covered by a single-call unit test, not a full 115,990-variant restored sweep. Only the `astify` CTAS route is asserted in `fast-hits`.
-7. **`tsconfig.json`** fails to load under the installed TypeScript (TS5108, `moduleResolution=node10`). This predates the run. `tsconfig.src.json` and the new `test/types/mysql/tsconfig.json` work.
-8. **Performance:** the remaining mixed time is parsing 32.5%, Peggy 21.2%, scanner 14.0%, token access 12.7%, metadata 3.3%. The character-class table gave no gain. Compact token storage was not attempted, because lookahead never exceeds 2 tokens.
-
-## Progress log
+These notes record intermediate builds. Paths are local to the old run. Reproduce current results with the runbook.
 
 - Control saved in `bench-results/compare.hxsPLC` (path in `bench-results/CURRENT_RUN.txt`); routes match a8e7335 baseline (13,941 / 11,180 / 489).
 - [x] TODO 1a: `difftest/nested-lists.mts` now uses the committed Peggy reference (`bench/baseline/mysql.mjs`); `fast-hits.mts` is in `difftest:b` and requires positive SELECT/CTAS hits plus a fallback control (induced empty trace fails). Gap: only the `astify` CTAS route is asserted, not `parse()`.
@@ -84,7 +107,7 @@ The identical-build noise pair was 0.976. Both orders beat noise by a wide margi
 - Batch 6 (COLLATE after user variables, hex/bit literals and CAST; `expressions.ts`, `functions.ts`; `difftest/collate.mts` 602 checks, in `difftest:b`): Peggy 355 -> 348. Moved: `expression/collation_charset_mismatch_error.sql#11,#12,#13`, `collation_charset_mix.sql#52`, `json_collate_type.sql#2`, `user_variable_collation.sql#45,#46`; none entered. Remaining COLLATE calls on Peggy: charset-introducer strings (`collation_charset_mismatch_error#5,#6`, `collation_charset_mix#59,#60`), a parenthesized or bare arrow operand (`ctas_types/operators.sql#96`, `memory/memory_json_collation.sql#78`), and `ctas_types/json_functions.sql#20` (not traced).
 - Batch 7 (top-level `(SELECT ...) UNION (SELECT ...)` with outer ORDER/LIMIT; `parseParenUnion` in `select.ts`, routed from `mysql-fast.ts`; `difftest/union-subquery.mts` 550 checks, in `difftest:b`): Peggy 348 -> 338. Moved: `memory/memory_union.sql#57,#58`, `select/union.sql#37-#41`, `select/union_raw.sql#42-#44`; none entered. Remaining UNION (10): mixed paren and bare branches (`ctas_types/query_shapes.sql#51,#158,#162,#166`, `memory_union#59`), alias-qualified (`memory_union#39,#40`), `join/join_union.sql#12`, `literal_column_names_empty#17`, `select/subquery.sql#39` (EXISTS UNION). Subquery group (21, scalar subqueries in UPDATE, INSERT, SET and DELETE) is not implemented because those statements need cumulative nested tableList and columnList.
 - Batch 8 (scalar subqueries in UPDATE SET, INSERT VALUES and DELETE WHERE; `parseDmlSubquery` in `select.ts`, wired through `update.ts`, `insert.ts`, `delete.ts`, `misc.ts`, `context.ts`; `difftest/dml-subquery.mts` 714 checks, in `difftest:b`): Peggy 338 -> 324. Moved: `insert/insert_scalar_subquery.sql#9-#14`, `insert_scalar_subquery_error.sql#5`, `select/subquery.sql#24,#26`, `update/update_scalar_subquery.sql#8,#10,#12,#14`, `update_scalar_subquery_error.sql#6`; none entered. A full-suite failure in `b43` (Peggy drops a DELETE subquery's table when it names the DELETE target) was found and fixed. Still on Peggy: SET with a scalar subquery (`user_variable_collation#12`, `variables#36`, reason not traced), `select/subquery.sql#45` (EXISTS follow), `subquery_error#2` and `join_on_subquery_error#12` (`scalar-subquery-columns`), `memory_insert_column_ref#21`, `mvcc_boot_lookup#9` (`subquery-no-from`).
-- Experiment 1 (Peggy fallback), on corrected control `compare.hxsPLC/control2.mjs`: the 324 remaining Peggy calls cost 128.74 ms/pass in subset timing, which includes failed fast attempts. A CPU profile of those calls puts all expectation and error work (`peg$fail`, `peg$literalExpectation` and similar) at 6.9% of self time, both with and without locations. The 618 `peg$eN` constants are already hoisted to module scope, so expectation hoisting does not apply. No change made. Narrowing a hot rule with lookahead was not tried because no single rule dominates the profile (top: `astOnly` 7.7%, `peg$parse` 6.5%, `peg$fail` 5.8%).
+- Experiment 1 (Peggy fallback), on corrected control `compare.hxsPLC/control2.mjs`: the 324 remaining Peggy calls cost 128.74 ms/pass in subset timing, which includes failed fast attempts. A CPU profile of those calls puts all expectation and error work (`peg$fail`, `peg$literalExpectation` and similar) at 6.9% of self time, both with and without locations. The initial conclusion about module-scope expectations was incorrect. See the release measurements above. No change made. Narrowing a hot rule with lookahead was not tried because no single rule dominates the profile (top: `astOnly` 7.7%, `peg$parse` 6.5%, `peg$fail` 5.8%).
 - Hot-path measurement on `control2.mjs` (`bench-results/compare.hxsPLC/prof2/report.md`): warm profile split is parsing 32.5%, Peggy 21.2%, scanner 14.0%, token access 12.7%, metadata 3.3%, GC 1.3%, other 15.1%. Token traffic: 1.70M requests; lookahead past buffer p50 1, p99 2, max 2; rewind p50 1, p99 3, max 35. CTAS child SELECTs are 16.4% of the pass and INSERT VALUES 8.7%, but metadata collection overall is 3.3%, so a metadata skip has an upper bound under 5% and was not tried. Restart prefix cost is not separable because the AST-only entry is not exported (299 restart calls total 69.9 ms/pass including the rerun). Lexer (scanner plus token access, upper bound about 27%) is the only experiment above the 5% bar.
 - Experiment 2 (lexer): I tried a 128-entry Uint8Array character-class table in `scanner.ts`. The equality checks passed, but the screen showed no gain (control2 445.9/447.1 vs candidate 448.5/444.5 ms/pass). It was reverted and the build hash matches `control2.mjs` again (1320f51c...). Paired runs were skipped because the screen showed no gain. Earlier notes already rule out current-token caching, keyword buckets and uniform tokens. Compact numeric kinds with lazy text were not tried, because the lookahead past buffer is at most 2 and rewinds are at most 35, so the existing lazy buffer is already short.
 - Batch 9 (named windows: WINDOW clause after HAVING plus `OVER name` and `OVER (name ...)` in `window.ts` and `select.ts`; `USER()`, `CURRENT_USER()`, `SESSION_USER()` and `SYSTEM_USER()` in `functions.ts`; `difftest/windows-functions.mts` 668 checks, in `difftest:b`): Peggy 324 -> 303. Moved: `select/window_named.sql#4-#12`, `expression/function_user.sql#1-#4`, `collation_strings.sql#35,#38,#39,#40`, `collation_charset_mix.sql#32,#34`, `ctas_types/control_cast_functions.sql#108,#112`; none entered. Still on Peggy and declined on purpose: an unused window, GROUP BY with WINDOW, a named window in a derived table (`window_named#13-#16`), and session functions with COLLATE, arguments or no parentheses. I removed `src/mysql-fast/mysql-fast.ts`, a stray untracked byte-identical copy of `src/mysql-fast.ts` made during the batch that broke `tsc -p tsconfig.src.json`; tsc now exits 0.

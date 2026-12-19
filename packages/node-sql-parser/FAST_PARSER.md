@@ -1,6 +1,6 @@
 # MySQL parser runbook
 
-Read the [work order](BENCH_TODO.md) and [acceptance checks](BENCH_TODO_STATUS.md). Run all commands from `packages/node-sql-parser` with Node 24 and the package lockfile. Only this directory is in scope. The existing benchmark may read the SQL corpus as input. Keep new fixtures and checks inside the package. Run `npm ci` there once on a fresh checkout or dependency change. Respect the root and applicable local AGENTS instructions.
+Read the [work order](BENCH_TODO.md) and [acceptance checks](BENCH_TODO_STATUS.md). Run all commands from `packages/node-sql-parser` with Node 24 and the package lockfile. Work in this directory. The benchmark reads app SQL as input. Consult the engine on `master` for compatibility. Keep new fixtures and checks inside the package. Run `npm ci` there once on a fresh checkout or dependency change. Respect the root and applicable local AGENTS instructions.
 
 ## Save the control before editing
 
@@ -12,37 +12,61 @@ node bench/manifest.mjs verify
 mkdir -p bench-results
 RUN=$(mktemp -d "$PWD/bench-results/compare.XXXXXX")
 echo "$RUN"
+node --version
 npm run build:mysql
 cp build/mysql.mjs "$RUN/start.mjs"
 node difftest/replay-t26.mjs --all > "$RUN/start-t26.log"
 npm run bench:routes -- --build "$RUN/start.mjs" --out "$RUN/start-routes"
 ```
 
-At `a8e7335` the [release report](bench/route-report.mts) has 25,610 occurrences, 23,198 distinct SQL strings, 25,603 successes and seven rejections. Require one final route per ID and zero hook mismatches or exceptions.
+Compare against [starting evidence](BENCH_TODO_STATUS.md#starting-evidence). Keep the unmodified build, fixture inputs, route reports and T26 output together. Record Node version, commit, build SHA-256, manifest identities and commands. Repair the reporting tools and capture both starting populations before changing parser behavior. If source has moved, run the diagnostic tools against a clean copy of the starting revision. Never depend on another checkout's ignored files.
 
-| Final astify route | Direct | After restart | Total |
-| --- | ---: | ---: | ---: |
-| AST-only SELECT | 13,941 | 0 | 13,941 |
-| Full fast | 11,023 | 157 | 11,180 |
-| Peggy | 267 | 222 | 489 |
+## Verify a correction
 
-Use `routeCounts` for totals. `subsets.json` separates 379 restarts, so use `declines` for all final Peggy calls. Full source `tryFast` declines 495 times. Six calls succeed on AST-only despite a full decline. These are `join/join_on_subquery.sql#36` and `#37`, `select/derived_table.sql#32`, `select/select_list_subquery.sql#11`, and `select/subquery.sql#43` and `#44`.
+1. Minimize the disagreement. Compare default `astify`, `parse`, the fast-only test path, a forced production fallback and the committed reference where applicable. Capture success, AST, metadata and error location separately. Inspect the actual route.
+2. Use an isolated MySQL 8.4 test instance. Record version, session SQL mode, charset, setup, SQL, result or error code and stage. Use distinguishing values for precedence, coercion and grouping. PREPARE alone cannot decide every case. Never execute arbitrary corpus DDL or DML against a shared database. Where the server is unavailable, keep reproducible probes and mark uncertain cases unresolved.
+3. Write a small expected tree or rejection by hand. MySQL establishes meaning. The AST must convey that meaning to consumers. Check aliases, grouping, literal precision, metadata and error line/column as applicable. Test nearby valid and invalid cases. A parser need not evaluate a query or resolve names.
+4. Preserve the frozen reference, manifest and tracked replay inputs. Record intentional changes with SQL or stable ID, old and new behavior, evidence and a test. Use [checked corrections](bench/checked-corrections.mts) for individual outcomes. For systematic representation changes, check a narrow, independently specified mapping in both directions with missing, extra, reordered, stale and mutated cases. A reversion must fail. Never regenerate the oracle from candidate output or ignore whole fields to turn a gate green.
 
-## Iterate cheaply
+## Consumer boundaries
 
-- Run a focused file with `node --import tsx difftest/<name>.mts`. Rebuild once after bundle edits. `npm run test:mysql:quick` includes the MySQL build. Repair `nested-lists` first. For gate changes use `checked-gate-selftest`, `task15-semantics-single-call` and `nested-projection-selftest` with small fixtures. `node bench/mysql.mjs --compare --checked` covers just the corpus.
-- After declaration edits run `npm run generate:guards:mysql` before guard-dependent slices.
-- Recheck affected IDs before running the entire suite. Keep timing, coverage, CPU profiling and allocation sampling separate. Use a warm release process with profiling enabled only around measured passes. Separate scanner, token access, parsing, metadata, Peggy and GC. Exclude startup and loader samples from cost estimates.
+Read [query dispatch](https://github.com/jim-lake/dynamosql/blob/master/apps/dynamosql/src/query.ts) and the [expression engine](https://github.com/jim-lake/dynamosql/tree/master/apps/dynamosql/src/lib/expression) on `master`. Check evaluation, inferred type, collation and output naming separately. Query dispatch handles single and multiple results and reads `location.start.line` and `column` on errors.
 
-## Experiments after coverage changes
+Preserve familiar node discriminators, binary operands, unary expressions, column qualification, argument lists and aggregate/window access. Keep meaningful parentheses such as those used for MEMBER OF names. A focused change to a redundant wrapper, optional field or literal is fine. Show before/after SQL and trees, affected readers, consumer-equivalent assertions and any small companion edit. Check serializers and metadata APIs too. Prefer construction-only optimizations when a public change would ripple across visitors.
 
-Save the corrected release as a new control. Test one change at a time. Keep verified coverage and correctness gains independently of timing. Drop optional complexity that fails to improve mixed time.
+## Reproduce the diagnostics
 
-1. **Peggy fallback.** The 489 calls took 171 ms in one isolated subset run on Node 24.24.0. This includes failed fast attempts. Re-measure the remaining calls. Profile default declines and location requests separately. If entry allocation still dominates, adapt the [expectation-hoisting probe](BENCH_REPORT.md) to MySQL generation. Its old 1.19× result was Peggy-only. Hoist immutable templates or lazily create expectations, keeping mutable error objects private per call. Mutate nested `expected` entries and repeat on the same and a fresh parser. If repeated failed alternatives dominate, narrow a measured hot rule with safe lookahead. Preserve failure order, duplicates, locations and semantic actions. Previous whitespace memoization changed 44,626 errors. Avoid global memoization or a compiler fork without evidence.
-2. **Lexer.** Measure live lookahead and rewind distances in [token traffic](difftest/token-traffic.mts). Prototype compact numeric kinds and source spans in [TokenStream](src/mysql-fast/tokens.ts), with lazy text decoding and spill storage for arbitrary lookahead. Compare against today's lazy buffer. Test a one-code-unit token string only as an alternative backing store if indexed access dominates. Include encoding and side tables in timing. Preserve source spelling, UTF-16 offsets, previous-token context, EOF vs failure, escapes, Unicode, comments and rewind. Verify a long input followed by short inputs cannot leak storage or mutate returned ASTs.
-3. **Other hot paths.** If metadata still dominates, trace CTAS child SELECTs and INSERT VALUES separately. `publicLists=false` skips final formatting only. A write needs an explicit metadata flag or AST-only path to skip collection. Preserve qualifier, duplicate-reference, alias and DEFAULT validation before removing any list writes. If restarts matter, measure repeated prefix work before attempting stream reuse.
+- Run `npm run test:mysql:quick` after bundle edits. Use `node --import tsx difftest/<name>.mts` for focused checks. After declaration or generator edits run `npm run generate:guards:mysql` twice, compare the outputs, then `npm run test:types:mysql:strict`. Confirm `node_modules/.bin/tsc --listFilesOnly -p test/types/mysql/tsconfig.json` includes the generated file. The package root `tsconfig.json` has a separate legacy module-resolution issue. Use the named projects.
+- For the fixture baseline, sort the 35 [SQL files](test/types/mysql), split exactly as [all-sql-test](test/types/mysql/all-sql-test.spec.ts) does (`;\n`, dropping blank chunks), and retain ordinal and SQL hash. Include every file. Treat this as a fixture convention only. Exercise embedded semicolons and multi-statement inputs separately. Compare instrumented and untouched releases, including rejections. Preserve parsed array shape and guard each statement.
+- [Release routes](bench/route-report.mts) measure `astify`. Count one final route per ID. Restarts overlap full and Peggy totals. Report `parse` separately. If adding native errors, teach the instrumentation to distinguish them from exceptions. Check route evidence even for successful inputs. Run diagnostics on matching source and build revisions.
+- After repairing both scripts, use explicit paths as below. The old npm alias points at an ignored directory. The classifier currently uses a MySQL scratch schema. Configure an isolated target first and preserve unknown results if unavailable.
 
-Earlier current-token caching, keyword buckets, uniform tokens, duplicate dispatch removal and fused simple operands showed no reliable mixed win. T28 replay gaps of about 34 ms each for scanning and buffer fill used reused tokens on old hits. They are diagnostics. Do not time replay as a candidate or add subset timings together.
+```bash
+node --import tsx difftest/peggy-blockers.mts \
+  --build "$RUN/start.mjs" --routes "$RUN/start-routes/route-report.json" \
+  --out "$RUN/start-blockers"
+node --import tsx difftest/classify-fallbacks.mts \
+  --routes "$RUN/start-routes/route-report.json" \
+  --control "$RUN/start-blockers/peggy-ids.json" --out "$RUN/start-classes"
+```
+
+To reproduce the strict guard gap before editing, run the following separately. This command currently exits nonzero.
+
+```bash
+node_modules/.bin/tsc --ignoreConfig --noEmit --module esnext --moduleResolution bundler \
+  --strict --target es2020 test/types/mysql/types.guard.ts
+```
+
+Repeat the route and blocker analysis with the final build and matching routes. Provide package commands for the new fixture, fast-only and coverage checks. Wire them into verification and record their exact invocations here.
+
+## Performance experiments
+
+Save a fresh corrected control before each isolated experiment. Profile warm passes separately from timing, allocation sampling, coverage and instrumentation. Attribute scanner, token access, parsing, restarts, metadata, Peggy and GC. Report the fixed mixed workload first.
+
+1. **Windows.** Replace [windowReferencesMatch](src/mysql-fast/window.ts)'s whole-range rescan with lazy per-SELECT reference tracking while parsing OVER. Keep the common path free of sets. Respect nested scopes, speculative rewinds, base names, case, unnamed windows, duplicate and missing names. Test nested reuse, unused definitions and malformed endings. Verify the reference rules independently. Compare tokens read, allocations and mixed time.
+2. **Lexer.** If scanner or token costs remain high, try compact kinds and source spans with lazy text in [TokenStream](src/mysql-fast/tokens.ts). Measure allocations as well as [lookahead and rewinds](difftest/token-traffic.mts). Include decoding and spill storage. Check spelling, escapes, UTF-16 offsets, comments, operator boundaries, rewind, EOF vs failure and long then short inputs. Returned ASTs must stay independent. Prior character tables, keyword buckets and current-token caching showed no reliable gain.
+3. **Construction.** If builders dominate, construct final nodes directly, avoid intermediate wrappers or skip unused metadata writes. Preserve validations, nested lists, metadata order and public `parse` results. Measure allocations and retained memory. Count repeated prefix work before reusing parser state.
+4. **Peggy.** Prioritize native coverage. Only try lazy expectations or immutable templates if a new profile justifies it. Include generation and mixed workloads. Mutate one error's nested expectations and check subsequent errors on the same and a fresh parser. Keep errors independent. Avoid a compiler fork.
 
 ## Measure release builds
 
@@ -71,12 +95,13 @@ For attribution, use `node --import tsx difftest/subset-timing.mts --build "$RUN
 npm run build &&
 npm run test:only &&
 npm run test:types:mysql &&
+npm run check:guards:corpus &&
 npm run difftest &&
 node difftest/replay-t26.mjs --all > "$RUN/final-t26.log" &&
 npm run bench:routes -- --out "$RUN/final-routes" &&
 npm run bench:gates:checked -- --candidate-build "$PWD/build/mysql.mjs" > "$RUN/gates.log"
 ```
 
-`build` includes lint and source types. `test:types:mysql` regenerates guards. `difftest` runs both halves including T15, T22 and T29. T26 exits successfully on differences. Compare by SQL and API after the hash line. Starting differences are 24 LIKE, 45 CHANGE and zero aliases.
+`build` includes lint and source types. `test:types:mysql` regenerates guards. Confirm regeneration leaves tracked output unchanged. Run the new checks above on this same release. Compare T26 by SQL and API after the build hash. Its exit status alone misses differences. At the start it reports 24 LIKE, 45 CHANGE and zero aliases.
 
-Read the new `bench-results/run-*/summary.json` and exit status. Verify the gated, routed and timed SHA-256 values match. Report raw and checked counts, per-ID route moves, type and branch gaps, timings, failures and skipped checks. Rerun affected checks after fixes. Test strict behavior on small fixtures. Avoid a second full sweep or slow frozen timing unless specifically needed. Keep `target.met` tied to the raw oracle. Leave generated reports out of git.
+Inspect the fresh `bench-results/run-*/summary.json` and exit status. Match gated, routed, replayed and timed SHA-256 values. Keep raw `target.met` visible. Require every checked difference to be justified, including any newly corrected legacy behavior. Report missing checks explicitly. Keep bounded mismatch examples and full counts under unique ignored paths. Leave generated reports out of git.
