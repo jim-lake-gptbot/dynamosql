@@ -4,10 +4,12 @@ import { setTimeout } from 'node:timers/promises';
 
 import * as DynamoSQL from '../../src/callbacks';
 import { createDynamoDB } from '../../src/lib/dynamodb';
-import { readAttr } from '../../src/lib/engine/mvcc/storage';
+import { findTable } from '../../src/lib/engine/mvcc/catalog';
+import { readAttr, readSnapshot } from '../../src/lib/engine/mvcc/storage';
 import { invalidateStrayTransactions } from '../mvcc_stray_transactions';
 import { testNamespace } from '../test_namespace';
 
+import type { MvccContext } from '../../src/lib/engine/mvcc/storage';
 import type { Session } from '../../src/session';
 import type { ItemRecord } from '../../src/tools/dynamodb_helper';
 
@@ -171,4 +173,105 @@ describe('mvcc out-of-order chain vacuum', function () {
       connA.destroy();
     }
   });
+
+  it('out-of-order commit under a reader lease: a tombstone committed above the lease head is removed once the lease is gone', async function () {
+    await runQuery(
+      conn,
+      `CREATE TABLE ${DB}.t_ooo_lease (id INT PRIMARY KEY, v INT) ENGINE=mvcc`
+    );
+    await runQuery(
+      conn,
+      `CREATE TABLE ${DB}.t_ooo_unrelated (id INT PRIMARY KEY) ENGINE=mvcc`
+    );
+    await runQuery(conn, `INSERT INTO ${DB}.t_ooo_lease VALUES (1, 1)`);
+    const connA = DynamoSQL.createConnection({ namespace }) as Session;
+    const reader = DynamoSQL.createConnection({ namespace }) as Session;
+    try {
+      await runQuery(connA, 'BEGIN');
+      await runQuery(connA, `DELETE FROM ${DB}.t_ooo_lease WHERE id = 1`);
+      await runQuery(conn, `INSERT INTO ${DB}.t_ooo_lease VALUES (3, 3)`);
+      await runQuery(reader, 'BEGIN');
+      assert.deepEqual(
+        await runQuery(reader, `SELECT id FROM ${DB}.t_ooo_lease ORDER BY id`),
+        [{ id: 1 }, { id: 3 }]
+      );
+      const leaseHead = num(await stateRow(), 'head_tx_id');
+      await runQuery(connA, 'COMMIT');
+
+      const state = await stateRow();
+      const head = num(state, 'head_tx_id');
+      const parent = num(state, 'parent_tx_id');
+      assert.isBelow(
+        head,
+        leaseHead,
+        `timing did not reproduce: the delete is not below the lease head (head ${head}, lease ${leaseHead}, parent ${parent})`
+      );
+
+      const physical = await physicalName('t_ooo_lease');
+      await runQuery(conn, `OPTIMIZE TABLE ${DB}.t_ooo_lease`);
+      assert.isAbove(
+        (await rowsWithId(physical, 1)).filter(
+          (row) => row.DELETED === undefined
+        ).length,
+        0,
+        'the version protected by the reader lease was removed'
+      );
+      assert.deepEqual(
+        await runQuery(reader, `SELECT id FROM ${DB}.t_ooo_lease ORDER BY id`),
+        [{ id: 1 }, { id: 3 }]
+      );
+
+      await runQuery(reader, 'COMMIT');
+      await runQuery(conn, `OPTIMIZE TABLE ${DB}.t_ooo_lease`);
+      await runQuery(conn, `INSERT INTO ${DB}.t_ooo_unrelated VALUES (1)`);
+      const unrelated = await stateRow();
+      const unrelatedHead = num(unrelated, 'head_tx_id');
+      assert.equal(
+        num(unrelated, 'highest_committed_tx_id'),
+        unrelatedHead,
+        'the unrelated commit is not the highest committed transaction'
+      );
+      await runQuery(conn, `OPTIMIZE TABLE ${DB}.t_ooo_lease`);
+      const floor = num(await stateRow(), 'none_uncommitted_below_tx_id');
+      assert.deepEqual(
+        await rowsWithId(physical, 1),
+        [],
+        `versions of primary key 1 remain after an unrelated commit ${unrelatedHead} and one OPTIMIZE (delete ${head}, lease head ${leaseHead}, floor ${floor})`
+      );
+      assert.equal(
+        floor,
+        unrelatedHead,
+        'the floor did not advance to the unrelated commit'
+      );
+      assert.deepEqual(
+        await runQuery(conn, `SELECT id FROM ${DB}.t_ooo_lease ORDER BY id`),
+        [{ id: 3 }]
+      );
+    } finally {
+      connA.destroy();
+      reader.destroy();
+    }
+  });
+
+  async function physicalName(name: string): Promise<string> {
+    const ctx: MvccContext = { dynamodb: dynamo, session: conn, signal };
+    const snapshot = await readSnapshot(ctx);
+    const def =
+      snapshot === undefined
+        ? undefined
+        : findTable(snapshot.catalog, DB, name);
+    if (def === undefined) {
+      throw new Error(`catalog has no table ${DB}.${name}`);
+    }
+    return def.dynamodb_table;
+  }
+
+  async function rowsWithId(table: string, id: number): Promise<ItemRecord[]> {
+    const rows = await dynamo.queryQL({
+      sql: `SELECT * FROM "_${table}"`,
+      consistent: true,
+      signal,
+    });
+    return rows.filter((row) => num(row, 'id') === id);
+  }
 });
