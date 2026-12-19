@@ -21,7 +21,7 @@ import { referenceParser } from './nested-projection.mts'
 // On every 4th input (a deterministic sample), it also runs success -> failure -> success on one
 // candidate Parser instance and checks that mutating a returned object does not change a later parse.
 //
-// Mismatches are minimized and written to difftest/regressions/b44-NNN.json. The script exits 1 on any
+// Mismatches are minimized and written to bench-results/mismatches/b44-NNN.json. The script exits 1 on any
 // mismatch, when a required control does not hit the fast path, when no input hits it, or when the
 // `->` and `->>` operators and a db-qualified column head are not each hit at least once.
 //
@@ -33,9 +33,11 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { assertOrAdapter, orCorrected } from './or-reference.mts'
+import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
+const OUT = mismatchWriter('b44')
 const startedAt = Date.now()
 
 const seedArg = process.argv.find((arg) => arg.startsWith('--seed='))
@@ -462,16 +464,14 @@ function minimize(sql: string, kind: string): string {
 
 const minimizedSeen = new Map<string, number>()
 const writtenFiles: string[] = []
-if (failures.length > 0) fs.mkdirSync(REGRESSIONS, { recursive: true })
 for (const failure of failures.slice(0, 50)) {
   const minimal = minimize(failure.sql, failure.problems[0].kind)
   if (minimizedSeen.has(minimal) || SAVED.includes(minimal)) continue
   const minimalProblems = check(minimal, true).problems
   let number = minimizedSeen.size + 1
-  for (; fs.existsSync(path.join(REGRESSIONS, `b44-${String(number).padStart(3, '0')}.json`)); number += 1) { /* keep existing files */ }
   minimizedSeen.set(minimal, number)
-  const file = path.join(REGRESSIONS, `b44-${String(number).padStart(3, '0')}.json`)
-  fs.writeFileSync(file, `${JSON.stringify({
+  const file = path.join(OUT.dir(), `b44-${String(number).padStart(3, '0')}.json`)
+  OUT.write(path.basename(file), `${JSON.stringify({
     seed: SEED,
     context: failure.context,
     original: failure.sql,

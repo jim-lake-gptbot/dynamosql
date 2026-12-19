@@ -6,7 +6,7 @@ import { TokenStream, isWord } from './tokens'
 import { OBJECT_PROTOTYPE_NAMES } from './constants'
 import { parseExpression } from './expressions'
 import { isDualPrefix, parseTableName } from './insert'
-import { parseAlias, parseLimitClause, parseOrderByClause, parseWhere } from './select'
+import { parseAlias, parseDmlSubquery, parseLimitClause, parseOrderByClause, parseWhere } from './select'
 import type { DeclineInfo } from './scanner'
 
 // DELETE for the subset:
@@ -97,6 +97,8 @@ function parseDeleteStatement(p: ParseContext): DeleteParse | NoMatch {
   if (limit === NO_MATCH) return NO_MATCH
   if (!p.atEnd()) return p.fail('trailing-token', p.current())
   if (checkQualifiers(p, name.table, alias) === NO_MATCH) return NO_MATCH
+  // The alias rewrite would also touch subquery entries, whose exact Peggy output is not modeled.
+  if (alias !== null && p.dmlSawSubquery) return p.fail('subquery-alias', null)
   if (alias !== null) rewriteAliasQualifiers(p, name.table, alias)
   const ast: DeleteAst = {
     with: null,
@@ -113,8 +115,10 @@ function parseDeleteStatement(p: ParseContext): DeleteParse | NoMatch {
   }
   // Peggy's columnList for DELETE lists the WHERE and ORDER BY references, then the table name.
   p.addColumnEntry(`delete${QSEP}${escData(name.table)}${QSEP}(.*)`)
+  // Peggy leaves out a subquery's plain table when it has the same db and name as the DELETE target.
+  const selfEntry = `select::${name.db}::${name.table}`
   return {
-    tableList: [`delete::${name.db}::${name.table}`],
+    tableList: [...p.dmlSubqueryTables.filter((entry) => entry !== selfEntry), `delete::${name.db}::${name.table}`],
     columnList: p.columnList,
     ast,
   }
@@ -123,6 +127,10 @@ function parseDeleteStatement(p: ParseContext): DeleteParse | NoMatch {
 class DeleteParser extends ParseContext {
   parseExpr(): ExprResult {
     return parseExpression(this)
+  }
+
+  parseSubquery(): ExprResult {
+    return parseDmlSubquery(this)
   }
 }
 

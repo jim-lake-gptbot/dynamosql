@@ -22,10 +22,27 @@ import type { Token, WordToken } from './scanner'
 export function parseFunction(p: ParseContext, nameToken: WordToken, valuesCall = false): ExprResult {
   if (DATE_INTERVAL_FUNCTIONS.has(nameToken.upper)) return parseDateIntervalFunction(p, nameToken)
   if (nameToken.upper === 'CHAR' && !valuesCall) return parseCharFunction(p, nameToken)
+  if (SESSION_USER_FUNCTIONS.has(nameToken.upper) && !valuesCall) return parseSessionUserCall(p, nameToken)
 
   const windowOnly = WINDOW_FUNCTIONS.has(nameToken.upper)
   if (!valuesCall && !windowOnly && !SIMPLE_FUNCTIONS.has(nameToken.upper)) return p.fail('function', nameToken)
   return parseSimpleCall(p, nameToken)
+}
+
+// USER(), CURRENT_USER(), SESSION_USER() and SYSTEM_USER() with empty parentheses. Peggy names
+// them in upper case whatever the input spelling. Arguments, OVER and COLLATE decline.
+const SESSION_USER_FUNCTIONS: ReadonlySet<string> = new Set(['USER', 'CURRENT_USER', 'SESSION_USER', 'SYSTEM_USER'])
+
+function parseSessionUserCall(p: ParseContext, nameToken: WordToken): ExprResult {
+  if (!isOp(p.peekAt(1), '(') || !isOp(p.peekAt(2), ')')) return p.fail('function', nameToken)
+  p.index += 3
+  if (startsWithOver(p.current()) || isWord(p.current(), 'COLLATE')) return p.fail('function', p.current())
+  return {
+    type: 'function',
+    name: { name: [{ type: 'default', value: nameToken.upper }] },
+    args: { type: 'expr_list', value: [] },
+    over: null,
+  } as unknown as Expr
 }
 
 // `NOT (args)` as a primary. Peggy parses it as a generic function named NOT, keeping the input
@@ -359,6 +376,15 @@ export function parseGroupConcat(p: ParseContext): ExprResult {
 // in the grammar's node. DOUBLE PRECISION gives the DOUBLE node. Any other target, a charset,
 // binary or ASCII suffix, or an array suffix declines.
 export function parseCast(p: ParseContext): ExprResult {
+  const node = parseCastBody(p)
+  if (node === NO_MATCH) return NO_MATCH
+  // Peggy puts a COLLATE suffix on the cast node as a direct `collate` key, after `target`.
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  return suffix === null ? node : ({ ...(node as object), collate: suffix } as unknown as Expr)
+}
+
+function parseCastBody(p: ParseContext): ExprResult {
   p.index += 2
   const expr = p.parseExpr()
   if (expr === NO_MATCH) return NO_MATCH

@@ -39,7 +39,7 @@ import { referenceParser } from './nested-projection.mts'
 // controls must be handled by tryFast. Must-decline controls must be rejected by Peggy, and tryFast
 // must return UNSUPPORTED for them.
 //
-// Mismatches are written to difftest/regressions/b81-NNN.json and replayed first on the next run.
+// Mismatches are written to bench-results/mismatches/b81-NNN.json and replayed first on the next run.
 // Exit 1 on any mismatch, explicit-expectation failure or control miss.
 //
 // Usage (from the package dir, after npm run build): node_modules/.bin/tsx difftest/b81.mts
@@ -50,9 +50,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { eachAst, holdsForAll } from './guard-util.mts'
 import { isAlter } from '../test/types/mysql/types.guard.ts'
+import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
+const OUT = mismatchWriter('b81')
 const SEED = 20260481
 const PREFIX = 'b81'
 
@@ -363,7 +365,6 @@ function check(sql: string, group: string): 'handled' | 'declined' | 'rejected' 
 }
 
 // Saved regressions replay first.
-fs.mkdirSync(REGRESSIONS, { recursive: true })
 const saved = fs.readdirSync(REGRESSIONS).filter((f) => new RegExp(`^${PREFIX}-\\d+\\.json$`).test(f)).sort()
 for (const file of saved) {
   const { sql } = JSON.parse(fs.readFileSync(path.join(REGRESSIONS, file), 'utf8')) as { sql: string }
@@ -399,8 +400,8 @@ if (problems.length > 0) {
     if (seen.has(p.sql)) continue
     seen.add(p.sql)
     n += 1
-    const file = path.join(REGRESSIONS, `${PREFIX}-${String(n).padStart(3, '0')}.json`)
-    fs.writeFileSync(file, `${JSON.stringify({ sql: p.sql, group: p.group, kind: p.kind, detail: p.detail }, null, 2)}\n`)
+    const file = path.join(OUT.dir(), `${PREFIX}-${String(n).padStart(3, '0')}.json`)
+    OUT.write(path.basename(file), `${JSON.stringify({ sql: p.sql, group: p.group, kind: p.kind, detail: p.detail }, null, 2)}\n`)
     console.log(`MISMATCH [${p.group}/${p.kind}] ${JSON.stringify(p.sql)}\n  ${p.detail}`)
   }
 }

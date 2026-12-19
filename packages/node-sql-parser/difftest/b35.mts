@@ -19,12 +19,12 @@ import { referenceParser } from './nested-projection.mts'
 //   - tryFast must return UNSUPPORTED whenever the baseline throws.
 //   - A handled tryFast result must deep-equal the baseline parse and astify, with key order
 //     and undefined-vs-missing preserved. It must also pass isSelect, unless Peggy's own
-//     output fails the guard too (logged to difftest/types-issues.json).
+//     output fails the guard too (logged to bench-results/mismatches/).
 // On every 4th input (a deterministic sample), it also runs success -> failure -> success on
 // one candidate Parser instance, and checks that mutating a returned object does not change
 // a later parse.
 //
-// Each mismatch is minimized and written to difftest/regressions/b35-NNN.json. The script exits
+// Each mismatch is minimized and written to bench-results/mismatches/b35-NNN.json. The script exits
 // 1 on any mismatch, when a required control does not hit the fast path, or when no input hits.
 //
 // Usage (from the package dir):
@@ -36,9 +36,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
+import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
+const OUT = mismatchWriter('b35')
 const startedAt = Date.now()
 
 const seedArg = process.argv.find((arg) => arg.startsWith('--seed='))
@@ -384,7 +386,6 @@ function minimize(sql: string, kind: string): string {
 
 const minimizedSeen = new Map<string, number>()
 const writtenFiles: string[] = []
-if (failures.length > 0) fs.mkdirSync(REGRESSIONS, { recursive: true })
 for (const failure of failures.slice(0, 50)) {
   const kind = failure.problems[0].kind
   const minimal = minimize(failure.sql, kind)
@@ -392,8 +393,8 @@ for (const failure of failures.slice(0, 50)) {
   const minimalProblems = check(minimal, true).problems
   const number = minimizedSeen.size + 1
   minimizedSeen.set(minimal, number)
-  const file = path.join(REGRESSIONS, `b35-${String(number).padStart(3, '0')}.json`)
-  fs.writeFileSync(file, `${JSON.stringify({
+  const file = path.join(OUT.dir(), `b35-${String(number).padStart(3, '0')}.json`)
+  OUT.write(path.basename(file), `${JSON.stringify({
     seed: SEED,
     original: failure.sql,
     sql: minimal,
@@ -406,7 +407,7 @@ console.log(`inputs:              ${inputs.length} (controls ${REQUIRED_CONTROLS
 console.log(`deep-checked:        ${deepChecked} (every 4th input: success/failure/success, mutation)`)
 console.log(`fast hits:           ${totalHits}`)
 console.log(`required controls on fast path: ${controlHits} / ${REQUIRED_CONTROLS.length}`)
-console.log(`type-guard misses:   ${typeIssueLog.length} (Peggy output fails the guard too; logged to types-issues.json)`)
+console.log(`type-guard misses:   ${typeIssueLog.length} (Peggy output fails the guard too; logged to bench-results/mismatches/)`)
 console.log(`mismatching inputs:  ${failures.length}`)
 console.log(`distinct minimized:  ${minimizedSeen.size}`)
 for (const failure of failures.slice(0, 20)) {

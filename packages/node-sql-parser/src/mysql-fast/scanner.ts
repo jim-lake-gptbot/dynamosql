@@ -442,7 +442,12 @@ function scanPrefixedLiteral(input: string, pos: number): LexResult {
 // Returns the token that starts at or after `from`, LEX_END at the end of the input,
 // or LEX_FAIL with the details in lexError.
 // `prev` is the token read just before `from`, or undefined at the start of the input.
-export function lexToken(input: string, from: number, prev: Token | undefined): LexResult {
+// A parser-supplied exemption from the DIV/MOD word split. The token stream sets it only where the
+// grammar expects that word: `modify` is the ALTER action keyword after the table name, and `name`
+// is a SET variable name after a scope word. Other positions keep the split.
+export type SplitSlot = 'none' | 'modify' | 'name'
+
+export function lexToken(input: string, from: number, prev: Token | undefined, slot: SplitSlot = 'none'): LexResult {
   const len = input.length
   let pos = from
   while (pos < len && isSpace(input.charCodeAt(pos))) pos += 1
@@ -496,7 +501,8 @@ export function lexToken(input: string, from: number, prev: Token | undefined): 
     }
     const text = input.slice(pos, end)
     const upper = lower ? text.toUpperCase() : text
-    if (isSplitDivModWord(upper, prev)) return lexFail('ambiguous-word', pos, text)
+    const exempt = slot === 'name' || (slot === 'modify' && upper === 'MODIFY')
+    if (!exempt && isSplitDivModWord(upper, prev)) return lexFail('ambiguous-word', pos, text)
     // `u&'..'` and `U&'..'` are unicode string literals in Peggy, not `u & '..'`. Without a space,
     // a bare `u` or `U` followed by `&'` declines. The spaced forms and `u&"..."` match Peggy as AND.
     if (upper === 'U' && end === pos + 1 && input.charCodeAt(end) === 38 && input.charCodeAt(end + 1) === 39) {

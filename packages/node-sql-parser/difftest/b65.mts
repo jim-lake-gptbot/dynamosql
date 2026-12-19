@@ -21,7 +21,7 @@ import { referenceParser } from './nested-projection.mts'
 // instance, and a mutated result must not change the next parse.
 // Each family must have at least one handled input, and every listed control must be handled.
 //
-// Mismatches are minimized by hand, written to difftest/regressions/b65-NNN.json and replayed on the
+// Mismatches are minimized by hand, written to bench-results/mismatches/b65-NNN.json and replayed on the
 // next run before the generated inputs. The script exits 1 on any mismatch or missed control.
 //
 // Usage (from the package dir): node_modules/.bin/tsx difftest/b65.mts [--seed=N]
@@ -31,9 +31,11 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { encodeValue } from '../bench/oracle.mjs'
+import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
+const OUT = mismatchWriter('b65')
 const startedAt = Date.now()
 
 const seedArg = process.argv.find((arg) => arg.startsWith('--seed='))
@@ -340,7 +342,6 @@ function record(caseId: string, family: string, sql: string, result: Result): vo
 }
 
 // Replay saved regressions first, so earlier failures stay visible.
-fs.mkdirSync(REGRESSIONS, { recursive: true })
 const saved = fs.readdirSync(REGRESSIONS).filter((f) => /^b65-\d+\.json$/.test(f)).sort()
 const seenSql = new Set<string>()
 for (const file of saved) {
@@ -415,9 +416,9 @@ let nextNum = saved.length + 1
 for (const m of mismatches) {
   if (savedSql.has(m.sql) || seenSql.has(m.sql)) continue
   savedSql.add(m.sql)
-  const file = path.join(REGRESSIONS, `b65-${String(nextNum).padStart(3, '0')}.json`)
+  const file = path.join(OUT.dir(), `b65-${String(nextNum).padStart(3, '0')}.json`)
   nextNum += 1
-  fs.writeFileSync(file, `${JSON.stringify({ seed: SEED, caseId: m.caseId, family: m.family, sql: m.sql, kind: m.kind, detail: m.detail, decision: m.decision }, null, 2)}\n`)
+  OUT.write(path.basename(file), `${JSON.stringify({ seed: SEED, caseId: m.caseId, family: m.family, sql: m.sql, kind: m.kind, detail: m.detail, decision: m.decision }, null, 2)}\n`)
   console.log(`saved ${file}`)
 }
 

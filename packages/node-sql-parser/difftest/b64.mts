@@ -14,7 +14,7 @@ import { referenceParser } from './nested-projection.mts'
 //     undefined-vs-missing preserved.
 // Controls must reach the fast path and must parse on the baseline.
 //
-// Mismatches are written to difftest/regressions/b64-NNN.json and replayed on the next run. The
+// Mismatches are written to bench-results/mismatches/b64-NNN.json and replayed on the next run. The
 // script exits 1 on any mismatch or missed control.
 //
 // Usage (from the package dir): node_modules/.bin/tsx difftest/b64.mts
@@ -23,9 +23,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
+const OUT = mismatchWriter('b64')
 
 const CAND_BUNDLE = await buildFastBundle()
 const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href)) as {
@@ -168,7 +170,6 @@ function check(sql: string): void {
 }
 
 // Replay saved regressions first, so earlier failures stay visible.
-fs.mkdirSync(REGRESSIONS, { recursive: true })
 const saved = fs.readdirSync(REGRESSIONS).filter((f) => /^b64-\d+\.json$/.test(f)).sort()
 for (const file of saved) {
   const { sql } = JSON.parse(fs.readFileSync(path.join(REGRESSIONS, file), 'utf8')) as { sql: string }
@@ -200,8 +201,8 @@ if (problems.length > 0) {
     if (seen.has(p.sql)) continue
     seen.add(p.sql)
     n += 1
-    const file = path.join(REGRESSIONS, `b64-${String(n).padStart(3, '0')}.json`)
-    fs.writeFileSync(file, `${JSON.stringify({ sql: p.sql, kind: p.kind, detail: p.detail }, null, 2)}\n`)
+    const file = path.join(OUT.dir(), `b64-${String(n).padStart(3, '0')}.json`)
+    OUT.write(path.basename(file), `${JSON.stringify({ sql: p.sql, kind: p.kind, detail: p.detail }, null, 2)}\n`)
     console.log(`MISMATCH [${p.kind}] ${p.sql}\n  ${p.detail}`)
   }
 }

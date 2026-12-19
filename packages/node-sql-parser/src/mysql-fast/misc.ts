@@ -2,9 +2,11 @@ import { NO_MATCH } from './ast'
 import type { Expr, ExprResult, NoMatch } from './ast'
 import { ParseContext } from './context'
 import { TokenStream, isOp, isWord } from './tokens'
+import type { StreamMode } from './tokens'
 import type { DeclineInfo, Token } from './scanner'
 import { identAt } from './insert'
 import { parseExpression, isRejectedSystemVariable } from './expressions'
+import { parseDmlSubquery } from './select'
 
 // Statements that are not SELECT and have a small fixed shape:
 //   USE db
@@ -51,7 +53,7 @@ export interface SetAssign {
 export type SetAssignList = SetAssign[] & { keyword: SetScope | null }
 
 export interface SetParse {
-  tableList: never[]
+  tableList: string[]
   columnList: string[]
   ast: { type: 'set', keyword: SetScope | null, expr: SetAssignList }
 }
@@ -76,12 +78,20 @@ class MiscParser extends ParseContext {
   parseExpr(): ExprResult {
     return parseExpression(this)
   }
+
+  parseSubquery(): ExprResult {
+    return parseDmlSubquery(this)
+  }
 }
 
 // Runs one parse over a fresh stream. A scan failure that the parser did not reach still
 // declines, as it does in update.ts.
-function runMisc<T>(input: string, parse: (p: MiscParser) => T | NoMatch): T | { decline: DeclineInfo | null } {
-  const stream = new TokenStream(input)
+function runMisc<T>(
+  input: string,
+  parse: (p: MiscParser) => T | NoMatch,
+  mode: StreamMode = null,
+): T | { decline: DeclineInfo | null } {
+  const stream = new TokenStream(input, mode)
   const parser = new MiscParser(stream)
   const result = parse(parser)
   if (result === NO_MATCH) return { decline: parser.decline ?? stream.failed }
@@ -195,14 +205,14 @@ function parseSetStatement(p: MiscParser): SetParse | NoMatch {
   }
   if (!p.atEnd()) return p.fail('trailing-token', p.current())
   return {
-    tableList: [],
+    tableList: [...p.dmlSubqueryTables],
     columnList: p.columnList,
     ast: { type: 'set', keyword: scope, expr: Object.assign(items, { keyword: scope }) },
   }
 }
 
 export function parseSetText(input: string): SetParse | { decline: DeclineInfo | null } {
-  return runMisc(input, parseSetStatement)
+  return runMisc(input, parseSetStatement, 'set-name')
 }
 
 // One START TRANSACTION mode. The mode text is normalized, as Peggy does.

@@ -596,7 +596,11 @@ function parsePrimary(p: ParseContext): ExprResult {
   if (!token) return p.fail('unexpected-end', null)
   if (token.kind === 'number') {
     p.index += 1
-    return numericLiteral('', token.parts)
+    // Peggy puts a COLLATE suffix on the number node as a direct `collate` key.
+    const suffix = parseCollateSuffix(p)
+    if (suffix === NO_MATCH) return NO_MATCH
+    const node = numericLiteral('', token.parts)
+    return suffix === null ? node : ({ ...node, collate: suffix } as unknown as Expr)
   }
   if (token.kind === 'string') return parseStringRun(p)
   if (token.kind === 'dq') return parseDoubleQuoteRun(p, token)
@@ -630,9 +634,11 @@ function withSuffix<T extends StringNode | DoubleQuoteStringNode>(node: T, suffi
 // Hex or bit literal: 0x41, X'41', 0b1010 and b'1010'. Peggy gives the node type, a null prefix and
 // the digits as typed. A COLLATE suffix declines, because Peggy attaches a collate node to it.
 function parseHexOrBitLiteral(p: ParseContext, token: LiteralToken): ExprResult {
-  if (isWord(p.peekAt(1), 'COLLATE')) return p.fail('collate', p.peekAt(1))
   p.index += 1
-  return { type: token.type, prefix: null, value: token.value } as unknown as Expr
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  const node = { type: token.type, prefix: null, value: token.value }
+  return (suffix === null ? node : { ...node, suffix: { collate: suffix } }) as unknown as Expr
 }
 
 // True for a variable form MySQL 8.4 rejects with a syntax error, though Peggy accepts it. A `@@`
@@ -651,10 +657,12 @@ export function isRejectedSystemVariable(token: VariableToken): boolean {
 // A user or system variable. Peggy's var node has the name and members as typed. A COLLATE
 // suffix after a variable declines, because Peggy attaches a collate node that is not in this subset.
 function parseVariable(p: ParseContext, token: VariableToken): ExprResult {
-  if (isWord(p.peekAt(1), 'COLLATE')) return p.fail('collate', p.peekAt(1))
   if (isRejectedSystemVariable(token)) return p.fail('system-variable-form', token)
   p.index += 1
-  return { type: 'var', name: token.name, members: token.members, prefix: token.prefix }
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  const node = { type: 'var', name: token.name, members: token.members, prefix: token.prefix }
+  return (suffix === null ? node : { ...node, collate: suffix }) as unknown as Expr
 }
 
 // Adjacent single-quoted literals concatenate. A COLLATE suffix follows the run.
@@ -716,7 +724,11 @@ function parseWordPrimary(p: ParseContext, token: WordToken): ExprResult {
   if (token.upper === 'CASE') return parseCase(p)
   if (token.upper === 'TRUE' || token.upper === 'FALSE') {
     p.index += 1
-    return { type: 'bool', value: token.upper === 'TRUE' }
+    // Peggy puts a COLLATE suffix on the bool node as a direct `collate` key.
+    const suffix = parseCollateSuffix(p)
+    if (suffix === NO_MATCH) return NO_MATCH
+    const node = { type: 'bool' as const, value: token.upper === 'TRUE' }
+    return suffix === null ? node : ({ ...node, collate: suffix } as unknown as Expr)
   }
   if (token.upper === 'NULL') {
     p.index += 1

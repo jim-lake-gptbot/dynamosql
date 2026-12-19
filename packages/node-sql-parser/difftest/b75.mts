@@ -11,7 +11,7 @@ import { referenceParser } from './nested-projection.mts'
 //   - a tryFast result must not be returned when Peggy's parse throws.
 // Each group is counted by fast-path hits (tryFast handled) and fallbacks (UNSUPPORTED).
 //
-// Mismatches are written to difftest/regressions/b75-NNN.json and replayed first on the next run.
+// Mismatches are written to bench-results/mismatches/b75-NNN.json and replayed first on the next run.
 // Exit 1 on any mismatch.
 //
 // Usage (from the package dir, after npm run build): node_modules/.bin/tsx difftest/b75.mts
@@ -20,10 +20,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PKG_DIR = path.dirname(HERE)
 const REGRESSIONS = path.join(HERE, 'regressions')
+const OUT = mismatchWriter('b75')
 const SAMPLE_SIZE = 300
 
 const FAST_BUNDLE = await buildFastBundle()
@@ -241,7 +243,6 @@ function check(group: string, sql: string): void {
   if (mismatched) st.mismatches += 1
 }
 
-fs.mkdirSync(REGRESSIONS, { recursive: true })
 const saved = fs.readdirSync(REGRESSIONS).filter((f) => /^b75-\d+\.json$/.test(f)).sort()
 for (const file of saved) {
   const { sql } = JSON.parse(fs.readFileSync(path.join(REGRESSIONS, file), 'utf8')) as { sql: string }
@@ -259,8 +260,8 @@ if (problems.length > 0) {
     if (seen.has(p.sql)) continue
     seen.add(p.sql)
     n += 1
-    const file = path.join(REGRESSIONS, `b75-${String(n).padStart(3, '0')}.json`)
-    fs.writeFileSync(file, `${JSON.stringify({ sql: p.sql, kind: p.kind, detail: p.detail }, null, 2)}\n`)
+    const file = path.join(OUT.dir(), `b75-${String(n).padStart(3, '0')}.json`)
+    OUT.write(path.basename(file), `${JSON.stringify({ sql: p.sql, kind: p.kind, detail: p.detail }, null, 2)}\n`)
     console.log(`MISMATCH [${p.kind}] ${JSON.stringify(p.sql)}\n  ${p.detail}`)
   }
 }

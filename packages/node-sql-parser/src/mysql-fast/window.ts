@@ -1,9 +1,21 @@
 import { NO_MATCH } from './ast'
-import type { Expr, NoMatch } from './ast'
+import type { Expr, NoMatch, WindowClause } from './ast'
 import type { ParseContext } from './context'
 import { isWord, isOp } from './tokens'
 import type { Token, WordToken } from './scanner'
 import { parseOrderByClause } from './orderby'
+import RESERVED_WORDS from './reserved-words'
+
+// Words that start the body of a window specification, so they cannot be a base window name.
+const WINDOW_SPEC_KEYWORDS: ReadonlySet<string> = new Set(['PARTITION', 'ORDER', 'ROWS', 'RANGE', 'GROUPS'])
+
+// window_specification as Peggy returns it: optional base name, partition, order and frame.
+type WindowSpec = {
+  name: string | null
+  partitionby: Array<{ expr: Expr, as: null }> | null
+  orderby: unknown
+  window_frame_clause: Record<string, unknown> | null
+}
 
 // Window-only function names. Without OVER they decline, because Peggy's plain function node
 // for them is not reproduced here. With OVER they use the same argument form as any function.
@@ -83,16 +95,24 @@ export function startsWithOver(token: Token | undefined): boolean {
   return token?.kind === 'word' && token.upper.startsWith('OVER')
 }
 
-export function parseOverClause(p: ParseContext): Record<string, unknown> | null | NoMatch {
-  // Peggy matches OVER without an identifier boundary, so `OVERd` after a call is OVER with the
-  // named window d. The scanner reads one word, so a longer word starting with OVER declines.
-  if (startsWithOver(p.current())) {
-    if (!isWord(p.current(), 'OVER')) return p.fail('window', p.current())
+// A word that can name a window: a plain identifier, not reserved. Quoted names decline.
+function windowNameToken(token: Token | undefined): WordToken | null {
+  if (token?.kind !== 'word' || RESERVED_WORDS.has(token.upper)) return null
+  return token
+}
+
+// The inside of window_specification: [base name] [PARTITION BY ...] [ORDER BY ...] [frame].
+// The caller has consumed the opening parenthesis and checks the closing one. The base name keeps
+// its input spelling, as Peggy keeps it.
+function parseWindowSpecBody(p: ParseContext): WindowSpec | NoMatch {
+  let name: string | null = null
+  const first = p.current()
+  if (first?.kind === 'word' && !WINDOW_SPEC_KEYWORDS.has(first.upper)) {
+    const base = windowNameToken(first)
+    if (base === null) return p.fail('window', first)
+    name = base.text
+    p.index += 1
   }
-  if (!isWord(p.current(), 'OVER')) return null
-  p.index += 1
-  if (!isOp(p.current(), '(')) return p.fail('window', p.current())
-  p.index += 1
   let partitionby: Array<{ expr: Expr, as: null }> | null = null
   const keysStart = p.index
   if (isWord(p.current(), 'PARTITION') && isWord(p.peekAt(1), 'BY')) {
@@ -122,13 +142,96 @@ export function parseOverClause(p: ParseContext): Record<string, unknown> | null
     if (parsed === NO_MATCH) return NO_MATCH
     frame = parsed
   }
+  return { name, partitionby, orderby, window_frame_clause: frame }
+}
+
+export function parseOverClause(p: ParseContext): Record<string, unknown> | null | NoMatch {
+  // Peggy matches OVER without an identifier boundary, so `OVERd` after a call is OVER with the
+  // named window d. The scanner reads one word, so a longer word starting with OVER declines.
+  if (startsWithOver(p.current())) {
+    if (!isWord(p.current(), 'OVER')) return p.fail('window', p.current())
+  }
+  if (!isWord(p.current(), 'OVER')) return null
+  p.index += 1
+  if (!isOp(p.current(), '(')) {
+    // OVER name refers to a window of the WINDOW clause. The name keeps its input spelling.
+    const ref = windowNameToken(p.current())
+    if (ref === null) return p.fail('window', p.current())
+    p.index += 1
+    return { type: 'window', as_window_specification: ref.text }
+  }
+  p.index += 1
+  const spec = parseWindowSpecBody(p)
+  if (spec === NO_MATCH) return NO_MATCH
   if (!isOp(p.current(), ')')) return p.fail('window', p.current())
   p.index += 1
   return {
     type: 'window',
     as_window_specification: {
-      window_specification: { name: null, partitionby, orderby, window_frame_clause: frame },
+      window_specification: spec,
       parentheses: true,
     },
   }
+}
+
+// window_clause: WINDOW name AS (spec) [, name AS (spec)]. The caller is at WINDOW. A repeated
+// name (compared without case) declines, so Peggy handles it.
+export function parseWindowClause(p: ParseContext): WindowClause | NoMatch {
+  p.index += 1
+  const expr: WindowClause['expr'] = []
+  const seen = new Set<string>()
+  for (;;) {
+    const nameToken = windowNameToken(p.current())
+    if (nameToken === null) return p.fail('window', p.current())
+    if (seen.has(nameToken.upper)) return p.fail('window', nameToken)
+    seen.add(nameToken.upper)
+    p.index += 1
+    if (!isWord(p.current(), 'AS')) return p.fail('window', p.current())
+    p.index += 1
+    if (!isOp(p.current(), '(')) return p.fail('window', p.current())
+    p.index += 1
+    const spec = parseWindowSpecBody(p)
+    if (spec === NO_MATCH) return NO_MATCH
+    if (!isOp(p.current(), ')')) return p.fail('window', p.current())
+    p.index += 1
+    expr.push({ name: nameToken.text, as_window_specification: { window_specification: spec, parentheses: true } })
+    if (!isOp(p.current(), ',')) break
+    p.index += 1
+  }
+  return { keyword: 'window', type: 'window', expr }
+}
+
+// Checks that the OVER references of the statement match its WINDOW clause. Every OVER name, and
+// every base name inside OVER (...), must be defined, and every defined name must be used. The scan
+// covers the tokens from the SELECT keyword to the current position. A second SELECT in that range
+// declines, so an OVER inside a subquery cannot count for this select.
+export function windowReferencesMatch(p: ParseContext, selectStart: number, window: WindowClause | null): boolean {
+  // Collect the window names this select refers to. An inline OVER (...) with no base name has
+  // nothing to match, so a select without a WINDOW clause and without named references passes.
+  const refs = new Set<string>()
+  let nestedSelect = false
+  for (let i = selectStart + 1; i < p.index; i += 1) {
+    const token = p.tokenAt(i)
+    if (isWord(token, 'SELECT')) nestedSelect = true
+    if (!isWord(token, 'OVER')) continue
+    const next = p.tokenAt(i + 1)
+    if (next?.kind === 'word') {
+      refs.add(next.upper)
+    } else if (isOp(next, '(')) {
+      const base = p.tokenAt(i + 2)
+      if (base?.kind === 'word' && !WINDOW_SPEC_KEYWORDS.has(base.upper)) refs.add(base.upper)
+    }
+  }
+  if (window === null && refs.size === 0) return true
+  // A named reference inside a nested select could belong to that select's own WINDOW clause, so
+  // the statement declines rather than guess which select owns it.
+  if (nestedSelect && refs.size > 0) return false
+  const defined = new Set<string>((window?.expr ?? []).map((item) => item.name.toUpperCase()))
+  for (const name of refs) {
+    if (!defined.has(name)) return false
+  }
+  for (const name of defined) {
+    if (!refs.has(name)) return false
+  }
+  return true
 }

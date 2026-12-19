@@ -13,7 +13,7 @@ import { referenceParser } from './nested-projection.mts'
 //   - a success, a failure and the same success again on one candidate instance must give equal results.
 // Controls: each section lists core shapes that must be handled, so a decline that is too broad fails.
 //
-// Mismatches are written to difftest/regressions/b71-NNN.json and replayed first on the next run.
+// Mismatches are written to bench-results/mismatches/b71-NNN.json and replayed first on the next run.
 // Exit 1 on any mismatch or control miss.
 //
 // Usage (from the package dir, after npm run build): node_modules/.bin/tsx difftest/b71.mts
@@ -22,9 +22,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts'
+import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
+const OUT = mismatchWriter('b71')
 
 const FAST_BUNDLE = await buildFastBundle()
 const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(FAST_BUNDLE).href)) as {
@@ -502,7 +504,6 @@ function check(sql: string, kind: string): boolean {
   return true
 }
 
-fs.mkdirSync(REGRESSIONS, { recursive: true })
 const saved = fs.readdirSync(REGRESSIONS).filter((f) => /^b71-\d+\.json$/.test(f)).sort()
 for (const file of saved) {
   const { sql } = JSON.parse(fs.readFileSync(path.join(REGRESSIONS, file), 'utf8')) as { sql: string }
@@ -541,8 +542,8 @@ if (problems.length > 0) {
     if (seen.has(p.sql)) continue
     seen.add(p.sql)
     n += 1
-    const file = path.join(REGRESSIONS, `b71-${String(n).padStart(3, '0')}.json`)
-    fs.writeFileSync(file, `${JSON.stringify({ sql: p.sql, kind: p.kind, detail: p.detail }, null, 2)}\n`)
+    const file = path.join(OUT.dir(), `b71-${String(n).padStart(3, '0')}.json`)
+    OUT.write(path.basename(file), `${JSON.stringify({ sql: p.sql, kind: p.kind, detail: p.detail }, null, 2)}\n`)
     console.log(`MISMATCH [${p.kind}] ${JSON.stringify(p.sql)}\n  ${p.detail}`)
   }
 }

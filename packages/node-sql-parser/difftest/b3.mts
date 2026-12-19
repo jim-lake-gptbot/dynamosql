@@ -9,7 +9,7 @@ import { projectReference } from './nested-projection.mts'
 //   - Handled SELECT results pass isSelect, and handled DROP results pass isDropTable.
 //   - Handled results have string-array tableList and columnList.
 //   - Success, failure, success sequences and mutate-then-reparse, as in b2.
-// Minimized mismatches are written to difftest/regressions/b3-NNN.json.
+// Minimized mismatches are written to bench-results/mismatches/b3-NNN.json.
 //
 // Usage (from the package dir):
 //   npm run difftest   (or node_modules/.bin/tsx difftest/b3.mts from the package dir)
@@ -21,9 +21,11 @@ import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candid
 import { isSelect, isDropTable, isDropDatabase } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
 import { recordTypesIssue } from './types-issue.mts'
+import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
+const OUT = mismatchWriter('b3')
 
 const CAND_BUNDLE = await buildFastBundle()
 const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href)) as {
@@ -294,7 +296,6 @@ for (const sql of inputs) {
   if (messages.length > 0) failures.push({ sql, messages })
 }
 
-fs.mkdirSync(REGRESSIONS, { recursive: true })
 const minimized = failures.map((f) => f.sql).sort((a, b) => a.length - b.length)
 const seen = new Set<string>()
 let regressionIndex = 0
@@ -303,8 +304,8 @@ for (const sql of minimized) {
   if (seen.has(key)) continue
   seen.add(key)
   regressionIndex += 1
-  const file = path.join(REGRESSIONS, `b3-${String(regressionIndex).padStart(3, '0')}.json`)
-  fs.writeFileSync(file, `${JSON.stringify({ sql, messages: failures.find((f) => f.sql === sql)?.messages }, null, 2)}\n`)
+  const file = path.join(OUT.dir(), `b3-${String(regressionIndex).padStart(3, '0')}.json`)
+  OUT.write(path.basename(file), `${JSON.stringify({ sql, messages: failures.find((f) => f.sql === sql)?.messages }, null, 2)}\n`)
 }
 
 console.log(`inputs:              ${inputs.length} (fixed ${FIXED.length}, generated ${GENERATED.length})`)

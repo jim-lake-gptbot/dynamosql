@@ -4,7 +4,7 @@ import { projectReference } from './nested-projection.mts'
 // and miscellaneous functions). Same checks as b13.mts: a handled result must
 // deep-equal Peggy (keys, order and undefined preserved), Peggy rejections must decline, handled
 // results pass the shape guards, and the success, failure, sequence and mutation checks pass.
-// Minimized mismatches are written to difftest/regressions/b23-NNN.json.
+// Minimized mismatches are written to bench-results/mismatches/b23-NNN.json.
 //
 // Usage (from the package dir):
 //   npm run difftest   (or node_modules/.bin/tsx difftest/b23.mts from the package dir)
@@ -15,9 +15,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
+import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
+const OUT = mismatchWriter('b23')
 
 const CAND_BUNDLE = await buildFastBundle()
 const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href)) as {
@@ -295,7 +297,6 @@ for (const sql of inputs) {
   if (messages.length > 0) failures.push({ sql, messages })
 }
 
-fs.mkdirSync(REGRESSIONS, { recursive: true })
 const minimized = failures.map((f) => f.sql).sort((a, b) => a.length - b.length)
 const seen = new Set<string>()
 let regressionIndex = 0
@@ -304,8 +305,8 @@ for (const sql of minimized) {
   if (seen.has(key)) continue
   seen.add(key)
   regressionIndex += 1
-  const file = path.join(REGRESSIONS, `b23-${String(regressionIndex).padStart(3, '0')}.json`)
-  fs.writeFileSync(file, `${JSON.stringify({ sql, messages: failures.find((f) => f.sql === sql)?.messages }, null, 2)}\n`)
+  const file = path.join(OUT.dir(), `b23-${String(regressionIndex).padStart(3, '0')}.json`)
+  OUT.write(path.basename(file), `${JSON.stringify({ sql, messages: failures.find((f) => f.sql === sql)?.messages }, null, 2)}\n`)
 }
 
 console.log(`inputs:              ${inputs.length} (fixed ${FIXED.length}, generated ${GENERATED.length})`)

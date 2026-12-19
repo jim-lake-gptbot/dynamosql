@@ -222,11 +222,8 @@ export type NumberValue = {
   value: number;
 };
 
-export type IntervalExprValue = {
-  type: "number" | "single_quote_string" | "double_quote_string";
-  value: number | string;
-  loc?: LocationRange;
-};
+/** The amount in `INTERVAL expr unit`: a literal, a column, a function call, NULL, or an arithmetic expression. */
+export type IntervalExprValue = ExpressionValue;
 
 export type SeparatorValue = {
   type: "single_quote_string" | "double_quote_string";
@@ -335,7 +332,7 @@ export interface AggrFunc {
   escape?: LikeEscape;
   name: string;
   args: {
-    expr: ExpressionValue | Star | ExprList;
+    expr: ExpressionValue | Star | ExprList | ExtractFunc;
     distinct?: "DISTINCT" | null;
     orderby?: OrderBy[] | null;
     parentheses?: boolean;
@@ -482,7 +479,7 @@ export type ExpressionValue =
 
 export type ExprList = {
   type: "expr_list";
-  value: (ExpressionValue | ConvertDataType | ExprList)[] | null;
+  value: (ExpressionValue | ConvertDataType | ExprList | Interval | ExtractFunc)[] | null;
   loc?: LocationRange;
   parentheses?: boolean;
   separator?: string;
@@ -543,9 +540,9 @@ export interface Select {
     position: 'column' | 'from' | 'end' | null;
   };
   from: From[] | TableExpr | LeftmostJoinGroup | null;
-  where: Binary | Unary | Function | FulltextSearch | ColumnRef | null;
+  where: ExpressionValue | FulltextSearch | null;
   groupby: { columns: ExpressionValue[] | null, modifiers: (OriginValue | null)[] } | null;
-  having: Binary | null;
+  having: ExpressionValue | null;
   orderby: OrderBy[] | null;
   limit: Limit | null;
   window: WindowExpr | null;
@@ -659,7 +656,53 @@ export type AlterExpr =
   | AlterAlgorithm
   | AlterLock
   | AlterTableOption
-  | AlterTablespace;
+  | AlterTablespace
+  | AlterSetDefault
+  | AlterDropDefault
+  | AlterOrderBy
+  | AlterForce
+  | AlterKeysSwitch;
+
+/** ALTER [COLUMN] col SET DEFAULT expr. The grammar accepts a bare literal or a parenthesized expression. */
+export type AlterSetDefault = {
+  type: 'alter';
+  resource: 'column';
+  action: 'set default';
+  keyword: 'column';
+  column: ColumnRef;
+  default: ExpressionValue;
+};
+
+/** ALTER [COLUMN] col DROP DEFAULT */
+export type AlterDropDefault = {
+  type: 'alter';
+  resource: 'column';
+  action: 'drop default';
+  keyword: 'column';
+  column: ColumnRef;
+};
+
+/** ALTER TABLE t ORDER BY col [ASC | DESC], ... */
+export type AlterOrderBy = {
+  type: 'alter';
+  resource: 'order';
+  action: 'order by';
+  orderby: OrderBy[];
+};
+
+/** ALTER TABLE t FORCE */
+export type AlterForce = {
+  type: 'alter';
+  resource: 'force';
+  action: 'force';
+};
+
+/** ALTER TABLE t DISABLE KEYS | ENABLE KEYS */
+export type AlterKeysSwitch = {
+  type: 'alter';
+  resource: 'keys';
+  action: 'disable' | 'enable';
+};
 
 /** ALTER TABLE t DISCARD TABLESPACE | IMPORT TABLESPACE */
 export type AlterTablespace = {
@@ -758,7 +801,7 @@ export type AlterAddIndex = {
   resource: 'index';
   action: 'add';
   keyword: "index" | "key" | "fulltext" | "spatial" | "fulltext key" | "spatial key" | "fulltext index" | "spatial index";
-  index: string;
+  index?: string | null;
   definition: IndexKeyPart[];
   index_type?: IndexType | null;
   index_options: (IndexOption | FulltextSpatialIndexOption)[] | null;

@@ -239,6 +239,12 @@ for (const sql of CORRECTIONS.keys()) {
   }
 }
 
+// Malformed tails after a signed 0x or 0b LIKE operand. MySQL 8.4 rejects each one. Frozen Peggy and the
+// candidate both reject them, but frozen Peggy's expected-token list and error location differ from the new
+// grammar, so the error objects are not compared. Signed-like.mts checks that both parsers throw.
+// Empty: the forbidden-tail rule in mysql.pegjs makes these rejected tails match frozen Peggy exactly.
+const REJECT_CORRECTIONS = new Set<string>([])
+
 for (const { sql, expect, note } of CASES) {
   // Public API on both option sets. Frozen Peggy and the candidate must agree unless this is a correction.
   // Corrections are checked after tryFast, below.
@@ -247,6 +253,10 @@ for (const { sql, expect, note } of CASES) {
       const base = run(() => baseline[api](sql, opts))
       const cand = run(() => candidate[api](sql, opts))
       if (CORRECTIONS.has(sql)) continue
+      if (REJECT_CORRECTIONS.has(sql)) {
+        if (base.ok || cand.ok) fail(sql, `${api}: both parsers must reject this malformed tail (${note})`)
+        continue
+      }
       if (encode(cand) !== encode(base)) fail(sql, `${api} candidate result differs from baseline (${note})`)
     }
   }
@@ -261,7 +271,7 @@ for (const { sql, expect, note } of CASES) {
   const mutated = run(() => candidate.parse(sql, NOTRIM_OPTS))
   if (mutated.ok) mutate(mutated.value)
   const afterMutation = encode(run(() => candidate.parse(sql, NOTRIM_OPTS)))
-  if (!CORRECTIONS.has(sql) && afterMutation !== encode(run(() => baseline.parse(sql, NOTRIM_OPTS)))) {
+  if (!CORRECTIONS.has(sql) && !REJECT_CORRECTIONS.has(sql) && afterMutation !== encode(run(() => baseline.parse(sql, NOTRIM_OPTS)))) {
     fail(sql, 'parse after mutating a returned object differs from baseline')
   }
   if (CORRECTIONS.has(sql) && afterMutation !== encode(run(() => candidate.parse(sql, NOTRIM_OPTS)))) {

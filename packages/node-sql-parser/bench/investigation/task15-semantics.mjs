@@ -20,7 +20,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertManifestIdentity, readFrozenIdentity } from '../manifest.mjs';
 import { diffValues, encodeValue } from '../oracle.mjs';
-import { sha256 } from '../checked-corrections.mts';
+import { projectedOutcomeDiffers, sha256 } from '../checked-corrections.mts';
 
 const PACKAGE_DIR = realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
 const BASELINE = path.join(PACKAGE_DIR, 'bench', 'baseline', 'mysql.mjs');
@@ -91,6 +91,9 @@ export function runSemantics({ baseParser, candParser, cases, withObservations =
   const counts = {
     variants: 0,
     identical: 0,
+    rawDiffering: 0,
+    explainedByProjection: 0,
+    projectionOnly: 0,
     outcomeKind: 0,
     resultDiffer: 0,
     errorFieldDiffer: { name: 0, message: 0, location: 0, found: 0, expected: 0 },
@@ -111,21 +114,28 @@ export function runSemantics({ baseParser, candParser, cases, withObservations =
     const b = diffShape(candCap);
     if (a.ok) counts.baselineOk += 1;
     else counts.baselineError += 1;
-    if (JSON.stringify(a) === JSON.stringify(b)) {
-      counts.identical += 1;
-      continue;
-    }
-    if (withObservations) {
+    const rawSame = JSON.stringify(a) === JSON.stringify(b);
+    if (rawSame) counts.identical += 1;
+    else counts.rawDiffering += 1;
+    // Checked comparison. Two successes are compared with the reference's nested wrapper lists removed,
+    // on every case, including raw-equal and key-order-only ones. Other outcomes compare raw.
+    const baseShape = observationShape(baseCap);
+    const candShape = observationShape(candCap);
+    const checkedDiffers = baseCap.ok && candCap.ok ? projectedOutcomeDiffers(baseShape, candShape) : !rawSame;
+    if (!rawSame && !checkedDiffers) counts.explainedByProjection += 1;
+    if (rawSame && checkedDiffers) counts.projectionOnly += 1;
+    if (withObservations && checkedDiffers) {
       observations.push({
         scope: 'variant',
         sourceSha256: sha256(source),
         variant,
         sqlSha256: sha256(sql),
         options: { ...OPTIONS },
-        baseline: observationShape(baseCap),
-        candidate: observationShape(candCap),
+        baseline: baseShape,
+        candidate: candShape,
       });
     }
+    if (rawSame) continue;
     const fields = [];
     if (a.ok !== b.ok) {
       counts.outcomeKind += 1;

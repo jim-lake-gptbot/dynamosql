@@ -185,6 +185,14 @@ export interface LimitNode {
 // The set quantifier as Peggy stores it: the uppercase keyword, or null when absent.
 export type SelectDistinct = 'DISTINCT' | 'DISTINCTROW' | 'ALL' | null
 
+// The WINDOW clause: WINDOW name AS (spec) [, name AS (spec)]. Each spec is the window_specification
+// object that an inline OVER (...) also uses.
+export interface WindowClause {
+  keyword: 'window'
+  type: 'window'
+  expr: Array<{ name: string, as_window_specification: Record<string, unknown> }>
+}
+
 // The clauses of one select. The top-level result and a derived table's inner select share it.
 // `next` is set on each branch of a top-level UNION chain, pointing at the following branch.
 export interface SelectBody {
@@ -194,6 +202,8 @@ export interface SelectBody {
   where: Expr | null
   groupby: GroupByNode | null
   having: Expr | null
+  // The WINDOW clause, when the select has one. Peggy records it after having.
+  window?: WindowClause | null
   orderby: OrderByItem[] | null
   limit: LimitNode | null
   // Set when the select has INTO @var, at the position Peggy records for it.
@@ -231,14 +241,15 @@ export interface SelectAst {
   distinct: SelectDistinct
   columns: ColumnNode[]
   into: SelectInto | { position: null }
-  from: FromItem[] | null
+  // A bare group is the sole leading join group. A list holds the other FROM shapes.
+  from: FromItem[] | GroupNode | null
   where: Expr | null
   groupby: GroupByNode | null
   having: Expr | null
   orderby: OrderByItem[] | null
   limit: LimitNode | null
   locking_read: null
-  window: null
+  window: WindowClause | null
   collate: null
   // Set only on a select inside CREATE TABLE t (SELECT ...). Peggy adds it as the last key.
   parentheses_symbol?: true
@@ -246,6 +257,14 @@ export interface SelectAst {
   // `set_op` joins this branch to it.
   _next?: SelectAst
   set_op?: SetOp
+}
+
+// A FROM list that is one parenthesized join group, with its trailing joins. The ODBC `{ OJ }` group
+// keeps the list form, as before. Peggy's `from` is the group object itself.
+function soleLeadingGroup(from: FromItem[] | null): FromItem[] | GroupNode | null {
+  if (from === null || from.length !== 1) return from
+  const only = from[0]
+  return isGroup(only) && only.parentheses !== undefined ? only : from
 }
 
 export function selectAst(parsed: SelectBody): SelectAst {
@@ -256,14 +275,15 @@ export function selectAst(parsed: SelectBody): SelectAst {
     distinct     : parsed.distinct,
     columns      : parsed.columns,
     into         : parsed.into ?? { position: null },
-    from         : parsed.from,
+    // Peggy gives a sole leading join group as a bare object, not as a one-item list.
+    from         : soleLeadingGroup(parsed.from),
     where        : parsed.where,
     groupby      : parsed.groupby,
     having       : parsed.having,
     orderby      : parsed.orderby,
     limit        : parsed.limit,
     locking_read : null,
-    window       : null,
+    window       : parsed.window ?? null,
     collate      : null,
     ...(parsed.next ? { _next: selectAst(parsed.next.body), set_op: parsed.next.op } : {}),
   }
@@ -297,7 +317,8 @@ export interface GroupNode {
   // that tells the two apart, and it follows `expr` in the baseline AST.
   parentheses?: { length: 1 }
   odbc_outer_join?: true
-  joins?: []
+  // Trailing plain-table joins of a leading group, `(a JOIN b ...) JOIN c ...`. Empty when none follow.
+  joins?: FromNode[]
   join?: JoinKeyword
   on?: Expr | null
   using?: UsingColumn[]
@@ -309,7 +330,7 @@ export interface JsonTableNode {
   expr: {
     type: 'json_table'
     json: { type: 'single_quote_string', value: string }
-    path: { type: 'single_quote_string', value: string }
+    path: JsonPath
     columns: JsonTableColumn[]
   }
   as: string
@@ -317,18 +338,27 @@ export interface JsonTableNode {
   on?: Expr
 }
 
-// A column of JSON_TABLE. `name FOR ORDINALITY` is the ordinality form. `name type PATH 'p'` is the
-// plain column, with the DEFAULT-free `on_empty` and `on_error` both null and `exists` false.
+// A quoted string used as a JSON_TABLE document, path or DEFAULT value. Peggy keeps the quote style.
+export type JsonPath = { type: 'single_quote_string' | 'double_quote_string', value: string }
+
+// ON EMPTY or ON ERROR. ERROR and NULL carry no value. DEFAULT carries a single-quoted string.
+export type JsonOnClause =
+  | { type: 'on empty' | 'on error', behavior: 'ERROR' | 'NULL', value: null }
+  | { type: 'on empty' | 'on error', behavior: 'DEFAULT', value: { type: 'single_quote_string', value: string } }
+
+// A column of JSON_TABLE. `name FOR ORDINALITY` is the ordinality form. `NESTED PATH 'p' COLUMNS (...)`
+// is the nested form. `name type [EXISTS] PATH 'p'` with optional ON EMPTY and ON ERROR is the column.
 export type JsonTableColumn =
   | { type: 'ordinality', name: string }
+  | { type: 'nested', path: JsonPath, columns: JsonTableColumn[] }
   | {
     type: 'column'
     name: string
-    datatype: { dataType: 'INT', suffix: [] } | { dataType: 'VARCHAR', length: number, parentheses: true, suffix: null }
-    exists: false
-    path: { type: 'single_quote_string', value: string }
-    on_empty: null
-    on_error: null
+    datatype: { dataType: 'INT', suffix: [] } | { dataType: 'VARCHAR', length: number, parentheses: true, suffix: null } | { dataType: 'JSON' }
+    exists: boolean
+    path: JsonPath
+    on_empty: JsonOnClause | null
+    on_error: JsonOnClause | null
   }
 
 // The bare `FROM DUAL` source. Peggy emits only the type, with no table name, so it is never

@@ -73,3 +73,34 @@ assert.equal(base2.state.calls, 1)
 assert.equal(cand2.state.calls, 1)
 
 console.log('ok: wrong first result rejected, one call per side, observation matches the diff')
+
+// Nested wrapper restoration. The reference carries tableList and columnList on a nested query wrapper.
+// A candidate without those lists matches the projected reference, so it is explained and is not a
+// checked observation. A candidate restored to the frozen lists equals the raw reference, yet checked
+// mode must record it as a projection-only observation.
+const WRAPPED_REF = [{ type: 'select', from: [{ expr: { ast: { type: 'select', columns: ['a'] }, tableList: ['t'], columnList: ['a'] } }] }]
+const WRAPPED_CAND = [{ type: 'select', from: [{ expr: { ast: { type: 'select', columns: ['a'] } } }] }]
+
+const wrappedOk = runSemantics({
+  baseParser: fakeParser([WRAPPED_REF]),
+  candParser: fakeParser([WRAPPED_CAND]),
+  cases: [{ variant: 'full', source: SQL, sql: SQL }],
+  withObservations: true,
+})
+assert.equal(wrappedOk.counts.rawDiffering, 1)
+assert.equal(wrappedOk.counts.explainedByProjection, 1)
+assert.equal(wrappedOk.counts.projectionOnly, 0)
+assert.equal(wrappedOk.observations.length, 0)
+
+const wrappedRestored = runSemantics({
+  baseParser: fakeParser([WRAPPED_REF]),
+  candParser: fakeParser([WRAPPED_REF]),
+  cases: [{ variant: 'full', source: SQL, sql: SQL }],
+  withObservations: true,
+})
+assert.equal(wrappedRestored.counts.identical, 1)
+assert.equal(wrappedRestored.counts.projectionOnly, 1)
+assert.equal(wrappedRestored.observations.length, 1)
+assert.deepEqual(wrappedRestored.observations[0].candidate, { ok: true, value: encodeValue(WRAPPED_REF) })
+
+console.log('ok: projected match is explained, restored nested lists are a checked observation')

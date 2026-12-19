@@ -2,20 +2,18 @@
 // The candidate (build/mysql.mjs) must omit the keys on nested wrappers and keep the outer lists.
 // The Peggy reference (bench/baseline/mysql.mjs) is wrapped with referenceParser, which projects
 // its nested wrappers. The candidate is never projected.
-// The error checks compare against the start build (bench-results/LAST_RUN_DIR.txt/start.mjs).
+// The error checks compare against the same committed Peggy reference (bench/baseline/mysql.mjs).
 // Usage (from the package dir): node --import tsx difftest/nested-lists.mts
 // Exit 1 on any failure.
 
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { Parser as Candidate } from '../build/mysql.mjs'
 import { Parser as Peggy } from '../bench/baseline/mysql.mjs'
-import { Parser as Start } from '../bench-results/compare.F2j3xA/start.mjs'
 import { referenceParser } from './nested-projection.mts'
 
 const candidate = new Candidate()
 const reference = referenceParser(new Peggy())
-const start = new Start()
+const peggy = new Peggy()
 
 const OPT = { database: 'MySQL' }
 const NO_TRIM = { database: 'MySQL', trimQuery: false }
@@ -165,22 +163,21 @@ for (const sql of SUPPORTED) {
   })
 }
 
-// 10. Bad closing paren and trailing tokens: identical error to the start build.
+// 10. Bad closing paren and trailing tokens: identical error to the committed Peggy reference.
 const BAD = [
   'SELECT a FROM t WHERE b IN (SELECT c FROM u))',
   'SELECT a FROM t WHERE b IN (SELECT c FROM u) extra tokens',
 ]
 for (const sql of BAD) {
-  check(`error identical to start build ${sql}`, () => {
+  check(`error identical to Peggy reference ${sql}`, () => {
     const got = errorShape(() => candidate.parse(sql, OPT))
-    const want = errorShape(() => start.parse(sql, OPT))
+    const want = errorShape(() => peggy.parse(sql, OPT))
     assert.equal((got as { ok: boolean }).ok, false)
     assert.deepStrictEqual(got, want)
+    const expected = (want as { expected: unknown[] }).expected
+    assert.equal(Array.isArray(expected) && expected.length === 150, true, `expected 150 ordered expectations, got ${Array.isArray(expected) ? expected.length : 'none'}`)
   })
 }
 
-// The start build path is recorded so the report can name it.
-const startPath = readFileSync(new URL('../bench-results/LAST_RUN_DIR.txt', import.meta.url), 'utf8').trim()
-console.log(`start build: ${startPath}`)
 console.log(`nested-lists checks passed: ${checks}`)
 if (process.exitCode) console.log('nested-lists: FAILED')

@@ -18,6 +18,8 @@ import {
   type Json,
   type Observed,
 } from '../bench/checked-corrections.mts';
+import { readOracleFile } from '../bench/oracle.mjs';
+import { assertManifestIdentity, readFrozenIdentity } from '../bench/manifest.mjs';
 
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EXPECTED_CORPUS_CALLS = 25610;
@@ -205,6 +207,56 @@ test('the frozen baseline oracle has 25,610 calls with 7 errors', () => {
     .filter((line, i) => i > 0 && line.length > 0);
   assert.equal(lines.length, EXPECTED_CORPUS_CALLS);
   assert.equal(lines.filter((line) => JSON.parse(line).ok === false).length, EXPECTED_CORPUS_ERRORS);
+});
+
+// Restoration mutants. The candidate lines come from the last `--compare` run. Each mutant
+// replaces candidate lines with the frozen baseline text, in memory only, and must fail.
+const baselineLines = gunzipSync(readFileSync(path.join(PACKAGE_DIR, 'bench', 'baseline', 'oracle-baseline.jsonl.gz')))
+  .toString('utf8')
+  .split('\n')
+  .filter((line, i) => i > 0 && line.length > 0);
+const candidateLines = readOracleFile(path.join(PACKAGE_DIR, 'bench-results', 'oracle-candidate.jsonl')).lines;
+const sqlById = new Map(
+  assertManifestIdentity(readFrozenIdentity().identitySha256).inputs.map((input: { id: string; sql: string }) => [
+    input.id,
+    input.sql,
+  ]),
+);
+const sqlFor = (id: string): string => {
+  const sql = sqlById.get(id);
+  if (sql === undefined) throw new Error(`unknown corpus id ${id}`);
+  return sql;
+};
+const idOf = (line: string): string => (JSON.parse(line) as { id: string }).id;
+const SINGLE_ID = 'ctas_types/ctas_derived_defaults.sql#9';
+const APPROVED_ID = corpusPins[0].id;
+
+test('the real candidate passes the checked corpus comparison with one raw difference', () => {
+  assert.equal(candidateLines.length, EXPECTED_CORPUS_CALLS);
+  const result = checkCorpusOracles({ lines: baselineLines }, { lines: candidateLines }, sqlFor, corpusPins);
+  assert.equal(result.passed, true);
+  assert.equal(result.check.raw, 1);
+  assert.equal(result.projection.explainedByProjection, 1104);
+});
+
+test('restoring all projection-only candidate lines to frozen values fails the checked comparison', () => {
+  const restored = candidateLines.map((line, i) => (idOf(line) === APPROVED_ID ? line : baselineLines[i]));
+  const result = checkCorpusOracles({ lines: baselineLines }, { lines: restored }, sqlFor, corpusPins);
+  assert.equal(result.passed, false);
+  assert.equal(result.check.unexplained, 1104);
+  assert.equal(result.check.approved, 1);
+  assert.equal(result.check.changedKeys.length, 0);
+  assert.ok(result.check.unexplainedKeys.includes(`corpus:${SINGLE_ID}`));
+});
+
+test('restoring one projection-only candidate line to its frozen value fails the checked comparison', () => {
+  const index = candidateLines.findIndex((line) => idOf(line) === SINGLE_ID);
+  assert.notEqual(index, -1, `${SINGLE_ID} must be in the candidate`);
+  const restored = candidateLines.map((line, i) => (i === index ? baselineLines[i] : line));
+  const result = checkCorpusOracles({ lines: baselineLines }, { lines: restored }, sqlFor, corpusPins);
+  assert.equal(result.passed, false);
+  assert.deepEqual(result.check.unexplainedKeys, [`corpus:${SINGLE_ID}`]);
+  assert.equal(result.check.approved, 1);
 });
 
 console.log(`checked-gate-selftest: ${checks} checks passed`);

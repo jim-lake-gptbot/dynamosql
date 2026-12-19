@@ -11,7 +11,7 @@
 //   The release path passes undefined.
 // - The default export wrapMysql(peggyParse) keeps the public parse signature.
 
-import { parseSelectWithoutFrom, parseSelectAstOnly, RESTART, parseDropTable, parseInsertTable, parseUpdateTable, parseDeleteTable, parseCreateTable, parseShow, parseUseText, parseSetText, parseTransactionText, selectAst } from './mysql-fast/parser'
+import { parseSelectWithoutFrom, parseSelectAstOnly, parseParenUnion, startsWithParen, RESTART,parseDropTable, parseInsertTable, parseUpdateTable, parseDeleteTable, parseCreateTable, parseShow, parseUseText, parseSetText, parseTransactionText, selectAst } from './mysql-fast/parser'
 import { parseAlterTable, parseOptimizeTable, parseDescTable } from './mysql-fast/alter'
 import { publicColumnList } from './mysql-fast/ast'
 import type { AlterTableParse, OptimizeParse, DescParse } from './mysql-fast/alter'
@@ -261,6 +261,14 @@ function tryFastStatementInner(input: string, diag?: Diag): FastResult | Unsuppo
   if (lead === 'USE') return tryUse(input, diag)
   if (lead === 'SET') return trySet(input, diag)
   if (lead === 'START' || lead === 'BEGIN' || lead === 'COMMIT' || lead === 'ROLLBACK') return tryTransaction(input, diag)
+  if (lead === null && startsWithParen(input)) {
+    const paren = parseParenUnion(input)
+    if ('decline' in paren) {
+      const { reason, pos, token } = paren.decline ?? { reason: 'unknown', pos: null, token: null }
+      return declineWith(diag, reason, pos, token)
+    }
+    return { tableList: paren.tableList, columnList: paren.columnList, ast: paren.ast }
+  }
   if (lead !== 'SELECT') return declineWith(diag, 'not-select', null, null)
   const parsed: SelectParse | SelectDecline = parseSelectWithoutFrom(input)
   if ('decline' in parsed) {

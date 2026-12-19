@@ -77,16 +77,16 @@ const semArgs = ['bench/investigation/task15-semantics.mjs', '--build', candidat
 run('semantics', semArgs);
 try {
   const sem = JSON.parse(readFileSync(semOut, 'utf8'));
-  const { identical, variants } = sem.counts;
+  const { identical, variants, rawDiffering, explainedByProjection, projectionOnly } = sem.counts;
   steps.semantics = { ...steps.semantics, identical, variants };
   if (CHECKED) {
     const obs = JSON.parse(readFileSync(semObsOut, 'utf8')).observations;
-    // Projection removes the wrapper list keys from the reference side. Observations that differ
-    // only by those keys are counted, not pinned. Raw observation count stays the accounting base.
-    const remaining = obs.filter((o) => projectedOutcomeDiffers(o.baseline, o.candidate));
-    const check = checkCorrections('variant', remaining, loadApprovals().filter((pin) => pin.scope === 'variant'));
-    const accounted = identical + obs.length === variants && variants === EXPECTED_VARIANTS;
-    steps.semantics.checked = { raw: obs.length, explainedByProjection: obs.length - remaining.length, approved: check.approved, unexplained: check.unexplained, unexplainedKeys: check.unexplainedKeys, staleKeys: check.staleKeys, duplicateKeys: check.duplicateKeys, orderMismatch: check.orderMismatch, accounted };
+    // Every successful pair is compared with the projected reference. `obs` holds only the checked
+    // differences: raw differences that projection does not explain, plus raw-equal pairs that
+    // projection still separates. Raw counts stay the accounting base.
+    const check = checkCorrections('variant', obs, loadApprovals().filter((pin) => pin.scope === 'variant'));
+    const accounted = identical + rawDiffering === variants && variants === EXPECTED_VARIANTS && rawDiffering - explainedByProjection + projectionOnly === obs.length;
+    steps.semantics.checked = { raw: rawDiffering, explainedByProjection, projectionOnly, approved: check.approved, unexplained: check.unexplained, unexplainedKeys: check.unexplainedKeys, staleKeys: check.staleKeys, duplicateKeys: check.duplicateKeys, orderMismatch: check.orderMismatch, accounted };
     if (!check.passed || !accounted) failures.push(`semantics checked: unexplained ${check.unexplained}, stale ${check.staleKeys.length}, accounted ${accounted}`);
   } else if (identical !== EXPECTED_VARIANTS || variants !== EXPECTED_VARIANTS) {
     failures.push(`semantics: identical ${identical}, variants ${variants}; expected ${EXPECTED_VARIANTS} each`);
@@ -120,12 +120,29 @@ for (const [name, file] of [['edge-candidate', edgeCandOut], ['edge-baseline', e
 }
 
 if (edgeRows['edge-candidate'] && edgeRows['edge-baseline']) {
-  const byId = (report) => new Map(report.cases.map((c) => [c.id, JSON.stringify(c.outcome)]));
+  const byId = (report) => new Map(report.cases.map((c) => [c.id, c.outcome]));
+  const candCases = edgeRows['edge-candidate'].cases.map((c) => c.id);
+  const baseCases = edgeRows['edge-baseline'].cases.map((c) => c.id);
   const cand = byId(edgeRows['edge-candidate']);
   const base = byId(edgeRows['edge-baseline']);
   const ids = new Set([...cand.keys(), ...base.keys()]);
-  const differing = [...ids].filter((id) => cand.get(id) !== base.get(id) || cand.get(id) === undefined);
-  steps.edgeOutcomes = { cases: ids.size, differing };
+  const exactlyOnce = (list) => new Set(list).size === list.length;
+  const idsOnce = exactlyOnce(candCases) && exactlyOnce(baseCases) && candCases.length === baseCases.length && ids.size === candCases.length;
+  // Raw differences: the encoded outcome text differs (kept visible in every mode).
+  const rawDiffering = [...ids].filter((id) => JSON.stringify(cand.get(id)) !== JSON.stringify(base.get(id)) || cand.get(id) === undefined);
+  // Checked: a successful reference outcome is projected (nested wrapper lists removed) as astify and
+  // re-encoded before the comparison. Candidate outcomes are never projected.
+  const toPin = (outcome) => (outcome.ok ? { ok: true, value: outcome.result } : { ok: false, value: outcome.error });
+  const checkedDiffering = [...ids].filter((id) => {
+    const b = base.get(id);
+    const c = cand.get(id);
+    if (b === undefined || c === undefined) return true;
+    if (b.ok && c.ok) return projectedOutcomeDiffers(toPin(b), toPin(c));
+    return JSON.stringify(b) !== JSON.stringify(c);
+  });
+  const differing = CHECKED ? checkedDiffering : rawDiffering;
+  steps.edgeOutcomes = { cases: ids.size, idsOnce, rawDiffering, checkedDiffering, explainedByProjection: rawDiffering.filter((id) => !checkedDiffering.includes(id)) };
+  if (!idsOnce) failures.push('edge cases: IDs are not each present exactly once in both builds');
   if (differing.length > 0) failures.push(`edge cases: outcome differs by id: ${differing.join(', ')}`);
 }
 

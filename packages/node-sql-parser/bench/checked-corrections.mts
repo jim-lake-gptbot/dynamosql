@@ -9,8 +9,8 @@
 
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { compareOracles, decodeValue, diffValues, encodeValue } from './oracle.mjs';
-import { projectOutcome } from '../difftest/nested-projection.mts';
+import { compareOracles, decodeValue, encodeValue } from './oracle.mjs';
+import { projectReference } from '../difftest/nested-projection.mts';
 
 export const APPROVALS_SCHEMA = 'node-sql-parser-approved-corrections/v1';
 export const APPROVALS_PATH = new URL('./approved-corrections.json', import.meta.url).pathname;
@@ -224,15 +224,17 @@ export function loadScopedApprovals(scope: Scope): Approval[] {
   return loadApprovals().filter((pin) => pin.scope === scope);
 }
 
-// True when the reference outcome, with nested wrapper lists removed, still differs from the
-// candidate. The reference is projected and the candidate is never projected or changed.
+// The reference outcome with nested wrapper lists removed, in encoded form. Only a success is
+// projected: it is decoded, projected as astify and encoded again. An error is returned unchanged.
+export function projectedReferenceOutcome(baseline: Outcome): Outcome {
+  if (!baseline.ok) return baseline;
+  return { ok: true, value: encodeValue(projectReference('astify', decodeValue(baseline.value))) as Json };
+}
+
+// True when the projected reference and the candidate differ in any encoded detail: the ok flag,
+// own keys, key order, undefined, holes or values. The candidate is never projected or changed.
 export function projectedOutcomeDiffers(baseline: Outcome, candidate: Outcome): boolean {
-  const projected = projectOutcome('astify', baseline.ok
-    ? { ok: true, value: decodeValue(baseline.value) }
-    : { ok: false, error: decodeValue(baseline.value) });
-  const left = { ok: projected.ok, value: projected.ok ? projected.value : projected.error };
-  const right = { ok: candidate.ok, value: decodeValue(candidate.value) };
-  return diffValues(left, right).length > 0;
+  return canonicalOutcome(projectedReferenceOutcome(baseline)) !== canonicalOutcome(candidate);
 }
 
 export interface ProjectionCounts {
@@ -253,26 +255,37 @@ export function checkCorpusOracles(
   sqlFor: (id: string) => string,
   pins: Approval[],
 ) {
-  const observed: Observed[] = [];
-  const explainedIds: string[] = [];
+  const rawIds = new Set<string>();
   const comparison = compareOracles(baseline, candidate, {
-    onDifference: ({ id, baseline: a, candidate: b }: { id: string; baseline: LineRecord; candidate: LineRecord }) => {
-      const rawBaseline = lineOutcome(a);
-      const rawCandidate = lineOutcome(b);
-      if (!projectedOutcomeDiffers(rawBaseline, rawCandidate)) {
-        explainedIds.push(id);
-        return;
-      }
-      observed.push({
-        scope: 'corpus',
-        id,
-        sqlSha256: sha256(sqlFor(id)),
-        options: { ...CHECKED_OPTIONS },
-        baseline: rawBaseline,
-        candidate: rawCandidate,
-      });
+    onDifference: ({ id }: { id: string }) => {
+      rawIds.add(id);
     },
   });
+  const observed: Observed[] = [];
+  const explainedIds: string[] = [];
+  // Every successful candidate line is checked against the projected reference, including lines
+  // whose raw text is identical or differs only in key order. A raw difference that projection
+  // explains is counted in explainedIds and is not sent to the pins.
+  if (comparison.sequenceMatch) {
+    baseline.lines.forEach((lineA, i) => {
+      const a = JSON.parse(lineA) as LineRecord;
+      const b = JSON.parse(candidate.lines[i]) as LineRecord;
+      const rawBaseline = lineOutcome(a);
+      const rawCandidate = lineOutcome(b);
+      if (projectedOutcomeDiffers(rawBaseline, rawCandidate)) {
+        observed.push({
+          scope: 'corpus',
+          id: a.id,
+          sqlSha256: sha256(sqlFor(a.id)),
+          options: { ...CHECKED_OPTIONS },
+          baseline: rawBaseline,
+          candidate: rawCandidate,
+        });
+      } else if (rawIds.has(a.id)) {
+        explainedIds.push(a.id);
+      }
+    });
+  }
   const check = checkCorrections('corpus', observed, pins);
   const accounted = comparison.identicalIds + comparison.orderOnlyIds + comparison.differingIds === comparison.ids;
   const projection: ProjectionCounts = {

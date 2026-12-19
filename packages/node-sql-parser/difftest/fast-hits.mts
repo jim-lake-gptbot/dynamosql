@@ -1,7 +1,10 @@
 // Focused checks for new fast hits on subquery and derived-table SQL, run from test:mysql:quick.
-// A counted copy of the candidate bundle records every RESTART and every Peggy fallback.
-// For each supported input the fast route must answer with no restart and no Peggy call,
-// and the result must equal the Peggy reference after projection.
+// A counted copy of the candidate bundle records every RESTART, every Peggy fallback, and every
+// AST-only fast return for non-SELECT statements (CREATE ... AS SELECT).
+// For each supported input the fast route must answer with no restart and no Peggy call, and must
+// record a positive fast hit: restart:false for SELECT and fast-astify for CTAS. A fallback control
+// must record a Peggy event. The trace must be non-empty. The result must equal the Peggy reference
+// after projection.
 import assert from 'node:assert/strict'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -14,11 +17,13 @@ import { projectReference } from './nested-projection.mts'
 const RESTART_NEEDLE = 'if (body !== RESTART) {'
 const PEGGY_ASTONLY = '  const result = peggyParse(input, parseOptions);'
 const PEGGY_PARSE = 'if (result === UNSUPPORTED) return peggyParse(input, parseOptions);'
+const FAST_ASTIFY = '    if (fast !== UNSUPPORTED) return fast.ast;'
 
 const bundle = readFileSync(CANDIDATE_BUILD, 'utf8')
 assert.equal(bundle.split(RESTART_NEEDLE).length - 1, 1, 'one RESTART test expected')
 assert.equal(bundle.split(PEGGY_ASTONLY).length - 1, 1, 'one astOnly Peggy fallback expected')
 assert.equal(bundle.split(PEGGY_PARSE).length - 1, 1, 'one parse Peggy fallback expected')
+assert.equal(bundle.split(FAST_ASTIFY).length - 1, 1, 'one AST-only fast return expected')
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'fast-hits-'))
 const file = path.join(dir, 'fast-hits-counted.mjs')
@@ -26,6 +31,7 @@ const counted = bundle
   .replace(RESTART_NEEDLE, `globalThis.__fh?.('restart', body === RESTART); ${RESTART_NEEDLE}`)
   .replace(PEGGY_ASTONLY, `globalThis.__fh?.('peggy-astify'); ${PEGGY_ASTONLY}`)
   .replace(PEGGY_PARSE, `globalThis.__fh?.('peggy-parse'); ${PEGGY_PARSE}`)
+  .replace(FAST_ASTIFY, `    if (fast !== UNSUPPORTED) { globalThis.__fh?.('fast-astify'); return fast.ast; }`)
 writeFileSync(file, counted)
 
 interface ParserLike {
@@ -69,6 +75,11 @@ function fastRoute(api: 'astify' | 'parse', sql: string): { events: string[]; re
   return { events: [...events], result }
 }
 
+// The route event that proves a fast hit for each statement kind on the AST-only path.
+function requiredHit(sql: string): string {
+  return /^CREATE\b/i.test(sql) ? 'fast-astify' : 'restart:false'
+}
+
 for (const sql of FAST_SQL) {
   for (const api of ['astify', 'parse'] as const) {
     const { events: seen, result } = fastRoute(api, sql)
@@ -77,8 +88,10 @@ for (const sql of FAST_SQL) {
     // parse() keeps the full-metadata route, which still declines these shapes to Peggy. Only astify
     // is required to take the AST-only fast route with no restart and no Peggy call.
     if (api === 'astify') {
+      assert.ok(seen.length > 0, `empty route trace: ${label}`)
+      assert.ok(seen.includes(requiredHit(sql)), `missing positive fast hit ${requiredHit(sql)}: ${label} saw ${seen.join(',') || '(none)'}`)
       assert.deepEqual(failures, [], `fast hit must not restart or call Peggy: ${label} saw ${seen.join(',')}`)
-      checks += 1
+      checks += 2
     }
 
     const expected = api === 'astify' ? reference.astify(sql, OPT) : reference.parse(sql, OPT)
@@ -86,6 +99,14 @@ for (const sql of FAST_SQL) {
     assert.deepEqual(result, projected, `result differs from Peggy after projection: ${label}`)
     checks += 1
   }
+}
+
+// Fallback control: a UNION over a subquery is declined by the AST-only fast route and must reach Peggy.
+const FALLBACK_SQL = 'SELECT a FROM t WHERE b IN (SELECT c FROM u) UNION SELECT b FROM u'
+{
+  const { events: seen } = fastRoute('astify', FALLBACK_SQL)
+  assert.ok(seen.includes('peggy-astify'), `fallback control must reach Peggy: saw ${seen.join(',') || '(none)'}`)
+  checks += 1
 }
 
 // Nested wrappers ({ ast: ... }) from the fast route carry no list keys, so no list is serialized into them.

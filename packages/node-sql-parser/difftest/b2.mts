@@ -14,7 +14,7 @@ import { projectReference } from './nested-projection.mts'
 //     parsed again and must still equal Peggy.
 //   - Corpus harvest: every corpus call with a FROM clause that the fast path handles
 //     must match Peggy.
-// Minimized mismatches are written to difftest/regressions/.
+// Minimized mismatches are written to bench-results/mismatches/.
 //
 // Usage (from the package dir):
 //   npm run difftest   (or node_modules/.bin/tsx difftest/b2.mts from the package dir)
@@ -27,9 +27,11 @@ import { assertOrAdapter, orCorrected } from './or-reference.mts'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
 import { recordTypesIssue, typesIssueTotals, writeTypesIssues } from './types-issue.mts'
+import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
+const OUT = mismatchWriter('b2')
 
 const CAND_BUNDLE = await buildFastBundle()
 // Full candidate package bundle, the same Parser the release ships (build/mysql.mjs).
@@ -376,7 +378,6 @@ for (const sql of inputs) {
 }
 
 // Minimize: keep one failing input per distinct first message, saved for regression.
-fs.mkdirSync(REGRESSIONS, { recursive: true })
 const minimized = failures.map((f) => f.sql).sort((a, b) => a.length - b.length)
 const seen = new Set<string>()
 let regressionIndex = 0
@@ -385,8 +386,8 @@ for (const sql of minimized) {
   if (seen.has(key)) continue
   seen.add(key)
   regressionIndex += 1
-  const file = path.join(REGRESSIONS, `b2-${String(regressionIndex).padStart(3, '0')}.json`)
-  fs.writeFileSync(file, `${JSON.stringify({ sql, messages: failures.find((f) => f.sql === sql)?.messages }, null, 2)}\n`)
+  const file = path.join(OUT.dir(), `b2-${String(regressionIndex).padStart(3, '0')}.json`)
+  OUT.write(path.basename(file), `${JSON.stringify({ sql, messages: failures.find((f) => f.sql === sql)?.messages }, null, 2)}\n`)
 }
 
 console.log(`inputs:              ${inputs.length} (fixed ${FIXED.length}, generated ${GENERATED.length}, corpus FROM ${CORPUS_FROM.length})`)

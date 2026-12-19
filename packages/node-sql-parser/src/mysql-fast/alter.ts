@@ -3,10 +3,11 @@ import { NO_MATCH } from './ast'
 import type { ExprResult, NoMatch } from './ast'
 import { ParseContext } from './context'
 import { parseExpression } from './expressions'
-import { parseColumn } from './create-table'
+import { parseColumn, parseIndexColumns, parseTablePrimaryKey } from './create-table'
 import type { CreateNode } from './create-table'
 import { identAt, parseTableName } from './insert'
 import { TokenStream, isOp, isWord } from './tokens'
+import type { StreamMode } from './tokens'
 import type { DeclineInfo } from './scanner'
 
 // ALTER TABLE, OPTIMIZE TABLE and DESC/DESCRIBE for the subset:
@@ -102,6 +103,10 @@ function parseAlterItem(p: ParseContext): CreateNode | NoMatch {
     p.index += 1
     return parseChangeItem(p)
   }
+  if (isWord(token, 'MODIFY')) {
+    p.index += 1
+    return parseModifyItem(p)
+  }
   return p.fail('alter-action', token)
 }
 
@@ -190,7 +195,109 @@ function parseAlterColumnDefault(p: ParseContext): CreateNode | NoMatch {
 
 // ADD [COLUMN] col type [options] [FIRST | AFTER col]. Column entries come from parseColumn. The
 // AFTER column is recorded after them, and the COLUMN keyword last, as Peggy orders them.
+// The optional name before an index's column list. Returns null when the list follows at once.
+function optionalIndexName(p: ParseContext): string | null | NoMatch {
+  if (isOp(p.current(), '(')) return null
+  const name = identAt(p, p.current())
+  if (name === NO_MATCH) return NO_MATCH
+  p.index += 1
+  return name
+}
+
+// USING BTREE or USING HASH after the column list, kept as a one-item list as Peggy does. Absent is null.
+function parseIndexOptions(p: ParseContext): CreateNode[] | null | NoMatch {
+  if (!isWord(p.current(), 'USING')) return null
+  p.index += 1
+  const token = p.current()
+  if (isWord(token, 'BTREE') || isWord(token, 'HASH')) {
+    p.index += 1
+    return [{ keyword: 'using', type: token.upper.toLowerCase() }]
+  }
+  return p.fail('index-using', token)
+}
+
+// ADD INDEX | KEY [name] (col [, col]*) [USING BTREE | HASH]. Index columns record no column entries.
+function parseAddIndexItem(p: ParseContext): CreateNode | NoMatch {
+  const keyword = isWord(p.current(), 'KEY') ? 'key' : 'index'
+  p.index += 1
+  const name = optionalIndexName(p)
+  if (name === NO_MATCH) return NO_MATCH
+  const definition = parseIndexColumns(p)
+  if (definition === NO_MATCH) return NO_MATCH
+  const options = parseIndexOptions(p)
+  if (options === NO_MATCH) return NO_MATCH
+  return {
+    action: 'add',
+    type: 'alter',
+    index: name,
+    definition,
+    keyword,
+    index_type: null,
+    resource: 'index',
+    index_options: options,
+  }
+}
+
+// UNIQUE [INDEX | KEY] [name] (col [, col]*) as a constraint. `constraint` and `keyword` are set only
+// for the CONSTRAINT name UNIQUE form. The constraint type is 'unique', 'unique index' or 'unique key'.
+function parseAddUniqueItem(p: ParseContext, constraint: string | null, keyword: 'constraint' | null): CreateNode | NoMatch {
+  p.index += 1
+  let constraintType = 'unique'
+  if (isWord(p.current(), 'INDEX')) {
+    constraintType = 'unique index'
+    p.index += 1
+  } else if (isWord(p.current(), 'KEY')) {
+    constraintType = 'unique key'
+    p.index += 1
+  }
+  const name = optionalIndexName(p)
+  if (name === NO_MATCH) return NO_MATCH
+  const definition = parseIndexColumns(p)
+  if (definition === NO_MATCH) return NO_MATCH
+  return {
+    action: 'add',
+    create_definitions: {
+      constraint,
+      definition,
+      constraint_type: constraintType,
+      keyword,
+      index_type: null,
+      index: name,
+      resource: 'constraint',
+      index_options: null,
+    },
+    resource: 'constraint',
+    type: 'alter',
+  }
+}
+
+// CONSTRAINT [name] UNIQUE ... Only the UNIQUE form is read. Other constraints decline.
+function parseAddConstraintItem(p: ParseContext): CreateNode | NoMatch {
+  p.index += 1
+  let constraint: string | null = null
+  if (!isWord(p.current(), 'UNIQUE')) {
+    const name = identAt(p, p.current())
+    if (name === NO_MATCH) return NO_MATCH
+    p.index += 1
+    constraint = name
+  }
+  if (!isWord(p.current(), 'UNIQUE')) return p.fail('alter-constraint-form', p.current())
+  return parseAddUniqueItem(p, constraint, 'constraint')
+}
+
+// ADD PRIMARY KEY (col [, col]*) as a table-level constraint, the same shape CREATE TABLE uses.
+function parseAddPrimaryItem(p: ParseContext): CreateNode | NoMatch {
+  const pk = parseTablePrimaryKey(p)
+  if (pk === NO_MATCH) return NO_MATCH
+  return { action: 'add', create_definitions: pk, resource: 'constraint', type: 'alter' }
+}
+
 function parseAddItem(p: ParseContext): CreateNode | NoMatch {
+  const first = p.current()
+  if (isWord(first, 'INDEX') || isWord(first, 'KEY')) return parseAddIndexItem(p)
+  if (isWord(first, 'UNIQUE')) return parseAddUniqueItem(p, null, null)
+  if (isWord(first, 'CONSTRAINT')) return parseAddConstraintItem(p)
+  if (isWord(first, 'PRIMARY') && isWord(p.peekAt(1), 'KEY')) return parseAddPrimaryItem(p)
   let keywordText: string | null = null
   const kwToken = p.current()
   if (isWord(kwToken, 'COLUMN')) {
@@ -272,8 +379,43 @@ function parseChangeItem(p: ParseContext): CreateNode | NoMatch {
 }
 
 // DROP COLUMN col. The bare DROP name form declines, because Peggy's rule for it differs.
+// MODIFY [COLUMN] col type [options] [FIRST | AFTER col]. Column entries come from parseColumn, as for
+// ADD. `keyword` is 'COLUMN' when the word is present and null otherwise, as Peggy sets it.
+function parseModifyItem(p: ParseContext): CreateNode | NoMatch {
+  let keyword: string | null = null
+  if (isWord(p.current(), 'COLUMN')) {
+    keyword = 'COLUMN'
+    p.index += 1
+  }
+  const cd = parseColumn(p, true)
+  if (cd === NO_MATCH) return NO_MATCH
+  const { column, definition, resource, ...opts } = cd
+  const suffix = parseColumnSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  return { action: 'modify', keyword, column, definition, resource, ...opts, suffix, type: 'alter' }
+}
+
+// DROP INDEX | KEY name, or DROP PRIMARY KEY. Other DROP forms decline here. DROP COLUMN follows.
+function parseDropIndexItem(p: ParseContext): CreateNode | NoMatch {
+  const token = p.current()
+  if (isWord(token, 'PRIMARY') && isWord(p.peekAt(1), 'KEY')) {
+    p.index += 2
+    return { action: 'drop', key: '', keyword: 'primary key', resource: 'key', type: 'alter' }
+  }
+  const isKey = isWord(token, 'KEY')
+  p.index += 1
+  const name = identAt(p, p.current())
+  if (name === NO_MATCH) return NO_MATCH
+  p.index += 1
+  const resource = isKey ? 'key' : 'index'
+  return { action: 'drop', [resource]: name, keyword: isKey ? 'key' : 'index', resource, type: 'alter' }
+}
+
 function parseDropItem(p: ParseContext): CreateNode | NoMatch {
   const kwToken = p.current()
+  if (isWord(kwToken, 'INDEX') || isWord(kwToken, 'KEY') || (isWord(kwToken, 'PRIMARY') && isWord(p.peekAt(1), 'KEY'))) {
+    return parseDropIndexItem(p)
+  }
   if (!isWord(kwToken, 'COLUMN')) return p.fail('alter-drop', kwToken)
   p.index += 1
   const name = identAt(p, p.current())
@@ -368,8 +510,9 @@ function parseDescStatement(p: ParseContext): DescParse | NoMatch {
 function runStatement<T>(
   input: string,
   parse: (p: ParseContext) => T | NoMatch,
+  mode: StreamMode = null,
 ): T | { decline: DeclineInfo | null } {
-  const stream = new TokenStream(input)
+  const stream = new TokenStream(input, mode)
   const parser = new AlterParser(stream)
   const result = parse(parser)
   if (result === NO_MATCH) return { decline: parser.decline ?? stream.failed }
@@ -380,7 +523,7 @@ function runStatement<T>(
 }
 
 export function parseAlterTable(input: string): AlterTableParse | { decline: DeclineInfo | null } {
-  return runStatement(input, parseAlterStatement)
+  return runStatement(input, parseAlterStatement, 'alter-table')
 }
 
 export function parseOptimizeTable(input: string): OptimizeParse | { decline: DeclineInfo | null } {

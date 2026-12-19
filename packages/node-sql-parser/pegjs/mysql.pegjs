@@ -4616,11 +4616,40 @@ regexp_op_right
     return  { op: b ? `${op} ${b}` :  op, right: e };
   }
 
+// A signed 0x or 0b literal is one unary operand. Ordered choice commits to this branch, so a later
+// arithmetic or IN tail fails the parse, as MySQL 8.4 does. Without this branch, `literal` reads `-0x01`
+// as the number `-0` and leaves `x01` to become the column alias.
 like_op_right
-  = op:like_op __ right:(literal / comparison_expr) __ es:escape_op? {
+  = op:like_op __ right:(signed_hex_bit_operand / literal / comparison_expr) __ es:escape_op? {
       if (es) right.escape = es
       return { op: op, right: right };
     }
+
+// The &(...) guard repeats the sign and literal test without consuming. Peggy does not record
+// expected-token entries inside a lookahead, so inputs that are not a signed 0x or 0b literal fail
+// with the same expected list as before this rule existed.
+signed_hex_bit_operand
+  = &{ return /^[-+](?:0x[0-9a-f]+|0b[01]+)(?![0-9a-z_$\u0080-\uffff])/i.test(input.slice(offset(), offset() + 4096)) }
+    &([-+] (bit_literal_0b / ls:literal_string &{ return ls.type === 'full_hex_string' } { return ls }) !ident_part !(__ signed_hex_forbidden_tail))
+    s:[-+] e:(bit_literal_0b / ls:literal_string &{ return ls.type === 'full_hex_string' } { return ls }) {
+      return createUnaryExpr(s, e)
+    }
+
+// Tails that MySQL 8.4 rejects after a signed hex or bit operand. When one follows, this branch
+// fails silently and the literal branch handles the input as frozen Peggy does. Valid tails such as
+// AND, OR, ||, &&, =, IS, AS, ESCAPE, COLLATE and bare aliases are not listed.
+signed_hex_forbidden_tail
+  = '-' !'-'
+  / '+'
+  / '*' !'/'
+  / '/' !'*'
+  / '%'
+  / '^'
+  / '|' !'|'
+  / '&' !'&'
+  / '<<'
+  / '>>'
+  / ('DIV'i / 'MOD'i / 'IN'i / 'BETWEEN'i) !ident_part
 
 in_op_right
   = op:in_op __ LPAREN  __ l:expr_list __ RPAREN {

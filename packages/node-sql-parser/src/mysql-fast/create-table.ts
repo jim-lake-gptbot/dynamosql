@@ -424,7 +424,7 @@ export function parseColumn(p: ParseContext, inAlter = false): CreateNode | NoMa
 }
 
 // PRIMARY KEY (col [, col]*) as a table-level constraint.
-function parseTablePrimaryKey(p: ParseContext): CreateNode | NoMatch {
+export function parseTablePrimaryKey(p: ParseContext): CreateNode | NoMatch {
   p.index += 2
   if (!isOp(p.current(), '(')) return p.fail('primary-key', p.current())
   p.index += 1
@@ -459,7 +459,7 @@ function parseItem(p: ParseContext): CreateNode | NoMatch {
 }
 
 // The optional index name before a key's column list. Returns null when the list follows at once.
-function optionalIndexName(p: ParseContext): string | null | NoMatch {
+export function optionalIndexName(p: ParseContext): string | null | NoMatch {
   if (isOp(p.current(), '(')) return null
   const name = identAt(p, p.current())
   if (name === NO_MATCH) return NO_MATCH
@@ -468,7 +468,7 @@ function optionalIndexName(p: ParseContext): string | null | NoMatch {
 }
 
 // The parenthesized column list of an index, as plain column references with no ordering.
-function parseIndexColumns(p: ParseContext): CreateNode[] | NoMatch {
+export function parseIndexColumns(p: ParseContext): CreateNode[] | NoMatch {
   if (!isOp(p.current(), '(')) return p.fail('index-column', p.current())
   p.index += 1
   const parts: CreateNode[] = []

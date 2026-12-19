@@ -3,7 +3,7 @@ import { NO_MATCH, isDerived, isDual, isGroup, isJsonTable, escData, unescData }
 import type { ColumnListEntry, Expr, ExprResult, FromItem, FromNode, NoMatch, SelectAst } from './ast'
 import { selectAst } from './ast'
 import { ParseContext } from './context'
-import { parseSelectBeforeOnDuplicate } from './select'
+import { parseDmlSubquery, parseSelectBeforeOnDuplicate } from './select'
 import { TokenStream, isOp, isWord } from './tokens'
 import RESERVED_WORDS from './reserved-words'
 import { OBJECT_PROTOTYPE_NAMES } from './constants'
@@ -364,7 +364,7 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
       ? { type: 'replace', table: from, columns: null, partition: null, prefix, on_duplicate_update: null, set }
       : { type: 'insert', table: from, columns: null, partition: null, prefix, set, on_duplicate_update: onDuplicate }
     return {
-      tableList: [`insert::${name.db}::${table}`],
+      tableList: [...p.dmlSubqueryTables, `insert::${name.db}::${table}`],
       columnList: p.columnList,
       ast,
     }
@@ -444,7 +444,7 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
   // A column reference inside VALUES adds a select:: entry that Peggy rewrites by table alias.
   // That rewrite is not replayed here, so any such entry declines. This check runs before the
   // ODKU tail, so the tail's select entries never reach it.
-  if (p.columnList.length > 0) return p.fail('value-column-ref', p.current())
+  if (p.outerColumnEntries > 0) return p.fail('value-column-ref', p.current())
   let onDuplicate: OnDuplicateUpdate | null = null
   if (hasTail) {
     const tail = parseOnDuplicate(p, isReplace, rowAlias, [])
@@ -462,7 +462,7 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
     ? { type: 'replace', table: [{ db: name.db, table, as: null }], columns, partition: null, prefix, on_duplicate_update: null, values }
     : { type: 'insert', table: [{ db: name.db, table, as: null }], columns, values, partition: null, prefix, on_duplicate_update: onDuplicate }
   return {
-    tableList: [`insert::${name.db}::${table}`],
+    tableList: [...p.dmlSubqueryTables, `insert::${name.db}::${table}`],
     columnList: p.columnList,
     ast,
   }
@@ -471,6 +471,10 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
 class InsertParser extends ParseContext {
   parseExpr(): ExprResult {
     return parseExpression(this)
+  }
+
+  parseSubquery(): ExprResult {
+    return parseDmlSubquery(this)
   }
 }
 

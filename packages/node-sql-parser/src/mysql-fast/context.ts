@@ -22,6 +22,14 @@ export abstract class ParseContext {
   // False only in the AST-only route (see parseSelectAstOnly). The grammar then skips building
   // columnList and tableList strings, because the AST-only route never reads them.
   collectMeta: boolean
+  // Scalar, IN and EXISTS subqueries of a DML statement (see parseDmlSubquery in select.ts). The
+  // plain-table names of the subqueries, in parse order, and whether any subquery was parsed.
+  dmlSubqueryTables: string[]
+  dmlSawSubquery: boolean
+  // Count of columnList entries that come from the statement's own references, not from a subquery.
+  outerColumnEntries: number
+  // True while a subquery's columnList entries are merged into this one.
+  mergingSubquery: boolean
 
   constructor(stream: TokenStream) {
     this.stream = stream
@@ -31,6 +39,10 @@ export abstract class ParseContext {
     this.allowValuesCall = false
     this.tableAliases = []
     this.collectMeta = true
+    this.dmlSubqueryTables = []
+    this.dmlSawSubquery = false
+    this.outerColumnEntries = 0
+    this.mergingSubquery = false
   }
 
   abstract parseExpr(): ExprResult
@@ -84,6 +96,7 @@ export abstract class ParseContext {
   // columnList behaves as a set: a repeated entry is kept once, at its first position.
   addColumnEntry(entry: string): void {
     if (!this.collectMeta) return
+    if (!this.mergingSubquery) this.outerColumnEntries += 1
     if (!this.columnList.includes(entry)) this.columnList.push(entry)
   }
 }

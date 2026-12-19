@@ -30,9 +30,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { eachAst, holdsForAll } from './guard-util.mts'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
+import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
+const OUT = mismatchWriter('b83')
 const DUMP_DIR = path.join(HERE, '..', 'bench-results', 't28')
 const PREFIX = 'b83'
 
@@ -348,7 +350,6 @@ function check(sql: string, group: string): 'handled' | 'declined' | 'rejected' 
 }
 
 // Saved regressions replay first.
-fs.mkdirSync(REGRESSIONS, { recursive: true })
 const saved = fs.readdirSync(REGRESSIONS).filter((f) => new RegExp(`^${PREFIX}-\\d+\\.json$`).test(f)).sort()
 for (const file of saved) {
   const { sql } = JSON.parse(fs.readFileSync(path.join(REGRESSIONS, file), 'utf8')) as { sql: string }
@@ -407,13 +408,13 @@ console.log(`[coverage] ${coverage.map(([label, count]) => `${label}: ${count}`)
 
 if (problems.length > 0) {
   const seen = new Set<string>()
-  let n = saved.length
+  let n = 0
   for (const p of problems) {
     if (seen.has(p.sql)) continue
     seen.add(p.sql)
     n += 1
-    const file = path.join(REGRESSIONS, `${PREFIX}-${String(n).padStart(3, '0')}.json`)
-    fs.writeFileSync(file, `${JSON.stringify({ sql: p.sql, group: p.group, kind: p.kind, detail: p.detail }, null, 2)}\n`)
+    const file = `${PREFIX}-${String(n).padStart(3, '0')}.json`
+    OUT.write(file, `${JSON.stringify({ sql: p.sql, group: p.group, kind: p.kind, detail: p.detail }, null, 2)}\n`)
     console.log(`MISMATCH [${p.group}/${p.kind}] ${JSON.stringify(p.sql)}\n  ${p.detail}`)
   }
 }

@@ -21,7 +21,7 @@ import { referenceParser } from './nested-projection.mts'
 // On every 4th input, it also runs success -> failure -> success on one candidate Parser instance and
 // checks that a mutated returned object does not change a later parse.
 //
-// Mismatches are minimized and written to difftest/regressions/b60-NNN.json. The script exits 1 on any
+// Mismatches are minimized and written to bench-results/mismatches/b60-NNN.json. The script exits 1 on any
 // mismatch, when a required control misses the fast path, or when a form is not hit at least once.
 // Saved regressions (difftest/regressions/b60-*.json) replay as fixed inputs on every run.
 //
@@ -31,9 +31,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
+const OUT = mismatchWriter('b60')
 const startedAt = Date.now()
 
 const seedArg = process.argv.find((arg) => arg.startsWith('--seed='))
@@ -447,16 +449,14 @@ function minimize(sql: string, kind: string): string {
 
 const minimizedSeen = new Map<string, number>()
 const writtenFiles: string[] = []
-if (failures.length > 0) fs.mkdirSync(REGRESSIONS, { recursive: true })
 for (const failure of failures.slice(0, 50)) {
   const minimal = minimize(failure.sql, failure.problems[0].kind)
   if (minimizedSeen.has(minimal) || SAVED.includes(minimal)) continue
   const minimalProblems = check(minimal, true).problems
   let number = minimizedSeen.size + 1
-  for (; fs.existsSync(path.join(REGRESSIONS, `b60-${String(number).padStart(3, '0')}.json`)); number += 1) { /* keep existing files */ }
   minimizedSeen.set(minimal, number)
-  const file = path.join(REGRESSIONS, `b60-${String(number).padStart(3, '0')}.json`)
-  fs.writeFileSync(file, `${JSON.stringify({
+  const file = path.join(OUT.dir(), `b60-${String(number).padStart(3, '0')}.json`)
+  OUT.write(path.basename(file), `${JSON.stringify({
     seed: SEED,
     context: failure.context,
     original: failure.sql,
