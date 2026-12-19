@@ -50,16 +50,16 @@ import type {
 } from '../index';
 import type { Change, Target } from './identity';
 import type { ReaderLease } from './reader_lease';
-import type { MvccContext, Snapshot } from './storage';
+import type { ChainLink, MvccContext, Snapshot } from './storage';
 import type { CommitPlanner, PlanEntry } from './write';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 
-const MAX_PAYLOAD_BYTES = 350_000;
+export const MAX_PAYLOAD_BYTES = 350_000;
 const MIN_SPILL_BYTES = 200_000;
-const PAYLOAD_OVERHEAD_BYTES = 64;
+export const PAYLOAD_OVERHEAD_BYTES = 64;
 const MAX_REQUEST_ITEMS = 98;
-const MAX_REQUEST_BYTES = 3_500_000;
-const ITEM_OVERHEAD_BYTES = 100;
+export const MAX_REQUEST_BYTES = 3_500_000;
+export const ITEM_OVERHEAD_BYTES = 100;
 const REFRESH_MS = 60_000;
 const MAX_BACKOFF_MS = 1_000;
 const PAGE_SIZE = 500;
@@ -581,12 +581,7 @@ export async function lockRows(
     const { type } = encoders.primary.key;
     for (const key of lock.rowKeys) {
       const text = String(key);
-      const attr: AttributeValue =
-        type === 'B'
-          ? { B: Buffer.from(text, 'latin1') }
-          : type === 'S'
-            ? { S: text }
-            : { N: text };
+      const attr = rowKeyAttr(type, text);
       const id = changeIdentity(
         target,
         { [target.partName]: attr },
@@ -603,6 +598,68 @@ export async function lockRows(
     }
   });
   return { acquired, skipped };
+}
+
+export async function checkLinks(
+  ctx: MvccContext,
+  state: TxState,
+  links: ChainLink[],
+  ours: Set<string>,
+  targets: Map<string, Target>
+): Promise<void> {
+  for (const link of links) {
+    if (state.checked.has(link.tx_id)) {
+      continue;
+    }
+    const [row] = await ctx.dynamodb.queryQL({
+      sql: `SELECT tx_id, payload_zstd FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND tx_id = ${link.tx_id}`,
+      consistent: true,
+      limit: 1,
+      signal: ctx.signal,
+    });
+    if (row === undefined) {
+      throw new Error(
+        `mvcc ${MVCC_TABLES.transaction} has no row for tx ${link.tx_id}`
+      );
+    }
+    const decoded = decodePayload(
+      link.tx_id,
+      readAttr(row, MVCC_TABLES.transaction, 'payload_zstd', 'B')
+    );
+    const theirs = decoded.changes;
+    if (decoded.overflow) {
+      for await (const page of ctx.dynamodb.queryQLIter({
+        sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.spill)} WHERE tx_id = ${link.tx_id}`,
+        consistent: true,
+        pageSize: PAGE_SIZE,
+        signal: ctx.signal,
+      })) {
+        for (const item of page) {
+          const bytes = readAttr(item, MVCC_TABLES.spill, 'payload_zstd', 'B');
+          theirs.push(...decodePayload(link.tx_id, bytes).changes);
+        }
+      }
+    }
+    const conflict = theirs.some(
+      (change) =>
+        change.kind !== 'row' ||
+        identityIds(targets, change).some((identity) => ours.has(identity))
+    );
+    if (conflict) {
+      throw new SQLError('ER_LOCK_DEADLOCK');
+    }
+    state.checked.add(link.tx_id);
+  }
+}
+
+export function rowKeyAttr(
+  type: 'B' | 'N' | 'S',
+  text: string
+): AttributeValue {
+  if (type === 'B') {
+    return { B: Buffer.from(text, 'latin1') };
+  }
+  return type === 'S' ? { S: text } : { N: text };
 }
 
 export function unlockRows(params: UnlockRowsParams): void {
@@ -680,54 +737,7 @@ export async function commitTransaction(
       if (links === undefined) {
         throw new SQLError('ER_LOCK_DEADLOCK');
       }
-      for (const link of links) {
-        if (state.checked.has(link.tx_id)) {
-          continue;
-        }
-        const [row] = await ctx.dynamodb.queryQL({
-          sql: `SELECT tx_id, payload_zstd FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND tx_id = ${link.tx_id}`,
-          consistent: true,
-          limit: 1,
-          signal: ctx.signal,
-        });
-        if (row === undefined) {
-          throw new Error(
-            `mvcc ${MVCC_TABLES.transaction} has no row for tx ${link.tx_id}`
-          );
-        }
-        const decoded = decodePayload(
-          link.tx_id,
-          readAttr(row, MVCC_TABLES.transaction, 'payload_zstd', 'B')
-        );
-        const theirs = decoded.changes;
-        if (decoded.overflow) {
-          for await (const page of ctx.dynamodb.queryQLIter({
-            sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.spill)} WHERE tx_id = ${link.tx_id}`,
-            consistent: true,
-            pageSize: PAGE_SIZE,
-            signal: ctx.signal,
-          })) {
-            for (const item of page) {
-              const bytes = readAttr(
-                item,
-                MVCC_TABLES.spill,
-                'payload_zstd',
-                'B'
-              );
-              theirs.push(...decodePayload(link.tx_id, bytes).changes);
-            }
-          }
-        }
-        const conflict = theirs.some(
-          (change) =>
-            change.kind !== 'row' ||
-            identityIds(targets, change).some((identity) => ours.has(identity))
-        );
-        if (conflict) {
-          throw new SQLError('ER_LOCK_DEADLOCK');
-        }
-        state.checked.add(link.tx_id);
-      }
+      await checkLinks(ctx, state, links, ours, targets);
       if (attempt >= MAX_COMMIT_ATTEMPTS) {
         throw new SQLError({
           code: 'ER_LOCK_DEADLOCK',
@@ -839,7 +849,7 @@ async function sendWithRetry(
   }
 }
 
-async function finishCommit(
+export async function finishCommit(
   ctx: MvccContext,
   state: TxState,
   txId: number,
@@ -890,7 +900,10 @@ async function invalidate(ctx: MvccContext, tx: TxInfo): Promise<void> {
   }
 }
 
-function identityIds(targets: Map<string, Target>, change: Change): string[] {
+export function identityIds(
+  targets: Map<string, Target>,
+  change: Change
+): string[] {
   const target =
     change.kind === 'row' ? targets.get(change.dynamodbTable) : undefined;
   const identity =
@@ -909,7 +922,7 @@ function addJson(item: PayloadItem, key: string, json: string): void {
   item.bytes += Buffer.byteLength(json) + 1;
 }
 
-function httpStatus(err: unknown): number | undefined {
+export function httpStatus(err: unknown): number | undefined {
   const metadata =
     err instanceof Object && '$metadata' in err ? err.$metadata : undefined;
   const status =

@@ -118,9 +118,9 @@ export async function singleDelete(
 }
 
 export async function multipleDelete(
-  _params: MultiDeleteParams
-): Promise<never> {
-  throw new Error('unsupported');
+  params: MultiDeleteParams
+): Promise<AffectedResult> {
+  return delete_.multipleDelete(params);
 }
 
 export async function singleUpdate(

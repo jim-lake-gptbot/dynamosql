@@ -3,12 +3,16 @@ import { zstdCompressSync } from 'node:zlib';
 
 import { SQLError } from '@/error';
 import type { Transaction } from '@/lib/transaction_manager';
+import type { TransactionQLParams } from '@/tools/dynamodb';
 import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
+import { NEVER_ABORT } from '@/tools/never_abort';
 
 import { cellConvert } from '../helpers/cell_convert';
 
 import { findTable, toTableInfo } from './catalog';
+import { identityTargets } from './identity';
+import { endLease, leaseLive } from './reader_lease';
 import {
   MAX_COMMIT_ATTEMPTS,
   MVCC_TABLES,
@@ -23,7 +27,18 @@ import {
   txGuesses,
   walkTxChain,
 } from './storage';
-import { stageStatement } from './transaction';
+import {
+  ITEM_OVERHEAD_BYTES,
+  MAX_PAYLOAD_BYTES,
+  MAX_REQUEST_BYTES,
+  PAYLOAD_OVERHEAD_BYTES,
+  checkLinks,
+  finishCommit,
+  httpStatus,
+  identityIds,
+  stageStatement,
+  txStateFor,
+} from './transaction';
 import {
   decodeDecimalCoefficient,
   doubleFromOrderedBytes,
@@ -33,6 +48,7 @@ import {
 } from './values';
 
 import type { CellRow, CellValue } from '../index';
+import type { Change } from './identity';
 import type {
   EncodedKey,
   EncoderInput,
@@ -141,6 +157,51 @@ export async function startWrite(
   return { snapshot, tx };
 }
 
+function changePayload(entries: PlanEntry[]): string {
+  return `{"overflow":false,"changes":[${entries.map((e) => changeJson(e.kind, e.tableDef, e.dynamodbTable, e.pk, e.values)).join(',')}]}`;
+}
+
+function commitItems(
+  ctx: MvccContext,
+  txUuid: string,
+  tx: number,
+  snapshot: Snapshot,
+  entries: PlanEntry[],
+  payload: Buffer,
+  trailing: string[]
+): TransactionQLParams['list'] {
+  const domain = escapeValue(ctx.session.transactionDomain);
+  const highest = Math.max(snapshot.highest, tx);
+  return [
+    {
+      sql: `INSERT INTO ${escapeIdentifier(MVCC_TABLES.transaction)} VALUE {'tx_domain': ${domain}, 'tx_id': ${tx}, 'tx_uuid': ${escapeValue(txUuid)}, 'last_alive': ${Math.floor(Date.now() / 1000)}, 'parent_tx_id': ${snapshot.head}, 'schema_id': ${snapshot.schemaId}, 'payload_zstd': ?}`,
+      bound: [{ B: payload }],
+    },
+    ...entries.map(({ table, item }) => ({
+      sql: `INSERT INTO ${escapeIdentifier(table)} VALUE {${Object.keys(item)
+        .map((name) => `${escapeValue(name)}: ?`)
+        .join(', ')}}`,
+      bound: Object.values(item),
+    })),
+    {
+      sql: `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${snapshot.head}, highest_committed_tx_id = ${highest}, schema_id = ${snapshot.schemaId} WHERE tx_domain = ${domain} AND head_tx_id = ${snapshot.head} AND highest_committed_tx_id = ${snapshot.highest} AND none_uncommitted_below_tx_id = ${snapshot.floor} AND schema_id = ${snapshot.schemaId} AND ${tx} >= none_uncommitted_below_tx_id`,
+    },
+    ...trailing,
+  ];
+}
+
+async function latestTxId(ctx: MvccContext): Promise<number> {
+  const [latest] = await ctx.dynamodb.queryQL({
+    sql: `SELECT tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} ORDER BY tx_id DESC`,
+    consistent: true,
+    limit: 1,
+    signal: ctx.signal,
+  });
+  return latest === undefined
+    ? 0
+    : readAttr(latest, MVCC_TABLES.transaction, 'tx_id', 'N');
+}
+
 export async function commitWithRetry(
   ctx: MvccContext,
   start: WriteStart,
@@ -159,29 +220,21 @@ export async function commitWithRetry(
     }
     assertItemLimit(messages.verb, plan.entries.length + 2);
     snapshot = plan.snapshot;
-    const payload = `{"overflow":false,"changes":[${plan.entries.map((e) => changeJson(e.kind, e.tableDef, e.dynamodbTable, e.pk, e.values)).join(',')}]}`;
+    const payload = zstdCompressSync(Buffer.from(changePayload(plan.entries)));
     const highest = Math.max(snapshot.highest, tx);
 
     try {
       await ctx.dynamodb.transactionQL(
         {
-          list: [
-            {
-              sql: `INSERT INTO ${escapeIdentifier(MVCC_TABLES.transaction)} VALUE {'tx_domain': ${escapeValue(domain)}, 'tx_id': ${tx}, 'tx_uuid': ${escapeValue(txUuid)}, 'last_alive': ${Math.floor(Date.now() / 1000)}, 'parent_tx_id': ${snapshot.head}, 'schema_id': ${snapshot.schemaId}, 'payload_zstd': ?}`,
-              bound: [{ B: zstdCompressSync(Buffer.from(payload)) }],
-            },
-            ...plan.entries.map(({ table, item }) => ({
-              sql: `INSERT INTO ${escapeIdentifier(table)} VALUE {${Object.keys(
-                item
-              )
-                .map((name) => `${escapeValue(name)}: ?`)
-                .join(', ')}}`,
-              bound: Object.values(item),
-            })),
-            {
-              sql: `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${snapshot.head}, highest_committed_tx_id = ${highest}, schema_id = ${snapshot.schemaId} WHERE tx_domain = ${escapeValue(domain)} AND head_tx_id = ${snapshot.head} AND highest_committed_tx_id = ${snapshot.highest} AND none_uncommitted_below_tx_id = ${snapshot.floor} AND schema_id = ${snapshot.schemaId} AND ${tx} >= none_uncommitted_below_tx_id`,
-            },
-          ],
+          list: commitItems(
+            ctx,
+            txUuid,
+            tx,
+            snapshot,
+            plan.entries,
+            payload,
+            []
+          ),
         },
         ctx.signal
       );
@@ -202,15 +255,8 @@ export async function commitWithRetry(
         codes.includes('TransactionConflict') ||
         codes.includes('DuplicateItem');
       if (!retryable) {
-        const metadata =
-          err instanceof Object && '$metadata' in err
-            ? err.$metadata
-            : undefined;
-        const status =
-          metadata instanceof Object && 'httpStatusCode' in metadata
-            ? metadata.httpStatusCode
-            : undefined;
-        if (typeof status === 'number' && status >= 400 && status < 500) {
+        const status = httpStatus(err);
+        if (status !== undefined && status >= 400 && status < 500) {
           throw err;
         }
         const state = await readSnapshot(ctx, true);
@@ -226,14 +272,9 @@ export async function commitWithRetry(
         rememberTxGuess(ctx, tx);
         return true;
       }
-      const [reloaded, [latest]] = await Promise.all([
+      const [reloaded, transactionHighest] = await Promise.all([
         readSnapshot(ctx, true),
-        ctx.dynamodb.queryQL({
-          sql: `SELECT tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} ORDER BY tx_id DESC`,
-          consistent: true,
-          limit: 1,
-          signal: ctx.signal,
-        }),
+        latestTxId(ctx),
       ]);
       if (reloaded === undefined) {
         throw new Error(`mvcc ${MVCC_TABLES.state} has no row for ${domain}`, {
@@ -241,14 +282,168 @@ export async function commitWithRetry(
         });
       }
       snapshot = reloaded;
-      const transactionHighest =
-        latest === undefined
-          ? 0
-          : readAttr(latest, MVCC_TABLES.transaction, 'tx_id', 'N');
       tx = Math.max(transactionHighest, snapshot.highest) + 1;
     }
   }
   throw new Error(messages.conflict);
+}
+
+export async function commitPinnedWrite(
+  ctx: MvccContext,
+  transaction: Transaction,
+  messages: CommitMessages,
+  planner: CommitPlanner
+): Promise<boolean> {
+  const state = txStateFor(ctx, transaction);
+  if (state.tx !== undefined || state.done || state.fenced) {
+    return stageStatement(ctx, transaction, planner);
+  }
+  const pinned = await state.ready;
+  let tx = Math.max(txGuesses.get(domainKey(ctx)) ?? 0, pinned.highest + 1);
+  const firstPlan = await planner(pinned, tx, 0, new Map());
+  if (firstPlan === undefined || firstPlan.entries.length === 0) {
+    return false;
+  }
+  let plan = firstPlan;
+  const firstPayload = zstdCompressSync(
+    Buffer.from(changePayload(plan.entries))
+  );
+  const itemCount =
+    plan.entries.length + 2 + (state.lease === undefined ? 0 : 1);
+  const itemBytes = plan.entries.reduce(
+    (sum, { item }) =>
+      sum + ITEM_OVERHEAD_BYTES + Buffer.byteLength(JSON.stringify(item)),
+    0
+  );
+  const fits =
+    itemCount <= MAX_TRANSACTION_ITEMS &&
+    firstPayload.byteLength + PAYLOAD_OVERHEAD_BYTES <= MAX_PAYLOAD_BYTES &&
+    firstPayload.byteLength + itemBytes + 2 * ITEM_OVERHEAD_BYTES <=
+      MAX_REQUEST_BYTES;
+  if (!fits) {
+    return stageStatement(ctx, transaction, planner);
+  }
+  const txUuid = randomUUID();
+  const detached: MvccContext = { ...ctx, signal: NEVER_ABORT };
+  const targets = (state.targets ??= identityTargets(pinned.catalog));
+  let observed = pinned;
+
+  for (let attempt = 0; ; attempt++) {
+    ctx.signal.throwIfAborted();
+    const lease = state.lease;
+    if (
+      attempt >= MAX_COMMIT_ATTEMPTS ||
+      tx < observed.floor ||
+      (lease !== undefined && !leaseLive(lease))
+    ) {
+      throw new SQLError('ER_LOCK_DEADLOCK');
+    }
+    const payload = zstdCompressSync(Buffer.from(changePayload(plan.entries)));
+    const trailing =
+      lease === undefined
+        ? []
+        : [
+            `EXISTS(SELECT * FROM ${escapeIdentifier(MVCC_TABLES.readerLease)} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND lease_key = ${escapeValue(lease.key)} AND expires_at > ${Math.floor(Date.now() / 1000)})`,
+          ];
+    const changes: Change[] = [
+      ...plan.entries.map((entry): Change => ({
+        txId: tx,
+        kind: 'row',
+        deleted: entry.kind === 'delete',
+        dynamodbTable: entry.dynamodbTable,
+        pk: entry.pk,
+        values: entry.values,
+      })),
+      ...plan.reads.map((read): Change => ({
+        txId: tx,
+        kind: 'row',
+        deleted: false,
+        dynamodbTable: read.dynamodbTable,
+        pk: read.pk,
+        values: read.values,
+      })),
+    ];
+    const ours = new Set([
+      ...state.reads,
+      ...changes.flatMap((change) => identityIds(targets, change)),
+    ]);
+
+    try {
+      await ctx.dynamodb.transactionQL(
+        {
+          list: commitItems(
+            ctx,
+            txUuid,
+            tx,
+            observed,
+            plan.entries,
+            payload,
+            trailing
+          ),
+        },
+        ctx.signal
+      );
+    } catch (err) {
+      const codes = cancellationCodes(err);
+      if (
+        lease !== undefined &&
+        codes[plan.entries.length + 2] === 'ConditionalCheckFailed'
+      ) {
+        throw new SQLError({ code: 'ER_LOCK_DEADLOCK', cause: err });
+      }
+      if (codes.includes('DuplicateItem')) {
+        tx = Math.max(await latestTxId(ctx), observed.highest) + 1;
+        const replanned = await planner(pinned, tx, attempt, new Map());
+        if (replanned === undefined || replanned.entries.length === 0) {
+          return false;
+        }
+        plan = replanned;
+        continue;
+      }
+      if (
+        codes.includes('TransactionConflict') ||
+        codes[plan.entries.length + 1] === 'ConditionalCheckFailed'
+      ) {
+        const latest = await readSnapshot(ctx, true);
+        if (latest === undefined) {
+          throw new Error(`mvcc ${MVCC_TABLES.state} has no row`, {
+            cause: err,
+          });
+        }
+        if (tx < latest.floor || latest.schemaId !== pinned.schemaId) {
+          throw new SQLError('ER_LOCK_DEADLOCK');
+        }
+        const links = await walkTxChain(ctx, latest, pinned.head, pinned.floor);
+        if (links === undefined) {
+          throw new SQLError('ER_LOCK_DEADLOCK');
+        }
+        await checkLinks(ctx, state, links, ours, targets);
+        observed = latest;
+        continue;
+      }
+      const status = httpStatus(err);
+      if (!ctx.signal.aborted && status !== undefined && status < 500) {
+        throw err;
+      }
+      const settled = await readSnapshot(detached, true);
+      if (
+        settled === undefined ||
+        (await walkTxChain(detached, settled, tx, pinned.floor)) === undefined
+      ) {
+        state.done = true;
+        endLease(state.lease);
+        throw new Error(messages.unresolved, { cause: err });
+      }
+    }
+    await finishCommit(
+      ctx,
+      state,
+      tx,
+      { ...observed, head: tx, highest: Math.max(observed.highest, tx) },
+      { tx_id: tx, parent_tx_id: observed.head, schema_id: observed.schemaId }
+    );
+    return true;
+  }
 }
 
 export async function runWrite(
@@ -305,7 +500,11 @@ export function declaredDataKey(
 ): DataKey {
   const { key, columns: declared, encode } = encoders.primary;
   if (encode === undefined) {
-    throw new Error(`mvcc ${key.name} has no primary encoder`);
+    const rowId = row[key.name];
+    if (rowId?.N === undefined) {
+      throw new Error(`mvcc ${key.name} has no row id in version`);
+    }
+    return { name: key.name, attr: rowId, encoded: BigInt(rowId.N) };
   }
   const [first, ...rest] = declared.map((col) => {
     const value = encoderInput(col, row);

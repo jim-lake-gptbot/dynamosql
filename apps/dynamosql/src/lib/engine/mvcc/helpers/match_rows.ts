@@ -16,6 +16,7 @@ import { declaredDataKey, isEmptyKey } from '../write';
 
 import type { MvccContext, Snapshot, TableEncoders } from '../storage';
 import type { PlanRead } from '../write';
+import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import type { TableDef } from '@dynamodb/mvcc-types';
 import type { ColumnRef, From } from 'node-sql-parser/build/mysql';
 
@@ -24,6 +25,32 @@ const ROW_READ_CONCURRENCY = 16;
 export interface MatchedRow {
   row: CellRow;
   version: ItemRecord;
+}
+
+export interface KeyLookup {
+  name: string;
+  attr: AttributeValue;
+}
+
+export async function readVersions(params: {
+  ctx: MvccContext;
+  signal: AbortSignal;
+  snapshot: Snapshot;
+  table: TableDef;
+  lookups: KeyLookup[];
+}): Promise<(ItemRecord | undefined)[]> {
+  const { ctx, signal, snapshot, table, lookups } = params;
+  const dataTable = escapeIdentifier(`_${table.dynamodb_table}`);
+  return parallelLimit(
+    lookups,
+    ROW_READ_CONCURRENCY,
+    async (lookup): Promise<ItemRecord | undefined> =>
+      firstVisibleVersion(ctx, snapshot, {
+        sql: `SELECT * FROM ${dataTable} WHERE ${escapeIdentifier(lookup.name)} = ? AND TX_ID <= ${snapshot.ownTx ?? snapshot.highest} ORDER BY TX_ID DESC`,
+        bound: [lookup.attr],
+      }),
+    signal
+  );
 }
 
 export async function matchingRows(params: {
@@ -48,7 +75,6 @@ export async function matchingRows(params: {
     where,
     columnRefMap,
   } = params;
-  const dataTable = escapeIdentifier(`_${table.dynamodb_table}`);
   const lookups = keys
     .map((key) => declaredDataKey(encoders, key))
     .filter((lookup) => !isEmptyKey(lookup.attr));
@@ -56,16 +82,13 @@ export async function matchingRows(params: {
     dynamodbTable: table.dynamodb_table,
     pk: { [lookup.name]: lookup.attr },
   }));
-  const versions = await parallelLimit(
+  const versions = await readVersions({
+    ctx,
+    signal,
+    snapshot,
+    table,
     lookups,
-    ROW_READ_CONCURRENCY,
-    async (lookup): Promise<ItemRecord | undefined> =>
-      firstVisibleVersion(ctx, snapshot, {
-        sql: `SELECT * FROM ${dataTable} WHERE ${escapeIdentifier(lookup.name)} = ? AND TX_ID <= ${snapshot.ownTx ?? snapshot.highest} ORDER BY TX_ID DESC`,
-        bound: [lookup.attr],
-      }),
-    signal
-  );
+  });
   const columns = toTableInfo(table).column_list.map((column) => ({
     ...column,
     name_lc: column.name.toLowerCase(),

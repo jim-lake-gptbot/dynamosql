@@ -71,7 +71,11 @@ export async function getRowList(
   params: RowListParams
 ): Promise<RowListResult> {
   const { transaction } = params;
-  if (transaction === null || transaction.autoCommit) {
+  const pinsAutocommit =
+    transaction !== null &&
+    !transaction.readOnly &&
+    params.list.some((from) => params.rowKeyFroms?.has(from) === true);
+  if (transaction === null || (transaction.autoCommit && !pinsAutocommit)) {
     return openRowList(params, undefined);
   }
   const ctx: MvccContext = {
