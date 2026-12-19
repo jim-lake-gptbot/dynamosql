@@ -11,6 +11,7 @@ import { RESTART } from './ast'
 import { TokenStream, isWord, isOp } from './tokens'
 import RESERVED_WORDS from './reserved-words'
 import { isDualPrefix } from './insert'
+import { parseTypeKeyword } from './create-table'
 import { numericLiteral } from './number'
 import { startsWithSelectOption, OBJECT_PROTOTYPE_NAMES } from './constants'
 import { parseExpression, parseAdditive } from './expressions'
@@ -386,6 +387,13 @@ function attachJoinCondition(p: ParseContext, joined: FromNode | GroupNode, join
 // NESTED PATH, EXISTS PATH, ON EMPTY and ON ERROR, and any other type, decline.
 type JsonDataType = Extract<JsonTableColumn, { type: 'column' }>['datatype']
 
+// Column type keywords whose shape comes from parseTypeKeyword. Each was checked on MySQL 8.4 inside
+// JSON_TABLE. Other keywords decline, so Peggy handles them.
+const JSON_TABLE_SHAPED_TYPES: ReadonlySet<string> = new Set([
+  'INT', 'INTEGER', 'BIGINT', 'SMALLINT', 'TINYINT', 'DECIMAL', 'DOUBLE', 'FLOAT',
+  'DATETIME', 'TIME', 'TEXT', 'CHAR', 'BOOL', 'BOOLEAN',
+])
+
 function isPlainString(token: Token | undefined): token is StringToken {
   return token?.kind === 'string' && token.text === `'${token.value}'`
 }
@@ -497,10 +505,7 @@ function parseJsonColumn(p: FastSelectParser): JsonTableColumn | NoMatch {
   const typeToken = p.peekAt(1)
   if (typeToken?.kind !== 'word') return p.fail('json-column-type', typeToken)
   let datatype: JsonDataType
-  if (typeToken.upper === 'INT' && !isOp(p.peekAt(2), '(')) {
-    datatype = { dataType: 'INT', suffix: [] }
-    p.index += 2
-  } else if (typeToken.upper === 'VARCHAR' && isOp(p.peekAt(2), '(')) {
+  if (typeToken.upper === 'VARCHAR' && isOp(p.peekAt(2), '(')) {
     const length = p.peekAt(3)
     if (length?.kind !== 'number' || !/^[1-9][0-9]{0,2}$/.test(length.text) || Number(length.text) > 255) {
       return p.fail('json-column-type', length)
@@ -511,6 +516,17 @@ function parseJsonColumn(p: FastSelectParser): JsonTableColumn | NoMatch {
   } else if (typeToken.upper === 'JSON') {
     datatype = { dataType: 'JSON' }
     p.index += 2
+  } else if (typeToken.upper === 'DATE' && !isOp(p.peekAt(2), '(')) {
+    datatype = { dataType: 'DATE' }
+    p.index += 2
+  } else if (JSON_TABLE_SHAPED_TYPES.has(typeToken.upper)) {
+    // The shape comes from the CREATE TABLE type parser, which matches Peggy's dataType keys.
+    // Only the types in JSON_TABLE_SHAPED_TYPES reach it. Anything else declines.
+    p.index += 2
+    const shaped = parseTypeKeyword(p, typeToken.upper)
+    if (shaped === NO_MATCH) return NO_MATCH
+    if (shaped === null) return p.fail('json-column-type', typeToken)
+    datatype = shaped
   } else {
     return p.fail('json-column-type', typeToken)
   }
@@ -548,9 +564,22 @@ function parseJsonTable(p: FastSelectParser): JsonTableNode['expr'] | NoMatch {
   }
   p.sawJsonTable = true
   p.index += 2
-  const json = p.current()
-  if (!isPlainString(json)) return p.fail('json-table-json', json)
-  p.index += 1
+  // A plain string literal keeps its own shape. Any other document (NULL, a number, a function
+  // call, CAST, a user variable) is an ordinary expression, and the expression parser gives it the
+  // same shape Peggy does. A double-quoted string still declines.
+  const jsonToken = p.current()
+  let json: Expr
+  // isPlainString narrows a false result to "not a StringToken", but a string with escapes is a
+  // StringToken that is not plain, so the kind is tested before the predicate.
+  if (jsonToken?.kind === 'string' || jsonToken?.kind === 'dq') {
+    if (jsonToken.kind === 'dq' || !isPlainString(jsonToken)) return p.fail('json-table-json', jsonToken)
+    json = { type: 'single_quote_string', value: jsonToken.value }
+    p.index += 1
+  } else {
+    const expr = parseExpression(p)
+    if (expr === NO_MATCH) return NO_MATCH
+    json = expr
+  }
   if (!isOp(p.current(), ',')) return p.fail('json-table-json', p.current())
   p.index += 1
   const path = p.current()
@@ -568,7 +597,7 @@ function parseJsonTable(p: FastSelectParser): JsonTableNode['expr'] | NoMatch {
   p.index += 1
   return {
     type: 'json_table',
-    json: { type: 'single_quote_string', value: json.value },
+    json,
     path: { type: 'single_quote_string', value: path.value },
     columns,
   }
@@ -920,12 +949,15 @@ function parseFrom(p: FastSelectParser, inDerived = false, parenClose = false): 
   for (;;) {
     const operator = joinOperatorAt(p)
     if (operator !== null) {
-      if (list.some(isJsonTable)) return p.fail('json-not-last', p.current())
       p.index += operator.width
       const joined = parseJoin(p, operator.join)
       if (joined === NO_MATCH) return NO_MATCH
+      // A JSON_TABLE may only be the left operand of a single join, and nothing may follow it.
+      if (list.some(isJsonTable) && list.length > 1) return p.fail('json-not-last', p.current())
+      // A JSON_TABLE operand joins only one table, a plain table or another JSON_TABLE.
+      if (isJsonTable(joined) && !(list.length === 1 && (isPlainItem(list[0]) || isJsonTable(list[0])))) return p.fail('json-join-context', p.current())
       // A JSON_TABLE operand joins only one plain table, and nothing may follow it.
-      if (isJsonTable(joined) && !(list.length === 1 && isPlainItem(list[0]))) return p.fail('json-join-context', p.current())
+      if (isJsonTable(joined) && !(list.length === 1 && (isPlainItem(list[0]) || isJsonTable(list[0])))) return p.fail('json-join-context', p.current())
       // A derived JOIN operand must be the last item. Peggy's wrapper columnList differs when
       // another join follows it, and that shape is not pinned.
       if (isDerived(joined) && (joinOperatorAt(p) !== null || isOp(p.current(), ','))) {
@@ -970,7 +1002,14 @@ function parseFrom(p: FastSelectParser, inDerived = false, parenClose = false): 
       list.push(derived)
       break
     }
-    if (list.some(isJsonTable) || isJsonTableStart(p)) return p.fail('json-comma', p.current())
+    // A JSON_TABLE may only be followed by a comma and a second JSON_TABLE, and nothing else.
+    if (list.some(isJsonTable) || isJsonTableStart(p)) {
+      if (!(list.length === 1 && isJsonTable(list[0]) && isJsonTableStart(p))) return p.fail('json-comma', p.current())
+      const second = parseJsonFromItem(p, null)
+      if (second === NO_MATCH) return NO_MATCH
+      list.push(second)
+      continue
+    }
     const ref = parseTableRef(p)
     if (ref === NO_MATCH) return NO_MATCH
     list.push(ref)
@@ -1607,6 +1646,7 @@ export function parseParenUnion(input: string): ParenUnionParse | SelectDecline 
     op = 'union distinct'
     next += 1
   }
+  if (isWord(stream.at(next), 'SELECT')) return parseParenBareUnion(stream, first, firstResult, next, op)
   if (!isOp(stream.at(next), '(')) return { decline: { reason: 'paren-union-branch', pos: null, token: null } }
   const second = new FastSelectParser(stream)
   second.index = next + 1
@@ -1658,6 +1698,55 @@ export function parseParenUnion(input: string): ParenUnionParse | SelectDecline 
     ...(limit !== null ? { _limit: limit } : {}),
   } as unknown as SelectAst
   return { tableList: collectTables(chainFrom), columnList: tail.columnList, ast }
+}
+
+// `(SELECT ...) UNION [ALL | DISTINCT] SELECT ...`: a parenthesized first branch and a bare last
+// branch. The first branch keeps its own ORDER BY and LIMIT. The bare branch takes the trailing
+// ORDER BY and LIMIT as its own clauses, and the top node has no `_orderby` or `_limit`. This is
+// the placement Peggy produces. The last branch is not wrapped in parentheses, so it has no
+// `_open_parens` or `_close_parens`.
+function parseParenBareUnion(
+  stream: TokenStream,
+  first: FastSelectParser,
+  firstResult: SelectParse,
+  next: number,
+  op: SetOp,
+): ParenUnionParse | SelectDecline {
+  const second = new FastSelectParser(stream)
+  second.index = next
+  second.chainFrom = firstResult.from ?? []
+  for (const entry of first.columnList) second.addColumnEntry(entry)
+  const secondResult = second.parseSelect()
+  if (secondResult === NO_MATCH) return { decline: second.decline ?? stream.failed }
+  if (!('columnList' in secondResult)) return { decline: { reason: 'paren-union-chain', pos: null, token: null } }
+  if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) return { decline: stream.failed }
+  if (!second.atEnd()) {
+    const token = second.current()
+    return { decline: { reason: 'trailing-token', pos: token ? token.pos : null, token: token ? token.text : null } }
+  }
+  for (const branch of [first, second]) {
+    if (branch.subqueryTables.length > 0 || branch.sawSubquery) return { decline: { reason: 'union-subquery', pos: null, token: null } }
+    if (branch.sawJsonTable) return { decline: { reason: 'union-json-table', pos: null, token: null } }
+  }
+  for (const from of [firstResult.from, secondResult.from]) {
+    if (from !== null && from.some((item) => isDerived(item))) return { decline: { reason: 'union-derived', pos: null, token: null } }
+    if (from !== null && from.some((item) => isGroup(item) && item.odbc_outer_join === true)) {
+      return { decline: { reason: 'union-odbc', pos: null, token: null } }
+    }
+  }
+  const chainFrom = [...(firstResult.from ?? []), ...(secondResult.from ?? [])]
+  const hasAlias = chainFrom.some((item) => !isGroup(item) && !isDerived(item) && !isDual(item) && item.as !== null)
+  if (hasAlias) return { decline: { reason: 'union-alias', pos: null, token: null } }
+  if (secondResult.columnList.some((entry) => entry.split(QSEP)[1] !== 'null')) {
+    return { decline: { reason: 'union-qualifier', pos: null, token: null } }
+  }
+  const ast = {
+    ...selectAst(firstResult),
+    parentheses_symbol: true,
+    _next: selectAst(secondResult),
+    set_op: op,
+  } as unknown as SelectAst
+  return { tableList: collectTables(chainFrom), columnList: secondResult.columnList, ast }
 }
 
 // True when the first non-space character is `(`. Used to route a parenthesized union.

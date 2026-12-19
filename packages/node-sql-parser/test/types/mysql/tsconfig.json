@@ -10,5 +10,5 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true
   },
-  "files": ["./strict-types.check.ts"]
+  "files": ["./strict-types.check.ts", "./value-expr-negative.check.ts", "./types.guard.ts"]
 }

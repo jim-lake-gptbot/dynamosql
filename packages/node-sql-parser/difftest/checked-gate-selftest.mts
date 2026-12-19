@@ -26,8 +26,18 @@ const EXPECTED_CORPUS_CALLS = 25610;
 const EXPECTED_CORPUS_ERRORS = 7;
 
 const pins = loadApprovals(APPROVALS_PATH);
-const corpusPins = pins.filter((pin) => pin.scope === 'corpus');
-const variantPins = pins.filter((pin) => pin.scope === 'variant');
+// Entries written by difftest/ctas-empty-tail-approvals.mts carry an R1 or R2 reason. Every other
+// entry is a precedence approval. The mutation tests below use the precedence group only.
+const isCtasReason = (reason: string): boolean => reason.startsWith('R1 (') || reason.startsWith('R2 (');
+// TRIM entries carry a T1 or T2 reason (difftest/trim-approvals.mts).
+const isTrimReason = (reason: string): boolean =>
+  reason.startsWith('T1 (') || reason.startsWith('T2 (') || reason.startsWith('Correction 2: TRIM');
+const KNOWN_PRECEDENCE_REASON = /^(Frozen Peggy groups|Dangling \|\|)/;
+const ctasPins = pins.filter((pin) => isCtasReason(pin.reason));
+const trimPins = pins.filter((pin) => isTrimReason(pin.reason));
+const precedencePins = pins.filter((pin) => !isCtasReason(pin.reason) && !isTrimReason(pin.reason));
+const corpusPins = precedencePins.filter((pin) => pin.scope === 'corpus');
+const variantPins = precedencePins.filter((pin) => pin.scope === 'variant');
 
 function observationFor(pin: Approval): Observed {
   const common = { scope: pin.scope, sqlSha256: pin.sqlSha256, options: pin.options };
@@ -69,6 +79,36 @@ test('real pins: corpus and variant observations are all approved', () => {
   assert.equal(variant.approved, 8);
   assert.equal(variant.unexplained, 0);
   assert.equal(variant.passed, true);
+
+  const ctas = checkCorrections('variant', ctasPins.map(observationFor), ctasPins);
+  assert.equal(ctas.raw, 413);
+  assert.equal(ctas.approved, 413);
+  assert.equal(ctas.unexplained, 0);
+  assert.equal(ctas.passed, true);
+});
+
+test('pins split by reason: 1 corpus and 8 variant precedence entries (3 result, 5 error), 413 CTAS variant entries (175 ok to err, 238 err to err), 34 TRIM variant entries (2 T1, 32 T2) and 1 TRIM corpus entry, 457 total', () => {
+  for (const pin of pins) {
+    assert.ok(
+      isCtasReason(pin.reason) || isTrimReason(pin.reason) || KNOWN_PRECEDENCE_REASON.test(pin.reason),
+      `unknown approval reason: ${pin.reason}`,
+    );
+  }
+  assert.equal(pins.length, 457);
+  assert.equal(trimPins.length, 35);
+  assert.equal(trimPins.filter((pin) => pin.reason.startsWith('T1 (')).length, 2);
+  assert.equal(trimPins.filter((pin) => pin.reason.startsWith('T2 (')).length, 32);
+  assert.deepEqual(trimPins.filter((pin) => pin.scope === 'corpus').map((pin) => pin.id), ['expression/function_edge_cases_error.sql#8']);
+  assert.equal(trimPins.filter((pin) => pin.original.ok).length, 3);
+  assert.equal(precedencePins.length, 9);
+  assert.equal(corpusPins.length, 1);
+  assert.equal(corpusPins[0].id, 'expression/operator_logical_alias.sql#15');
+  assert.equal(variantPins.length, 8);
+  assert.equal(variantPins.filter((pin) => pin.original.ok).length, 3);
+  assert.equal(variantPins.filter((pin) => !pin.original.ok).length, 5);
+  assert.equal(ctasPins.length, 413);
+  assert.equal(ctasPins.filter((pin) => pin.original.ok && !pin.corrected.ok).length, 175);
+  assert.equal(ctasPins.filter((pin) => !pin.original.ok && !pin.corrected.ok).length, 238);
 });
 
 test('pins split into 1 corpus entry (grouping) and 8 variant entries (3 result, 5 error)', () => {

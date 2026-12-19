@@ -40,11 +40,38 @@ function pairOf(node: Json, key: string): Pair {
 }
 
 const pins = loadApprovals(APPROVALS_PATH);
-const corpusPins = pins.filter((pin) => pin.scope === 'corpus');
-const variantPins = pins.filter((pin) => pin.scope === 'variant');
-assert.equal(pins.length, 9, 'expected nine approvals');
-assert.equal(corpusPins.length, 1, 'expected one corpus approval');
-assert.equal(variantPins.length, 8, 'expected eight variant approvals');
+// CTAS entries carry an R1 or R2 reason. Every other entry is a precedence approval. The tests below use
+// the precedence group only, as before.
+const isCtasReason = (reason: string): boolean => reason.startsWith('R1 (') || reason.startsWith('R2 (');
+// TRIM entries carry a T1 or T2 reason (difftest/trim-approvals.mts).
+const isTrimReason = (reason: string): boolean =>
+  reason.startsWith('T1 (') || reason.startsWith('T2 (') || reason.startsWith('Correction 2: TRIM');
+const KNOWN_PRECEDENCE_REASON = /^(Frozen Peggy groups|Dangling \|\|)/;
+const ctasPins = pins.filter((pin) => isCtasReason(pin.reason));
+const trimPins = pins.filter((pin) => isTrimReason(pin.reason));
+const precedencePins = pins.filter((pin) => !isCtasReason(pin.reason) && !isTrimReason(pin.reason));
+const corpusPins = precedencePins.filter((pin) => pin.scope === 'corpus');
+const variantPins = precedencePins.filter((pin) => pin.scope === 'variant');
+for (const pin of pins) {
+  assert.ok(
+    isCtasReason(pin.reason) || isTrimReason(pin.reason) || KNOWN_PRECEDENCE_REASON.test(pin.reason),
+    `unknown approval reason: ${pin.reason}`,
+  );
+}
+assert.equal(pins.length, 457, 'expected 457 approvals in total');
+assert.equal(trimPins.length, 35, 'expected 35 TRIM approvals (34 variant, 1 corpus)');
+assert.equal(trimPins.filter((pin) => pin.reason.startsWith('T1 (')).length, 2, 'expected 2 TRIM T1 approvals');
+assert.equal(trimPins.filter((pin) => pin.reason.startsWith('T2 (')).length, 32, 'expected 32 TRIM T2 approvals');
+assert.equal(trimPins.filter((pin) => pin.original.ok).length, 3, 'expected 3 TRIM approvals with an accepted baseline');
+assert.deepEqual(trimPins.filter((pin) => pin.scope === 'corpus').map((pin) => pin.id), ['expression/function_edge_cases_error.sql#8'], 'expected one TRIM corpus approval');
+assert.equal(precedencePins.length, 9, 'expected nine precedence approvals');
+assert.equal(corpusPins.length, 1, 'expected one corpus precedence approval');
+assert.equal(variantPins.length, 8, 'expected eight variant precedence approvals');
+assert.equal(variantPins.filter((pin) => pin.original.ok).length, 3, 'expected three result precedence approvals');
+assert.equal(variantPins.filter((pin) => !pin.original.ok).length, 5, 'expected five error precedence approvals');
+assert.equal(ctasPins.length, 413, 'expected 413 CTAS approvals');
+assert.equal(ctasPins.filter((pin) => pin.original.ok && !pin.corrected.ok).length, 175, 'expected 175 ok to err CTAS approvals');
+assert.equal(ctasPins.filter((pin) => !pin.original.ok && !pin.corrected.ok).length, 238, 'expected 238 err to err CTAS approvals');
 
 function observationFor(pin: Approval, candidate: Approval['corrected'] = pin.corrected): Observed {
   const common = { scope: pin.scope, sqlSha256: pin.sqlSha256, options: pin.options };

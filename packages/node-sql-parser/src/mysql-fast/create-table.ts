@@ -39,11 +39,20 @@ import { isOp, isWord } from './tokens'
 //   time     bare, or (n). Suffix is null, and the sized form has no scale key.
 //   year     bare, or (n). Suffix is absent when bare and not unsigned, else ['UNSIGNED'] or [].
 //   list     (value, ...). Only ENUM and SET use it. No suffix.
-type Sizing = 'int' | 'decimal' | 'numeric' | 'length' | 'plain' | 'binary' | 'bit' | 'time' | 'year' | 'list' | 'fsp'
+//   double   DOUBLE PRECISION: bare, or (p, s). A size with no scale declines, as Peggy's does.
+//   charsized CHARACTER and NATIONAL CHAR: (n) only. The sized form has no suffix key.
+type Sizing = 'int' | 'decimal' | 'numeric' | 'length' | 'plain' | 'binary' | 'bit' | 'time' | 'year' | 'list' | 'fsp' | 'double' | 'charsized'
 
 interface TypeRule {
   sizing: Sizing
   unsigned: boolean
+  // The dataType Peggy writes, when it differs from the keyword (FIXED writes DECIMAL).
+  output?: string
+  // The dataType for the bare keyword, when it differs from output. Bare CHARACTER is CHAR
+  // in MySQL, so it writes CHAR with no suffix key.
+  bareOutput?: string
+  // True when the keyword needs its size, so the bare form declines.
+  needsSize?: boolean
 }
 
 const TYPE_RULES: ReadonlyMap<string, TypeRule> = new Map<string, TypeRule>([
@@ -55,13 +64,18 @@ const TYPE_RULES: ReadonlyMap<string, TypeRule> = new Map<string, TypeRule>([
   ['DOUBLE', { sizing: 'numeric', unsigned: true }],
   ['REAL', { sizing: 'numeric', unsigned: true }],
   ['SERIAL', { sizing: 'numeric', unsigned: true }],
-  ['TINYINT', { sizing: 'numeric', unsigned: false }],
-  ['SMALLINT', { sizing: 'numeric', unsigned: false }],
-  ['MEDIUMINT', { sizing: 'numeric', unsigned: false }],
-  ['INTEGER', { sizing: 'numeric', unsigned: false }],
+  ['TINYINT', { sizing: 'numeric', unsigned: true }],
+  ['SMALLINT', { sizing: 'numeric', unsigned: true }],
+  ['MEDIUMINT', { sizing: 'numeric', unsigned: true }],
+  ['INTEGER', { sizing: 'numeric', unsigned: true }],
+  ['FIXED', { sizing: 'decimal', unsigned: true, output: 'DECIMAL' }],
+  ['DOUBLE PRECISION', { sizing: 'double', unsigned: true }],
   ['FLOAT', { sizing: 'numeric', unsigned: false }],
   ['VARCHAR', { sizing: 'length', unsigned: false }],
   ['CHAR', { sizing: 'length', unsigned: false }],
+  ['CHARACTER', { sizing: 'charsized', unsigned: false, output: 'CHAR', bareOutput: 'CHAR' }],
+  ['NATIONAL CHAR', { sizing: 'charsized', unsigned: false, output: 'CHAR', needsSize: true }],
+  ['CHARACTER VARYING', { sizing: 'length', unsigned: false, needsSize: true }],
   ['VARBINARY', { sizing: 'binary', unsigned: false }],
   ['BINARY', { sizing: 'binary', unsigned: false }],
   ['BIT', { sizing: 'bit', unsigned: false }],
@@ -84,6 +98,9 @@ const TYPE_RULES: ReadonlyMap<string, TypeRule> = new Map<string, TypeRule>([
   ['BOOLEAN', { sizing: 'plain', unsigned: false }],
   ['BOOL', { sizing: 'plain', unsigned: false }],
 ])
+
+// Type keywords written as two words. parseColumn reads the second word only for these pairs.
+const TWO_WORD_TYPES: ReadonlySet<string> = new Set(['DOUBLE PRECISION', 'CHARACTER VARYING', 'NATIONAL CHAR'])
 
 // Longer digit runs decline, so the length stays an exact JavaScript number.
 const MAX_SIZE_DIGITS = 9
@@ -124,7 +141,7 @@ function parseSize(
   if (length === NO_MATCH) return NO_MATCH
   let scale: number | null = null
   if (isOp(p.current(), ',')) {
-    if (rule.sizing !== 'decimal') return p.fail('type-size', p.current())
+    if (rule.sizing !== 'decimal' && rule.sizing !== 'double') return p.fail('type-size', p.current())
     p.index += 1
     const parsedScale = sizeDigits(p)
     if (parsedScale === NO_MATCH) return NO_MATCH
@@ -160,6 +177,7 @@ function parseValueList(p: ParseContext, upper: string): CreateNode | NoMatch {
 // Builds the data type node for the keyword just read as `upper`.
 function parseDataType(p: ParseContext, upper: string, rule: TypeRule): CreateNode | NoMatch {
   if (rule.sizing === 'list') return parseValueList(p, upper)
+  const name = rule.output ?? upper
   const size = parseSize(p, rule)
   if (size === NO_MATCH) return NO_MATCH
   let unsigned = false
@@ -170,30 +188,47 @@ function parseDataType(p: ParseContext, upper: string, rule: TypeRule): CreateNo
   }
   const suffix = unsigned ? ['UNSIGNED'] : []
   if (size === null) {
+    if (rule.needsSize) return p.fail('type-size', p.current())
+    if (rule.bareOutput !== undefined) return { dataType: rule.bareOutput }
     if (rule.sizing === 'plain' || rule.sizing === 'length' || rule.sizing === 'binary' || rule.sizing === 'fsp') {
-      return { dataType: upper }
+      return { dataType: name }
     }
-    if (rule.sizing === 'time') return { dataType: upper, suffix: null }
-    if (rule.sizing === 'year' && !unsigned) return { dataType: upper }
-    return { dataType: upper, suffix }
+    if (rule.sizing === 'time') return { dataType: name, suffix: null }
+    if (rule.sizing === 'year' && !unsigned) return { dataType: name }
+    return { dataType: name, suffix }
+  }
+  // DOUBLE PRECISION takes (p, s) only, as Peggy's grammar does.
+  if (rule.sizing === 'double' && size.scale === null) return p.fail('type-size', p.current())
+  if (rule.sizing === 'charsized') {
+    if (unsigned) return p.fail('type-suffix', p.current())
+    return { dataType: name, length: size.length, parentheses: true }
   }
   if (rule.sizing === 'length') {
     if (unsigned) return p.fail('type-suffix', p.current())
-    return { dataType: upper, length: size.length, parentheses: true, suffix: null }
+    return { dataType: name, length: size.length, parentheses: true, suffix: null }
   }
   if (rule.sizing === 'time') {
-    return { dataType: upper, length: size.length, parentheses: true, suffix: null }
+    return { dataType: name, length: size.length, parentheses: true, suffix: null }
   }
   if (rule.sizing === 'binary' || rule.sizing === 'fsp') {
-    return { dataType: upper, length: size.length, parentheses: true, suffix: [] }
+    return { dataType: name, length: size.length, parentheses: true, suffix: [] }
   }
   if (rule.sizing === 'bit') {
-    return { dataType: upper, length: size.length, scale: null, parentheses: true, suffix: [] }
+    return { dataType: name, length: size.length, scale: null, parentheses: true, suffix: [] }
   }
   if (rule.sizing === 'year') {
-    return { dataType: upper, length: size.length, parentheses: true, suffix }
+    return { dataType: name, length: size.length, parentheses: true, suffix }
   }
-  return { dataType: upper, length: size.length, scale: size.scale, parentheses: true, suffix }
+  return { dataType: name, length: size.length, scale: size.scale, parentheses: true, suffix }
+}
+
+// The data type for a type keyword that the caller has already consumed, with the same shape Peggy
+// gives it in CREATE TABLE. Returns null when the keyword is not a known type. Lists (ENUM, SET)
+// are not types for this use and also return null.
+export function parseTypeKeyword(p: ParseContext, upper: string): CreateNode | NoMatch | null {
+  const rule = TYPE_RULES.get(upper)
+  if (rule === undefined || rule.sizing === 'list') return null
+  return parseDataType(p, upper, rule)
 }
 
 // A bare word that can name a character set or collation: not reserved, and kept in the case it
@@ -404,10 +439,22 @@ export function parseColumn(p: ParseContext, inAlter = false): CreateNode | NoMa
   p.index += 1
   const typeToken = p.current()
   if (typeToken?.kind !== 'word') return p.fail('column-type', typeToken)
-  const rule = TYPE_RULES.get(typeToken.upper)
+  // Two-word type keywords: DOUBLE PRECISION, CHARACTER VARYING and NATIONAL CHAR. A second word
+  // that does not complete one of them leaves the first word as the keyword.
+  let typeKey = typeToken.upper
+  let width = 1
+  const second = p.peekAt(1)
+  if (second?.kind === 'word') {
+    const pair = `${typeToken.upper} ${second.upper}`
+    if (TWO_WORD_TYPES.has(pair)) {
+      typeKey = pair
+      width = 2
+    }
+  }
+  const rule = TYPE_RULES.get(typeKey)
   if (rule === undefined) return p.fail('column-type', typeToken)
-  p.index += 1
-  const definition = parseDataType(p, typeToken.upper, rule)
+  p.index += width
+  const definition = parseDataType(p, typeKey, rule)
   if (definition === NO_MATCH) return NO_MATCH
   // Peggy adds the select entry before the option expressions, which can name other columns, and
   // the create entry after them.
@@ -558,7 +605,7 @@ function parseTableOption(p: ParseContext): CreateNode | NoMatch {
 }
 
 // Table options separated by optional commas, read to the end of the statement.
-function parseTableOptions(p: ParseContext): CreateNode[] | NoMatch {
+export function parseTableOptions(p: ParseContext): CreateNode[] | NoMatch {
   const options: CreateNode[] = []
   for (;;) {
     const option = parseTableOption(p)

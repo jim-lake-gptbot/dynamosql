@@ -3,18 +3,27 @@
 // Driver:  node --import tsx difftest/peggy-blockers.mts --build <mjs> --routes <route-report.json> --out <dir>
 // Worker:  node --expose-gc --import tsx difftest/peggy-blockers.mts --worker --build <mjs> --ids <json>
 //
+// All three driver arguments are required. Nothing is defaulted. subsets.json is read from the directory
+// that holds --routes. Expected counts come from the route report and the corpus manifest, not from constants.
+//
 // Final routes come only from the release route report (bench/route-report.mts output). Source
 // tryFast (src/mysql-fast.ts, with its diag argument) supplies the first full-fast decline reason,
 // position and token for each occurrence. Final routes are never inferred from tryFast.
 // The AST-only restart reason is not exposed: parseSelectAstOnly returns RESTART and drops the
 // decline, so astReason, astPos and astToken are null in every record.
 //
-// The driver times the fallback IDs (every occurrence that source tryFast declines) on the --build
-// bundle, one uninstrumented worker process, warm-up excluded, a fresh parse per iteration.
+// The driver times the fallback IDs (every occurrence that source tryFast declines whose final route is
+// peggy or ast-only) on the --build bundle, one uninstrumented worker process, warm-up excluded, a fresh
+// parse per iteration.
+//
+// Checks that stop the run with a nonzero exit: build sha256 against the route report and subsets.json,
+// manifest identity, occurrence count, manifest order, duplicate IDs, outcomes, route counts, restart
+// lists, and the source tryFast decline set.
 //
 // Outputs (in --out):
-//   peggy-ids.json   one record per fallback occurrence (final route, restart, full decline, us median)
-//   groups.json      groups by first full-decline reason and by family, sorted by measured ms
+//   peggy-ids.json     one record per fallback occurrence (final route, restart, full decline, us median)
+//   groups.json        groups by first full-decline reason and by family, sorted by measured ms
+//   provenance.json    build, route report and manifest hashes that the measurement used (read by classify-fallbacks.mts)
 // A printed summary covers the checks and the top 15 reason groups.
 
 import { execFileSync } from 'node:child_process';
@@ -25,6 +34,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildCorpusManifest, readFrozenIdentity } from '../bench/manifest.mjs';
 
 type Route = 'ast-only' | 'full' | 'peggy' | 'exception';
+const ROUTES: readonly Route[] = ['ast-only', 'full', 'peggy', 'exception'];
 
 interface Occurrence {
   id: string;
@@ -44,11 +54,17 @@ interface RouteReport {
   calls: number;
   distinctSql: number;
   routeCounts: Record<string, number>;
+  restartCounts: Record<string, number>;
   occurrences: Occurrence[];
 }
 interface Subsets {
-  declines: string[];
+  schema: string;
+  manifestIdentitySha256: string;
+  buildSha256: string;
+  all: string[];
   hits: string[];
+  declines: string[];
+  restarts: string[];
 }
 interface Diag {
   reason?: string;
@@ -100,32 +116,13 @@ interface Group {
 const SELF = fileURLToPath(import.meta.url);
 const PKG_DIR = path.resolve(path.dirname(SELF), '..');
 const SRC_TRYFAST = path.join(PKG_DIR, 'src', 'mysql-fast.ts');
+const ROUTE_REPORT_SCHEMA = 'node-sql-parser-route-report/v3';
+const SUBSETS_SCHEMA = 'node-sql-parser-route-subsets/v3';
+const PROVENANCE_SCHEMA = 'node-sql-parser-peggy-blockers/v1';
 const OPTS = { database: 'MySQL' };
 const ITERATIONS = 20;
 const WARMUP_PASSES = 3;
 const WORKER_TIMEOUT_MS = 240000;
-
-const EXPECT = {
-  calls: 25610,
-  distinctSql: 23198,
-  ok: 25603,
-  rejected: 7,
-  astOnly: 13941,
-  full: 11180,
-  peggy: 489,
-  peggyDirect: 267,
-  peggyRestart: 222,
-  sourceDeclines: 495,
-};
-// Calls that succeed AST-only although source tryFast declines them in full.
-const SPECIAL_AST_FINALS = [
-  'join/join_on_subquery.sql#36',
-  'join/join_on_subquery.sql#37',
-  'select/derived_table.sql#32',
-  'select/select_list_subquery.sql#11',
-  'select/subquery.sql#43',
-  'select/subquery.sql#44',
-];
 
 const argValue = (name: string): string | null => {
   const at = process.argv.indexOf(name);
@@ -133,7 +130,7 @@ const argValue = (name: string): string | null => {
 };
 const requireArg = (name: string): string => {
   const v = argValue(name);
-  if (!v) throw new Error(`missing required argument ${name} <path>`);
+  if (!v || v.startsWith('--')) throw new Error(`missing required argument ${name} <path>`);
   return v;
 };
 const requireFile = (p: string, label: string): string => {
@@ -182,39 +179,60 @@ async function runDriver(): Promise<void> {
   const subsetsPath = requireFile(path.join(path.dirname(routesPath), 'subsets.json'), 'subsets.json next to --routes');
   mkdirSync(outDir, { recursive: true });
 
-  // Hashes and manifest identity.
+  // Hashes, schemas and manifest identity.
   const buildSha = sha256(readFileSync(buildPath));
+  const routesSha = sha256(readFileSync(routesPath));
   const report = JSON.parse(readFileSync(routesPath, 'utf8')) as RouteReport;
   const subsets = JSON.parse(readFileSync(subsetsPath, 'utf8')) as Subsets;
   const frozenSha = readFrozenIdentity().identitySha256;
   const manifest = buildCorpusManifest();
   check(manifest.identitySha256 === frozenSha, 'corpus manifest does not match bench/manifest.identity.json');
+  check(report.schema === ROUTE_REPORT_SCHEMA, `route report schema is ${report.schema}, expected ${ROUTE_REPORT_SCHEMA}`);
+  check(subsets.schema === SUBSETS_SCHEMA, `subsets.json schema is ${subsets.schema}, expected ${SUBSETS_SCHEMA}`);
   check(report.manifestIdentitySha256 === frozenSha, 'route report manifest identity differs from the frozen identity');
-  check(manifest.totals.distinctSql === EXPECT.distinctSql, `distinct SQL ${manifest.totals.distinctSql}`);
-  check(report.buildSha256 === buildSha, `build sha256 ${buildSha} differs from route report ${report.buildSha256}`);
+  check(subsets.manifestIdentitySha256 === frozenSha, 'subsets.json manifest identity differs from the frozen identity');
+  check(report.buildSha256 === buildSha,
+    `stale route report: build sha256 ${buildSha} differs from route report ${report.buildSha256}`);
   check(report.controlSha256 === buildSha, 'route report control sha256 differs from the build');
+  check(subsets.buildSha256 === buildSha, `subsets.json build sha256 ${subsets.buildSha256} differs from the build ${buildSha}`);
+  check(report.distinctSql === manifest.totals.distinctSql,
+    `route report distinct SQL ${report.distinctSql} differs from the manifest ${manifest.totals.distinctSql}`);
 
-  // Manifest order and multiplicity.
+  // Multiplicity and manifest order.
   const occ = report.occurrences;
-  check(report.calls === EXPECT.calls && occ.length === EXPECT.calls, `expected ${EXPECT.calls} occurrences, got ${occ.length}`);
-  check(manifest.inputs.length === EXPECT.calls, `manifest has ${manifest.inputs.length} inputs`);
-  occ.forEach((o, i) => check(o.id === manifest.inputs[i].id, `manifest order differs at index ${i} (${o.id})`));
-  check(new Set(occ.map((o) => o.id)).size === EXPECT.calls, 'duplicate occurrence IDs in route report');
+  const manifestIds = manifest.inputs.map((x) => x.id);
+  check(manifest.inputs.length === report.calls,
+    `manifest has ${manifest.inputs.length} inputs, route report calls is ${report.calls}`);
+  check(occ.length === report.calls, `route report lists ${occ.length} occurrences, calls is ${report.calls}`);
+  occ.forEach((o, i) => check(o.id === manifestIds[i], `manifest order differs at index ${i} (${o.id})`));
+  check(new Set(occ.map((o) => o.id)).size === occ.length, 'duplicate occurrence IDs in route report');
+  check(JSON.stringify(subsets.all) === JSON.stringify(manifestIds), 'subsets.json "all" is not the manifest order');
   const sqlById = new Map<string, string>(manifest.inputs.map((x) => [x.id, x.sql]));
 
-  // Outcomes and final routes.
+  // Outcomes, routes and restarts, recounted from the occurrences.
   const count = (pred: (o: Occurrence) => boolean): number => occ.filter(pred).length;
-  check(count((o) => o.outcome === 'ok') === EXPECT.ok, 'successes differ from 25,603');
-  check(count((o) => o.outcome === 'rejected') === EXPECT.rejected, 'rejections differ from 7');
-  check(count((o) => o.outcome === 'exception') === 0, 'exceptions present');
+  const okCount = count((o) => o.outcome === 'ok');
+  const rejectedCount = count((o) => o.outcome === 'rejected');
+  check(okCount + rejectedCount === occ.length, `${occ.length - okCount - rejectedCount} occurrences are neither ok nor rejected`);
   check(count((o) => o.outcome === 'rejected' && o.route !== 'peggy') === 0, 'a rejection was not routed to Peggy');
-  check(count((o) => o.route === 'ast-only') === EXPECT.astOnly, 'AST-only finals differ from 13,941');
-  check(count((o) => o.route === 'full') === EXPECT.full, 'full finals differ from 11,180');
-  check(count((o) => o.route === 'peggy') === EXPECT.peggy, 'Peggy finals differ from 489');
-  check(count((o) => o.route === 'peggy' && !o.restart) === EXPECT.peggyDirect, 'direct Peggy finals differ from 267');
-  check(count((o) => o.route === 'peggy' && o.restart) === EXPECT.peggyRestart, 'restarted Peggy finals differ from 222');
-  check(JSON.stringify(subsets.declines.slice().sort()) === JSON.stringify(occ.filter((o) => o.route === 'peggy').map((o) => o.id).sort()),
-    'subsets.json declines differ from the Peggy finals');
+  const routeCount = (r: Route): number => count((o) => o.route === r);
+  for (const r of ROUTES) {
+    check(report.routeCounts[r] === routeCount(r),
+      `routeCounts.${r} is ${report.routeCounts[r]}, occurrences give ${routeCount(r)}`);
+  }
+  const peggyIds = occ.filter((o) => o.route === 'peggy').map((o) => o.id);
+  const restartIds = occ.filter((o) => o.restart).map((o) => o.id);
+  const hitIds = occ.filter((o) => o.route === 'ast-only' || o.route === 'full').map((o) => o.id);
+  const peggyDirect = count((o) => o.route === 'peggy' && !o.restart);
+  const peggyRestart = count((o) => o.route === 'peggy' && o.restart);
+  check(report.restartCounts.peggy === peggyRestart,
+    `restartCounts.peggy is ${report.restartCounts.peggy}, occurrences give ${peggyRestart}`);
+  check(JSON.stringify(subsets.declines) === JSON.stringify(peggyIds),
+    'subsets.json declines differ from the Peggy finals in manifest order');
+  check(JSON.stringify(subsets.restarts) === JSON.stringify(restartIds),
+    'subsets.json restarts differ from the restart occurrences in manifest order');
+  check(JSON.stringify(subsets.hits) === JSON.stringify(hitIds),
+    'subsets.json hits differ from the AST-only and full finals in manifest order');
 
   // Source full-fast declines, from the same revision (src/mysql-fast.ts).
   const src = (await import(pathToFileURL(SRC_TRYFAST).href)) as SourceTryFast;
@@ -225,19 +243,14 @@ async function runDriver(): Promise<void> {
     const diag: Diag = {};
     if (src.tryFast(sql, undefined, diag) === src.UNSUPPORTED) fallbacks.push({ occ: o, sql, diag });
   }
-  check(fallbacks.length === EXPECT.sourceDeclines, `source tryFast declines ${fallbacks.length}, expected ${EXPECT.sourceDeclines}`);
-  const expectedDeclined = new Set<string>([
-    ...occ.filter((o) => o.route === 'peggy').map((o) => o.id),
-    ...SPECIAL_AST_FINALS,
-  ]);
-  const declinedIds = new Set(fallbacks.map((f) => f.occ.id));
-  check(declinedIds.size === expectedDeclined.size && [...declinedIds].every((id) => expectedDeclined.has(id)),
-    'source declines are not exactly the Peggy finals plus the six AST-only specials');
-  for (const id of SPECIAL_AST_FINALS) {
-    const o = occ.find((x) => x.id === id);
-    check(o !== undefined && o.route === 'ast-only', `${id} is not an AST-only final`);
+  for (const f of fallbacks) {
+    check(f.occ.route === 'peggy' || f.occ.route === 'ast-only',
+      `${f.occ.id} is declined by source tryFast but its final route is ${f.occ.route}`);
+    check(typeof f.diag.reason === 'string' && f.diag.reason.length > 0, `no full decline reason for ${f.occ.id}`);
   }
-  for (const f of fallbacks) check(typeof f.diag.reason === 'string' && f.diag.reason.length > 0, `no full decline reason for ${f.occ.id}`);
+  const declinedIds = new Set(fallbacks.map((f) => f.occ.id));
+  for (const id of peggyIds) check(declinedIds.has(id), `Peggy final ${id} is accepted by source tryFast`);
+  const astOnlyDeclined = fallbacks.filter((f) => f.occ.route === 'ast-only').map((f) => f.occ.id);
 
   // Measure the fallback IDs on the release build, one worker, warm.
   const idsPath = path.join(outDir, 'peggy-ids-input.json');
@@ -292,13 +305,23 @@ async function runDriver(): Promise<void> {
 
   writeFileSync(path.join(outDir, 'peggy-ids.json'), JSON.stringify(records, null, 1));
   writeFileSync(path.join(outDir, 'groups.json'), JSON.stringify({ byReason, byFamily }, null, 1));
+  writeFileSync(path.join(outDir, 'provenance.json'), JSON.stringify({
+    schema: PROVENANCE_SCHEMA,
+    buildSha256: buildSha,
+    routesSha256: routesSha,
+    manifestIdentitySha256: frozenSha,
+    peggyFinals: peggyIds.length,
+    peggyDirect,
+    peggyRestart,
+    astOnlyDeclined: astOnlyDeclined.length,
+  }, null, 1));
 
   const totalMs = records.reduce((a, r) => a + r.usMedian / 1000, 0);
   const lines: string[] = [];
   lines.push(`build ${buildSha.slice(0, 12)} ${path.basename(buildPath)}, route report ${path.basename(routesPath)}`);
-  lines.push(`checks passed: hashes, manifest identity and order, ${EXPECT.calls} unique IDs, ${EXPECT.ok} ok / ${EXPECT.rejected} rejected`);
-  lines.push(`finals: ast-only ${EXPECT.astOnly}, full ${EXPECT.full}, peggy ${EXPECT.peggy} (direct ${EXPECT.peggyDirect}, restart ${EXPECT.peggyRestart})`);
-  lines.push(`source tryFast declines ${fallbacks.length} = Peggy finals ${EXPECT.peggy} + ${SPECIAL_AST_FINALS.length} AST-only specials`);
+  lines.push(`checks passed: build sha256 and schemas, manifest identity and order, ${occ.length} unique IDs, ${okCount} ok / ${rejectedCount} rejected`);
+  lines.push(`finals: ast-only ${routeCount('ast-only')}, full ${routeCount('full')}, peggy ${peggyIds.length} (direct ${peggyDirect}, restart ${peggyRestart})`);
+  lines.push(`source tryFast declines ${fallbacks.length} = Peggy finals ${peggyIds.length} + AST-only finals declined by source ${astOnlyDeclined.length}`);
   lines.push(`fallback IDs timed ${records.length}, warm release median sum ${totalMs.toFixed(2)} ms per pass`);
   lines.push('');
   lines.push('top 15 groups by measured ms (first full-fast decline reason)');
@@ -307,7 +330,7 @@ async function runDriver(): Promise<void> {
     lines.push(`  ${g.measuredMs.toFixed(3).padStart(8)} ${String(g.calls).padStart(5)} ${String(g.peggyFinal).padStart(6)} ${String(g.astOnlyFinal).padStart(4)} ${String(g.restartCalls).padStart(8)}  ${g.key}`);
   }
   lines.push('');
-  lines.push(`written to ${outDir}: peggy-ids.json, groups.json`);
+  lines.push(`written to ${outDir}: peggy-ids.json, groups.json, provenance.json`);
   console.log(lines.join('\n'));
 }
 

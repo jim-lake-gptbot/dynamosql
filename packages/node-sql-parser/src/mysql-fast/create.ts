@@ -4,12 +4,12 @@ import { ParseContext } from './context'
 import { TokenStream, isOp, isWord } from './tokens'
 import { parseParenSelectAt, parseSelectAt, parseSelectChainAt } from './select'
 import { parseTableName } from './insert'
-import { parseCreateBody } from './create-table'
+import { parseCreateBody, parseTableOptions } from './create-table'
 import type { CreateNode } from './create-table'
 import { parseExpression } from './expressions'
 import { parseCreateDatabase, parseCreateIndex } from './create-db-index'
 import type { CreateDatabaseParse, CreateIndexParse } from './create-db-index'
-import type { DeclineInfo } from './scanner'
+import type { DeclineInfo, Token } from './scanner'
 
 // CREATE TABLE ... AS SELECT for the subset:
 //   CREATE [TEMPORARY] TABLE [IF NOT EXISTS] [db.]tbl [AS] SELECT ...
@@ -73,6 +73,7 @@ function parseCreateStatement(p: ParseContext): CreateParse | NoMatch {
   }
   const name = parseTableName(p)
   if (name === NO_MATCH) return NO_MATCH
+  if (isCtasOptionStart(p.current())) return parseOptionsSelect(p, name, temporary, ifNotExists)
   let asKeyword: CreateAst['as'] = null
   if (isWord(p.current(), 'AS')) {
     asKeyword = 'as'
@@ -87,6 +88,72 @@ function parseCreateStatement(p: ParseContext): CreateParse | NoMatch {
     return NO_MATCH
   }
   return buildCreate(body, name, temporary, ifNotExists, asKeyword, selectAst(body))
+}
+
+// A table option (ENGINE, AUTO_INCREMENT, COMMENT), IGNORE or REPLACE straight after the name starts
+// the no-column-list form: CREATE TABLE t [options] [IGNORE | REPLACE] [AS] SELECT ... Peggy keeps
+// the options as table_options and leaves create_definitions null. AS is read after the options.
+function isCtasOptionStart(token: Token | undefined): boolean {
+  return isWord(token, 'ENGINE') || isWord(token, 'AUTO_INCREMENT') || isWord(token, 'COMMENT') ||
+    isWord(token, 'IGNORE') || isWord(token, 'REPLACE')
+}
+
+function parseOptionsSelect(
+  p: ParseContext,
+  name: { db: string | null, table: string },
+  temporary: CreateAst['temporary'],
+  ifNotExists: CreateAst['if_not_exists'],
+): CreateParse | NoMatch {
+  let tableOptions: CreateAst['table_options'] = null
+  if (!isWord(p.current(), 'IGNORE') && !isWord(p.current(), 'REPLACE')) {
+    const options = parseTableOptions(p)
+    if (options === NO_MATCH) return NO_MATCH
+    tableOptions = options
+  }
+  if (p.atEnd()) return p.fail('create-tail', p.current())
+  let ignoreReplace: CreateAst['ignore_replace'] = null
+  if (isWord(p.current(), 'IGNORE')) {
+    ignoreReplace = 'ignore'
+    p.index += 1
+  } else if (isWord(p.current(), 'REPLACE')) {
+    ignoreReplace = 'replace'
+    p.index += 1
+  }
+  let asKeyword: CreateAst['as'] = null
+  if (isWord(p.current(), 'AS')) {
+    asKeyword = 'as'
+    p.index += 1
+  }
+  if (!isWord(p.current(), 'SELECT')) return p.fail('create-tail', p.current())
+  // Peggy's nested select differs from this path when the select has a subquery or derived table,
+  // so any `( SELECT` in the tail declines, as in parseColumnSelectTail.
+  for (let i = p.index; ; i += 1) {
+    const token = p.stream.at(i)
+    if (token === undefined) break
+    if (isOp(token, '(') && isWord(p.stream.at(i + 1), 'SELECT')) return p.fail('create-tail-subquery', token)
+  }
+  // The select reads to the end of the input, so the statement must end after it.
+  const body = parseSelectChainAt(p.stream, p.index)
+  if ('decline' in body) {
+    if (!p.decline) p.decline = body.decline
+    return NO_MATCH
+  }
+  return {
+    tableList: [...body.tableList, `create::${name.db}::${name.table}`],
+    columnList: body.columnList,
+    ast: {
+      type: 'create',
+      keyword: 'table',
+      temporary,
+      if_not_exists: ifNotExists,
+      table: [{ db: name.db, table: name.table }],
+      ignore_replace: ignoreReplace,
+      as: asKeyword,
+      query_expr: selectAst(body),
+      create_definitions: null,
+      table_options: tableOptions,
+    },
+  }
 }
 
 // CREATE TABLE t [AS] (SELECT ...). Peggy's select node is the plain select node with

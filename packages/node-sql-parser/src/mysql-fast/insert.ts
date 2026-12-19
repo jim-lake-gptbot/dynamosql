@@ -441,10 +441,10 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
     }
   }
   if (OBJECT_PROTOTYPE_NAMES.has(table)) return p.fail('prototype-name', null)
-  // A column reference inside VALUES adds a select:: entry that Peggy rewrites by table alias.
-  // That rewrite is not replayed here, so any such entry declines. This check runs before the
-  // ODKU tail, so the tail's select entries never reach it.
-  if (p.outerColumnEntries > 0) return p.fail('value-column-ref', p.current())
+  // A qualified column reference inside VALUES adds a select:: entry that Peggy rewrites by table
+  // alias. That rewrite is not replayed here, so such an entry declines. An unqualified reference is
+  // kept as written. This check runs before the ODKU tail, so the tail's entries never reach it.
+  if (p.outerQualifiedEntries > 0) return p.fail('value-column-ref', p.current())
   let onDuplicate: OnDuplicateUpdate | null = null
   if (hasTail) {
     const tail = parseOnDuplicate(p, isReplace, rowAlias, [])

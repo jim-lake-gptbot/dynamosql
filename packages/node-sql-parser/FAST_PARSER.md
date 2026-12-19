@@ -59,6 +59,23 @@ node_modules/.bin/tsc --ignoreConfig --noEmit --module esnext --moduleResolution
 
 Repeat the route and blocker analysis with the final build and matching routes. Provide package commands for the new fixture, fast-only and coverage checks. Wire them into verification and record their exact invocations here.
 
+These commands were added in the round after `6fb9a26`. Run them from the package directory.
+
+```bash
+node bench/fixture-manifest.mjs verify                       # fixture manifest (35 files)
+node --import tsx bench/fixture-routes.mts --build build/mysql.mjs --out "$RUN/fixture-routes"
+REPORT="$RUN/fixture-routes/route-report.json" npm run difftest:fixtures
+npm run difftest:fast-only                                   # trap controls and positive fast hits
+npm run coverage:fast -- --timeout 600000                    # V8 coverage through the source map
+node --import tsx difftest/tooling-selftest.mts --build "$RUN/start.mjs" \
+  --routes "$RUN/start-routes/route-report.json"
+node --import tsx difftest/ctas-empty-tail-approvals.mts     # check mode; --write updates approvals
+node --import tsx difftest/trim-approvals.mts
+node --import tsx difftest/trim-corpus-approval.mts
+```
+
+`MYSQL_FAST_ONLY_TRAP=1` makes entry to production Peggy throw `FastOnlyTrap`. The approval scripts read the newest `bench-results/run-*` directory, so run `bench:gates:checked` on the build under review first. To time a build that includes corpus corrections, add `--approved-corrections` to the worker command below. Time the start build without it.
+
 ## Performance experiments
 
 Save a fresh corrected control before each isolated experiment. Profile warm passes separately from timing, allocation sampling, coverage and instrumentation. Attribute scanner, token access, parsing, restarts, metadata, Peggy and GC. Report the fixed mixed workload first.

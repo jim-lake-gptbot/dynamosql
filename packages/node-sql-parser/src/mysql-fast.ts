@@ -441,6 +441,50 @@ function astOnly(input: unknown, parseOptions: unknown, peggyParse: PeggyParser[
   return result && result.ast
 }
 
+// Test-only fast-only trap. When this environment variable is non-empty, every entry into Peggy
+// throws FastOnlyTrap instead of parsing. The check runs only inside the Peggy fallback, so the
+// fast path never reads the environment. Nothing here is exported from the package types or docs.
+const FAST_ONLY_ENV = 'MYSQL_FAST_ONLY_TRAP'
+
+// The source project compiles without Node types, because the bundle also runs outside Node. The
+// environment is read through globalThis, and only on the Peggy path.
+interface ProcessLike { env?: Record<string, string | undefined> }
+function fastOnlyTrapArmed(): boolean {
+  const proc: ProcessLike | undefined = (globalThis as { process?: ProcessLike }).process
+  return Boolean(proc?.env?.[FAST_ONLY_ENV])
+}
+
+export class FastOnlyTrap extends Error {
+  readonly sql: string
+  readonly reason: string
+  readonly pos: number | null
+  readonly token: string | null
+
+  constructor(sql: string, diag: Diag) {
+    super(`fast-only: Peggy entered (${diag.reason ?? 'unknown'})`)
+    this.name = 'FastOnlyTrap'
+    this.sql = sql
+    this.reason = diag.reason ?? 'unknown'
+    this.pos = diag.pos ?? null
+    this.token = diag.token ?? null
+  }
+}
+
+// Wraps the Peggy entry. Re-runs the fast route with a diagnostic to name the decline reason.
+// If the re-run accepts the input, the reason is 'fast-accepted-on-recheck', which points at a
+// route mismatch rather than a real decline.
+function guardPeggy(peggy: PeggyParser['parse']): PeggyParser['parse'] {
+  return function guardedPeggy(input: string, parseOptions?: unknown): unknown {
+    if (fastOnlyTrapArmed()) {
+      const diag: Diag = {}
+      const again = tryFast(input, parseOptions, diag)
+      if (again !== UNSUPPORTED && !diag.reason) diag.reason = 'fast-accepted-on-recheck'
+      throw new FastOnlyTrap(input, diag)
+    }
+    return peggy(input, parseOptions)
+  }
+}
+
 export interface MysqlParse {
   (input: string, parseOptions?: unknown): unknown
   // Internal: the AST-only entry used by Parser.astify. Not part of the public API.
@@ -448,6 +492,7 @@ export interface MysqlParse {
 }
 
 export default function wrapMysql(peggyParse: PeggyParser['parse']): MysqlParse {
+  peggyParse = guardPeggy(peggyParse)
   const parse = function parse(input: string, parseOptions?: unknown): unknown {
     const result = tryFast(input, parseOptions)
     if (result === UNSUPPORTED) return peggyParse(input, parseOptions)

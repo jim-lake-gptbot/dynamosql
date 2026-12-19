@@ -234,6 +234,27 @@ const median = (values) => {
 };
 
 // Reads the baseline oracle meta and returns the per-pass totals every timed pass must reproduce.
+function statementCountOf(outcome) {
+  if (!outcome.ok) return 0;
+  const value = outcome.value;
+  if (Array.isArray(value)) return value.length;
+  if (value !== null && typeof value === 'object' && value.$t === 'arr') return value.e.length;
+  return 1;
+}
+
+function applyCorpusPins(expected) {
+  const doc = JSON.parse(readFileSync(new URL('./approved-corrections.json', import.meta.url), 'utf8'));
+  const pins = doc.approvals.filter((pin) => pin.scope === 'corpus');
+  for (const pin of pins) {
+    if (pin.original.ok) expected.ok -= 1;
+    else expected.error -= 1;
+    if (pin.corrected.ok) expected.ok += 1;
+    else expected.error += 1;
+    expected.statements += statementCountOf(pin.corrected) - statementCountOf(pin.original);
+  }
+  expected.correctedBy = pins.map((pin) => pin.id);
+}
+
 function loadOracleExpectations(manifestIdentitySha256) {
   ensureBaselineOracle();
   const meta = JSON.parse(readFileSync(BASELINE_META_PATH, 'utf8'));
@@ -354,6 +375,10 @@ async function workerMode() {
     const passesPerSample = positiveInt('--passes-per-sample', argAfter('--passes-per-sample'), PROTOCOL.passesPerSample, 1);
     const minSampleMs = positiveInt('--min-sample-ms', argAfter('--min-sample-ms'), PROTOCOL.minSampleMs, 1);
     const expected = loadOracleExpectations(manifest.identitySha256);
+    // --approved-corrections applies every corpus pin in bench/approved-corrections.json to the
+    // expected totals: a pin moves one call from its original outcome to its corrected outcome.
+    // Without the flag the totals are the raw frozen oracle, as before.
+    if (process.argv.includes('--approved-corrections')) applyCorpusPins(expected);
     if (expected.calls !== manifest.inputs.length) {
       throw new Error(`baseline oracle has ${expected.calls} calls, manifest has ${manifest.inputs.length}`);
     }

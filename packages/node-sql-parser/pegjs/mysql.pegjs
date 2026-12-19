@@ -1005,7 +1005,8 @@ create_table_stmt
     pb:table_partition_by? __
     ir:(KW_IGNORE / KW_REPLACE)? __
     as:KW_AS? __
-    qe:set_op_stmt? {
+    qe:set_op_stmt?
+    &{ return qe || (!ir && !as) } {
       if(t) tableList.add(`create::${t.db}::${t.table}`)
       return {
         tableList: Array.from(tableList),
@@ -5402,7 +5403,7 @@ func_call
         ...getLocationObject(),
     }
   }
-  / name:proc_func_name &{ return !reservedFunctionName[name.name[0] && name.name[0].value.toLowerCase()] && !isDateAddFuncName(name) && !isBareCastName(name) } __ LPAREN __ l:or_and_where_expr? __ RPAREN __ bc:over_partition? {
+  / !('trim'i !ident_part LPAREN) name:proc_func_name &{ return !reservedFunctionName[name.name[0] && name.name[0].value.toLowerCase()] && !isDateAddFuncName(name) && !isBareCastName(name) } __ LPAREN __ l:or_and_where_expr? __ RPAREN __ bc:over_partition? {
     if (l && l.type !== 'expr_list') l = { type: 'expr_list', value: [l] }
     if (((name.name[0] && name.name[0].value.toUpperCase() === 'TIMESTAMPDIFF') || (name.name[0] && name.name[0].value.toUpperCase() === 'TIMESTAMPADD')) && l.value && l.value[0]) l.value[0] = { type: 'origin', value: l.value[0].column }
       return {
@@ -6005,6 +6006,20 @@ mysql_character_n_type
     return { dataType: 'CHAR', length: parseInt(l.join(''), 10), parentheses: true }
   }
 
+// MySQL reads a bare CHARACTER as CHAR (char(1)) and rejects CHARACTER VARYING without a length
+// (ERROR 1064). The shared character_string_type writes CHARACTER VARYING for both. This wrapper
+// calls the shared rule once, so the expectations recorded on a failing input are unchanged, and
+// it corrects the result from the matched text.
+mysql_character_string_type
+  = s:mysql_offset t:character_string_type e:mysql_offset
+    &{ return !(t.dataType === 'CHARACTER VARYING' && t.length === undefined && /varying/i.test(input.slice(s, e))) } {
+    if (t.dataType === 'CHARACTER VARYING' && !/varying/i.test(input.slice(s, e))) return { ...t, dataType: 'CHAR' }
+    return t
+  }
+
+mysql_offset
+  = "" { return offset() }
+
 mysql_national_type
   = 'NATIONAL'i !ident_part __ t:(KW_CHAR / KW_CHARACTER / KW_VARCHAR) __ LPAREN __ l:[0-9]+ __ RPAREN {
     return { dataType: t === 'VARCHAR' ? 'VARCHAR' : 'CHAR', length: parseInt(l.join(''), 10), parentheses: true }
@@ -6071,7 +6086,7 @@ data_type
   / mysql_fixed_type
   / mysql_character_n_type
   / mysql_char_byte_type
-  / character_string_type
+  / mysql_character_string_type
   / valid_numeric_type
   / mysql_year_suffix_type
   / mysql_datetime_type

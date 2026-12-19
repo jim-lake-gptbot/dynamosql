@@ -777,6 +777,7 @@ function parseColumnRef(p: ParseContext): ExprResult {
     return { type: 'column_ref', table: null, column, collate }
   }
   if (parts.length === 2) {
+    if (!p.mergingSubquery) p.outerQualifiedEntries += 1
     p.addColumnEntry(`select${QSEP}${escData(parts[0].text)}${QSEP}${escData(column)}`)
     return { type: 'column_ref', table: quotedOrPlain(parts[0]), column, collate }
   }

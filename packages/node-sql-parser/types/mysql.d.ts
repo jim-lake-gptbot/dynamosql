@@ -94,6 +94,8 @@ export interface Values {
   type: "values";
   values: ExprList[];
   prefix?: string;
+  /** Set when the VALUES form is wrapped in parentheses, as in `FROM (VALUES ROW(1)) AS v`. */
+  parentheses?: true;
 }
 
 export interface TableExpr {
@@ -179,14 +181,18 @@ export type LikeEscape = {
   value: StringValue | { type: "null"; value: null };
 };
 
-export interface ValueExpr {
+/** Fields shared by every literal and keyword value node. */
+interface ValueExprCommon {
+  suffix?: { collate?: CollateExpr } | string;
+  escape?: LikeEscape;
+}
+
+/** Value nodes whose payload is always a string. */
+export interface StringValueExpr extends ValueExprCommon {
   type:
     | "single_quote_string"
     | "double_quote_string"
-    | "number"
     | "bigint"
-    | "bool"
-    | "null"
     | "hex_string"
     | "full_hex_string"
     | "bit_string"
@@ -197,10 +203,29 @@ export interface ValueExpr {
     | "star"
     | "origin"
     | "default";
-  value: string | number | boolean | null;
-  suffix?: { collate?: CollateExpr } | string;
-  escape?: LikeEscape;
+  value: string;
 }
+
+/**
+ * Numeric literal. The parser emits a JS number for most literals, and a string for
+ * literals whose spelling must be kept (`0.50`, `0.5E1`).
+ */
+export interface NumberValueExpr extends ValueExprCommon {
+  type: "number";
+  value: number | string;
+}
+
+export interface BoolValueExpr extends ValueExprCommon {
+  type: "bool";
+  value: boolean;
+}
+
+export interface NullValueExpr extends ValueExprCommon {
+  type: "null";
+  value: null;
+}
+
+export type ValueExpr = StringValueExpr | NumberValueExpr | BoolValueExpr | NullValueExpr;
 
 export type StringValue = {
   type: "single_quote_string" | "double_quote_string";
@@ -299,6 +324,9 @@ export type CastTarget =
        * length is a number. Specs assert the exact value.
        */
       dataType: "CHAR" | string;
+      length?: undefined;
+      scale?: undefined;
+      parentheses?: undefined;
       suffix: CastCharsetSuffix[];
       /** Set when the target ends with ARRAY (a multi-valued index cast). Absent otherwise. */
       array_suffix?: true;
@@ -383,6 +411,7 @@ export interface JsonTable {
   json: ExpressionValue;
   path: StringValue;
   columns: JsonTableColumn[];
+  parentheses?: undefined;
 }
 
 export type JsonTableColumn =
@@ -437,6 +466,7 @@ export type Binary = {
   type: "binary_expr";
   escape?: LikeEscape;
   operator: string;
+  op?: undefined;
   /** A bare Interval is produced only as an operand of binary + or -. */
   left: ExpressionValue | ExprList | ExtractFunc | Interval;
   right: ExpressionValue | ExprList | ExtractFunc | Interval;
@@ -712,7 +742,7 @@ export type AlterTablespace = {
   keyword: 'tablespace';
 };
 
-export type AlterColumnPosition = { keyword: string } | { keyword: string; expr: ColumnRef };
+export type AlterColumnPosition = { keyword: string; expr?: undefined } | { keyword: string; expr: ColumnRef };
 
 export type AlterAddColumn = {
   type: 'alter';
@@ -980,6 +1010,7 @@ export type AlterConvertCharset = {
   action: 'convert';
   resource: 'charset';
   keyword: 'charset';
+  symbol?: undefined;
   charset: string;
   collate?: string;
 };
@@ -1156,6 +1187,7 @@ export type IndexType = {
 
 export type IndexOption = {
   type: "key_block_size";
+  keyword?: undefined;
   symbol?: "=" | null;
   expr: NumberValue;
 } | {
@@ -1163,6 +1195,7 @@ export type IndexOption = {
   type: "btree" | "hash";
 } | {
   type: "visible" | "invisible";
+  keyword?: undefined;
   expr: string;
 } | KeywordComment;
 
@@ -1319,7 +1352,7 @@ export interface CreateIndex {
   } | null;
   index: string;
   on_kw?: "on" | null;
-  table?: { db: string | null; table: string }[] | { db: string | null, table: string };
+  table?: { db: string | null; table: string };
   index_columns?: IndexKeyPart[] | null;
   index_type?: "unique" | "fulltext" | "spatial" | null;
   index_options?: (IndexOption | FulltextSpatialIndexOption)[] | null;
@@ -1821,6 +1854,8 @@ export interface Unlock {
 export interface GrantUser {
   name: StringValue | { type: "origin"; value: "current_user" | "current_user()" };
   host: StringValue | null;
+  object_type?: undefined;
+  priv_level?: undefined;
 }
 
 export interface Grant {

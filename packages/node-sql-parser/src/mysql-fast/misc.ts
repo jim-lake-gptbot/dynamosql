@@ -150,13 +150,21 @@ function parseSetName(p: MiscParser): string | NoMatch {
   return token.text
 }
 
-// The value of a SET assignment. ON, OFF and DEFAULT decline.
-function parseSetValue(p: MiscParser): ExprResult {
+// The value of a SET assignment. ON, OFF and DEFAULT are values only when nothing else follows
+// them in the item, so `ON + 1` still goes through the expression parser (and then declines).
+// ON and OFF give a bool node, as Peggy does. DEFAULT gives an origin node with the text 'default'.
+// A user variable target (@x) takes an expression only, so ON and OFF decline there, as Peggy does.
+function parseSetValue(p: MiscParser, userVariable: boolean): ExprResult {
   const token = p.current()
-  if (isWord(token, 'ON') || isWord(token, 'OFF') || isWord(token, 'DEFAULT')) {
-    return p.fail('set-value', token)
-  }
-  return p.parseExpr()
+  const isSetWord = isWord(token, 'ON') || isWord(token, 'OFF') || isWord(token, 'DEFAULT')
+  if (!isSetWord) return p.parseExpr()
+  if (userVariable && !isWord(token, 'DEFAULT')) return p.fail('set-value', token)
+  const next = p.peekAt(1)
+  if (next !== undefined && !isOp(next, ',')) return p.fail('set-value', token)
+  p.index += 1
+  if (token?.kind !== 'word') return p.fail('set-value', token)
+  if (token.upper === 'DEFAULT') return { type: 'origin', value: 'default' } as unknown as Expr
+  return { type: 'bool', value: token.upper === 'ON' }
 }
 
 // `name = expr` or `@name = expr`. The scanner rejects `:=`, so only the `=` symbol reaches this code.
@@ -178,7 +186,7 @@ function parseSetAssign(p: MiscParser, scope: SetScope | null): SetAssign | NoMa
   }
   if (!isOp(p.current(), '=')) return p.fail('set-form', p.current())
   p.index += 1
-  const value = parseSetValue(p)
+  const value = parseSetValue(p, left.prefix === '@')
   if (value === NO_MATCH) return NO_MATCH
   return {
     type: 'assign',

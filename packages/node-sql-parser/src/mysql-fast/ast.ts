@@ -1,6 +1,7 @@
 import type { Binary, Unary, Column, Function as FunctionAst, Var } from '../../types/mysql'
 import type { NumericLiteral } from './number'
 import type { DeclineInfo } from './scanner'
+import type { CreateNode } from './create-table'
 
 // Returned by every method that declines. Null is a valid AST value (NULL
 // literal), so a separate sentinel keeps "declined" distinct from "null".
@@ -329,7 +330,7 @@ export interface GroupNode {
 export interface JsonTableNode {
   expr: {
     type: 'json_table'
-    json: { type: 'single_quote_string', value: string }
+    json: Expr
     path: JsonPath
     columns: JsonTableColumn[]
   }
@@ -354,7 +355,14 @@ export type JsonTableColumn =
   | {
     type: 'column'
     name: string
-    datatype: { dataType: 'INT', suffix: [] } | { dataType: 'VARCHAR', length: number, parentheses: true, suffix: null } | { dataType: 'JSON' }
+    // INT, VARCHAR(n), JSON and DATE are built here. Other JSON_TABLE_SHAPED_TYPES come from the
+    // CREATE TABLE type parser (parseTypeKeyword), which returns its generic node shape.
+    datatype:
+      | { dataType: 'INT', suffix: [] }
+      | { dataType: 'VARCHAR', length: number, parentheses: true, suffix: null }
+      | { dataType: 'JSON' }
+      | { dataType: 'DATE' }
+      | CreateNode
     exists: boolean
     path: JsonPath
     on_empty: JsonOnClause | null

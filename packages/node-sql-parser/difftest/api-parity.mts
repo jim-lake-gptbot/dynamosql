@@ -17,6 +17,8 @@ import { pathToFileURL } from 'node:url'
 import { buildCorpusManifest, readFrozenIdentity } from '../bench/manifest.mjs'
 import { BASELINE_BUILD, CANDIDATE_BUILD } from './build-candidate.mts'
 import { referenceParser } from './nested-projection.mts'
+import { classifyTrim, type TrimRule } from './trim-classifier.mts'
+import type { ErrorSide, Side } from './ctas-empty-tail-classifier.mts'
 
 interface ParserLike {
   parse(sql: string, opt?: unknown): unknown
@@ -95,6 +97,28 @@ const KNOWN_REFERENCE_DIFF = {
   detail: "$.ast.columns.0.expr.operator: '||' != '&&'",
 }
 const knownSeen = new Set<string>()
+
+// TRIM correction, rule T1 only (baseline accepts, candidate rejects an empty or comma argument list).
+// A difference is accepted only when the classifier matches it. Every other difference is recorded.
+const trimCorrected: Record<TrimRule, number> = { T1: 0 }
+const trimCorrectedSql = new Set<string>()
+function toSide(outcome: Outcome): Side {
+  return outcome.ok ? { ok: true } : { ok: false, err: outcome.error as unknown as ErrorSide }
+}
+function trimRuleFor(sql: string, cand: Outcome, ref: Outcome): TrimRule | null {
+  return classifyTrim(sql, toSide(ref), toSide(cand))
+}
+function recordParse(id: string, sql: string, cand: Outcome, ref: Outcome): void {
+  const detail = compareOutcome(cand, ref)
+  if (detail === null) return
+  const rule = trimRuleFor(sql, cand, ref)
+  if (rule === null) {
+    record(id, 'parse-vs-frozen', detail)
+    return
+  }
+  trimCorrected[rule] += 1
+  trimCorrectedSql.add(sql)
+}
 function record(id: string, check: string, detail: string | null): void {
   if (detail === null) return
   if (id === KNOWN_REFERENCE_DIFF.id && check === KNOWN_REFERENCE_DIFF.check && detail === KNOWN_REFERENCE_DIFF.detail) {
@@ -141,7 +165,7 @@ for (const { id, sql } of manifest.inputs) {
     counts.rejections += 1
     record(id, 'astify-vs-parse error', strictDiff(astOut.error, parseOut.error))
   }
-  record(id, 'parse-vs-frozen', compareOutcome(parseOut, refParse(sql)))
+  recordParse(id, sql, parseOut, refParse(sql))
 
   if (parseOut.ok && SELECT_RE.test(sql)) {
     counts.selectSuccesses += 1
@@ -161,6 +185,35 @@ const AST_ONLY_DECLINED = [
   'select/subquery.sql#43',
   'select/subquery.sql#44',
 ]
+
+// The TRIM correction case, checked by hand. The candidate must reject it, and parse() and astify()
+// must return the same error (name, message, location).
+const TRIM_EMPTY_ID = 'expression/function_edge_cases_error.sql#8'
+const trimEmptySql = manifest.inputs.find((x) => x.id === TRIM_EMPTY_ID)?.sql
+assert.equal(trimEmptySql, 'SELECT TRIM("", "") AS result', `${TRIM_EMPTY_ID} text changed`)
+{
+  const candParse = run(() => cand.parse(trimEmptySql, OPT))
+  const candAst = run(() => cand.astify(trimEmptySql, OPT))
+  assert.equal(candParse.ok, false, 'candidate parse must reject TRIM("", "")')
+  assert.equal(candAst.ok, false, 'candidate astify must reject TRIM("", "")')
+  assert.equal(candAst.error.name, candParse.error.name)
+  assert.equal(candAst.error.message, candParse.error.message)
+  assert.deepEqual(candAst.error.location, candParse.error.location)
+  assert.equal(trimRuleFor(trimEmptySql, candParse, refParse(trimEmptySql)), 'T1', 'TRIM("", "") must classify as T1')
+}
+
+// Self-check: mutated differences that the classifier must reject.
+{
+  const acceptedRef: Outcome = { ok: true, value: {} }
+  const rejectedCand: Outcome = {
+    ok: false,
+    error: { name: 'SyntaxError', message: 'x', expected: [], found: null, location: { start: { offset: 12, line: 1, column: 13 }, end: { offset: 12, line: 1, column: 13 } } },
+  }
+  assert.equal(trimRuleFor('SELECT ABS("", "") AS result', rejectedCand, acceptedRef), null, 'non-TRIM SQL must not be accepted')
+  assert.equal(trimRuleFor('SELECT TRIM(a) AS result', rejectedCand, acceptedRef), null, 'TRIM(a) reject must not be accepted')
+  assert.equal(trimRuleFor('SELECT TRIM("", "") AS result', { ok: true, value: {} }, acceptedRef), null, 'accept to accept must not be accepted')
+}
+
 const sqlById = new Map<string, string>(manifest.inputs.map((x) => [x.id, x.sql]))
 for (const id of AST_ONLY_DECLINED) {
   const sql = sqlById.get(id)
@@ -308,6 +361,7 @@ if (!knownSeen.has(KNOWN_REFERENCE_DIFF.id)) {
   mismatches.push({ id: KNOWN_REFERENCE_DIFF.id, check: 'known difference missing', detail: 'expected frozen diff not seen' })
 }
 console.log(`api-parity: known frozen difference seen=${knownSeen.size}`)
+console.log(`corrected: ${trimCorrectedSql.size} (T1 ${trimCorrected.T1})`)
 if (mismatches.length > 0) {
   process.exitCode = 1
 } else {

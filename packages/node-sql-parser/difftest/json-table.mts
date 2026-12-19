@@ -141,14 +141,14 @@ const FALLBACK_SQL = [
   "SELECT * FROM JSON_TABLE(\"[1]\", '$[*]' COLUMNS (v INT PATH '$')) AS jt",
   // EXISTS on a JSON column: not an accepted form.
   "SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v JSON EXISTS PATH '$')) AS jt",
-  // JSON_TABLE as a join operand with a plain table: the fast path declines this position.
-  "SELECT * FROM JSON_TABLE('[{\"a\":1}]', '$[*]' COLUMNS (a INT PATH '$.a')) jt JOIN t USING (a)",
-  // Two JSON_TABLE operands in one join: the fast path joins only one plain table.
-  "SELECT a.v FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) a JOIN JSON_TABLE('[2]', '$[*]' COLUMNS (w INT PATH '$')) b ON a.v = b.w",
+  // JSON_TABLE as the joined operand of a NATURAL JOIN: the fast path declines this position.
+  "SELECT * FROM t NATURAL JOIN JSON_TABLE('[{\"a\":1}]', '$[*]' COLUMNS (a INT PATH '$.a')) jt",
+  // A third join after a JSON_TABLE join: the fast path declines a second join after JSON_TABLE.
+  "SELECT a.v FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) a JOIN JSON_TABLE('[2]', '$[*]' COLUMNS (w INT PATH '$')) b ON a.v = b.w JOIN t ON t.a = a.v",
   // JSON_TABLE inside a derived table.
   "SELECT x.v FROM (SELECT v FROM JSON_TABLE('[3,1,2]', '$[*]' COLUMNS (v INT PATH '$')) t) x",
   // Unsupported column type.
-  "SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v DATE PATH '$')) AS jt",
+  "SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v BIT(4) PATH '$')) AS jt",
 ]
 for (const sql of FALLBACK_SQL) {
   const seen = routeEvents(sql)

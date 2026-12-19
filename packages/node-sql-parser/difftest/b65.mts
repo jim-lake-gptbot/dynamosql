@@ -32,6 +32,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { encodeValue } from '../bench/oracle.mjs'
 import { mismatchWriter } from './mismatch-output.mts'
+import { classifyTrimExtended, type TrimRuleExtended } from './trim-classifier.mts'
+import type { ErrorSide, Side } from './ctas-empty-tail-classifier.mts'
+import assert from 'node:assert/strict'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
@@ -132,6 +135,49 @@ function compare(label: string, base: Outcome, cand: Outcome): Problem | null {
   return { kind: `${label}-outcome`, detail: 'unreachable' }
 }
 
+// TRIM corrections accepted by the shared classifier, keyed by SQL. Counted once per input.
+const correctedSeen = new Map<string, TrimRuleExtended>()
+
+function toSide(outcome: Outcome): Side {
+  return outcome.ok ? { ok: true } : { ok: false, err: outcome.error as unknown as ErrorSide }
+}
+
+// compare, except that a difference the TRIM classifier accepts (T1, T2 or T3) is not a problem.
+function judge(sql: string, label: string, base: Outcome, cand: Outcome): Problem | null {
+  const problem = compare(label, base, cand)
+  if (problem === null) return null
+  const rule = classifyTrimExtended(sql, toSide(base), toSide(cand))
+  if (rule === null) return problem
+  correctedSeen.set(sql, rule)
+  return null
+}
+
+// Checks the classifier against inputs that must not be accepted, and one that must be.
+function selfCheckTrimClassifier(): void {
+  const errSide = (offset: number): Side => ({
+    ok: false,
+    err: {
+      name: 'SyntaxError',
+      message: 'Expected something else',
+      location: { start: { offset, line: 1, column: offset + 1 }, end: { offset, line: 1, column: offset + 1 } },
+      found: null,
+      expected: [{ type: 'literal', text: '(' }],
+    },
+  })
+  const OK: Side = { ok: true }
+  // Positive control: the candidate stops on the ')' of TRIM() and the baseline reads past it.
+  assert.equal(classifyTrimExtended('SELECT TRIM() (1) FROM t', errSide(14), errSide(12)), 'T3')
+  // Not a TRIM call.
+  assert.equal(classifyTrimExtended('SELECT ABS(, a) (1) FROM t', errSide(14), errSide(8)), null)
+  // Candidate error before the TRIM( call.
+  assert.equal(classifyTrimExtended('SELECT a, TRIM() (1) FROM t', errSide(20), errSide(3)), null)
+  // Baseline offset smaller than the candidate offset.
+  assert.equal(classifyTrimExtended('SELECT TRIM() (1) FROM t', errSide(12), errSide(14)), null)
+  // Accepted to rejected on a valid TRIM call. Only T1 covers that, and only for bad argument lists.
+  assert.equal(classifyTrimExtended('SELECT TRIM(a) FROM t', OK, errSide(12)), null)
+}
+selfCheckTrimClassifier()
+
 function mutateResult(value: unknown): void {
   if (!value || typeof value !== 'object') return
   const obj = value as { tableList?: unknown, columnList?: unknown, ast?: unknown }
@@ -155,12 +201,12 @@ function check(caseId: string, family: string, sql: string, deep: boolean, defau
   const basAstify = run(() => baseline.astify(sql, PARSE_OPTS))
   const candParse = run(() => candParser.parse(sql, PARSE_OPTS))
   const candAstify = run(() => candParser.astify(sql, PARSE_OPTS))
-  add(compare('parse', basParse, candParse))
-  add(compare('astify', basAstify, candAstify))
+  add(judge(sql, 'parse', basParse, candParse))
+  add(judge(sql, 'astify', basAstify, candAstify))
 
   if (defaults) {
-    add(compare('parse-default', run(() => baseline.parse(sql, DEFAULT_OPTS)), run(() => candParser.parse(sql, DEFAULT_OPTS))))
-    add(compare('astify-default', run(() => baseline.astify(sql, DEFAULT_OPTS)), run(() => candParser.astify(sql, DEFAULT_OPTS))))
+    add(judge(sql, 'parse-default', run(() => baseline.parse(sql, DEFAULT_OPTS)), run(() => candParser.parse(sql, DEFAULT_OPTS))))
+    add(judge(sql, 'astify-default', run(() => baseline.astify(sql, DEFAULT_OPTS)), run(() => candParser.astify(sql, DEFAULT_OPTS))))
   }
 
   const diag: { reason?: string, pos?: number | null, token?: string | null } = {}
@@ -185,10 +231,10 @@ function check(caseId: string, family: string, sql: string, deep: boolean, defau
     const okBase = run(() => baseline.parse(OK_SQL, PARSE_OPTS))
     add(compare('seq-ok-1', okBase, run(() => candParser.parse(OK_SQL, PARSE_OPTS))))
     const target = run(() => candParser.parse(sql, PARSE_OPTS))
-    add(compare('seq-target', basParse, target))
+    add(judge(sql, 'seq-target', basParse, target))
     if (target.ok) mutateResult(target.value)
     add(compare('seq-ok-2', okBase, run(() => candParser.parse(OK_SQL, PARSE_OPTS))))
-    add(compare('mutation-reparse', basParse, run(() => candParser.parse(sql, PARSE_OPTS))))
+    add(judge(sql, 'mutation-reparse', basParse, run(() => candParser.parse(sql, PARSE_OPTS))))
     if (handled) {
       const victim = run(() => tryFast(sql, FAST_OPTS))
       if (victim.ok) mutateResult(victim.value)
@@ -314,6 +360,7 @@ const CONTROLS: Array<{ family: string, sql: string }> = [
   { family: 'alias', sql: 'SELECT a AS al FROM t' },
   { family: 'where', sql: 'SELECT a FROM t WHERE a' },
   { family: 'in-subquery', sql: 'SELECT a FROM t WHERE a IN (SELECT b FROM u)' },
+  { family: 'insert-column-ref', sql: 'INSERT INTO t (c) VALUES (a)' },
   { family: 'scalar-1', sql: 'SELECT (SELECT a FROM u) FROM t' },
   { family: 'trim-position-extract-json', sql: 'SELECT TRIM(a) FROM t' },
   { family: 'clause', sql: 'SELECT a FROM t ORDER BY a' },
@@ -368,7 +415,8 @@ selected.forEach((item, idx) => {
   record(caseId, item.family, item.sql, check(caseId, item.family, item.sql, idx % 4 === 0, idx % 3 === 0))
 })
 
-// Controls: each must hit the fast path.
+// Controls: each must hit the fast path. Controls that are also compared against Peggy go through
+// check and record, the same path as generated inputs, so the handled result must match the baseline.
 let controlMisses = 0
 for (const control of CONTROLS) {
   const diag: { reason?: string } = {}
@@ -377,6 +425,8 @@ for (const control of CONTROLS) {
   if (!handled) {
     controlMisses += 1
     console.log(`control declined [${control.family}]: ${control.sql} (${out.ok ? diag.reason ?? 'unknown' : 'threw'})`)
+  } else if (control.family === 'insert-column-ref') {
+    record(`control-${control.family}`, control.family, control.sql, check(`control-${control.family}`, control.family, control.sql, true, false))
   }
 }
 
@@ -385,7 +435,7 @@ for (const control of CONTROLS) {
 const EXPECTED_DECLINES: Array<{ sql: string, reason: string }> = [
   { sql: 'SELECT (SELECT a, b FROM u) FROM t', reason: 'scalar-subquery-columns' },
   { sql: 'SELECT (SELECT (a) FROM u) FROM t', reason: 'subquery-paren-first' },
-  { sql: 'INSERT INTO t (c) VALUES (a)', reason: 'value-column-ref' },
+  { sql: 'INSERT INTO t (c) VALUES (t.a)', reason: 'value-column-ref' },
 ]
 let declineMisses = 0
 for (const item of EXPECTED_DECLINES) {
@@ -428,6 +478,9 @@ for (const family of Object.keys(hits).sort()) {
 }
 const totalHandled = Object.values(hits).reduce((sum, h) => sum + h.handled, 0)
 const totalDeclined = Object.values(hits).reduce((sum, h) => sum + h.declined, 0)
+const correctedByRule: Record<TrimRuleExtended, number> = { T1: 0, T2: 0, T3: 0 }
+for (const rule of correctedSeen.values()) correctedByRule[rule] += 1
+console.log(`corrected: ${correctedSeen.size} (T1 ${correctedByRule.T1}, T2 ${correctedByRule.T2}, T3 ${correctedByRule.T3})`)
 console.log(`fast hits: ${totalHandled}, declines: ${totalDeclined}, mismatches: ${mismatches.length}, control misses: ${controlMisses}, family misses: ${familyMisses.length}${familyMisses.length ? ` (${familyMisses.join(', ')})` : ''}`)
 console.log(`elapsed: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`)
 if (mismatches.length > 0 || controlMisses > 0 || familyMisses.length > 0 || declineMisses > 0) process.exit(1)

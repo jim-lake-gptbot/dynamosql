@@ -28,6 +28,9 @@ export abstract class ParseContext {
   dmlSawSubquery: boolean
   // Count of columnList entries that come from the statement's own references, not from a subquery.
   outerColumnEntries: number
+  // Count of the statement's own qualified column references (table.col). Peggy rewrites these
+  // by table alias, so a VALUES list with one of them declines. Unqualified references are kept.
+  outerQualifiedEntries: number
   // True while a subquery's columnList entries are merged into this one.
   mergingSubquery: boolean
 
@@ -42,6 +45,7 @@ export abstract class ParseContext {
     this.dmlSubqueryTables = []
     this.dmlSawSubquery = false
     this.outerColumnEntries = 0
+    this.outerQualifiedEntries = 0
     this.mergingSubquery = false
   }
 

@@ -27,6 +27,9 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { mismatchWriter } from './mismatch-output.mts'
+import assert from 'node:assert/strict'
+import { classifyTrimExtended, type TrimRuleExtended } from './trim-classifier.mts'
+import type { ErrorSide, Side } from './ctas-empty-tail-classifier.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
@@ -159,6 +162,46 @@ function compare(label: string, base: Outcome, cand: Outcome): Problem | null {
   return null
 }
 
+// TRIM correction (T1, T2, T3 from difftest/trim-classifier.mts). A baseline/candidate difference is
+// accepted only when the classifier matches it. Every other difference is a problem.
+const trimCorrectedSql = new Map<string, TrimRuleExtended>()
+function toSide(outcome: Outcome): Side {
+  return outcome.ok ? { ok: true } : { ok: false, err: outcome.error as unknown as ErrorSide }
+}
+function judge(sql: string, label: string, base: Outcome, cand: Outcome): Problem | null {
+  const problem = compare(label, base, cand)
+  if (problem === null) return null
+  const rule = classifyTrimExtended(sql, toSide(base), toSide(cand))
+  if (rule === null) return problem
+  trimCorrectedSql.set(sql, rule)
+  return null
+}
+
+// Self-check: differences the classifier must not accept. Each one is a single mutation of a real
+// TRIM difference, or a non-TRIM statement with the same shape.
+function selfCheckTrimJudge(): void {
+  const okSide: Side = { ok: true }
+  const errSide = (offset: number): Side => ({
+    ok: false,
+    err: {
+      name: 'SyntaxError',
+      message: 'x',
+      location: { start: { offset, line: 1, column: offset + 1 }, end: { offset, line: 1, column: offset + 1 } },
+      found: null,
+      expected: [{ type: 'literal', text: ')' }],
+    },
+  })
+  // Non-TRIM statement, accepted by the baseline and rejected by the candidate.
+  assert.equal(classifyTrimExtended('SELECT ABS(, a) FROM t', okSide, errSide(8)), null, 'non-TRIM accept to reject')
+  // Valid TRIM call, accepted by the baseline and rejected by the candidate.
+  assert.equal(classifyTrimExtended('SELECT TRIM(a) FROM t', okSide, errSide(12)), null, 'valid TRIM accept to reject')
+  // Candidate error before the TRIM( call.
+  assert.equal(classifyTrimExtended('SELECT a, TRIM() (1) FROM t', errSide(20), errSide(3)), null, 'error before TRIM')
+  // Baseline offset smaller than the candidate offset.
+  assert.equal(classifyTrimExtended('SELECT TRIM() (1) FROM t', errSide(12), errSide(14)), null, 'baseline before candidate')
+}
+selfCheckTrimJudge()
+
 function mutateParseResult(value: unknown): void {
   if (!value || typeof value !== 'object') return
   const obj = value as { tableList?: unknown, columnList?: unknown, ast?: unknown }
@@ -180,8 +223,8 @@ function check(sql: string, deep: boolean): { problems: Problem[], fastHit: bool
   const basAstify = run(() => baseline.astify(sql, PARSE_OPTS))
   const candParse = run(() => candParser.parse(sql, PARSE_OPTS))
   const candAstify = run(() => candParser.astify(sql, PARSE_OPTS))
-  add(compare('parse', basParse, candParse))
-  add(compare('astify', basAstify, candAstify))
+  add(judge(sql, 'parse', basParse, candParse))
+  add(judge(sql, 'astify', basAstify, candAstify))
 
   const fastOut = run(() => tryFast(sql, candOpts))
   if (!fastOut.ok) {
@@ -203,17 +246,17 @@ function check(sql: string, deep: boolean): { problems: Problem[], fastHit: bool
   if (deep && basParse.ok) {
     // Success -> failure -> success on the shared candidate instance.
     const first = run(() => candParser.parse(sql, PARSE_OPTS))
-    add(compare('sequence-first', basParse, first))
+    add(judge(sql, 'sequence-first', basParse, first))
     const suffixBase = run(() => baseline.parse(`${sql} FROM (`, PARSE_OPTS))
     const suffixCand = run(() => candParser.parse(`${sql} FROM (`, PARSE_OPTS))
-    add(compare('suffix-parse', suffixBase, suffixCand))
+    add(judge(sql, 'suffix-parse', suffixBase, suffixCand))
     const second = run(() => candParser.parse(sql, PARSE_OPTS))
     add(compare('sequence-second', first, second))
 
     // Mutate a returned object, then parse again.
     const victim = run(() => candParser.parse(sql, PARSE_OPTS))
     if (victim.ok) mutateParseResult(victim.value)
-    add(compare('mutation-reparse', basParse, run(() => candParser.parse(sql, PARSE_OPTS))))
+    add(judge(sql, 'mutation-reparse', basParse, run(() => candParser.parse(sql, PARSE_OPTS))))
     if (fastHit) {
       const fastVictim = run(() => tryFast(sql, candOpts))
       if (fastVictim.ok) mutateParseResult(fastVictim.value)
@@ -385,6 +428,9 @@ console.log(`inputs:              ${inputs.size} (fixed ${fixedCount}, generated
 console.log(`names:               ${ADDED.length} added, ${Object.keys(EXCLUDED).length} excluded`)
 console.log(`deep-checked:        ${deepChecked} (every 4th input: success/failure/success, mutation)`)
 console.log(`total fast hits:     ${totalHits}`)
+const trimCounts = { T1: 0, T2: 0, T3: 0 }
+for (const rule of trimCorrectedSql.values()) trimCounts[rule] += 1
+console.log(`corrected: ${trimCorrectedSql.size} (T1 ${trimCounts.T1}, T2 ${trimCounts.T2}, T3 ${trimCounts.T3})`)
 console.log(`mismatching inputs:  ${failures.length}`)
 console.log(`distinct minimized:  ${minimizedSeen.size}`)
 for (const failure of failures.slice(0, 20)) {
