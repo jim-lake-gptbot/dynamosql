@@ -269,15 +269,16 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 | `SET` with a function call                                  |    ✅     |                                                 |
 | `SET col = DEFAULT`                                         |    ✅     | Memory engine.                                  |
 | Changing a primary key value                                |    ✅     | Memory engine.                                  |
+| `UPDATE changing a primary key column`                      |    ✅     | MVCC engine; `test/mvcc_select/mvcc_boot_multi_update.sql`. |
 | `UPDATE` without `WHERE`                                    |    ❌     |                                                 |
 | `UPDATE IGNORE`                                             |    ✅     |                                                 |
 | `UPDATE LOW_PRIORITY`                                       |    ❌     |                                                 |
 | `UPDATE ... ORDER BY`                                       |    ❌     |                                                 |
 | `UPDATE ... ORDER BY ... LIMIT n`                           |    ✅     |                                                 |
-| Multi-table update with `JOIN ... USING (...)`              |    ✅     |                                                 |
-| Multi-table update with `JOIN ... ON`                       |    ✅     |                                                 |
-| Multi-table update with a derived table as a join source    |    ✅     |                                                 |
-| Comma multi-table update, `UPDATE a, b SET ...`             |    ✅     |                                                 |
+| Multi-table update with `JOIN ... USING (...)`              |    ✅     | MVCC engine; `test/mvcc_select/mvcc_boot_multi_update.sql`. |
+| Multi-table update with `JOIN ... ON`                       |    ✅     | MVCC engine; `test/mvcc_select/mvcc_boot_multi_update.sql`. |
+| Multi-table update with a derived table as a join source    |    ✅     | MVCC engine; `test/mvcc_select/mvcc_boot_multi_update.sql`. |
+| Comma multi-table update, `UPDATE a, b SET ...`             |    ✅     | MVCC engine; `test/mvcc_select/mvcc_boot_multi_update.sql`. |
 | Derived table as the update target, `UPDATE (SELECT ...) s` |    ❌     |                                                 |
 | `WITH cte UPDATE ...`                                       |    ❌     |                                                 |
 | Subquery in `WHERE`                                         |    ✅     | Scalar subqueries. See Subqueries under SELECT. |

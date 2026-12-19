@@ -3,6 +3,7 @@ import { tableIoFor } from '@/lib/perf';
 import * as ddl from './ddl';
 import * as delete_ from './delete';
 import * as insert from './insert';
+import * as multi_update from './multi_update';
 import * as select from './select';
 import { bootstrap } from './storage';
 import {
@@ -134,9 +135,9 @@ export async function singleUpdate(
 }
 
 export async function multipleUpdate(
-  _params: MultiUpdateParams
-): Promise<never> {
-  throw new Error('unsupported');
+  params: MultiUpdateParams
+): Promise<ChangedResult> {
+  return multi_update.multipleUpdate(params);
 }
 
 export async function insertRowList(

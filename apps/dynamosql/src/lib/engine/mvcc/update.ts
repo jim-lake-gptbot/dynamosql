@@ -31,9 +31,9 @@ import type {
 import type { MvccContext } from './storage';
 import type { PlanEntry, PlanRead } from './write';
 
-const CONFLICT_MESSAGE =
+export const CONFLICT_MESSAGE =
   'mvcc update kept conflicting with other commits; retry the statement';
-const UNRESOLVED_MESSAGE =
+export const UNRESOLVED_MESSAGE =
   'mvcc update commit outcome is unresolved; the row may still be updated';
 
 export async function singleUpdate(

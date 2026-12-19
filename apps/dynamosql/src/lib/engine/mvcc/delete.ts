@@ -37,7 +37,7 @@ interface RowDelete {
   reads: PlanRead[];
 }
 
-function deleteRowWrites(
+export function deleteRowWrites(
   table: TableDef,
   snapshot: Snapshot,
   encoders: TableEncoders,
