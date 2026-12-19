@@ -44,6 +44,7 @@ free_unit_specs=(
   test/unit_misc/optimize_memory.test.ts
   test/unit_misc/server_status.test.ts
   test/unit_misc/query_abort.test.ts
+  test/unit_misc/query_stream.test.ts
   test/unit_misc/user_functions.test.ts
   test/unit_misc/wait_for_table_signal.test.ts
 )

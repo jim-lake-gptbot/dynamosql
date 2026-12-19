@@ -135,12 +135,20 @@ export async function getRowList(
             iterator = next[Symbol.asyncIterator]();
             continue;
           }
-          for (
-            let page = await first;
-            page.done !== true;
-            page = await iterator.next()
-          ) {
-            yield page.value;
+          let exhausted = false;
+          try {
+            for (
+              let page = await first;
+              page.done !== true;
+              page = await iterator.next()
+            ) {
+              yield page.value;
+            }
+            exhausted = true;
+          } finally {
+            if (!exhausted) {
+              await iterator.return?.();
+            }
           }
           return;
         }

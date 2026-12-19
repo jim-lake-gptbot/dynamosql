@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
 
 import { logger } from '@dynamosql/shared';
 import { Parser } from 'node-sql-parser/build/mysql';
@@ -41,7 +42,7 @@ import type {
   TypeCast,
 } from './types';
 import type { AST } from 'node-sql-parser/build/mysql';
-import type { Readable, ReadableOptions } from 'node:stream';
+import type { ReadableOptions } from 'node:stream';
 
 const g_parser = new Parser();
 
@@ -101,6 +102,9 @@ export class Query extends EventEmitter {
   private readonly _session: Session;
   private readonly _userSignal: AbortSignal | undefined;
   private readonly _timeout: number | undefined;
+  private readonly _streamAbort = new AbortController();
+  private _readable: Readable | undefined;
+  private _wake: (() => void) | undefined;
 
   readonly sql: string;
   readonly values: string[] | undefined;
@@ -120,8 +124,33 @@ export class Query extends EventEmitter {
     this.nestedTables = params.nestTables ?? false;
   }
   start() {}
-  stream(_options?: ReadableOptions): Readable {
-    throw new SQLError('NOT_IMPLEMENTED');
+  stream(options?: ReadableOptions): Readable {
+    if (this._readable) {
+      return this._readable;
+    }
+    const readable = new Readable({
+      objectMode: true,
+      ...options,
+      read: () => {
+        this._wake?.();
+      },
+      destroy: (err, callback) => {
+        this._streamAbort.abort(new SQLError({ err: 'ER_QUERY_INTERRUPTED' }));
+        this._wake?.();
+        callback(err);
+      },
+    });
+    this._readable = readable;
+    this.on('fields', (fields: FieldInfo[]) => {
+      readable.emit('fields', fields);
+    });
+    this.on('error', (err: unknown) => {
+      readable.destroy(err instanceof Error ? err : undefined);
+    });
+    this.on('end', () => {
+      readable.push(null);
+    });
+    return readable;
   }
 
   async run(): Promise<QueryListResult> {
@@ -130,6 +159,7 @@ export class Query extends EventEmitter {
       [
         this._session.releaseSignal,
         this._userSignal,
+        this._streamAbort.signal,
         timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
       ].filter((source): source is AbortSignal => source !== undefined)
     );
@@ -191,7 +221,9 @@ export class Query extends EventEmitter {
           logger.error('query: deadlock rollback err:', err);
         });
       }
-      this.emit('error', e);
+      if (this.listenerCount('error') > 0) {
+        this.emit('error', e);
+      }
       this.emit('end');
       throw e;
     } finally {
@@ -235,7 +267,23 @@ export class Query extends EventEmitter {
           if (columns) {
             this.emit('fields', columns);
           }
-          if (resultIter) {
+          const readable = this._readable;
+          if (readable && resultIter) {
+            for await (const batch of resultIter) {
+              signal.throwIfAborted();
+              const transformed_batch = this._session.resultObjects
+                ? this._transformResultObject(batch, columns)
+                : this._transformResultArray(batch, columns);
+              for (const row of transformed_batch) {
+                if (!readable.push(row)) {
+                  await new Promise<void>((resolve) => {
+                    this._wake = resolve;
+                  });
+                  signal.throwIfAborted();
+                }
+              }
+            }
+          } else if (resultIter) {
             const has_listener = this.listenerCount('result') > 0;
             if (this._collectResults || has_listener) {
               let transformed_list: unknown[] = [];
@@ -269,6 +317,7 @@ export class Query extends EventEmitter {
               serverStatus: this._session.serverStatus,
             });
             this.emit('result', single);
+            this._readable?.push(single);
             result_list.push(single);
           } else {
             const transformed_list = this._session.resultObjects
@@ -278,6 +327,9 @@ export class Query extends EventEmitter {
               for (const row of transformed_list) {
                 this.emit('result', row);
               }
+            }
+            for (const row of transformed_list) {
+              this._readable?.push(row);
             }
             if (this._collectResults) {
               result_list.push(transformed_list);
