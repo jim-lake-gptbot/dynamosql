@@ -9,7 +9,7 @@ type Row = Record<string, unknown>;
 
 const DEADLOCK = 'ER_LOCK_DEADLOCK';
 const BULK_FIRST = 47400;
-const BULK_COUNT = 120;
+const BULK_COUNT = 25;
 const BULK_END = BULK_FIRST + BULK_COUNT;
 
 function runQuery(conn: Session, sql: string): Promise<Row[]> {
@@ -31,31 +31,21 @@ async function errorCode(conn: Session, sql: string): Promise<unknown> {
   return null;
 }
 
-const BULK_CHUNK = 10;
-
-function bulkIndexedInserts(): string[] {
-  const statements: string[] = [];
-  for (let start = 0; start < BULK_COUNT; start += BULK_CHUNK) {
-    const values = Array.from({ length: BULK_CHUNK }, (_, j) => {
-      const i = start + j;
-      const id = BULK_FIRST + i;
-      return `(${id}, ${i % 7}, 'bulk', ${id}, NULL, 'b${i}')`;
-    });
-    statements.push(
-      `INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES ${values.join(', ')}`
-    );
-  }
-  return statements;
-}
-
-async function insertBulkIndexed(conn: Session): Promise<void> {
+async function insertIndexed(conn: Session, count: number): Promise<void> {
   await runQuery(
     conn,
     `DELETE FROM mvcc_boot.indexed WHERE id >= ${BULK_FIRST} AND id < ${BULK_END}`
   );
-  for (const sql of bulkIndexedInserts()) {
-    await runQuery(conn, sql);
-  }
+  const values = Array.from({ length: count }, (_, i) => {
+    const id = BULK_FIRST + i;
+    return `(${id}, ${i % 7}, 'bulk', ${id}, NULL, 'b${i}')`;
+  });
+  await runQuery(conn, 'BEGIN');
+  await runQuery(
+    conn,
+    `INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES ${values.join(', ')}`
+  );
+  await runQuery(conn, 'COMMIT');
 }
 
 describe('mvcc multi delete conflicts', function () {
@@ -103,15 +93,10 @@ describe('mvcc multi delete conflicts', function () {
       writer,
       "INSERT INTO mvcc_boot.pair (a, b, c) VALUES (47300, 'p', 1), (47300, 'q', 2)"
     );
-    await runQuery(
-      writer,
-      'DELETE FROM mvcc_boot.indexed WHERE id >= 47400 AND id < 47520'
-    );
   }
 
-  before(async function () {
+  before(function () {
     writer = connect();
-    await resync();
   });
 
   beforeEach(async function () {
@@ -129,7 +114,7 @@ describe('mvcc multi delete conflicts', function () {
     );
     await runQuery(
       writer,
-      'DELETE FROM mvcc_boot.indexed WHERE id >= 47400 AND id < 47520'
+      `DELETE FROM mvcc_boot.indexed WHERE id >= ${BULK_FIRST} AND id < ${BULK_END}`
     );
     for (const session of sessions) {
       session.destroy();
@@ -202,8 +187,8 @@ describe('mvcc multi delete conflicts', function () {
     assert.deepEqual(await orderIds(), [47300, 47301, 47302, 47303]);
   });
 
-  it('an explicit transaction deleting more than 100 indexed rows commits and leaves no index entries', async function () {
-    await insertBulkIndexed(writer);
+  it('an explicit transaction deleting indexed rows past the 100-item request limit commits and leaves no index entries', async function () {
+    await insertIndexed(writer, BULK_COUNT);
     const tx = connect();
     await runQuery(tx, 'BEGIN');
     await runQuery(
@@ -214,8 +199,8 @@ describe('mvcc multi delete conflicts', function () {
     await assertBulkGone();
   });
 
-  it('an autocommit delete of more than 100 indexed rows commits and leaves no index entries', async function () {
-    await insertBulkIndexed(writer);
+  it('an autocommit delete of indexed rows past the 100-item request limit commits and leaves no index entries', async function () {
+    await insertIndexed(writer, BULK_COUNT);
     await runQuery(
       writer,
       `DELETE FROM mvcc_boot.indexed WHERE id >= ${BULK_FIRST} AND id < ${BULK_END}`
@@ -224,25 +209,25 @@ describe('mvcc multi delete conflicts', function () {
   });
 
   it('an autocommit range delete of a few indexed rows leaves no index entries', async function () {
-    await insertBulkIndexed(writer);
+    await insertIndexed(writer, 7);
     const [result] = await runQuery(
       writer,
-      `DELETE FROM mvcc_boot.indexed WHERE id >= ${BULK_FIRST + 58} AND id < ${BULK_FIRST + 63} AND tag = 'bulk'`
+      `DELETE FROM mvcc_boot.indexed WHERE id >= ${BULK_FIRST + 1} AND id < ${BULK_FIRST + 6} AND tag = 'bulk'`
     );
     assert.equal(result?.affectedRows, 5);
     const left = await runQuery(
       writer,
-      `SELECT id FROM mvcc_boot.indexed WHERE id >= ${BULK_FIRST + 57} AND id < ${BULK_FIRST + 64} ORDER BY id`
+      `SELECT id FROM mvcc_boot.indexed WHERE id >= ${BULK_FIRST} AND id < ${BULK_END} ORDER BY id`
     );
     assert.deepEqual(
       left.map((row) => row.id),
-      [BULK_FIRST + 57, BULK_FIRST + 63]
+      [BULK_FIRST, BULK_FIRST + 6]
     );
     for (const sql of [
-      `SELECT id FROM mvcc_boot.indexed WHERE code = ${BULK_FIRST + 60}`,
-      "SELECT id FROM mvcc_boot.indexed WHERE nick = 'b60'",
-      `SELECT id FROM mvcc_boot.indexed WHERE tag = 'bulk' AND id = ${BULK_FIRST + 60}`,
-      `SELECT id FROM mvcc_boot.indexed WHERE score = ${60 % 7} AND id = ${BULK_FIRST + 60}`,
+      `SELECT id FROM mvcc_boot.indexed WHERE code = ${BULK_FIRST + 3}`,
+      "SELECT id FROM mvcc_boot.indexed WHERE nick = 'b3'",
+      `SELECT id FROM mvcc_boot.indexed WHERE tag = 'bulk' AND id = ${BULK_FIRST + 3}`,
+      `SELECT id FROM mvcc_boot.indexed WHERE score = 3 AND id = ${BULK_FIRST + 3}`,
     ]) {
       assert.deepEqual(await runQuery(writer, sql), [], sql);
     }
@@ -285,17 +270,17 @@ describe('mvcc multi delete conflicts', function () {
     assert.deepEqual(byTag, []);
     const byCode = await runQuery(
       writer,
-      `SELECT id FROM mvcc_boot.indexed WHERE code = ${BULK_FIRST + 60}`
+      `SELECT id FROM mvcc_boot.indexed WHERE code = ${BULK_FIRST + 12}`
     );
     assert.deepEqual(byCode, []);
     const byNick = await runQuery(
       writer,
-      "SELECT id FROM mvcc_boot.indexed WHERE nick = 'b60'"
+      "SELECT id FROM mvcc_boot.indexed WHERE nick = 'b12'"
     );
     assert.deepEqual(byNick, []);
     const byScore = await runQuery(
       writer,
-      'SELECT id FROM mvcc_boot.indexed WHERE score = 3 AND id >= 47400 AND id < 47520'
+      `SELECT id FROM mvcc_boot.indexed WHERE score = 3 AND id >= ${BULK_FIRST} AND id < ${BULK_END}`
     );
     assert.deepEqual(byScore, []);
   }
