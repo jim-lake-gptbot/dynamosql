@@ -11,7 +11,7 @@ import { convertString, truncateDecimalText } from './sql_conversion';
 
 import type { CellRow, CellValue, ColumnDef, Row } from '../engine';
 import type { CellConvertFlags } from '../engine/helpers/cell_convert';
-import type { From } from 'node-sql-parser/build/mysql';
+import type { ExpressionValue, From } from 'node-sql-parser/build/mysql';
 
 const g_parser = new Parser();
 
@@ -93,17 +93,20 @@ export function statementTimeCell(params: {
   return cellConvert(time, column, convertFlags);
 }
 
+export function defaultExprSql(expr: ExpressionValue): string {
+  return g_parser.exprToSQL(
+    'type' in expr && expr.type === 'binary_expr'
+      ? expr
+      : { ...expr, parentheses: false }
+  );
+}
+
 export function columnDefaultText(
   column: ColumnDef,
   timeZone: string
 ): string | null {
   if (column.defaultExpr !== undefined) {
-    const expr = column.defaultExpr;
-    return g_parser.exprToSQL(
-      'type' in expr && expr.type === 'binary_expr'
-        ? expr
-        : { ...expr, parentheses: false }
-    );
+    return defaultExprSql(column.defaultExpr);
   }
   if (column.defaultNow) {
     return nowText(column);

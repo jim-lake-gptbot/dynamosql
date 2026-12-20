@@ -157,7 +157,7 @@ export async function getTableInfo(
   if (table === undefined) {
     throw new SQLError({ err: 'table_not_found', args: [params.table] });
   }
-  return toTableInfo(table);
+  return toTableInfo(table, params.session.timeZone);
 }
 
 async function runDdl(

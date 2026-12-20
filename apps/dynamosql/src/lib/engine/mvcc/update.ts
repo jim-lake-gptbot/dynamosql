@@ -2,9 +2,12 @@ import { NoSingleOperationError } from '@/error';
 import type { EvaluationState } from '@/lib/expression/evaluate';
 import type { SourceRow } from '@/lib/handler_types';
 import { isDefaultValue, isSelectSubquery } from '@/lib/helpers/ast_helper';
+import { statementTimeCell } from '@/lib/helpers/column_default';
 import { lowerKeys } from '@/lib/helpers/duplicate_update';
 import { evaluateCell } from '@/lib/helpers/run_value';
 import { tableIoFor } from '@/lib/perf';
+
+import { cellValueEqual } from '../helpers/cell_convert';
 
 import { primaryColumnsOf, toTableInfo } from './catalog';
 import { planExactKeys } from './helpers/key_plan';
@@ -147,8 +150,15 @@ export async function singleUpdate(
     const freed = new Set<string>();
     const live = new Set<string>();
     const statement = newStatementState(ordinals);
+    const convertFlags = {
+      strict: session.strictMode,
+      singleRow: true,
+      ignore: isIgnore,
+      timeZone: session.timeZone,
+    };
     for (const { row, version } of matches) {
       const updatedRow: CellRow = { ...row };
+      const assigned = new Set<string>();
       for (const item of set) {
         const column = table.columns.find(
           (col) => col.column_name.toLowerCase() === item.column.toLowerCase()
@@ -171,12 +181,27 @@ export async function singleUpdate(
         if (engineColumn === undefined) {
           throw new NoSingleOperationError();
         }
-        updatedRow[column.column_name] = convertAssigned(raw, engineColumn, {
-          strict: session.strictMode,
-          singleRow: true,
-          ignore: isIgnore,
-          timeZone: session.timeZone,
-        });
+        updatedRow[column.column_name] = convertAssigned(
+          raw,
+          engineColumn,
+          convertFlags
+        );
+        assigned.add(column.column_name);
+      }
+      if (
+        [...assigned].some(
+          (name) => !cellValueEqual(row[name], updatedRow[name])
+        )
+      ) {
+        for (const column of engineColumns) {
+          if (column.onUpdateNow && !assigned.has(column.name)) {
+            updatedRow[column.name] = statementTimeCell({
+              column,
+              session,
+              convertFlags,
+            });
+          }
+        }
       }
       const changed = changedRow(table, version, row, updatedRow);
       if (changed === undefined) {

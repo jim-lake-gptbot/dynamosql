@@ -39,7 +39,22 @@ export interface LiteralDefault {
   value: ColumnValue;
 }
 
-export type ColumnDefault = NoDefault | LiteralDefault;
+export interface NowDefault {
+  kind: 'now';
+}
+
+export interface ExpressionDefault {
+  kind: 'expression';
+  sql: string;
+}
+
+export type ColumnDefault = NoDefault | LiteralDefault | NowDefault | ExpressionDefault;
+
+export interface OnUpdateNow {
+  kind: 'now';
+}
+
+export type OnUpdate = OnUpdateNow;
 
 export interface ColumnDef {
   column_name: string;
@@ -55,6 +70,7 @@ export interface ColumnDef {
   charset: string | null;
   collation: string | null;
   default: ColumnDefault;
+  on_update?: OnUpdate | null;
   comment: string;
 }
 

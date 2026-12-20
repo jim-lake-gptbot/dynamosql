@@ -5,6 +5,7 @@ import {
   getCanonicalBytes,
   getMaxIndexBytes,
 } from '@dynamosql/mvcc-index-encode';
+import { Parser } from 'node-sql-parser/build/mysql';
 
 import { COLLATIONS } from '@/constants/mysql';
 import {
@@ -15,7 +16,10 @@ import {
 import { SQLError } from '@/error';
 import { COLLATION_CHARSET_MAP, charsetName } from '@/lib/helpers/charset';
 import { collationName, getCollation } from '@/lib/helpers/collation';
+import { defaultExprSql } from '@/lib/helpers/column_default';
 import type { KeyDefinition } from '@/tools/dynamodb';
+
+import { cellConvert } from '../helpers/cell_convert';
 
 import type {
   CreateTableParams,
@@ -46,6 +50,8 @@ export interface TablePlan {
   tables: GeneratedTable[];
   catalog: SchemaCatalog;
 }
+
+const g_parser = new Parser();
 
 const DIRECT_MAX_BYTES = 2048;
 const CHARACTER_KEY_LIMIT = 32;
@@ -306,7 +312,14 @@ export function buildTable(
         ? supportedCollation(col.collation ?? params.collation)
         : null;
     let storedDefault: ColumnDefault = { kind: 'none' };
-    if (Buffer.isBuffer(col.default)) {
+    if (col.defaultNow) {
+      storedDefault = { kind: 'now' };
+    } else if (col.defaultExpr !== undefined) {
+      storedDefault = {
+        kind: 'expression',
+        sql: defaultExprSql(col.defaultExpr),
+      };
+    } else if (Buffer.isBuffer(col.default)) {
       storedDefault = {
         kind: 'literal',
         value: { base64: col.default.toString('base64') },
@@ -330,7 +343,12 @@ export function buildTable(
       length: col.length,
       precision: col.precision,
       scale: col.scale,
-      fsp: col.fsp,
+      fsp:
+        mysqlType === 'TIME' ||
+        mysqlType === 'DATETIME' ||
+        mysqlType === 'TIMESTAMP'
+          ? (col.fsp ?? 0)
+          : col.fsp,
       charset:
         columnCollation === null
           ? null
@@ -339,6 +357,7 @@ export function buildTable(
             ),
       collation: columnCollation,
       default: storedDefault,
+      on_update: col.onUpdateNow ? { kind: 'now' } : null,
       comment: col.comment ?? '',
     };
   });
@@ -508,7 +527,7 @@ export function removeTable(
   };
 }
 
-export function toTableInfo(def: TableDef): TableInfo {
+export function toTableInfo(def: TableDef, timeZone = 'UTC'): TableInfo {
   const primary = def.indexes.find(
     (index): index is PrimaryIndexDef => index.index_name === 'PRIMARY'
   );
@@ -524,7 +543,7 @@ export function toTableInfo(def: TableDef): TableInfo {
     column_list: def.columns.map((col): EngineColumnDef => {
       const stored =
         col.default.kind === 'literal' ? col.default.value : undefined;
-      return {
+      const column: EngineColumnDef = {
         name: col.column_name,
         mysqlType: col.mysql_type,
         length: col.length ?? undefined,
@@ -539,8 +558,44 @@ export function toTableInfo(def: TableDef): TableInfo {
           typeof stored === 'object' && stored !== null
             ? Buffer.from(stored.base64, 'base64')
             : stored,
+        defaultNow: col.default.kind === 'now' ? true : undefined,
+        onUpdateNow: col.on_update?.kind === 'now' ? true : undefined,
         comment: col.comment,
       };
+      if (col.default.kind === 'expression') {
+        const ast = g_parser.astify(`SELECT (${col.default.sql})`, {
+          database: 'MySQL',
+        });
+        const statement = Array.isArray(ast) ? ast[0] : ast;
+        const expr =
+          statement?.type === 'select' && Array.isArray(statement.columns)
+            ? statement.columns[0]?.expr
+            : undefined;
+        if (
+          expr === undefined ||
+          !('type' in expr) ||
+          expr.type === 'star' ||
+          expr.type === 'extract' ||
+          expr.type === 'fulltext_search' ||
+          expr.type === 'assign'
+        ) {
+          throw new Error(
+            `stored default expression does not parse: ${col.default.sql}`
+          );
+        }
+        column.defaultExpr = expr;
+      }
+      if (column.default === null) {
+        column.defaultValue = null;
+      } else if (column.default !== undefined) {
+        column.defaultValue = cellConvert(column.default, column, {
+          strict: true,
+          singleRow: true,
+          ignore: false,
+          timeZone,
+        });
+      }
+      return column;
     }),
     indexList: def.indexes
       .filter((index): index is SecondaryIndexDef => 'index_uuid' in index)

@@ -98,7 +98,18 @@ interface LiteralDefault {
     kind: 'literal';
     value: ColumnValue;
 }
-type ColumnDefault = NoDefault | LiteralDefault;
+interface NowDefault {
+    kind: 'now';
+}
+interface ExpressionDefault {
+    kind: 'expression';
+    sql: string;
+}
+type ColumnDefault = NoDefault | LiteralDefault | NowDefault | ExpressionDefault;
+interface OnUpdateNow {
+    kind: 'now';
+}
+type OnUpdate = OnUpdateNow;
 interface ColumnDef {
     column_name: string;
     dynamodb_name: string;
@@ -113,6 +124,7 @@ interface ColumnDef {
     charset: string | null;
     collation: string | null;
     default: ColumnDefault;
+    on_update?: OnUpdate | null;
     comment: string;
 }
 /** The PRIMARY key. Its `dynamodb_name` selects the data partition-key attribute. */
@@ -286,4 +298,4 @@ type HashIndexItem = Record<string, RowAttr> & RowKeyAttrs & {
 };
 type IndexItem = OrderedIndexItem | HashIndexItem;
 
-export type { Base64Value, BinaryAttr, BoolAttr, ChangeTarget, ColumnAttr, ColumnDef, ColumnDefault, ColumnValue, ColumnValues, CreateTableIntent, DatabaseDef, DdlChange, DdlTransactionPayload, DeleteIndexChange, DeleteRowChange, DirectRowKey, DmlChange, DmlTransactionPayload, HashIndexItem, HashIndexTarget, HashKeyRowKey, HiddenRowIdKey, IndexChange, IndexChangeTarget, IndexDef, IndexItem, InsertIndexChange, InsertRowChange, KeyAttr, LiteralDefault, LiveRowItem, MvccAutoIncrementItem, MvccReaderLeaseItem, MvccSchemaItem, MvccSpillItem, MvccStateItem, MvccTransactionItem, MysqlType, NoDefault, NullAttr, NumberAttr, OrderedIndexItem, OrderedIndexTarget, PrimaryIndexDef, PrimaryKey, PrimaryKeyValue, RetireTableIntent, RowAttr, RowChange, RowItem, RowKeyAttrs, RowTombstoneItem, SchemaCatalog, SecondaryIndexDef, SpillPayload, StringAttr, TableDef, TransactionPayload, UpdateIndexChange, UpdateRowChange };
+export type { Base64Value, BinaryAttr, BoolAttr, ChangeTarget, ColumnAttr, ColumnDef, ColumnDefault, ColumnValue, ColumnValues, CreateTableIntent, DatabaseDef, DdlChange, DdlTransactionPayload, DeleteIndexChange, DeleteRowChange, DirectRowKey, DmlChange, DmlTransactionPayload, ExpressionDefault, HashIndexItem, HashIndexTarget, HashKeyRowKey, HiddenRowIdKey, IndexChange, IndexChangeTarget, IndexDef, IndexItem, InsertIndexChange, InsertRowChange, KeyAttr, LiteralDefault, LiveRowItem, MvccAutoIncrementItem, MvccReaderLeaseItem, MvccSchemaItem, MvccSpillItem, MvccStateItem, MvccTransactionItem, MysqlType, NoDefault, NowDefault, NullAttr, NumberAttr, OnUpdate, OnUpdateNow, OrderedIndexItem, OrderedIndexTarget, PrimaryIndexDef, PrimaryKey, PrimaryKeyValue, RetireTableIntent, RowAttr, RowChange, RowItem, RowKeyAttrs, RowTombstoneItem, SchemaCatalog, SecondaryIndexDef, SpillPayload, StringAttr, TableDef, TransactionPayload, UpdateIndexChange, UpdateRowChange };

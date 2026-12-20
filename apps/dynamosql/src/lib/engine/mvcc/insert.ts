@@ -1,4 +1,5 @@
 import { SQLError } from '@/error';
+import { statementTimeCell } from '@/lib/helpers/column_default';
 import { evaluateDuplicateUpdate } from '@/lib/helpers/duplicate_update';
 import { tableIoFor } from '@/lib/perf';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
@@ -488,6 +489,13 @@ export async function insertRowList(
           isIgnore: params.is_ignore,
         });
         const newRow: CellRow = { ...oldRow };
+        const convertFlags = {
+          strict: session.strictMode,
+          singleRow: params.single_row ?? false,
+          ignore: Boolean(params.is_ignore),
+          timeZone: session.timeZone,
+        };
+        const assigned = new Set<string>();
         for (const { column, value } of sets) {
           const engineColumn = engineColumns.find(
             (col) => col.name.toLowerCase() === column.toLowerCase()
@@ -495,12 +503,26 @@ export async function insertRowList(
           if (engineColumn === undefined) {
             throw new SQLError({ err: 'column_not_found', args: [column] });
           }
-          newRow[engineColumn.name] = convertAssigned(value, engineColumn, {
-            strict: session.strictMode,
-            singleRow: params.single_row ?? false,
-            ignore: Boolean(params.is_ignore),
-            timeZone: session.timeZone,
-          });
+          newRow[engineColumn.name] = convertAssigned(
+            value,
+            engineColumn,
+            convertFlags
+          );
+          assigned.add(engineColumn.name);
+        }
+        const assignedChanged = [...assigned].some(
+          (name) => !cellValueEqual(oldRow[name], newRow[name])
+        );
+        if (assignedChanged) {
+          for (const column of engineColumns) {
+            if (column.onUpdateNow && !assigned.has(column.name)) {
+              newRow[column.name] = statementTimeCell({
+                column,
+                session,
+                convertFlags,
+              });
+            }
+          }
         }
         const changed = changedRow(table, first.image.item, oldRow, newRow);
         if (changed === undefined) {

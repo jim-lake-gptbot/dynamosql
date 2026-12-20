@@ -181,6 +181,15 @@ Schemas are immutable and retained. Query the domain's highest `schema_id` desce
 - Use normalized MySQL types, defaults, precision, charset, and collation. Irrelevant parameters are null. Fold ASCII A–Z for identifier lookup; preserve display names. Exclude temporary tables and built-in databases.
 - Every key is in `indexes`: `index_name`, `unique`, and `columns` (SQL column names). PRIMARY is unique; its `dynamodb_name` selects the data partition-key attribute. With no declared PK, PRIMARY has `columns=["DB_ROW_ID"]`. Secondary indexes have `index_uuid`, `dynamodb_table`, and `index_type`, which is `BTREE` for an ordered index or `HASH` for a hash index. [MVCC_HASH_INDEX.md](MVCC_HASH_INDEX.md) controls the PRIMARY partition-key encoding and HASH index encodings. [MVCC_ORDERED_INDEX.md](MVCC_ORDERED_INDEX.md) controls BTREE index encodings.
 - Indexes use full columns and ASC order. PK columns are non-nullable. Physical key changes create new generations. Renames preserve physical names.
+- `default` is `{"kind":"none"}`, `{"kind":"literal","value":...}`, `{"kind":"now"}`, or `{"kind":"expression","sql":"<text>"}`.
+  - `now` is DEFAULT CURRENT_TIMESTAMP, or one of its aliases NOW, LOCALTIME, or LOCALTIMESTAMP. Its precision is the column's `fsp`. Valid only on DATETIME and TIMESTAMP.
+  - `expression` is a parenthesized default. `sql` holds the canonical SQL text without the outer parentheses, and the engine re-parses it. Valid on any column type, including BLOB, TEXT, and JSON.
+- A `literal` default is evaluated once at CREATE or ALTER and must be valid for the column type. BLOB, TEXT, JSON, and geometry columns take no literal default except NULL.
+- `now` and `expression` defaults are never stored in the catalog as values. The engine evaluates them at statement time for each inserted row that omits the column and for each explicit `DEFAULT` in INSERT or UPDATE SET. `now` uses the statement timestamp, so every row of one statement receives the same value. An expression sees the row's other column values, per MySQL rules.
+- `on_update` is absent or `null`, or `{"kind":"now"}` for ON UPDATE CURRENT_TIMESTAMP with precision equal to the column's `fsp`. Valid only on DATETIME and TIMESTAMP.
+- The writer applies `on_update` when an UPDATE, or the update branch of INSERT ... ON DUPLICATE KEY UPDATE, changes at least one column value of the row and the statement does not assign the `on_update` column itself. The value is the statement timestamp at the column's `fsp`, written as part of the row's full new image like any other column. A statement that leaves every value unchanged writes nothing and does not apply `on_update`.
+- A column may have both `default` and `on_update`.
+- Rename preserves `default` and `on_update`. An expression default that references a renamed column is rewritten with the new SQL name in `sql`.
 
 `payload_zstd`, decoded:
 
@@ -214,6 +223,7 @@ Schemas are immutable and retained. Query the domain's highest `schema_id` desce
               "charset": null,
               "collation": null,
               "default": { "kind": "none" },
+              "on_update": null,
               "comment": ""
             },
             {
@@ -230,6 +240,7 @@ Schemas are immutable and retained. Query the domain's highest `schema_id` desce
               "charset": "utf8mb4",
               "collation": "utf8mb4_bin",
               "default": { "kind": "none" },
+              "on_update": null,
               "comment": ""
             },
             {
@@ -246,6 +257,24 @@ Schemas are immutable and retained. Query the domain's highest `schema_id` desce
               "charset": null,
               "collation": null,
               "default": { "kind": "literal", "value": null },
+              "on_update": null,
+              "comment": ""
+            },
+            {
+              "column_name": "updated_at",
+              "dynamodb_name": "updated_at",
+              "mysql_type": "TIMESTAMP",
+              "nullable": false,
+              "unsigned": false,
+              "auto_increment": false,
+              "length": null,
+              "precision": null,
+              "scale": null,
+              "fsp": 6,
+              "charset": null,
+              "collation": null,
+              "default": { "kind": "now" },
+              "on_update": { "kind": "now" },
               "comment": ""
             }
           ],
