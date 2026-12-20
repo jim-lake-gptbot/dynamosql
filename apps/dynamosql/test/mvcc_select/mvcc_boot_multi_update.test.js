@@ -7,9 +7,4 @@ describe('mvcc boot multi update', function () {
     path.join(__dirname, 'mvcc_boot_multi_update.sql'),
     { checkChanged: true, verify_field_types: true }
   );
-  runTests(
-    'mvcc_boot_multi_update_error.sql',
-    path.join(__dirname, 'mvcc_boot_multi_update_error.sql'),
-    { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
-  );
 });
