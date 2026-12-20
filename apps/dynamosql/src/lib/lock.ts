@@ -3,7 +3,6 @@ import { setTimeout as sleepMs } from 'node:timers/promises';
 import { logger } from '@dynamosql/shared';
 
 import { SQLError } from '../error';
-import { escapeString } from '../tools/dynamodb_helper';
 
 import type { Session } from '../session';
 import type { DynamoDBWithCache } from './dynamodb';
@@ -221,13 +220,10 @@ export async function holder(
   signal: AbortSignal
 ): Promise<string | null> {
   const key = `${session.transactionDomain}_${name}`;
-  const sql = `SELECT owner_id, expires_at FROM "${LOCK_TABLE}" WHERE lock_key = '${escapeString(key)}'`;
-  const rows = await session.dynamodb.queryQL({
-    sql,
-    consistent: true,
-    signal,
-  });
-  const row = rows[0];
+  const row = await session.dynamodb.getItem(
+    { table: LOCK_TABLE, key: { lock_key: { S: key } }, consistent: true },
+    signal
+  );
   const owner = row?.owner_id?.S;
   const expires = Number(row?.expires_at?.N ?? 0);
   if (!owner || expires < Math.floor(Date.now() / 1000)) {

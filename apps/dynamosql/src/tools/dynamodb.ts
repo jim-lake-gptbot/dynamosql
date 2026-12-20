@@ -294,6 +294,7 @@ export class DynamoDB {
       key: Record<string, AttributeValue>;
       projection?: string;
       names?: Record<string, string>;
+      consistent?: boolean;
     },
     signal: AbortSignal
   ): Promise<ItemRecord | undefined> {
@@ -303,6 +304,7 @@ export class DynamoDB {
       Key: params.key,
       ProjectionExpression: params.projection,
       ExpressionAttributeNames: params.names,
+      ConsistentRead: params.consistent,
       ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
     });
     try {
