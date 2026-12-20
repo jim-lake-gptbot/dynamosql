@@ -1,0 +1,16 @@
+DELETE FROM mvcc_boot.indexed WHERE id BETWEEN 41000 AND 41099;
+INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (41000, 10, 'o', 1000, 'o1@x.io', 'o1'), (41001, 20, 'o', 1010, 'o2@x.io', 'o2'), (41002, 30, 'o', 1020, 'o3@x.io', 'o3');
+INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (41000, 99, 'o', 1000, 'o1@x.io', 'o1') ON DUPLICATE KEY UPDATE score = VALUES(score) + 1;
+SELECT ROW_COUNT() AS affected;
+INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (41001, 20, 'o', 1010, 'o2@x.io', 'o2') ON DUPLICATE KEY UPDATE score = score;
+SELECT ROW_COUNT() AS affected;
+INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (41003, 40, 'o', 1030, 'o4@x.io', 'o4'), (41002, 30, 'o', 1020, 'o3@x.io', 'o3') ON DUPLICATE KEY UPDATE nick = 'upd';
+SELECT ROW_COUNT() AS affected;
+INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (41000, 5, 'o', 1000, 'o1@x.io', 'o1') ON DUPLICATE KEY UPDATE score = score + VALUES(score);
+SELECT ROW_COUNT() AS affected;
+INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (41004, 1, 't', 1040, 'o5@x.io', 'o5'), (41004, 2, 't', 1041, 'o6@x.io', 'o6') ON DUPLICATE KEY UPDATE score = VALUES(score);
+SELECT ROW_COUNT() AS affected;
+INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (41002, 31, 'o', 1020, 'o3@x.io', 'o3') ON DUPLICATE KEY UPDATE id = 41050;
+SELECT ROW_COUNT() AS affected;
+SELECT id, score, tag, code, email, nick FROM mvcc_boot.indexed WHERE id BETWEEN 41000 AND 41099 ORDER BY id;
+DELETE FROM mvcc_boot.indexed WHERE id BETWEEN 41000 AND 41099;

@@ -1,0 +1,14 @@
+DELETE FROM mvcc_boot.indexed WHERE id BETWEEN 41100 AND 41199;
+INSERT INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (41100, 10, 'r', 1100, 'r1@x.io', 'r1'), (41101, 20, 'r', 1110, 'r2@x.io', 'r2'), (41102, 30, 'r', 1120, 'r3@x.io', 'r3');
+REPLACE INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (41100, 11, 'r', 1200, 'r1b@x.io', 'r1b');
+SELECT ROW_COUNT() AS affected;
+REPLACE INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (41110, 40, 'r', 1110, 'r9@x.io', 'r9');
+SELECT ROW_COUNT() AS affected;
+REPLACE INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (41102, 50, 'r', 1200, 'r3c@x.io', 'r3c');
+SELECT ROW_COUNT() AS affected;
+REPLACE INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (41120, 60, 'r', 1300, 'r4@x.io', 'r4');
+SELECT ROW_COUNT() AS affected;
+REPLACE INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (41130, 70, 'r', 1400, 'r5@x.io', 'r5'), (41130, 71, 'r', 1410, 'r6@x.io', 'r6');
+SELECT ROW_COUNT() AS affected;
+SELECT id, score, tag, code, email, nick FROM mvcc_boot.indexed WHERE id BETWEEN 41100 AND 41199 ORDER BY id;
+DELETE FROM mvcc_boot.indexed WHERE id BETWEEN 41100 AND 41199;

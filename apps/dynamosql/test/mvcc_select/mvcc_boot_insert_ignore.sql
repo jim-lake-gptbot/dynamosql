@@ -1,0 +1,17 @@
+DELETE FROM mvcc_boot.indexed WHERE id BETWEEN 40900 AND 40999;
+INSERT IGNORE INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (1, 51, 'ig', 5100, 'ig1@x.io', 'ig1');
+SELECT ROW_COUNT() AS affected;
+INSERT IGNORE INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (40901, 60, 'ig', 100, 'ig2@x.io', 'ig2');
+SELECT ROW_COUNT() AS affected;
+INSERT IGNORE INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (40902, 61, 'ig', 6100, 'a@x.io', 'ig3');
+SELECT ROW_COUNT() AS affected;
+INSERT IGNORE INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (2, 1, 'ig', 2001, 'ig5@x.io', 'ig5'), (3, 1, 'ig', 2002, 'ig6@x.io', 'ig6');
+SELECT ROW_COUNT() AS affected;
+INSERT IGNORE INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (40910, 70, 'mix', 7000, 'mix1@x.io', 'm1'), (1, 71, 'mix', 7100, 'mix2@x.io', 'm2'), (40911, 72, 'mix', 7200, 'mix3@x.io', 'm3');
+SELECT ROW_COUNT() AS affected;
+INSERT IGNORE INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (40920, 80, 'd', 8000, 'd1@x.io', 'd1'), (40920, 81, 'd', 8100, 'd2@x.io', 'd2');
+SELECT ROW_COUNT() AS affected;
+INSERT IGNORE INTO mvcc_boot.indexed (id, score, tag, code, email, nick) VALUES (40921, 90, 'd', 9000, 'd3@x.io', 'd3'), (40922, 91, 'd', 9000, 'd4@x.io', 'd4');
+SELECT ROW_COUNT() AS affected;
+SELECT id, score, tag, code, email, nick FROM mvcc_boot.indexed WHERE id IN (1, 2, 3) OR id BETWEEN 40900 AND 40999 ORDER BY id;
+DELETE FROM mvcc_boot.indexed WHERE id BETWEEN 40900 AND 40999;
