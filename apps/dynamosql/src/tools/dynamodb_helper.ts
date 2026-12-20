@@ -55,7 +55,7 @@ export function nativeToValue(obj: NativeType): AttributeValue {
   } else if (typeof obj === 'object') {
     const M: ItemRecord = {};
     for (const key in obj) {
-      if (obj[key]) {
+      if (obj[key] !== undefined) {
         M[key] = nativeToValue(obj[key]);
       }
     }
@@ -142,12 +142,14 @@ export function escapeValue(value: unknown, type?: string): string {
     s += Object.keys(value)
       .map(
         (key) =>
-          `'${key}': ${escapeValue((value as Record<string, unknown>)[key])}`
+          `'${escapeString(key)}': ${escapeValue((value as Record<string, unknown>)[key])}`
       )
       .join(', ');
     s += ' }';
   } else if (typeof value === 'number') {
     s = String(value);
+  } else if (typeof value === 'boolean') {
+    s = value ? 'TRUE' : 'FALSE';
   } else if (value !== undefined) {
     s = "'" + escapeString(String(value)) + "'";
   } else {

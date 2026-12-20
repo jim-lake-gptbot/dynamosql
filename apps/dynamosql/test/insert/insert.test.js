@@ -141,6 +141,11 @@ describe('Insert', function () {
     verify_field_types: true,
   });
   runTests(
+    'raw_json_encoding.sql',
+    path.join(__dirname, 'raw_json_encoding.sql'),
+    { checkChanged: true, skipAffected: true, verify_field_types: true }
+  );
+  runTests(
     'default_insert_raw.sql',
     path.join(__dirname, 'default_insert_raw.sql'),
     { checkChanged: true, verify_field_types: true },

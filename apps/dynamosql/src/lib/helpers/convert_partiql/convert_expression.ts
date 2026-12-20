@@ -229,14 +229,10 @@ function _is(
   state: ConvertWhereState,
   op: string
 ): ConvertResult {
-  const isTruthTest = 'type' in expr.right && expr.right.type === 'bool';
-  const isBareColumn = 'type' in expr.left && expr.left.type === 'column_ref';
-  if (isTruthTest && isBareColumn) {
-    return { err: 'unsupported', value: null };
+  if ('type' in expr.right && expr.right.type === 'bool') {
+    return unsupported();
   }
-  const left = isTruthTest
-    ? convertWhere(expr.left, { ...state, default_true: false })
-    : convertValueExpression(expr.left, state);
+  const left = convertValueExpression(expr.left, state);
   let right: string | undefined;
   let err = left.err;
   if (!err) {
@@ -249,20 +245,6 @@ function _is(
       String(rightExpr.value).toUpperCase() === 'UNKNOWN'
     ) {
       right = 'NULL';
-    } else if (
-      'type' in rightExpr &&
-      rightExpr.type === 'bool' &&
-      'value' in rightExpr &&
-      rightExpr.value
-    ) {
-      right = 'TRUE';
-    } else if (
-      'type' in rightExpr &&
-      rightExpr.type === 'bool' &&
-      'value' in rightExpr &&
-      !rightExpr.value
-    ) {
-      right = 'FALSE';
     } else {
       err = 'syntax_err';
     }
@@ -279,7 +261,9 @@ function not(expr: ExpressionValue, state: ConvertWhereState): ConvertResult {
     return { err: 'syntax_err', value: null };
   }
   const result = convertWhere(expr.expr, { ...state, default_true: false });
-  if (!result.err) {
+  if (result.value === 1 || result.value === 0) {
+    result.value = 1 - result.value;
+  } else if (!result.err) {
     result.value = 'NOT ' + result.value;
   }
   return result;

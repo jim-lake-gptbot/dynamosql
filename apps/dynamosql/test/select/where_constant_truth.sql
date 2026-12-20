@@ -1,0 +1,14 @@
+SELECT id FROM _dynamodb.foo WHERE other = 4 AND true ORDER BY id;
+SELECT id FROM _dynamodb.foo WHERE other = 4 AND false ORDER BY id;
+SELECT id FROM _dynamodb.foo WHERE id = '4' OR true ORDER BY id;
+SELECT id FROM _dynamodb.foo WHERE id = '4' OR false ORDER BY id;
+SELECT id FROM _dynamodb.foo WHERE true ORDER BY id;
+SELECT id FROM _dynamodb.foo WHERE false ORDER BY id;
+SELECT id FROM _dynamodb.foo WHERE NOT true ORDER BY id;
+SELECT id FROM _dynamodb.foo WHERE NOT false ORDER BY id;
+SELECT id FROM _dynamodb.foo WHERE NOT (id = '4' AND true) ORDER BY id;
+SELECT id FROM _dynamodb.foo WHERE (id = '4') IS TRUE ORDER BY id;
+SELECT id FROM _dynamodb.foo WHERE (id = '4') IS NOT TRUE ORDER BY id;
+SELECT id FROM _dynamodb.foo WHERE (id = '4') IS FALSE ORDER BY id;
+SELECT id FROM _dynamodb.foo WHERE (id = '4') IS NOT FALSE ORDER BY id;
+SELECT id FROM _dynamodb.foo WHERE 1 AND id = '4' ORDER BY id;

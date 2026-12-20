@@ -14,6 +14,10 @@ The raw engine stores data in DynamoDB. This page lists where its behavior diffe
 
 Raw UPDATE `changedRows` does not match MySQL when the update reads rows and writes them back. In that case the raw engine can count rows whose values did not change. MySQL counts only rows whose values changed. An atomic single-row update (see [UPDATE and DELETE atomicity](#update-and-delete-atomicity)) counts only rows whose values changed.
 
+## UPDATE of primary key columns
+
+`UPDATE` cannot change a primary key column. A statement that sets one fails. MySQL changes the row's key.
+
 ## UPDATE and DELETE atomicity
 
 A single-table `UPDATE` or `DELETE` is one atomic DynamoDB write when all of these hold:
@@ -126,6 +130,7 @@ Other DynamoDB types (lists and sets) are out of scope and not supported.
 
 - JSON numbers are JavaScript doubles. Integers beyond ±(2^53 − 1) lose precision. See `QUERY_ERATA.md`, JSON integers outside the safe range.
 - A JSON object shaped `{"type":"Buffer","data":[...]}` cannot be told apart from a binary value.
+- Only SQL `NULL` is stored as a DynamoDB NULL, and only real booleans are stored as BOOL. The strings `'null'`, `'true'` and `'false'` are stored as strings. `INSERT ... VALUES ('a', 'null')` stores the string `null`, so `JSON_TYPE` returns `STRING`. MySQL stores a JSON `null` (or a boolean for `'true'`).
 - `JSON_SET`, `JSON_REMOVE` and `JSON_ARRAY_APPEND` updates are atomic in the cases listed under [UPDATE and DELETE atomicity](#update-and-delete-atomicity). Other function-based JSON updates read the row, compute the new document, and write it back with no condition check.
 
 ## Indexes

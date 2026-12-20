@@ -13,6 +13,7 @@ import type { ItemRecord, NativeType } from '@/tools/dynamodb';
 import {
   escapeValue,
   escapeIdentifier,
+  escapeString,
   convertError,
 } from '@/tools/dynamodb_helper';
 import { trackFirstSeen } from '@/tools/util';
@@ -745,7 +746,7 @@ function _escapeItem(item: CellRow, key_names: string[]): string {
       const value = key_names.includes(key.toLowerCase())
         ? item[key]
         : toJsonNative(item[key]);
-      return `'${key}': ${escapeValue(value)}`;
+      return `'${escapeString(key)}': ${escapeValue(value)}`;
     })
     .join(', ');
   s += ' }';

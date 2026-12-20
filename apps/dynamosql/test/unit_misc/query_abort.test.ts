@@ -226,4 +226,37 @@ describe('Statement abort and timeout', () => {
       other.destroy();
     }
   });
+
+  it('aborted CREATE TABLE AS SELECT drops the partly filled target table', async () => {
+    const conn = await openSession();
+    try {
+      await conn.query('DROP TABLE IF EXISTS qa_ctas');
+      await conn.query('DROP TABLE IF EXISTS qa_ctas_src');
+      await conn.query(
+        'CREATE TABLE qa_ctas_src (id INT PRIMARY KEY) ENGINE=MEMORY'
+      );
+      const values: string[] = [];
+      for (let id = 1; id <= 500; id++) {
+        values.push(`(${id})`);
+      }
+      await conn.query(
+        `INSERT INTO qa_ctas_src (id) VALUES ${values.join(', ')}`
+      );
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 300);
+      const code = await errorCode(() =>
+        conn.query({
+          sql: 'CREATE TABLE qa_ctas ENGINE=MEMORY AS SELECT id, SLEEP(0.01) AS v FROM qa_ctas_src',
+          signal: controller.signal,
+        })
+      );
+      expect(code).to.equal('ER_QUERY_INTERRUPTED');
+      const after = await errorCode(() =>
+        conn.query('SELECT COUNT(*) AS n FROM qa_ctas')
+      );
+      expect(after).to.equal('ER_NO_SUCH_TABLE');
+    } finally {
+      conn.destroy();
+    }
+  });
 });

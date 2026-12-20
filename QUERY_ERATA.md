@@ -88,9 +88,10 @@ DynamoSQL holds JSON numbers as JavaScript doubles. Integers beyond ±2^53 − 1
 
 ## JSON comparison and ordering
 
-DynamoSQL compares JSON values with one rule set, the JSON comparison rules in the MySQL manual, in every context: comparison operators, `IN`, `BETWEEN` (as `>= AND <=`), simple `CASE` (as `=`), `ORDER BY`, `MIN`, and `MAX`. MySQL applies numeric conversion to JSON operands in `BETWEEN` and simple `CASE`, so those two constructs can disagree with its own `>=`, `<=`, and `=`.
+DynamoSQL compares JSON values with one rule set, the JSON comparison rules in the MySQL manual, in every context: comparison operators, `IN`, `BETWEEN` (as `>= AND <=`), simple `CASE` (as `=`), `ORDER BY`, `MIN`, and `MAX`. MySQL documents `BETWEEN` as unsupported with JSON values. It applies numeric or text conversion to JSON operands in `BETWEEN` and simple `CASE`, so those two constructs can disagree with its own `>=`, `<=`, and `=`.
 
 - `SELECT CAST('true' AS JSON) BETWEEN 1 AND 10 AS a;`: MySQL returns `1`. DynamoSQL returns `0`, the same as `CAST('true' AS JSON) >= 1 AND CAST('true' AS JSON) <= 10`.
+- `SELECT CAST('"x"' AS JSON) BETWEEN '"a"' AND '"z"' AS a;`: MySQL returns `1`. DynamoSQL returns `0`, the same as `CAST('"x"' AS JSON) >= '"a"' AND CAST('"x"' AS JSON) <= '"z"'`.
 - `SELECT CASE CAST('null' AS JSON) WHEN 0 THEN 'zero' ELSE 'other' END AS a;`: MySQL returns `'zero'`. DynamoSQL returns `'other'`, the same as `CAST('null' AS JSON) = 0`.
 
 MySQL does not define a sort order for JSON arrays and objects. Its `ORDER BY` and `MIN`/`MAX` can disagree with each other, and its descending order is not always the reverse of its ascending order. DynamoSQL orders arrays element by element, then by length, and orders objects by their sorted keys and values.

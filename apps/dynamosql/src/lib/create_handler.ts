@@ -3,6 +3,7 @@ import { logger } from '@dynamosql/shared';
 import { COLLATIONS } from '../constants/mysql';
 import { MAX_DECIMAL_SCALE } from '../constants/mysql_type';
 import { SQLError } from '../error';
+import { NEVER_ABORT } from '../tools/never_abort';
 
 import * as Engine from './engine';
 import { NON_STRING_TYPES } from './engine/helpers/cell_convert';
@@ -714,18 +715,16 @@ async function _createTable(
       };
       return await engine.insertRowList({ ...insertOpts, transaction });
     } catch (err) {
-      if (!signal.aborted) {
-        await SchemaManager.dropTable({
-          dynamodb,
-          session,
-          database,
-          table,
-          is_temp: false,
-          signal,
-        }).catch((dropErr: unknown) => {
-          logger.error('create select: drop table after err:', dropErr);
-        });
-      }
+      await SchemaManager.dropTable({
+        dynamodb,
+        session,
+        database,
+        table,
+        is_temp: false,
+        signal: NEVER_ABORT,
+      }).catch((dropErr: unknown) => {
+        logger.error('create select: drop table after err:', dropErr);
+      });
       throw err;
     }
   }

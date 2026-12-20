@@ -83,6 +83,11 @@ describe('Select', function () {
     path.join(__dirname, 'where_truthiness.sql'),
     { verify_field_types: true }
   );
+  runTests(
+    'where_constant_truth.sql',
+    path.join(__dirname, 'where_constant_truth.sql'),
+    { verify_field_types: true }
+  );
   runTests('alias.sql', path.join(__dirname, 'alias.sql'), {
     verify_field_types: true,
   });

@@ -62,6 +62,9 @@ export function convertWhere(
       value: `(${col} IS NOT NULL AND ${col} <> 0 AND ${col} <> '' AND ${col} <> false)`,
     };
   }
+  if (expr && 'type' in expr && expr.type === 'bool' && 'value' in expr) {
+    return { err: null, value: expr.value ? 1 : 0 };
+  }
   return convertValueExpression(expr, state);
 }
 export function convertValueExpression(
