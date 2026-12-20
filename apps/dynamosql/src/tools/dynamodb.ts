@@ -11,7 +11,11 @@ import {
   DeleteItemCommand,
   DeleteTableCommand,
   DescribeTableCommand,
+  GetItemCommand,
   ListTablesCommand,
+  PutItemCommand,
+  QueryCommand,
+  ScanCommand,
   UpdateTableCommand,
   ProjectionType,
   KeyType,
@@ -62,8 +66,8 @@ export type { KeyValue, ItemRecord, NativeType } from './dynamodb_helper';
 // Clients without explicit credentials share one SDK client (connection pool) per region.
 const g_sharedClients = new Map<string, DynamoDBClient>();
 const TABLE_NAME_REGEX = /^[a-zA-Z0-9_.-]{3,255}$/;
-const QUERY_LIMIT = 5;
-const BATCH_LIMIT = 100;
+export const QUERY_LIMIT = 5;
+export const BATCH_LIMIT = 100;
 const TABLE_POLL_MS = 250;
 const BATCH_WRITE_MAX_KEYS = 25;
 const RETRY_BASE_MS = 50;
@@ -178,7 +182,14 @@ export interface DeleteItemParams {
   condition?: string;
 }
 export type TransactWriteEntry =
-  | { put: { table: string; item: ItemRecord } }
+  | {
+      put: {
+        table: string;
+        item: ItemRecord;
+        condition?: string;
+        names?: Record<string, string>;
+      };
+    }
   | {
       update: {
         table: string;
@@ -187,6 +198,15 @@ export type TransactWriteEntry =
         names?: Record<string, string>;
         values?: ItemRecord;
         condition?: string;
+      };
+    }
+  | {
+      delete: {
+        table: string;
+        key: ItemRecord;
+        condition?: string;
+        names?: Record<string, string>;
+        values?: ItemRecord;
       };
     }
   | {
@@ -239,6 +259,60 @@ export class DynamoDB {
         params.return ?? ReturnValuesOnConditionCheckFailure.NONE,
     });
     return this._iterSend({ command, signal: params.signal });
+  }
+
+  public queryIter(
+    params: NativeReadOptions & { keyCondition: string }
+  ): AsyncIterableIterator<ItemRecord[]> {
+    const command = new QueryCommand({
+      TableName: `${this.namespace}${params.table}`,
+      KeyConditionExpression: params.keyCondition,
+      FilterExpression: params.filter,
+      ProjectionExpression: params.projection,
+      ExpressionAttributeNames: params.names,
+      ExpressionAttributeValues: params.values,
+      ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
+    });
+    return this._itemPages(command, params.signal);
+  }
+  public scanIter(
+    params: NativeReadOptions
+  ): AsyncIterableIterator<ItemRecord[]> {
+    const command = new ScanCommand({
+      TableName: `${this.namespace}${params.table}`,
+      FilterExpression: params.filter,
+      ProjectionExpression: params.projection,
+      ExpressionAttributeNames: params.names,
+      ExpressionAttributeValues: params.values,
+      ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
+    });
+    return this._itemPages(command, params.signal);
+  }
+  public async getItem(
+    params: {
+      table: string;
+      key: Record<string, AttributeValue>;
+      projection?: string;
+      names?: Record<string, string>;
+    },
+    signal: AbortSignal
+  ): Promise<ItemRecord | undefined> {
+    signal.throwIfAborted();
+    const command = new GetItemCommand({
+      TableName: `${this.namespace}${params.table}`,
+      Key: params.key,
+      ProjectionExpression: params.projection,
+      ExpressionAttributeNames: params.names,
+      ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
+    });
+    try {
+      const result = await this._measure(command, () =>
+        this.client.send(command, { abortSignal: signal })
+      );
+      return result.Item;
+    } catch (err: unknown) {
+      throw safeConvertError(err);
+    }
   }
 
   async queryQL(params: QueryQLParams): Promise<ItemRecord[]>;
@@ -545,6 +619,8 @@ export class DynamoDB {
             Put: {
               TableName: `${this.namespace}${entry.put.table}`,
               Item: entry.put.item,
+              ConditionExpression: entry.put.condition,
+              ExpressionAttributeNames: entry.put.names,
               ReturnValuesOnConditionCheckFailure:
                 ReturnValuesOnConditionCheckFailure.NONE,
             },
@@ -567,6 +643,22 @@ export class DynamoDB {
             },
           };
         }
+        if ('delete' in entry) {
+          const { table, key, condition, names, values } = entry.delete;
+          return {
+            Delete: {
+              TableName: `${this.namespace}${table}`,
+              Key: key,
+              ConditionExpression: condition,
+              ExpressionAttributeNames:
+                names && Object.keys(names).length > 0 ? names : undefined,
+              ExpressionAttributeValues:
+                values && Object.keys(values).length > 0 ? values : undefined,
+              ReturnValuesOnConditionCheckFailure:
+                ReturnValuesOnConditionCheckFailure.NONE,
+            },
+          };
+        }
         const { table, key, condition, names, values } = entry.check;
         return {
           ConditionCheck: {
@@ -581,6 +673,28 @@ export class DynamoDB {
           },
         };
       }),
+    });
+    await this._measure(command, () =>
+      this.client.send(command, { abortSignal: signal })
+    );
+  }
+  async putItem(
+    params: {
+      table: string;
+      item: ItemRecord;
+      condition?: string;
+      names?: Record<string, string>;
+    },
+    signal: AbortSignal
+  ): Promise<void> {
+    const command = new PutItemCommand({
+      TableName: `${this.namespace}${params.table}`,
+      Item: params.item,
+      ConditionExpression: params.condition,
+      ExpressionAttributeNames:
+        params.names && Object.keys(params.names).length > 0
+          ? params.names
+          : undefined,
     });
     await this._measure(command, () =>
       this.client.send(command, { abortSignal: signal })
@@ -983,6 +1097,28 @@ export class DynamoDB {
     }
     return limit === undefined ? results : results.slice(0, limit);
   }
+  private async *_itemPages(
+    command: QueryCommand | ScanCommand,
+    signal: AbortSignal
+  ): AsyncIterableIterator<ItemRecord[]> {
+    for (;;) {
+      signal.throwIfAborted();
+      try {
+        const result = await this._measure(command, () =>
+          this.client.send(command, { abortSignal: signal })
+        );
+        if (result.Items && result.Items.length > 0) {
+          yield result.Items;
+        }
+        if (!result.LastEvaluatedKey) {
+          break;
+        }
+        command.input.ExclusiveStartKey = result.LastEvaluatedKey;
+      } catch (err: unknown) {
+        throw safeConvertError(err);
+      }
+    }
+  }
   private async *_iterSend(
     params: IterSendParams
   ): AsyncIterableIterator<ItemRecord[]> {
@@ -1008,5 +1144,13 @@ export class DynamoDB {
 }
 interface IterSendParams {
   command: ExecuteStatementCommand;
+  signal: AbortSignal;
+}
+interface NativeReadOptions {
+  table: string;
+  filter?: string;
+  projection?: string;
+  names?: Record<string, string>;
+  values?: Record<string, AttributeValue>;
   signal: AbortSignal;
 }

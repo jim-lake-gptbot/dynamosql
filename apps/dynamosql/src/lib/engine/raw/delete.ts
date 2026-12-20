@@ -5,8 +5,10 @@ import { createExpressionBuilder } from '@/lib/helpers/convert_dynamo_expression
 import { convertConjuncts } from '@/lib/helpers/convert_dynamo_expression/convert_condition';
 import { extractKey } from '@/lib/helpers/convert_dynamo_expression/extract_key';
 import { tableIoFor } from '@/lib/perf';
+import { BATCH_LIMIT, QUERY_LIMIT } from '@/tools/dynamodb';
+import { parallelBatch } from '@/tools/parallel_batch';
 
-import { baseKeyNames, decodeRowKey, keySchema } from './row_key';
+import { baseKeyNames, decodeRowKeyRecord, keySchema } from './row_key';
 
 import type { DeleteParams, MultiDeleteParams, AffectedResult } from '../index';
 
@@ -85,14 +87,23 @@ export async function multipleDelete(
       const key_list = baseKeyNames(
         (await dynamodb.getTableCached(table, signal)).Table ?? {}
       );
-      await dynamodb.deleteItems(
-        { table, key_list, list: delete_list.map(decodeRowKey) },
+      await parallelBatch(
+        delete_list,
+        BATCH_LIMIT,
+        QUERY_LIMIT,
+        (batch) =>
+          dynamodb.transactWriteItems(
+            batch.map((row) => ({
+              delete: { table, key: decodeRowKeyRecord(key_list, row) },
+            })),
+            signal
+          ),
         signal
       );
       affectedRows += delete_list.length;
       tableIoFor(database, table, 'RAW').delete += delete_list.length;
     } catch (err) {
-      logger.error('multipleDelete: deleteItems: err:', err, table);
+      logger.error('multipleDelete: transactWriteItems: err:', err, table);
       throw err;
     }
   }

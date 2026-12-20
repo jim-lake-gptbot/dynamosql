@@ -6,13 +6,15 @@ import { convertConjuncts } from '@/lib/helpers/convert_dynamo_expression/conver
 import { convertUpdate } from '@/lib/helpers/convert_dynamo_expression/convert_update';
 import { extractKey } from '@/lib/helpers/convert_dynamo_expression/extract_key';
 import { tableIoFor } from '@/lib/perf';
-import type { SetRowByKeys } from '@/tools/dynamodb';
+import { BATCH_LIMIT, QUERY_LIMIT } from '@/tools/dynamodb';
+import type { NativeType } from '@/tools/dynamodb';
+import { nativeToValue } from '@/tools/dynamodb_helper';
+import { parallelBatch } from '@/tools/parallel_batch';
 
 import { toJsonNative } from './insert';
-import { baseKeyNames, decodeRowKey, keySchema } from './row_key';
+import { baseKeyNames, decodeRowKeyRecord, keySchema } from './row_key';
 
 import type { MultiUpdateParams, UpdateParams, ChangedResult } from '../index';
-import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 
 export async function singleUpdate(
   params: UpdateParams
@@ -108,24 +110,47 @@ export async function multipleUpdate(
       (await dynamodb.getTableCached(table, signal)).Table ?? {}
     );
 
-    const transformedList: SetRowByKeys[] = update_list.map((item) => ({
-      key: decodeRowKey(item.key) as unknown as string[],
-      set_list: item.set_list.map((set) => ({
-        column: set.column,
-        value: toJsonNative(set.value) as AttributeValue | null | string,
-      })),
-    }));
-
     try {
-      await dynamodb.updateItems(
-        { table, key_list, list: transformedList },
+      await parallelBatch(
+        update_list,
+        BATCH_LIMIT,
+        QUERY_LIMIT,
+        (batch) =>
+          dynamodb.transactWriteItems(
+            batch.map((row) => {
+              const builder = createExpressionBuilder();
+              const sets = row.set_list.map((set) => {
+                const value = nativeToValue(
+                  toJsonNative(set.value) as NativeType
+                );
+                return `${builder.name(set.column)} = ${builder.value(value)}`;
+              });
+              const condition = `attribute_exists(${builder.name(key_list[0] ?? '')})`;
+              return {
+                update: {
+                  table,
+                  key: decodeRowKeyRecord(key_list, row.key),
+                  expression: `SET ${sets.join(', ')}`,
+                  names: builder.names,
+                  values: builder.values,
+                  condition,
+                },
+              };
+            }),
+            signal
+          ),
         signal
       );
       affectedRows += update_list.length;
       changedRows += update_list.length;
       tableIoFor(database, table, 'RAW').update += update_list.length;
     } catch (err) {
-      logger.error('multipleUpdate: updateItems: err:', err, 'table:', table);
+      logger.error(
+        'multipleUpdate: transactWriteItems: err:',
+        err,
+        'table:',
+        table
+      );
       throw err;
     }
   }

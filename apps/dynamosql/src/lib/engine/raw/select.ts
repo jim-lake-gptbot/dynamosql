@@ -2,16 +2,16 @@ import { logger } from '@dynamosql/shared';
 
 import { COLLATIONS } from '@/constants/mysql';
 import { SQLError } from '@/error';
-import { convertWhere } from '@/lib/helpers/convert_partiql/convert_where';
+import { planNativeRead } from '@/lib/helpers/convert_dynamo_expression/convert_filter';
 import { countReads, tableIoFor } from '@/lib/perf';
 import { SQLJson } from '@/lib/types/sql_json';
 import type { ItemRecord } from '@/tools/dynamodb';
-import { escapeIdentifier, valueToNative } from '@/tools/dynamodb_helper';
+import { valueToNative } from '@/tools/dynamodb_helper';
 
 import { ROW_KEY } from '../index';
 
 import { getKeyColumns } from './ddl';
-import { baseKeyNames, encodeRowKey } from './row_key';
+import { baseKeyNames, encodeRowKey, keySchema } from './row_key';
 
 import type {
   FromJoin,
@@ -66,7 +66,7 @@ async function _getFromTable(
   const { table } = from;
   const isRequestAll = requestAll.get(from) ?? false;
   const is_row_key = rowKeyFroms?.has(from) === true;
-  let sql = '';
+  let access = '';
   try {
     const table_info =
       (await dynamodb.getTableCached(table, signal)).Table ?? {};
@@ -78,30 +78,63 @@ async function _getFromTable(
       }
     }
     const request_columns = [...requestSet];
-    const column_sql =
+    const projection =
       isRequestAll || request_columns.length === 0
-        ? '*'
-        : request_columns.map(escapeIdentifier).join(',');
-    sql = `SELECT ${column_sql} FROM ${escapeIdentifier(table)}`;
+        ? undefined
+        : request_columns;
     // Don't push down WHERE clause for tables that can be null-padded by an outer join
     // The WHERE clause must be applied after the join
     const is_left_join = from.join ? from.join.indexOf('LEFT') >= 0 : false;
     const is_nullable = nullableFroms?.has(from) === true;
-    const where_result =
-      where && !is_left_join && !is_nullable
-        ? convertWhere(where, {
-            session,
-            signal,
-            from,
-            default_true: true,
-            columnRefMap,
-            subqueryValues,
-          })
-        : null;
-    if (!where_result?.err && where_result?.value && where_result.value !== 1) {
-      sql += ' WHERE ' + where_result.value;
-    }
-    const iter = dynamodb.queryQLIter({ sql, signal });
+    const key_attrs = keySchema(table_info);
+    const hash_name = table_info.KeySchema?.find(
+      (key) => key.KeyType === 'HASH'
+    )?.AttributeName;
+    const range_name = table_info.KeySchema?.find(
+      (key) => key.KeyType === 'RANGE'
+    )?.AttributeName;
+    const plan = planNativeRead({
+      where: where && !is_left_join && !is_nullable ? where : null,
+      hash: key_attrs.find((key) => key.name === hash_name),
+      range: key_attrs.find((key) => key.name === range_name),
+      projection,
+      context: { session, signal, from, columnRefMap, subqueryValues },
+    });
+    access = `${plan.mode} ${table}`;
+    const iter =
+      plan.mode === 'get'
+        ? (async function* () {
+            const item = await dynamodb.getItem(
+              {
+                table,
+                key: plan.key,
+                projection: plan.projection,
+                names: plan.names,
+              },
+              signal
+            );
+            if (item) {
+              yield [item];
+            }
+          })()
+        : plan.mode === 'query'
+          ? dynamodb.queryIter({
+              table,
+              keyCondition: plan.keyCondition,
+              filter: plan.filter,
+              projection: plan.projection,
+              names: plan.names,
+              values: plan.values,
+              signal,
+            })
+          : dynamodb.scanIter({
+              table,
+              filter: plan.filter,
+              projection: plan.projection,
+              names: plan.names,
+              values: plan.values,
+              signal,
+            });
     const key_columns = getKeyColumns(table_info);
     let columns: QueryColumnInfo[] = [];
     let first_values: ItemRecord[] | undefined;
@@ -150,7 +183,7 @@ async function _getFromTable(
           yield _toRows(batch, key_columns, is_row_key ? key_names : undefined);
         }
       } catch (err: unknown) {
-        throw _fixErr(err, table, sql);
+        throw _fixErr(err, table, access);
       }
     }
     columns = columns.map((column) => {
@@ -169,7 +202,7 @@ async function _getFromTable(
       tableInfo: { isCaseSensitive: true, is_open: true, columns },
     };
   } catch (err: unknown) {
-    throw _fixErr(err, table, sql);
+    throw _fixErr(err, table, access);
   }
 }
 function _toRows(
@@ -203,10 +236,10 @@ function _toRows(
     return row;
   });
 }
-function _fixErr(err: unknown, table: string, sql: string) {
+function _fixErr(err: unknown, table: string, access: string) {
   if (err instanceof Error && err.message === 'resource_not_found') {
     return new SQLError({ err: 'table_not_found', args: [table] });
   }
-  logger.error('raw_engine.getRowList err:', err, sql);
+  logger.error('raw_engine.getRowList err:', err, access);
   return err;
 }

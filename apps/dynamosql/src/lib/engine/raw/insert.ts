@@ -1,7 +1,10 @@
 import { NoSingleOperationError, SQLError } from '@/error';
+import type { BoundValueNode } from '@/lib/expression/value/leaf_values';
 import { getFunctionName, walkColumnRefs } from '@/lib/helpers/ast_helper';
 import type { ColumnRefInfo } from '@/lib/helpers/column_ref_helper';
-import { convertValueExpression } from '@/lib/helpers/convert_partiql/convert_where';
+import { toAttributeValue } from '@/lib/helpers/convert_dynamo_expression/attribute_value';
+import { createExpressionBuilder } from '@/lib/helpers/convert_dynamo_expression/builder';
+import { attributeOf } from '@/lib/helpers/convert_dynamo_expression/convert_expression';
 import {
   buildSetReferences,
   evaluateDuplicateUpdate,
@@ -9,13 +12,12 @@ import {
 } from '@/lib/helpers/duplicate_update';
 import { staticCell } from '@/lib/helpers/run_value';
 import { SQLJson } from '@/lib/types/sql_json';
-import type { ItemRecord, NativeType } from '@/tools/dynamodb';
-import {
-  escapeValue,
-  escapeIdentifier,
-  escapeString,
-  convertError,
-} from '@/tools/dynamodb_helper';
+import type {
+  ItemRecord,
+  NativeType,
+  TransactWriteEntry,
+} from '@/tools/dynamodb';
+import { nativeToValue, safeConvertError } from '@/tools/dynamodb_helper';
 import { trackFirstSeen } from '@/tools/util';
 
 import { cellConvert } from '../helpers/cell_convert';
@@ -39,7 +41,10 @@ import type {
   RowKey,
   UpdateItem,
 } from '../index';
-import type { DescribeTableCommandOutput } from '@aws-sdk/client-dynamodb';
+import type {
+  AttributeValue,
+  DescribeTableCommandOutput,
+} from '@aws-sdk/client-dynamodb';
 import type {
   BaseFrom,
   Binary,
@@ -47,6 +52,17 @@ import type {
   Function as FunctionExpr,
   From,
 } from 'node-sql-parser/build/mysql';
+
+const MAX_INSERT_ROWS = 100;
+
+function _checkRowLimit(list: CellRow[]): void {
+  if (list.length > MAX_INSERT_ROWS) {
+    throw new SQLError({
+      err: 'unsupported',
+      message: `raw INSERT of more than ${MAX_INSERT_ROWS} rows`,
+    });
+  }
+}
 
 interface SingleCallSet {
   column: string;
@@ -259,6 +275,7 @@ async function _insertRowList(params: InsertParams): Promise<AffectedResult> {
   const key_names = (table_info.Table?.KeySchema ?? []).map((k) =>
     (k.AttributeName ?? '').toLowerCase()
   );
+  const key_attr = table_info.Table?.KeySchema?.[0]?.AttributeName ?? '';
   const has_null_key = params.list.some((row) =>
     Object.entries(row).some(
       ([name, cell]) => cell === null && key_names.includes(name.toLowerCase())
@@ -399,73 +416,124 @@ async function _insertRowList(params: InsertParams): Promise<AffectedResult> {
       return { affectedRows };
     }
 
+    _checkRowLimit(list);
     const keys = list.map((row) =>
       key_list.map((key) => String(orNull(row[findKey(row, key)]))).join('|')
     );
     if (new Set(keys).size !== keys.length) {
       throw new NoSingleOperationError();
     }
-    const update_sql = list.map((row) => {
+    const requests = list.map((row) => {
+      const key: ItemRecord = {};
+      for (const name of key_list) {
+        key[name] = toAttribute(orNull(row[findKey(row, name)]));
+      }
+      const builder = createExpressionBuilder();
       const sets = set.map((item) => {
         const expr = item.value;
-        if (
-          'type' in expr &&
-          (expr.type === 'single_quote_string' ||
-            expr.type === 'double_quote_string')
-        ) {
-          return `${escapeIdentifier(item.column)} = ${escapeValue(toJsonNative(expr.value))}`;
-        }
-        const result = convertValueExpression(expr, {
-          session,
-          signal,
-          from,
-          columnRefMap,
-        });
-        if (result.err) {
+        const name = builder.name(item.column);
+        if (!('type' in expr)) {
           throw new NoSingleOperationError();
         }
-        return `${escapeIdentifier(item.column)} = ${result.value ?? 'NULL'}`;
-      });
-      const key_cond = key_list
-        .map(
-          (key) =>
-            `${escapeIdentifier(key)} = ${escapeValue(orNull(row[findKey(row, key)]))}`
-        )
-        .join(' AND ');
-      return `UPDATE ${escapeIdentifier(table)} SET ${sets.join(', ')} WHERE ${key_cond}`;
-    });
-    const missing_rows: CellRow[] = [];
-    try {
-      await dynamodb.batchQL(update_sql, signal);
-    } catch (err: unknown) {
-      if (!Array.isArray(err)) {
-        throw err;
-      }
-      err.forEach((item_err: Error | undefined, i: number) => {
-        if (item_err?.message !== 'cond_fail') {
-          throw item_err;
+        if (expr.type === 'column_ref') {
+          const source = attributeOf(expr, { from, columnRefMap });
+          if (source === null) {
+            throw new NoSingleOperationError();
+          }
+          return `${name} = ${builder.name(source)}`;
         }
+        let value: AttributeValue | undefined;
+        if (
+          expr.type === 'single_quote_string' ||
+          expr.type === 'double_quote_string'
+        ) {
+          value = toAttributeValue(toJsonNative(expr.value));
+        } else if (expr.type === 'number' && 'value' in expr) {
+          value = { N: String(expr.value) };
+        } else if (
+          expr.type === 'bool' &&
+          'value' in expr &&
+          typeof expr.value === 'boolean'
+        ) {
+          value = { BOOL: expr.value };
+        } else if (expr.type === 'null') {
+          value = { NULL: true };
+        } else if ((expr.type as string) === 'bound_value') {
+          const bound = (expr as unknown as BoundValueNode).value;
+          value =
+            typeof bound === 'string' ||
+            typeof bound === 'number' ||
+            bound === null
+              ? toAttributeValue(bound)
+              : undefined;
+        }
+        if (value === undefined) {
+          throw new NoSingleOperationError();
+        }
+        return `${name} = ${builder.value(value)}`;
+      });
+      return {
+        key,
+        expression: `SET ${sets.join(', ')}`,
+        names: builder.names,
+        values: builder.values,
+        condition: `attribute_exists(${builder.name(key_attr)})`,
+      };
+    });
+    const update_results = await Promise.allSettled(
+      requests.map((request) =>
+        dynamodb.updateItem(
+          { table, ...request, returnOnConditionFail: 'ALL_OLD' },
+          signal
+        )
+      )
+    );
+    const missing_rows: CellRow[] = [];
+    for (const [i, result] of update_results.entries()) {
+      if (result.status === 'fulfilled') {
+        continue;
+      }
+      const err: unknown = result.reason;
+      if (
+        err instanceof Error &&
+        (err.message === 'cond_fail' ||
+          err.name === 'ConditionalCheckFailedException')
+      ) {
         const row = list[i];
         if (row) {
           missing_rows.push(row);
         }
-      });
+        continue;
+      }
+      _throwStatementError(err);
     }
     if (missing_rows.length > 0) {
-      await dynamodb.batchQL(
-        missing_rows.map(
-          (row) =>
-            `INSERT INTO ${escapeIdentifier(table)} VALUE ${_escapeItem(row, key_names)}`
-        ),
-        signal
+      const insert_results = await Promise.allSettled(
+        missing_rows.map((row) => {
+          const value = nativeToValue(_fixupItem(row, key_names));
+          return dynamodb.putItem(
+            {
+              table,
+              item: 'M' in value && value.M ? value.M : {},
+              condition: 'attribute_not_exists(#key_attr)',
+              names: { '#key_attr': key_attr },
+            },
+            signal
+          );
+        })
       );
+      for (const result of insert_results) {
+        if (result.status === 'rejected') {
+          _throwStatementError(result.reason);
+        }
+      }
     }
     const updated = list.length - missing_rows.length;
     return { affectedRows: updated * 2 + missing_rows.length };
   } else if (params.duplicate_mode) {
-    return _insertIgnoreReplace(params, key_names);
+    return _insertIgnoreReplace(params, key_names, key_attr);
   } else {
-    return _insertNoIgnore(params, key_names);
+    return _insertNoIgnore(params, key_names, key_attr);
   }
 }
 
@@ -516,12 +584,16 @@ function hasExistingRef(node: unknown): boolean {
 
 async function _insertIgnoreReplace(
   params: InsertParams,
-  key_names: string[]
+  key_names: string[],
+  key_attr: string
 ): Promise<AffectedResult> {
   const { dynamodb, duplicate_mode, table, signal } = params;
   let list = params.list;
   let affectedRows: number;
 
+  if (duplicate_mode === 'ignore') {
+    _checkRowLimit(list);
+  }
   if (list.length > 1) {
     try {
       const result: DescribeTableCommandOutput = await dynamodb.getTableCached(
@@ -564,15 +636,36 @@ async function _insertIgnoreReplace(
   }
 
   if (duplicate_mode === 'ignore') {
-    affectedRows = list.length;
-    const sql_list = list.map(
-      (item) =>
-        `INSERT INTO ${escapeIdentifier(table)} VALUE ${_escapeItem(item, key_names)}`
+    const items = list.map((row) => {
+      const value = nativeToValue(_fixupItem(row, key_names));
+      return 'M' in value && value.M ? value.M : {};
+    });
+    const results = await Promise.allSettled(
+      items.map((item) =>
+        dynamodb.putItem(
+          {
+            table,
+            item,
+            condition: 'attribute_not_exists(#key_attr)',
+            names: { '#key_attr': key_attr },
+          },
+          signal
+        )
+      )
     );
-
-    try {
-      await dynamodb.batchQL(sql_list, signal);
-    } catch (err: unknown) {
+    affectedRows = list.length;
+    for (const result of results) {
+      if (result.status === 'fulfilled') {
+        continue;
+      }
+      const err: unknown = result.reason;
+      if (
+        err instanceof Error &&
+        err.name === 'ConditionalCheckFailedException'
+      ) {
+        affectedRows--;
+        continue;
+      }
       if (err instanceof Error) {
         if (
           err.name === 'ResourceNotFoundException' ||
@@ -588,26 +681,10 @@ async function _insertIgnoreReplace(
           });
         }
       }
-      if (Array.isArray(err)) {
-        let thrownError: Error | undefined;
-        err.forEach((item_err) => {
-          if (item_err.Code === 'DuplicateItem') {
-            affectedRows--;
-          } else {
-            affectedRows--;
-            const converted = convertError(item_err);
-            thrownError ??=
-              converted instanceof Error
-                ? converted
-                : new Error(String(converted));
-          }
-        });
-        if (thrownError) {
-          throw thrownError;
-        }
-      } else {
-        throw err;
-      }
+      const converted = safeConvertError(err);
+      throw converted instanceof Error
+        ? converted
+        : new Error(String(converted));
     }
   } else {
     const nativeList = list.map((row) => _fixupItem(row, key_names));
@@ -638,18 +715,28 @@ function hasCancellationReasons(
 
 async function _insertNoIgnore(
   params: InsertParams,
-  key_names: string[]
+  key_names: string[],
+  key_attr: string
 ): Promise<AffectedResult> {
   const { dynamodb, table, list, signal } = params;
-  const sql_list = list.map(
-    (item) =>
-      `INSERT INTO ${escapeIdentifier(table)} VALUE ${_escapeItem(item, key_names)}`
-  );
+  _checkRowLimit(list);
+  const items: TransactWriteEntry[] = list.map((row) => {
+    const value = nativeToValue(_fixupItem(row, key_names));
+    return {
+      put: {
+        table,
+        item: 'M' in value && value.M ? value.M : {},
+        condition: 'attribute_not_exists(#key_attr)',
+        names: { '#key_attr': key_attr },
+      },
+    };
+  });
 
   try {
-    await dynamodb.transactionQL(sql_list, signal);
+    await dynamodb.transactWriteItems(items, signal);
     return { affectedRows: list.length };
-  } catch (err: unknown) {
+  } catch (rawErr: unknown) {
+    const err = safeConvertError(rawErr);
     if (err instanceof Error) {
       if (
         err.name === 'TransactionCanceledException' &&
@@ -661,7 +748,7 @@ async function _insertNoIgnore(
           const reason = cancellationReasons[i];
           if (reason?.Code === 'ResourceNotFound') {
             throw new SQLError({ err: 'table_not_found', args: [table] });
-          } else if (reason?.Code === 'DuplicateItem') {
+          } else if (reason?.Code === 'ConditionalCheckFailed') {
             const item = list[i];
             if (item) {
               throw new SQLError({
@@ -739,16 +826,9 @@ function _fixupItem(row: CellRow, key_names: string[]): NativeType {
   return result;
 }
 
-function _escapeItem(item: CellRow, key_names: string[]): string {
-  let s = '{ ';
-  s += Object.keys(item)
-    .map((key) => {
-      const value = key_names.includes(key.toLowerCase())
-        ? item[key]
-        : toJsonNative(item[key]);
-      return `'${escapeString(key)}': ${escapeValue(value)}`;
-    })
-    .join(', ');
-  s += ' }';
-  return s;
+function _throwStatementError(err: unknown): never {
+  if (err instanceof Error && err.name === 'ValidationException') {
+    throw safeConvertError({ Code: 'ValidationError', Message: err.message });
+  }
+  throw safeConvertError(err);
 }

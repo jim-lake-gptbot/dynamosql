@@ -52,4 +52,10 @@ SELECT COUNT(*) = 0 AS assert_true FROM _dynamodb.composite_key_raw WHERE h = 'z
 DELETE FROM _dynamodb.composite_key_raw WHERE h = 'd' AND r = 1;
 SELECT COUNT(*) = 0 AS assert_true FROM _dynamodb.composite_key_raw WHERE h = 'd' AND r = 1;
 SELECT c = 1016 AND JSON_UNQUOTE(JSON_EXTRACT(v, '$.tags[1]')) = 'y' AS assert_true FROM _dynamodb.composite_key_raw WHERE h = 'a' AND r = 1;
+INSERT INTO _dynamodb.composite_key_raw SET h = 'f', r = 1;
+INSERT INTO _dynamodb.composite_key_raw SET h = 'f', r = 2;
+UPDATE _dynamodb.composite_key_raw SET v = X'0102' WHERE h = 'f';
+SELECT JSON_UNQUOTE(JSON_EXTRACT(v, '$.type')) = 'Buffer' AND JSON_EXTRACT(v, '$.data[1]') = 2 AS assert_true FROM _dynamodb.composite_key_raw WHERE h = 'f';
+DELETE FROM _dynamodb.composite_key_raw WHERE h = 'f';
+SELECT COUNT(*) = 0 AS assert_true FROM _dynamodb.composite_key_raw WHERE h = 'f';
 DROP TABLE _dynamodb.composite_key_raw;

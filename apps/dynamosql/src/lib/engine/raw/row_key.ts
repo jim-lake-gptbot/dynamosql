@@ -1,4 +1,5 @@
 import type { KeyAttribute } from '@/lib/helpers/convert_dynamo_expression/extract_key';
+import type { ItemRecord } from '@/tools/dynamodb';
 
 import type { RowKey } from '..';
 import type {
@@ -45,4 +46,20 @@ export function decodeRowKey(row_key: RowKey): AttributeValue[] {
   return encoded.map((attr) =>
     'B' in attr ? { B: Buffer.from(attr.B, 'base64') } : attr
   );
+}
+
+export function decodeRowKeyRecord(
+  key_names: string[],
+  row_key: RowKey
+): ItemRecord {
+  const values = decodeRowKey(row_key);
+  const record: ItemRecord = {};
+  key_names.forEach((name, i) => {
+    const value = values[i];
+    if (value === undefined) {
+      throw new TypeError('missing value for key ' + name);
+    }
+    record[name] = value;
+  });
+  return record;
 }
