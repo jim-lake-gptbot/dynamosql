@@ -2,7 +2,7 @@ import { QSEP, escData } from './ast'
 import { NO_MATCH, binaryNode, unaryNode, quotedOrPlain } from './ast'
 import type { CollateNode, DoubleQuoteStringNode, Expr, ExprResult, NoMatch, StringNode } from './ast'
 import type { ParseContext } from './context'
-import type { DoubleQuoteToken } from './scanner'
+import type { DoubleQuoteToken, ParamToken } from './scanner'
 import { isWord, isOp } from './tokens'
 import RESERVED_WORDS from './reserved-words'
 import { numericLiteral } from './number'
@@ -607,9 +607,20 @@ function parsePrimary(p: ParseContext): ExprResult {
   if (token.kind === 'lit') return parseHexOrBitLiteral(p, token)
   if (token.kind === 'qident') return parseColumnRef(p)
   if (token.kind === 'var') return parseVariable(p, token)
+  if (token.kind === 'param') return parseParamMarker(p, token)
   if (token.kind === 'word') return parseWordPrimary(p, token)
   if (isOp(token, '(')) return parseParenthesized(p)
   return p.fail('unexpected-token', token)
+}
+
+// A bare `?` marker is a general primary, emitted as Peggy's origin node. An adjacent marker or a
+// COLLATE suffix declines, so Peggy decides those forms.
+function parseParamMarker(p: ParseContext, token: ParamToken): ExprResult {
+  if (p.peekAt(1)?.kind === 'param') return p.fail('param', p.peekAt(1) ?? token)
+  p.index += 1
+  const suffix = parseCollateSuffix(p)
+  if (suffix !== null) return NO_MATCH
+  return { type: 'origin', value: '?' } as unknown as Expr
 }
 
 // A double-quoted literal is a general primary. Peggy gives it type double_quote_string and keeps
@@ -774,18 +785,25 @@ function parseColumnRef(p: ParseContext): ExprResult {
   const column = parts[parts.length - 1].text
   if (parts.length === 1) {
     if (p.collectMeta) p.addColumnEntry(`select${QSEP}null${QSEP}${escData(column)}`)
-    return { type: 'column_ref', table: null, column, collate }
+    return { type: 'column_ref', table: null, column, ...quotedStarField(column), collate }
   }
   if (parts.length === 2) {
     if (!p.mergingSubquery) p.outerQualifiedEntries += 1
     p.addColumnEntry(`select${QSEP}${escData(parts[0].text)}${QSEP}${escData(column)}`)
-    return { type: 'column_ref', table: quotedOrPlain(parts[0]), column, collate }
+    return { type: 'column_ref', table: quotedOrPlain(parts[0]), column, ...quotedStarField(column), collate }
   }
   // finishColumnList reads the first part as the qualifier of a three-part entry and declines an
   // Object.prototype member there. The AST-only route keeps no entries, so it restarts here.
   if (!p.collectMeta && OBJECT_PROTOTYPE_NAMES.has(parts[0].text)) return p.fail('ast-only', first)
   p.addColumnEntry(`select${QSEP}${escData(parts[0].text)}${QSEP}${escData(parts[1].text)}${QSEP}${escData(column)}`)
-  return { type: 'column_ref', db: quotedOrPlain(parts[0]), table: quotedOrPlain(parts[1]), column, collate }
+  return { type: 'column_ref', db: quotedOrPlain(parts[0]), table: quotedOrPlain(parts[1]), column, ...quotedStarField(column), collate }
+}
+
+// Peggy sets quoted_star on a column_ref named `*` only when the name is backtick-quoted. Every
+// column_ref this file builds from a word or backtick part reaches here, and an unquoted `*` cannot
+// be a word, so a `*` column here always came from backticks.
+function quotedStarField(column: string): { quoted_star?: true } {
+  return column === '*' ? { quoted_star: true } : {}
 }
 
 // Words that may follow an EXISTS or NOT EXISTS subquery. Any other follower (a comparison, an

@@ -127,6 +127,11 @@ function parseLimitNumber(p: ParseContext): Expr | NoMatch {
     p.index += 1
     return numericLiteral('', token.parts)
   }
+  // Peggy's number_or_param second alternative: a bare `?` marker, with no suffix node.
+  if (token && token.kind === 'param') {
+    p.index += 1
+    return { type: 'origin', value: '?' } as unknown as Expr
+  }
   return p.fail('limit-value', token)
 }
 

@@ -78,7 +78,15 @@ export interface LiteralToken {
   end: number
 }
 
-export type Token = StringToken | NumberToken | WordToken | OperatorToken | QuotedIdentToken | DoubleQuoteToken | VariableToken | LiteralToken
+// Bare `?` parameter marker. Peggy emits it as the origin node { type: 'origin', value: '?' }.
+export interface ParamToken {
+  kind: 'param'
+  text: '?'
+  pos: number
+  end: number
+}
+
+export type Token = StringToken | NumberToken | WordToken | OperatorToken | QuotedIdentToken | DoubleQuoteToken | VariableToken | LiteralToken | ParamToken
 
 // Reason, position and token text of a decline.
 export interface DeclineInfo {
@@ -511,6 +519,7 @@ export function lexToken(input: string, from: number, prev: Token | undefined, s
     if (isDigitSplitWord(upper)) return lexFail('digit-split-word', pos, text)
     return { kind: 'word', text, upper, pos, end }
   }
+  if (code === 63) return { kind: 'param', text: '?', pos, end: pos + 1 }
   const operator = operatorAt(input, pos, code)
   if (operator === null) return lexFail('character', pos, input[pos])
   return { kind: 'op', text: operator, pos, end: pos + operator.length }

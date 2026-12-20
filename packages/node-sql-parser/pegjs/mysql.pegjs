@@ -490,10 +490,20 @@
     'WINDOW', 'WITH', 'WRITE', 'XOR', 'YEAR_MONTH', 'ZEROFILL',
   ])
 
-  // t.* as a whole aggregate argument. MySQL 8.4 rejects it in COUNT, with or without DISTINCT.
-  function isStarColumnArg(c) {
-    const ref = c && c.expr && c.expr.type === 'column_ref' ? c.expr : c
-    return !!ref && ref.type === 'column_ref' && ref.column === '*'
+  // A column named `*` can only come from a backtick-quoted name, because an unquoted * is never
+  // a column_name. Column refs built here get quoted_star: true for that case so sqlify can write
+  // it back with backticks. The wildcard column_ref nodes from column_list_item do not set it.
+  function quotedStarFlag(col) {
+    return col === '*' ? { quoted_star: true } : {}
+  }
+
+  // Wildcard columns (t.* and *) as an aggregate argument. MySQL 8.4 rejects them in COUNT, with
+  // or without DISTINCT, in every argument of the list. A quoted `*` column is allowed.
+  function containsWildcardArg(c) {
+    if (Array.isArray(c)) return c.some(containsWildcardArg)
+    if (c && c.type === 'expr_list') return containsWildcardArg(c.value)
+    if (c && c.type === undefined && c.expr) return containsWildcardArg(c.expr)
+    return !!c && (c.type === 'star' || (c.type === 'column_ref' && c.column === '*' && !c.quoted_star))
   }
 }
 
@@ -2814,8 +2824,30 @@ unquoted_ident
     return name;
   }
 
+explain_format
+  = 'FORMAT'i !ident_part __ '=' __ f:explain_format_value { return f }
+
+explain_format_value
+  = explain_format_name
+  / "'" f:explain_format_name "'" { return f }
+  / '"' f:explain_format_name '"' { return f }
+
+explain_format_name
+  = n:('JSON'i / 'TREE'i / 'TRADITIONAL'i) !ident_part { return n.toUpperCase() }
+
 explain_stmt
-  = KW_EXPLAIN __ t:select_stmt_nake {
+  = KW_EXPLAIN __ f:explain_format __ t:select_stmt_nake {
+    return {
+      tableList: Array.from(tableList),
+      columnList: columnListTableAlias(columnList),
+      ast: {
+        type: 'explain',
+        expr: t,
+        format: f
+      }
+    }
+  }
+  / KW_EXPLAIN __ t:select_stmt_nake {
     return {
       tableList: Array.from(tableList),
       columnList: columnListTableAlias(columnList),
@@ -4896,6 +4928,7 @@ column_ref
         db: db,
         table: tbl,
         column: col,
+        ...quotedStarFlag(col),
         collate: ce && ce[1],
         ...getLocationObject(),
       };
@@ -4906,6 +4939,7 @@ column_ref
         type: 'column_ref',
         table: tbl,
         column: col,
+        ...quotedStarFlag(col),
         collate: ce && ce[1],
         ...getLocationObject(),
       };
@@ -4929,6 +4963,7 @@ column_ref
         type: 'column_ref',
         table: null,
         column: col,
+        ...quotedStarFlag(col),
         collate: ce && ce[1],
         ...getLocationObject(),
       };
@@ -5256,7 +5291,7 @@ concat_separator
 
 count_arg
   = e:star_expr { return { expr: e, ...getLocationObject() }; }
-  / d:KW_DISTINCT? __ c:or_and_where_expr &{ return !isStarColumnArg(c) } __ or:order_by_clause? __ s:concat_separator? {
+  / d:KW_DISTINCT? __ c:or_and_where_expr &{ return !containsWildcardArg(c) } __ or:order_by_clause? __ s:concat_separator? {
     return {
       distinct: d,
       expr: c,
@@ -6043,6 +6078,15 @@ var_decl
       prefix: p
     };
   }
+  / p: (KW_VAR__PRE_AT_AT / KW_VAR__PRE_AT) q: quoted_var_name {
+    return {
+      type: 'var',
+      name: q.name,
+      members: [],
+      quoted: q.quoted,
+      prefix: p
+    };
+  }
 
 without_prefix_var_decl
   = name:ident_name m:mem_chain {
@@ -6055,15 +6099,29 @@ without_prefix_var_decl
       prefix: null,
     };
   }
-  / n:literal_numeric {
+  / n:var_numeric_name {
     return {
       type: 'var',
-      name: n.value,
+      name: n,
       members: [],
       quoted: null,
       prefix: null,
     }
   }
+
+// A user variable name that starts with a digit. MySQL reads the whole run of name characters
+// and dots as one name, so `@1.5` is the name "1.5" and `@01` keeps its leading zero. The name
+// is the source text, never a number.
+var_numeric_name
+  = $([0-9] (ident_part / '.')*)
+
+// A quoted user variable name, `@`x``, `@'x'` or `@"x"`. The name is the text between the
+// delimiters, as written. A doubled delimiter stays doubled, and a backslash escape stays as
+// written, so sqlify can write the same text back.
+quoted_var_name
+  = '`' n:$(('``' / [^`])+) '`' { return { name: n, quoted: '`' } }
+  / "'" n:$(("''" / '\\' . / [^'\\])+) "'" { return { name: n, quoted: "'" } }
+  / '"' n:$(('""' / '\\' . / [^"\\])+) '"' { return { name: n, quoted: '"' } }
 
 mem_chain
   = l:('.' ident_name)* {

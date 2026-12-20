@@ -128,12 +128,13 @@ function isDefaultOptions(parseOptions: unknown): boolean {
 // no allocation and no whole-input work. Returns the leading keyword (SELECT, DROP, INSERT, UPDATE, DELETE, CREATE, SHOW, USE, SET, START, BEGIN, COMMIT or ROLLBACK) when the input
 // starts with that keyword followed by whitespace, '(' (SELECT only), or the end of input.
 // Otherwise null.
-type LeadKeyword = 'SELECT' | 'DROP' | 'ALTER' | 'OPTIMIZE' | 'DESC' | 'DESCRIBE' | 'INSERT' | 'REPLACE' | 'UPDATE' | 'DELETE' | 'CREATE' | 'SHOW' | 'USE' | 'SET' | 'START' | 'BEGIN' | 'COMMIT' | 'ROLLBACK'
+type LeadKeyword = 'SELECT' | 'EXPLAIN' | 'DROP' | 'ALTER' | 'OPTIMIZE' | 'DESC' | 'DESCRIBE' | 'INSERT' | 'REPLACE' | 'UPDATE' | 'DELETE' | 'CREATE' | 'SHOW' | 'USE' | 'SET' | 'START' | 'BEGIN' | 'COMMIT' | 'ROLLBACK'
 
 function leadingKeyword(input: string): LeadKeyword | null {
   let pos = 0
   while (pos < input.length && SPACE_CODES.has(input.charCodeAt(pos))) pos += 1
   const kind: LeadKeyword | null = matchesKeyword(input, pos, 'SELECT') ? 'SELECT'
+    : matchesKeyword(input, pos, 'EXPLAIN') ? 'EXPLAIN'
     : matchesKeyword(input, pos, 'DROP') ? 'DROP'
     : matchesKeyword(input, pos, 'ALTER') ? 'ALTER'
     : matchesKeyword(input, pos, 'OPTIMIZE') ? 'OPTIMIZE'
@@ -161,7 +162,7 @@ function leadingKeyword(input: string): LeadKeyword | null {
 }
 
 // Case-insensitive match of an uppercase ASCII word at pos, without building a substring.
-function matchesKeyword(input: string, pos: number, word: LeadKeyword): boolean {
+function matchesKeyword(input: string, pos: number, word: string): boolean {
   if (input.length - pos < word.length) return false
   for (let index = 0; index < word.length; index += 1) {
     const code = input.charCodeAt(pos + index) & 0xdf
@@ -183,7 +184,20 @@ function declineWith(diag: Diag | undefined, reason: string, pos: number | null,
   return UNSUPPORTED
 }
 
-type FastResult = SelectResult | DropResult | DropDatabaseResult | InsertResult | UpdateResult | DeleteResult | CreateResult | ShowResult | UseResult | SetResult | TransactionResult | AlterTableParse | OptimizeParse | DescParse
+export type ExplainFormat = 'JSON' | 'TREE' | 'TRADITIONAL'
+
+// EXPLAIN [FORMAT=...] SELECT. Peggy's node has `format` only when the FORMAT clause is present.
+export interface ExplainResult {
+  tableList: string[]
+  columnList: string[]
+  ast: {
+    type: 'explain'
+    expr: SelectAst
+    format?: ExplainFormat
+  }
+}
+
+type FastResult = SelectResult | ExplainResult | DropResult | DropDatabaseResult | InsertResult | UpdateResult | DeleteResult | CreateResult | ShowResult | UseResult | SetResult | TransactionResult | AlterTableParse | OptimizeParse | DescParse
 
 // A statement ended by `;`. Peggy wraps its ast in a one-element array, so `ast` becomes A[].
 type Wrap<T> = T extends { ast: infer A } ? Omit<T, 'ast'> & { ast: A[] } : never
@@ -249,6 +263,7 @@ function tryFastStatement(input: string, diag: Diag | undefined, publicLists: bo
 
 function tryFastStatementInner(input: string, diag?: Diag): FastResult | Unsupported {
   const lead = leadingKeyword(input)
+  if (lead === 'EXPLAIN') return tryExplain(input, diag)
   if (lead === 'DROP') return tryDrop(input, diag)
   if (lead === 'ALTER') return tryAlter(input, diag)
   if (lead === 'OPTIMIZE') return tryOptimize(input, diag)
@@ -280,6 +295,67 @@ function tryFastStatementInner(input: string, diag?: Diag): FastResult | Unsuppo
     columnList : parsed.columnList,
     ast        : selectAst(parsed),
   }
+}
+
+// EXPLAIN [FORMAT=JSON|TREE|TRADITIONAL] SELECT. The SELECT reader parses the child. Any other
+// shape declines, so Peggy parses the original statement once. A UNION child declines too, because
+// Peggy rejects EXPLAIN of a UNION.
+function tryExplain(input: string, diag?: Diag): ExplainResult | Unsupported {
+  let pos = skipSpaceCodes(input, 'EXPLAIN'.length)
+  let format: ExplainFormat | undefined
+  if (matchesKeyword(input, pos, 'FORMAT') && !isIdentPartCode(input.charCodeAt(pos + 6))) {
+    pos = skipSpaceCodes(input, pos + 6)
+    if (input.charCodeAt(pos) !== 0x3d) return declineWith(diag, 'explain-format', pos, null) // '='
+    pos = skipSpaceCodes(input, pos + 1)
+    const quote = input.charCodeAt(pos)
+    const quoted = quote === 0x27 || quote === 0x22 // ' or "
+    if (quoted) pos += 1
+    const name = readExplainFormat(input, pos)
+    if (name === null) return declineWith(diag, 'explain-format', pos, null)
+    pos += name.length
+    if (quoted) {
+      if (input.charCodeAt(pos) !== quote) return declineWith(diag, 'explain-format', pos, null)
+      pos += 1
+    } else if (isIdentPartCode(input.charCodeAt(pos))) {
+      return declineWith(diag, 'explain-format', pos, null)
+    }
+    format = name
+    pos = skipSpaceCodes(input, pos)
+  }
+  const parsed: SelectParse | SelectDecline = parseSelectWithoutFrom(input.slice(pos))
+  if ('decline' in parsed) {
+    const { reason, pos: declinePos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, declinePos, token)
+  }
+  if (parsed.next !== undefined) return declineWith(diag, 'explain-union', null, null)
+  return {
+    tableList  : parsed.tableList,
+    columnList : parsed.columnList,
+    ast        : format === undefined
+      ? { type: 'explain', expr: selectAst(parsed) }
+      : { type: 'explain', expr: selectAst(parsed), format },
+  }
+}
+
+const EXPLAIN_FORMATS: readonly ExplainFormat[] = ['JSON', 'TREE', 'TRADITIONAL']
+
+// The format name at pos, matched case-insensitively and returned uppercase. Null when no name matches.
+function readExplainFormat(input: string, pos: number): ExplainFormat | null {
+  for (const name of EXPLAIN_FORMATS) {
+    if (matchesKeyword(input, pos, name)) return name
+  }
+  return null
+}
+
+function skipSpaceCodes(input: string, pos: number): number {
+  let index = pos
+  while (index < input.length && SPACE_CODES.has(input.charCodeAt(index))) index += 1
+  return index
+}
+
+// Same character class as Peggy's ident_part: ASCII letters, digits, `_` and `$`, and any code from U+0080.
+function isIdentPartCode(code: number): boolean {
+  return (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || code === 0x5f || code === 0x24 || code >= 0x80
 }
 
 // ALTER TABLE for the subset. Declines are handled in alter.ts.

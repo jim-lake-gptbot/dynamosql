@@ -57,6 +57,11 @@ function varToSQL(expr) {
   const { prefix = '@', name, members, quoted, suffix } = expr
   const val = []
   const varName = members && members.length > 0 ? `${name}.${members.join('.')}` : name
+  // MySQL quoted user variable: the delimiter sits inside the prefix, as in @`x`, @'x', @"x".
+  if (prefix && quoted) {
+    val.push(`${prefix}${quoted}${varName}${quoted}${suffix || ''}`)
+    return val.join(' ')
+  }
   let result = `${prefix || ''}${varName}`
   if (suffix) result += suffix
   val.push(result)

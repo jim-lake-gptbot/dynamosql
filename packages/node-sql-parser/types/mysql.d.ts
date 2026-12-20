@@ -87,8 +87,8 @@ export interface Join extends BaseFrom {
   join: "INNER JOIN" | "LEFT JOIN" | "RIGHT JOIN" | "CROSS JOIN" | "STRAIGHT_JOIN" | "NATURAL JOIN" | "NATURAL LEFT JOIN" | "NATURAL RIGHT JOIN";
   /** `USING (col, ...)` column names. Each item keeps the quote style of the source. */
   using?: { type: "default" | "backticks_quote_string"; value: string }[];
-  /** `ON` condition. `ON TRUE` gives a bool literal, `ON EXISTS (...)` gives a Function, `ON 1` gives a number literal, and `ON x` gives a column reference. */
-  on?: Binary | Function | NumberValueExpr | ColumnRef | { type: "bool"; value: boolean } | null;
+  /** `ON` condition. Same shapes as a WHERE clause (see `PredicateExpr`). `ON TRUE` gives a bool literal, `ON EXISTS (...)` gives a Function, `ON 1` gives a number literal, and `ON x` gives a column reference. */
+  on?: PredicateExpr | null;
 }
 export interface Values {
   type: "values";
@@ -283,6 +283,8 @@ export interface ColumnRefItem {
   order_by?: SortDirection | null;
   /** Index key prefix length as written, e.g. `"(10)"` in `INDEX (col(10))`. */
   suffix?: string;
+  /** Set only when `column` is `*` from a backtick-quoted name, such as `` `*` `` or `` t.`*` ``. An unquoted wildcard has no flag. */
+  quoted_star?: true;
 }
 export type ColumnRef = ColumnRefItem;
 
@@ -464,8 +466,12 @@ export interface Interval {
   suffix?: OriginValue;
 }
 
-/** prefix is "@" for a user variable, "@@" for a system variable, or null for a bare SET name. MySQL has no $ variables. */
-export type Var = { type: "var"; name: string | number; members: string[]; prefix: "@" | "@@" | null; loc?: LocationRange; escape?: LikeEscape };
+/**
+ * prefix is "@" for a user variable, "@@" for a system variable, or null for a bare SET name. MySQL has no $ variables.
+ * name is the source text. A digit-leading name such as `@01` or `@1.5` keeps its spelling as a string.
+ * quoted is the delimiter of a quoted user variable (`@`x``, `@'x'`, `@"x"`), or null when unquoted.
+ */
+export type Var = { type: "var"; name: string; members: string[]; prefix: "@" | "@@" | null; quoted?: "`" | "'" | "\"" | null; loc?: LocationRange; escape?: LikeEscape };
 
 export type Assign = {
   type: "assign";
@@ -519,6 +525,9 @@ export type ExpressionValue =
   | Unary
   | Cast
   | NestedQueryAst;
+
+/** Expression used as a WHERE, ON, or join condition. The parser emits the same shapes in all three positions. */
+export type PredicateExpr = ExpressionValue;
 
 export type ExprList = {
   type: "expr_list";
@@ -585,7 +594,7 @@ export interface Select {
     position: 'column' | 'from' | 'end' | null;
   };
   from: From[] | TableExpr | LeftmostJoinGroup | null;
-  where: ExpressionValue | FulltextSearch | null;
+  where: PredicateExpr | FulltextSearch | null;
   groupby: { columns: ExpressionValue[] | null, modifiers: (OriginValue | null)[] } | null;
   having: ExpressionValue | null;
   orderby: OrderBy[] | null;
@@ -642,7 +651,7 @@ export interface Update {
   ignore?: "ignore" | null;
   table: Array<From | Dual> | null;
   set: SetList[];
-  where: Binary | Unary | Function | FulltextSearch | ColumnRef | null;
+  where: PredicateExpr | FulltextSearch | null;
   orderby: OrderBy[] | null;
   limit: Limit | null;
   loc?: LocationRange;
@@ -659,7 +668,7 @@ export interface Delete {
   from: Array<From | Dual>;
   /** Tables listed after USING in a multi-table DELETE. */
   using?: Array<From | Dual> | null;
-  where: Binary | Unary | Function | FulltextSearch | ColumnRef | null;
+  where: PredicateExpr | FulltextSearch | null;
   orderby: OrderBy[] | null;
   limit: Limit | null;
   loc?: LocationRange;
@@ -1797,7 +1806,8 @@ export interface Desc {
 export interface Explain {
   type: "explain";
   expr: Select | Update | Delete | Insert_Replace;
-  format?: string;
+  /** Present only when FORMAT= was given. Absent on plain EXPLAIN. */
+  format?: "JSON" | "TREE" | "TRADITIONAL";
   loc?: LocationRange;
 }
 

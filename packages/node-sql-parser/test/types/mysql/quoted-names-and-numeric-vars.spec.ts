@@ -42,28 +42,28 @@ test('unquoted qualifiers stay strings next to a quoted one', () => {
   assert.strictEqual(expr.column, 'b');
 });
 
-test('@1 is a var with a numeric name', () => {
+test('@1 is a var with a name that is text', () => {
   const expr = firstColumnExpr('SELECT @1');
   assertType(isVar, expr);
-  assert.strictEqual(expr.name, 1);
-  assert.strictEqual(typeof expr.name, 'number');
+  assert.strictEqual(expr.name, '1');
+  assert.strictEqual(typeof expr.name, 'string');
   assert.strictEqual(expr.prefix, '@');
   assert.deepStrictEqual(expr.members, []);
 });
 
-test('@1 inside SET, UPDATE and INSERT keeps the numeric name', () => {
+test('@1 inside SET, UPDATE and INSERT keeps the name as text', () => {
   const set = astify('SET @1 = 1');
   assertType(isSetStatement, set);
-  assert.strictEqual(set.expr[0].left.name, 1);
+  assert.strictEqual(set.expr[0].left.name, '1');
 
   const update = astify('UPDATE t SET a = @1');
   assertType(isUpdate, update);
   assertType(isVar, update.set[0].value);
-  assert.strictEqual(update.set[0].value.name, 1);
+  assert.strictEqual(update.set[0].value.name, '1');
 
   const insert = astify('INSERT INTO t (a) VALUES (@1)');
   assertType(isInsert_Replace, insert);
-  assert.strictEqual(insert.values.values[0].value[0].name, 1);
+  assert.strictEqual(insert.values.values[0].value[0].name, '1');
 });
 
 test('CREATE DATABASE with a backtick name keeps the doubled backtick text', () => {
