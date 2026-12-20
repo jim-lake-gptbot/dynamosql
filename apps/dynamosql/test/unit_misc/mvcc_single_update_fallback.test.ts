@@ -64,7 +64,7 @@ function updateParams(session: Session, sql: string): UpdateParams {
 }
 
 function overLimitInList(): string {
-  const ids = Array.from({ length: 101 }, (_, i) => i + 1000);
+  const ids = Array.from({ length: 1001 }, (_, i) => i + 1000);
   return `UPDATE mvcc_boot.orders SET qty = 1 WHERE id IN (${ids.join(', ')})`;
 }
 

@@ -114,6 +114,10 @@ describe('mvcc multi update conflicts', function () {
       writer,
       `DELETE FROM mvcc_boot.indexed WHERE id >= ${FIRST} AND id < ${LAST}`
     );
+    await runQuery(
+      writer,
+      'DELETE FROM mvcc_boot.many WHERE id >= 47800 AND id < 47900'
+    );
     for (const session of sessions) {
       session.destroy();
     }
@@ -192,5 +196,37 @@ describe('mvcc multi update conflicts', function () {
     await runQuery(tx, 'COMMIT');
     assert.deepEqual(await orderIds(), [47600, 47601, 47603, 47607]);
     assert.equal(await orderQty(47603), 50);
+  });
+
+  it('a concurrent write to one row of a large exact-key IN update makes COMMIT fail and keeps the writer value', async function () {
+    const manyIds = Array.from({ length: 60 }, (_, i) => 47800 + i);
+    const inList = manyIds.join(', ');
+    await runQuery(
+      writer,
+      `DELETE FROM mvcc_boot.many WHERE id >= 47800 AND id < 47900`
+    );
+    await runQuery(
+      writer,
+      `INSERT INTO mvcc_boot.many (id, grp) VALUES ${manyIds.map((id) => `(${id}, 0)`).join(', ')}`
+    );
+    const tx = connect();
+    await runQuery(tx, 'BEGIN');
+    await runQuery(
+      tx,
+      `UPDATE mvcc_boot.many SET grp = 5 WHERE id IN (${inList})`
+    );
+    await runQuery(
+      writer,
+      'UPDATE mvcc_boot.many SET grp = 999 WHERE id = 47830'
+    );
+    assert.equal(await errorCode(tx, 'COMMIT'), DEADLOCK);
+    const rows = await runQuery(
+      writer,
+      'SELECT id, grp FROM mvcc_boot.many WHERE id >= 47800 AND id < 47900 ORDER BY id'
+    );
+    assert.deepEqual(
+      rows.map((row) => row.grp),
+      manyIds.map((id) => (id === 47830 ? 999 : 0))
+    );
   });
 });

@@ -1,21 +1,24 @@
 import { SQLError } from '@/error';
-import { cellConvert, cellValueEqual } from '@/lib/engine/helpers/cell_convert';
 import { tableIoFor } from '@/lib/perf';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 
 import { primaryColumnsOf, toTableInfo } from './catalog';
 import { deleteRowWrites } from './delete';
 import { readVersions } from './helpers/match_rows';
+import {
+  changedRow,
+  convertAssigned,
+  sameKeyUpdate,
+  uniqueConflict,
+} from './helpers/update_rows';
 import { physicalId } from './identity';
 import { decodeRow } from './select';
-import { firstVisibleVersion, tableEncoders } from './storage';
+import { tableEncoders } from './storage';
 import { rowKeyAttr, stageStatement } from './transaction';
 import { CONFLICT_MESSAGE, UNRESOLVED_MESSAGE } from './update';
-import { encodeRow } from './values';
 import {
   commitPinnedWrite,
   declaredDataKey,
-  encoderValues,
   findCurrentTable,
   isEmptyKey,
   newStatementState,
@@ -29,42 +32,13 @@ import type {
   UpdateChange,
 } from '../index';
 import type { KeyLookup } from './helpers/match_rows';
+import type { UniqueScope } from './helpers/update_rows';
 import type { MvccContext, Snapshot } from './storage';
-import type { PlanEntry, PlanRead, UniqueCheck } from './write';
+import type { PlanEntry, PlanRead } from './write';
 
 interface Counts {
   matched: number;
   changed: number;
-}
-
-interface UniqueScope {
-  ctx: MvccContext;
-  snapshot: Snapshot;
-  freedByRow: Set<string>;
-  freed: Set<string>;
-  live: Set<string>;
-}
-
-async function uniqueConflict(
-  signal: AbortSignal,
-  scope: UniqueScope,
-  checks: UniqueCheck[]
-): Promise<UniqueCheck | undefined> {
-  for (const check of checks) {
-    const id = physicalId(check.read.dynamodbTable, check.read.pk);
-    if (scope.live.has(id)) {
-      return check;
-    }
-    if (scope.freed.has(id) || scope.freedByRow.has(id)) {
-      continue;
-    }
-    signal.throwIfAborted();
-    const version = await firstVisibleVersion(scope.ctx, scope.snapshot, check);
-    if (version !== undefined && version.DELETED?.BOOL !== true) {
-      return check;
-    }
-  }
-  return undefined;
 }
 
 export async function multipleUpdate(
@@ -87,10 +61,10 @@ export async function multipleUpdate(
   ) {
     signal.throwIfAborted();
     perChange = new Map();
-    const statement = newStatementState(ordinals);
     const images = new Map<string, ItemRecord | null>();
     const freed = new Set<string>();
     const live = new Set<string>();
+    const statement = newStatementState(ordinals);
     const entries: PlanEntry[] = [];
     const reads: PlanRead[] = [];
     let current = snapshot;
@@ -170,126 +144,48 @@ export async function multipleUpdate(
           if (column === undefined || engineColumn === undefined) {
             throw new SQLError({ err: 'column_not_found', args: [set.column] });
           }
-          const converted = cellConvert(set.value, engineColumn, {
-            strict: session.strictMode,
-            singleRow: false,
-            ignore: ignore ?? false,
-            timeZone: session.timeZone,
-          });
-          if (
-            converted === null &&
-            set.value !== null &&
-            session.strictMode &&
-            !ignore
-          ) {
-            throw new SQLError({ err: 'ER_TRUNCATED_WRONG_VALUE' });
-          }
-          updatedRow[column.column_name] = converted;
+          updatedRow[column.column_name] = convertAssigned(
+            set.value,
+            engineColumn,
+            {
+              strict: session.strictMode,
+              singleRow: false,
+              ignore: ignore ?? false,
+              timeZone: session.timeZone,
+            }
+          );
         }
-        const changedColumns = table.columns.filter(
-          (col) =>
-            !cellValueEqual(row[col.column_name], updatedRow[col.column_name])
-        );
-        if (changedColumns.length === 0) {
+        const changed = changedRow(table, version, row, updatedRow);
+        if (changed === undefined) {
           continue;
         }
+        const { newItem } = changed;
 
-        const encodedUpdate = encodeRow(table, updatedRow);
-        const newItem: ItemRecord = { ...version };
-        for (const column of changedColumns) {
-          newItem[column.dynamodb_name] = encodedUpdate[
-            column.dynamodb_name
-          ] ?? { NULL: true };
-        }
         const oldKey = declaredDataKey(encoders, version);
-        const keyChanged = changedColumns.some((col) =>
+        const keyChanged = changed.changedColumns.some((col) =>
           keyColumns.some((key) => key.column_name === col.column_name)
         );
 
         if (!keyChanged) {
-          const secondaryWithout = {
-            ...encoders,
-            secondary: encoders.secondary.filter(
-              (encoder) =>
-                JSON.stringify(
-                  encoderValues(encoder.columns, version).map(String)
-                ) !==
-                JSON.stringify(
-                  encoderValues(encoder.columns, newItem).map(String)
-                )
-            ),
-          };
-          const removed = secondaryWrites(
+          const result = await sameKeyUpdate({
+            ctx,
             table,
-            current,
-            secondaryWithout,
+            snapshot: current,
+            encoders,
             version,
-            tx,
-            oldKey,
-            'delete',
-            newStatementState(statement.ordinals)
-          );
-          const added = secondaryWrites(
-            table,
-            current,
-            secondaryWithout,
             newItem,
             tx,
-            oldKey,
-            'insert',
-            newStatementState(statement.ordinals)
-          );
-          const scope: UniqueScope = {
-            ctx,
-            snapshot: current,
-            freedByRow: new Set(
-              removed.uniqueChecks.map((check) =>
-                physicalId(check.read.dynamodbTable, check.read.pk)
-              )
-            ),
+            statement,
             freed,
             live,
-          };
-          const conflict = await uniqueConflict(
-            signal,
-            scope,
-            added.uniqueChecks
-          );
-          if (conflict !== undefined) {
-            if (!ignore) {
-              throw new SQLError({
-                err: 'dup_primary_key_entry',
-                args: [conflict.keyValue, conflict.keyName],
-              });
-            }
+            ignore: ignore ?? false,
+          });
+          if (result === undefined) {
             continue;
           }
-          for (const check of removed.uniqueChecks) {
-            freed.add(physicalId(check.read.dynamodbTable, check.read.pk));
-          }
-          for (const check of added.uniqueChecks) {
-            live.add(physicalId(check.read.dynamodbTable, check.read.pk));
-          }
-          const image: ItemRecord = { ...newItem };
-          delete image.TX_ID;
           images.set(id, newItem);
-          entries.push(
-            {
-              table: `_${dataTable}`,
-              item: { ...image, TX_ID: { N: String(tx) } },
-              kind: 'update',
-              tableDef: table,
-              dynamodbTable: dataTable,
-              pk: { [oldKey.name]: oldKey.attr },
-              values: image,
-            },
-            ...removed.entries,
-            ...added.entries
-          );
-          reads.push(
-            ...removed.uniqueChecks.map((check) => check.read),
-            ...added.uniqueChecks.map((check) => check.read)
-          );
+          entries.push(...result.entries);
+          reads.push(...result.reads);
           counts.changed += 1;
           continue;
         }
@@ -365,11 +261,7 @@ export async function multipleUpdate(
           freed,
           live,
         };
-        const conflict = await uniqueConflict(
-          signal,
-          scope,
-          added.uniqueChecks
-        );
+        const conflict = await uniqueConflict(scope, added.uniqueChecks);
         if (conflict !== undefined) {
           if (!ignore) {
             throw new SQLError({

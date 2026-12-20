@@ -274,6 +274,7 @@ export interface UpdateParams {
   from: BaseFrom;
   where: Binary | Function | Unary | FulltextSearch | null;
   columnRefMap: Map<ColumnRef, ColumnRefInfo>;
+  ignore?: boolean;
 }
 export interface MultiUpdateParams {
   dynamodb: DynamoDBClient;

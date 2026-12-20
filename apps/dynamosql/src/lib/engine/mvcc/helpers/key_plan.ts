@@ -9,7 +9,7 @@ import type { KeyLiteral } from '../write';
 import type { ColumnDef, TableDef } from '@dynamodb/mvcc-types';
 import type { ColumnRef, From, Binary } from 'node-sql-parser/build/mysql';
 
-const MAX_KEY_PLAN_ITEMS = 100;
+export const DEFAULT_KEY_PLAN_ITEMS = 100;
 
 type Assignment = Map<string, KeyLiteral>;
 
@@ -19,6 +19,7 @@ interface PlanContext {
   table: TableDef;
   keyColumns: ColumnDef[];
   timeZone: string;
+  maxItems: number;
 }
 
 export function planExactKeys(
@@ -26,13 +27,21 @@ export function planExactKeys(
   table: TableDef,
   from: From,
   columnRefMap: Map<ColumnRef, ColumnRefInfo>,
-  timeZone: string
+  timeZone: string,
+  maxItems = DEFAULT_KEY_PLAN_ITEMS
 ): ItemRecord[] | null {
   const keyColumns = primaryColumnsOf(table);
   if (keyColumns.length === 0) {
     return null;
   }
-  const ctx: PlanContext = { from, columnRefMap, table, keyColumns, timeZone };
+  const ctx: PlanContext = {
+    from,
+    columnRefMap,
+    table,
+    keyColumns,
+    timeZone,
+    maxItems,
+  };
   const assignments = planNode(where, ctx);
   if (assignments === null) {
     return null;
@@ -68,7 +77,7 @@ function planNode(node: unknown, ctx: PlanContext): Assignment[] | null {
       return null;
     }
     const union = [...left, ...right];
-    return union.length > MAX_KEY_PLAN_ITEMS ? null : union;
+    return union.length > ctx.maxItems ? null : union;
   }
   if (binary.operator === 'AND') {
     const left = planNode(binary.left, ctx) ?? [new Map<string, KeyLiteral>()];
@@ -107,7 +116,7 @@ function planNode(node: unknown, ctx: PlanContext): Assignment[] | null {
         if (!contradiction) {
           product.push(merged);
         }
-        if (product.length > MAX_KEY_PLAN_ITEMS) {
+        if (product.length > ctx.maxItems) {
           return null;
         }
       }
@@ -124,7 +133,7 @@ function planNode(node: unknown, ctx: PlanContext): Assignment[] | null {
     return null;
   }
   const list = exprListItems(binary.right);
-  if (list === undefined || list.length > MAX_KEY_PLAN_ITEMS) {
+  if (list === undefined || list.length > ctx.maxItems) {
     return null;
   }
   if (isColumnRef(binary.left)) {

@@ -83,6 +83,7 @@ async function _runUpdate(
       set: ast.set,
       where: ast.where,
       columnRefMap,
+      ignore: Boolean(ast.ignore),
     };
     try {
       return await engine.singleUpdate(opts);

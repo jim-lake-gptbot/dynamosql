@@ -1,25 +1,25 @@
-import { NoSingleOperationError, SQLError } from '@/error';
-import { cellConvert, cellValueEqual } from '@/lib/engine/helpers/cell_convert';
+import { NoSingleOperationError } from '@/error';
 import type { EvaluationState } from '@/lib/expression/evaluate';
 import type { SourceRow } from '@/lib/handler_types';
 import { isDefaultValue, isSelectSubquery } from '@/lib/helpers/ast_helper';
 import { lowerKeys } from '@/lib/helpers/duplicate_update';
 import { evaluateCell } from '@/lib/helpers/run_value';
-import type { ItemRecord } from '@/tools/dynamodb_helper';
+import { tableIoFor } from '@/lib/perf';
 
 import { primaryColumnsOf, toTableInfo } from './catalog';
 import { planExactKeys } from './helpers/key_plan';
 import { matchingRows } from './helpers/match_rows';
-import { firstVisibleVersion, tableEncoders } from './storage';
-import { encodeRow } from './values';
 import {
-  assertItemLimit,
-  declaredDataKey,
-  encoderValues,
+  changedRow,
+  convertAssigned,
+  sameKeyUpdate,
+} from './helpers/update_rows';
+import { tableEncoders } from './storage';
+import { stageStatement } from './transaction';
+import {
+  commitPinnedWrite,
   findCurrentTable,
   newStatementState,
-  runWrite,
-  secondaryWrites,
 } from './write';
 
 import type {
@@ -28,8 +28,10 @@ import type {
   TableInfoMap,
   UpdateParams,
 } from '../index';
-import type { MvccContext } from './storage';
+import type { MvccContext, Snapshot } from './storage';
 import type { PlanEntry, PlanRead } from './write';
+
+const UPDATE_KEY_PLAN_ITEMS = 1000;
 
 export const CONFLICT_MESSAGE =
   'mvcc update kept conflicting with other commits; retry the statement';
@@ -39,7 +41,17 @@ export const UNRESOLVED_MESSAGE =
 export async function singleUpdate(
   params: UpdateParams
 ): Promise<ChangedResult> {
-  const { dynamodb, session, signal, from, where, set, columnRefMap } = params;
+  const {
+    dynamodb,
+    session,
+    signal,
+    transaction,
+    from,
+    where,
+    set,
+    columnRefMap,
+    ignore,
+  } = params;
   const database = from.db;
   if (
     !database ||
@@ -52,211 +64,158 @@ export async function singleUpdate(
   }
 
   const ctx: MvccContext = { dynamodb, session, signal };
+  const isIgnore = Boolean(ignore);
+  const messages = {
+    verb: 'update' as const,
+    conflict: CONFLICT_MESSAGE,
+    unresolved: UNRESOLVED_MESSAGE,
+  };
   let matchedRows = 0;
   let changedRows = 0;
-  await runWrite(
-    ctx,
-    params.transaction,
-    from.table,
-    {
-      verb: 'update',
-      conflict: CONFLICT_MESSAGE,
-      unresolved: UNRESOLVED_MESSAGE,
-    },
-    async (snapshot, tx, attempt, ordinals) => {
-      signal.throwIfAborted();
-      matchedRows = 0;
-      changedRows = 0;
-      const found = await findCurrentTable(
-        ctx,
-        snapshot,
-        attempt,
-        database,
-        from.table
-      );
-      const current = found.snapshot;
-      const table = found.table;
-      const encoders = tableEncoders.get(table);
-      if (encoders === undefined) {
-        throw new Error(
-          `mvcc table ${table.name} has no loaded index encoders`
-        );
-      }
-      const keyColumns = primaryColumnsOf(table);
-      const keys = planExactKeys(
-        where,
-        table,
+
+  async function planUpdate(
+    snapshot: Snapshot,
+    tx: number,
+    attempt: number,
+    ordinals: Map<string, number>
+  ) {
+    signal.throwIfAborted();
+    matchedRows = 0;
+    changedRows = 0;
+    const found = await findCurrentTable(
+      ctx,
+      snapshot,
+      attempt,
+      database ?? '',
+      from.table
+    );
+    const current = found.snapshot;
+    const table = found.table;
+    const encoders = tableEncoders.get(table);
+    if (encoders === undefined) {
+      throw new Error(`mvcc table ${table.name} has no loaded index encoders`);
+    }
+    const keyColumns = primaryColumnsOf(table);
+    const keys = planExactKeys(
+      where,
+      table,
+      from,
+      columnRefMap,
+      session.timeZone,
+      UPDATE_KEY_PLAN_ITEMS
+    );
+    if (keys === null) {
+      throw new NoSingleOperationError();
+    }
+    const { matched: matches, reads } = await matchingRows({
+      ctx,
+      signal,
+      snapshot: current,
+      encoders,
+      table,
+      from,
+      keys,
+      where,
+      columnRefMap,
+    });
+    matchedRows = matches.length;
+
+    const engineColumns = toTableInfo(table).column_list;
+    const tableInfoMap: TableInfoMap = new Map([
+      [
         from,
-        columnRefMap,
-        session.timeZone
-      );
-      if (keys === null) {
-        throw new NoSingleOperationError();
+        {
+          isCaseSensitive: false,
+          is_open: false,
+          columns: engineColumns.map((column) => ({
+            ...column,
+            name_lc: column.name.toLowerCase(),
+          })),
+        },
+      ],
+    ]);
+    const state: EvaluationState = {
+      session,
+      signal,
+      columnRefMap,
+      tableInfoMap,
+      isWrite: true,
+      isIgnore,
+    };
+    const entries: PlanEntry[] = [];
+    const planReads: PlanRead[] = [...reads];
+    const freed = new Set<string>();
+    const live = new Set<string>();
+    const statement = newStatementState(ordinals);
+    for (const { row, version } of matches) {
+      const updatedRow: CellRow = { ...row };
+      for (const item of set) {
+        const column = table.columns.find(
+          (col) => col.column_name.toLowerCase() === item.column.toLowerCase()
+        );
+        if (
+          column === undefined ||
+          keyColumns.some((key) => key.column_name === column.column_name)
+        ) {
+          throw new NoSingleOperationError();
+        }
+        const sourceRow: SourceRow = {
+          source: new Map([[from, lowerKeys(updatedRow)]]),
+          group: null,
+          result: null,
+        };
+        const raw = await evaluateCell(item.value, state, sourceRow);
+        const engineColumn = engineColumns.find(
+          (col) => col.name === column.column_name
+        );
+        if (engineColumn === undefined) {
+          throw new NoSingleOperationError();
+        }
+        updatedRow[column.column_name] = convertAssigned(raw, engineColumn, {
+          strict: session.strictMode,
+          singleRow: true,
+          ignore: isIgnore,
+          timeZone: session.timeZone,
+        });
       }
-      const { matched: matches, reads } = await matchingRows({
+      const changed = changedRow(table, version, row, updatedRow);
+      if (changed === undefined) {
+        continue;
+      }
+      const result = await sameKeyUpdate({
         ctx,
-        signal,
+        table,
         snapshot: current,
         encoders,
-        table,
-        from,
-        keys,
-        where,
-        columnRefMap,
+        version,
+        newItem: changed.newItem,
+        tx,
+        statement,
+        freed,
+        live,
+        ignore: isIgnore,
       });
-      matchedRows = matches.length;
-
-      const engineColumns = toTableInfo(table).column_list;
-      const tableInfoMap: TableInfoMap = new Map([
-        [
-          from,
-          {
-            isCaseSensitive: false,
-            is_open: false,
-            columns: engineColumns.map((column) => ({
-              ...column,
-              name_lc: column.name.toLowerCase(),
-            })),
-          },
-        ],
-      ]);
-      const state: EvaluationState = {
-        session,
-        signal,
-        columnRefMap,
-        tableInfoMap,
-        isWrite: true,
-        isIgnore: false,
-      };
-      const statement = newStatementState(ordinals);
-      const entries: PlanEntry[] = [];
-      const planReads: PlanRead[] = [...reads];
-      for (const { row, version } of matches) {
-        const updatedRow: CellRow = { ...row };
-        for (const item of set) {
-          const column = table.columns.find(
-            (col) => col.column_name.toLowerCase() === item.column.toLowerCase()
-          );
-          if (
-            column === undefined ||
-            keyColumns.some((key) => key.column_name === column.column_name)
-          ) {
-            throw new NoSingleOperationError();
-          }
-          const sourceRow: SourceRow = {
-            source: new Map([[from, lowerKeys(updatedRow)]]),
-            group: null,
-            result: null,
-          };
-          const raw = await evaluateCell(item.value, state, sourceRow);
-          const engineColumn = engineColumns.find(
-            (col) => col.name === column.column_name
-          );
-          if (engineColumn === undefined) {
-            throw new NoSingleOperationError();
-          }
-          const converted = cellConvert(raw, engineColumn, {
-            strict: session.strictMode,
-            singleRow: true,
-            ignore: false,
-            timeZone: session.timeZone,
-          });
-          if (converted === null && raw !== null && session.strictMode) {
-            throw new SQLError({ err: 'ER_TRUNCATED_WRONG_VALUE' });
-          }
-          updatedRow[column.column_name] = converted;
-        }
-        const changedColumns = table.columns.filter(
-          (col) =>
-            !cellValueEqual(row[col.column_name], updatedRow[col.column_name])
-        );
-        if (changedColumns.length === 0) {
-          continue;
-        }
-        changedRows += 1;
-
-        const encodedUpdate = encodeRow(table, updatedRow);
-        const newItem: ItemRecord = { ...version };
-        for (const column of changedColumns) {
-          newItem[column.dynamodb_name] = encodedUpdate[
-            column.dynamodb_name
-          ] ?? { NULL: true };
-        }
-        const key = declaredDataKey(encoders, version);
-        const secondaryWithout = {
-          ...encoders,
-          secondary: encoders.secondary.filter(
-            (encoder) =>
-              JSON.stringify(
-                encoderValues(encoder.columns, version).map(String)
-              ) !==
-              JSON.stringify(
-                encoderValues(encoder.columns, newItem).map(String)
-              )
-          ),
-        };
-        const removed = secondaryWrites(
-          table,
-          current,
-          secondaryWithout,
-          version,
-          tx,
-          key,
-          'delete',
-          statement
-        );
-        const added = secondaryWrites(
-          table,
-          current,
-          secondaryWithout,
-          newItem,
-          tx,
-          key,
-          'insert',
-          statement
-        );
-        planReads.push(...added.uniqueChecks.map((check) => check.read));
-        const conflicts = await Promise.all(
-          added.uniqueChecks.map((check) =>
-            firstVisibleVersion(ctx, current, check)
-          )
-        );
-        conflicts.forEach((conflict, i) => {
-          const check = added.uniqueChecks[i];
-          if (
-            check !== undefined &&
-            conflict !== undefined &&
-            conflict.DELETED?.BOOL !== true
-          ) {
-            throw new SQLError({
-              err: 'dup_primary_key_entry',
-              args: [check.keyValue, check.keyName],
-            });
-          }
-        });
-
-        const image: ItemRecord = { ...newItem };
-        delete image.TX_ID;
-        entries.push(
-          {
-            table: `_${table.dynamodb_table}`,
-            item: { ...image, TX_ID: { N: String(tx) } },
-            kind: 'update',
-            tableDef: table,
-            dynamodbTable: table.dynamodb_table,
-            pk: { [key.name]: key.attr },
-            values: image,
-          },
-          ...removed.entries,
-          ...added.entries
-        );
+      if (result === undefined) {
+        continue;
       }
-      if (changedRows === 0) {
-        return undefined;
-      }
-      assertItemLimit('update', entries.length + 2);
-      return { snapshot: current, entries, reads: planReads };
+      changedRows += 1;
+      entries.push(...result.entries);
+      planReads.push(...result.reads);
     }
-  );
-  return { affectedRows: matchedRows, changedRows };
+    if (changedRows === 0) {
+      return undefined;
+    }
+    return { snapshot: current, entries, reads: planReads };
+  }
+
+  const committed = transaction.autoCommit
+    ? await commitPinnedWrite(ctx, transaction, messages, planUpdate)
+    : await stageStatement(ctx, transaction, planUpdate);
+  if (committed) {
+    tableIoFor(database, from.table, 'MVCC').update += changedRows;
+  }
+  return {
+    affectedRows: matchedRows,
+    changedRows: committed ? changedRows : 0,
+  };
 }
