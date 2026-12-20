@@ -10,7 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CANDIDATE_BUILD } from './build-candidate.mts'
-import { Parser as Peggy } from '../bench/baseline/mysql.mjs'
+import { Parser as Peggy } from '../bench/reference/mysql.mjs'
 import { Parser as Candidate } from '../build/mysql.mjs'
 import { projectReference } from './nested-projection.mts'
 

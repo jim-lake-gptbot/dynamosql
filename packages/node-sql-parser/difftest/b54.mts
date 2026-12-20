@@ -31,7 +31,6 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { mismatchWriter } from './mismatch-output.mts'
-import { classifyCorrection, removable, type ErrorSide, type Expect, type Rule, type Side } from './ctas-empty-tail-classifier.mts'
 import assert from 'node:assert/strict'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -109,28 +108,8 @@ function run(fn: () => unknown): Outcome {
 
 interface Problem { kind: string, detail: string }
 
-interface Judged { problem: Problem | null, rule: Rule | null }
-
-function toSide(outcome: Outcome): Side {
-  return outcome.ok ? { ok: true } : { ok: false, err: outcome.error as unknown as ErrorSide }
-}
-
-// Baseline against candidate. A difference is a problem unless the shared classifier accepts it as R1 or R2.
-// R1 also needs the candidate error at end of input, measured on the trimmed SQL.
-function judge(sql: string, label: string, base: Outcome, cand: Outcome): Judged {
-  const problem = compareOutcomes(label, base, cand)
-  if (problem === null) return { problem: null, rule: null }
-  const rule = classifyCorrection(sql, toSide(base), toSide(cand))
-  if (rule === null) return { problem, rule: null }
-  if (rule === 'R1' && !cand.ok) {
-    const trimmed = sql.replace(/[\s;]+$/, '')
-    const offset = (cand.error.location as { start: { offset: number } }).start.offset
-    if (offset !== trimmed.length) return { problem, rule: null }
-  }
-  return { problem: null, rule }
-}
-
-// Strict comparison, for candidate against candidate. No correction is allowed there.
+// Strict comparison of the candidate against the baseline. Every difference is a problem. No correction
+// is accepted, because the baseline is the Peggy-only reference and MySQL 8.4 decides the expected result.
 function compareOutcomes(label: string, base: Outcome, cand: Outcome): Problem | null {
   if (base.ok !== cand.ok) {
     return {
@@ -159,18 +138,9 @@ function mutateParseResult(value: unknown): void {
   }
 }
 
-interface Correction { label: string, rule: Rule }
-
-// Runs every check for one input. `deep` adds the sequence and mutation checks. Accepted corrections are
-// returned apart from problems.
-function check(sql: string, deep: boolean): { problems: Problem[], fastHit: boolean, corrections: Correction[] } {
+// Runs every check for one input. `deep` adds the sequence and mutation checks.
+function check(sql: string, deep: boolean): { problems: Problem[], fastHit: boolean } {
   const problems: Problem[] = []
-  const corrections: Correction[] = []
-  const judgeInto = (text: string, label: string, base: Outcome, cand: Outcome) => {
-    const judged = judge(text, label, base, cand)
-    if (judged.problem) problems.push(judged.problem)
-    if (judged.rule) corrections.push({ label, rule: judged.rule })
-  }
   const strictInto = (label: string, base: Outcome, cand: Outcome) => {
     const problem = compareOutcomes(label, base, cand)
     if (problem) problems.push(problem)
@@ -180,13 +150,13 @@ function check(sql: string, deep: boolean): { problems: Problem[], fastHit: bool
   const basAstify = run(() => baseline.astify(sql, PARSE_OPTS))
   const candParse = run(() => candParser.parse(sql, PARSE_OPTS))
   const candAstify = run(() => candParser.astify(sql, PARSE_OPTS))
-  judgeInto(sql, 'parse', basParse, candParse)
-  judgeInto(sql, 'astify', basAstify, candAstify)
+  strictInto('parse', basParse, candParse)
+  strictInto('astify', basAstify, candAstify)
 
   const fastOut = run(() => tryFast(sql, candOpts))
   if (!fastOut.ok) {
     problems.push({ kind: 'tryFast-threw', detail: String(fastOut.error.message) })
-    return { problems, fastHit: false, corrections }
+    return { problems, fastHit: false }
   }
   const fastHit = fastOut.value !== UNSUPPORTED
   const baselineOk = basParse.ok && basAstify.ok
@@ -206,68 +176,43 @@ function check(sql: string, deep: boolean): { problems: Problem[], fastHit: bool
 
   if (deep && basParse.ok) {
     const first = run(() => candParser.parse(sql, PARSE_OPTS))
-    judgeInto(sql, 'sequence-first', basParse, first)
+    strictInto('sequence-first', basParse, first)
     const suffixText = `${sql} FROM (`
-    judgeInto(suffixText, 'suffix-parse', run(() => baseline.parse(suffixText, PARSE_OPTS)), run(() => candParser.parse(suffixText, PARSE_OPTS)))
+    strictInto('suffix-parse', run(() => baseline.parse(suffixText, PARSE_OPTS)), run(() => candParser.parse(suffixText, PARSE_OPTS)))
     strictInto('sequence-second', first, run(() => candParser.parse(sql, PARSE_OPTS)))
 
     const victim = run(() => candParser.parse(sql, PARSE_OPTS))
     if (victim.ok) mutateParseResult(victim.value)
-    judgeInto(sql, 'mutation-reparse', basParse, run(() => candParser.parse(sql, PARSE_OPTS)))
+    strictInto('mutation-reparse', basParse, run(() => candParser.parse(sql, PARSE_OPTS)))
     if (fastHit) {
       const fastVictim = run(() => tryFast(sql, candOpts))
       if (fastVictim.ok) mutateParseResult(fastVictim.value)
       strictInto('fast-mutation-reparse', basParse, run(() => tryFast(sql, candOpts)))
     }
   }
-  return { problems, fastHit, corrections }
+  return { problems, fastHit }
 }
 
-// Self-check. The classifier must accept the real corrections and reject each mutated difference.
+// Self-check. MySQL 8.4 rejects both samples (checked with the mysql client: ERROR 1064 at the end of input and
+// at X). The reference and the candidate must reject them with the same error. Strict comparison must report
+// a mutated error, so a broken comparison cannot pass the sweep.
 function selfCheck(): void {
-  const r1Sql = 'CREATE TABLE t (id INT) IGNORE'
-  const r1 = judge(r1Sql, 'parse', run(() => baseline.parse(r1Sql, PARSE_OPTS)), run(() => candParser.parse(r1Sql, PARSE_OPTS)))
-  assert.equal(r1.rule, 'R1', 'real R1 sample must be accepted')
-
-  const r2Sql = 'CREATE TABLE t (id INT) IGNORE X SELECT 1'
-  const r2Base = run(() => baseline.parse(r2Sql, PARSE_OPTS))
-  const r2Cand = run(() => candParser.parse(r2Sql, PARSE_OPTS))
-  assert.equal(judge(r2Sql, 'parse', r2Base, r2Cand).rule, 'R2', 'real R2 sample must be accepted')
-  assert.ok(!r2Cand.ok && (r2Cand.error.expected as Expect[]).some((e) => !removable(e)), 'R2 sample needs a non-removable expected entry')
-
-  let mutations = 0
-  const rejects = (label: string, sql: string, base: Outcome, cand: Outcome) => {
-    const judged = judge(sql, 'parse', base, cand)
-    assert.equal(judged.rule, null, `${label} must not be accepted`)
-    assert.notEqual(judged.problem, null, `${label} must be reported as a problem`)
-    mutations += 1
+  const samples = ['CREATE TABLE t (id INT) IGNORE', 'CREATE TABLE t (id INT) IGNORE X SELECT 1']
+  for (const sql of samples) {
+    const base = run(() => baseline.parse(sql, PARSE_OPTS))
+    const cand = run(() => candParser.parse(sql, PARSE_OPTS))
+    assert.equal(base.ok, false, `reference must reject ${sql} as MySQL 8.4 does`)
+    assert.equal(cand.ok, false, `candidate must reject ${sql} as MySQL 8.4 does`)
+    assert.equal(compareOutcomes('self-check', base, cand), null, `reference and candidate errors differ for ${sql}`)
   }
-  const mutatedR2 = (fn: (err: ErrorSide) => void): Outcome => {
-    const copy = structuredClone(r2Cand) as { ok: false, error: Record<string, unknown> }
-    fn(copy.error as unknown as ErrorSide)
-    return copy
-  }
-  rejects('R2 with an added expected entry', r2Sql, r2Base, mutatedR2((err) => {
-    err.expected.push({ type: 'literal', text: 'ZZZ' })
-  }))
-  rejects('R2 with a non-removable expected entry removed', r2Sql, r2Base, mutatedR2((err) => {
-    err.expected.splice(err.expected.findIndex((e) => !removable(e)), 1)
-  }))
-  rejects('R2 with a moved location', r2Sql, r2Base, mutatedR2((err) => {
-    err.location.start.offset += 1
-  }))
-  const plainSql = 'CREATE TABLE t (id INT)'
-  rejects('accepted to rejected on a statement without an empty tail', plainSql, { ok: true, value: undefined }, {
-    ok: false,
-    error: {
-      name: 'SyntaxError',
-      message: 'mutated',
-      location: { start: { offset: plainSql.length, line: 1, column: plainSql.length + 1 }, end: { offset: plainSql.length, line: 1, column: plainSql.length + 1 } },
-      found: null,
-      expected: [],
-    },
-  })
-  console.log(`self-check passed: real R1 and R2 accepted, ${mutations} mutations rejected`)
+
+  const sql = samples[1]
+  const base = run(() => baseline.parse(sql, PARSE_OPTS))
+  assert.equal(base.ok, false)
+  const mutated = structuredClone(base) as { ok: false, error: { location: { start: { offset: number } } } }
+  mutated.error.location.start.offset += 1
+  assert.notEqual(compareOutcomes('self-check', base, mutated), null, 'a moved error location must be reported')
+  console.log('self-check passed: MySQL-rejected samples match the reference and candidate, mutated error reported')
 }
 
 // Deterministic PRNG (mulberry32). The seed is logged above.
@@ -448,9 +393,6 @@ const generatedCount = [...generatedPerContext.values()].reduce((sum, n) => sum 
 
 interface Failure { sql: string, context: string, problems: Problem[] }
 selfCheck()
-const correctedByRule: Record<Rule, number> = { R1: 0, R2: 0 }
-let correctedTotal = 0
-const correctedSeen = new Map<string, Rule>()
 const failures: Failure[] = []
 const stats = new Map<string, { total: number, hits: number }>()
 const controlHit = new Map<string, boolean>()
@@ -462,12 +404,7 @@ for (const [sql, context] of inputs) {
   const deep = index % 4 === 0
   index += 1
   if (deep) deepChecked += 1
-  const { problems, fastHit, corrections } = check(sql, deep)
-  for (const c of corrections) {
-    correctedTotal += 1
-    correctedByRule[c.rule] += 1
-    correctedSeen.set(JSON.stringify(sql), c.rule)
-  }
+  const { problems, fastHit } = check(sql, deep)
   const stat = stats.get(context) ?? { total: 0, hits: 0 }
   stat.total += 1
   if (fastHit) {
@@ -533,8 +470,7 @@ console.log(`  column-list tail:  ${formHits.colTail}`)
 console.log(`  DEFAULT (literal): ${formHits.defaultParen}`)
 console.log('controls:')
 for (const sql of CONTROLS) console.log(`  ${controlHit.get(sql) ? 'hit ' : 'miss'} ${sql}`)
-console.log(`corrected: ${correctedTotal} (R1 ${correctedByRule.R1}, R2 ${correctedByRule.R2})`)
-for (const [key, rule] of correctedSeen) console.log(`  ${rule} ${key}`)
+console.log(`corrected: 0 (no classifier, every difference is a problem)`)
 console.log(`mismatching inputs:  ${failures.length}`)
 console.log(`distinct minimized:  ${minimizedSeen.size}`)
 for (const failure of failures.slice(0, 20)) {

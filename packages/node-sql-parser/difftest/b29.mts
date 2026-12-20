@@ -28,8 +28,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { mismatchWriter } from './mismatch-output.mts'
 import assert from 'node:assert/strict'
-import { classifyTrimExtended, type TrimRuleExtended } from './trim-classifier.mts'
-import type { ErrorSide, Side } from './ctas-empty-tail-classifier.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
@@ -162,45 +160,25 @@ function compare(label: string, base: Outcome, cand: Outcome): Problem | null {
   return null
 }
 
-// TRIM correction (T1, T2, T3 from difftest/trim-classifier.mts). A baseline/candidate difference is
-// accepted only when the classifier matches it. Every other difference is a problem.
-const trimCorrectedSql = new Map<string, TrimRuleExtended>()
-function toSide(outcome: Outcome): Side {
-  return outcome.ok ? { ok: true } : { ok: false, err: outcome.error as unknown as ErrorSide }
+// TRIM forms checked against MySQL 8.4: TRIM(a) is valid, TRIM() and TRIM(a,b) are syntax errors (1064).
+// Each form must parse on both sides with the same result, and the baseline must agree with MySQL.
+const TRIM_FORMS: Array<[string, boolean]> = [
+  ['SELECT TRIM(a) FROM t', true],
+  ['SELECT TRIM() FROM t', false],
+  ['SELECT TRIM(a,b) FROM t', false],
+]
+function selfCheckTrimForms(): void {
+  for (const [sql, valid] of TRIM_FORMS) {
+    const accepted = run(() => baseline.parse(sql, PARSE_OPTS)).ok
+    assert.equal(accepted, valid, `baseline acceptance of ${sql}`)
+    const candAccepted = run(() => candParser.parse(sql, PARSE_OPTS)).ok
+    assert.equal(candAccepted, valid, `candidate acceptance of ${sql}`)
+  }
 }
+selfCheckTrimForms()
 function judge(sql: string, label: string, base: Outcome, cand: Outcome): Problem | null {
-  const problem = compare(label, base, cand)
-  if (problem === null) return null
-  const rule = classifyTrimExtended(sql, toSide(base), toSide(cand))
-  if (rule === null) return problem
-  trimCorrectedSql.set(sql, rule)
-  return null
+  return compare(label, base, cand)
 }
-
-// Self-check: differences the classifier must not accept. Each one is a single mutation of a real
-// TRIM difference, or a non-TRIM statement with the same shape.
-function selfCheckTrimJudge(): void {
-  const okSide: Side = { ok: true }
-  const errSide = (offset: number): Side => ({
-    ok: false,
-    err: {
-      name: 'SyntaxError',
-      message: 'x',
-      location: { start: { offset, line: 1, column: offset + 1 }, end: { offset, line: 1, column: offset + 1 } },
-      found: null,
-      expected: [{ type: 'literal', text: ')' }],
-    },
-  })
-  // Non-TRIM statement, accepted by the baseline and rejected by the candidate.
-  assert.equal(classifyTrimExtended('SELECT ABS(, a) FROM t', okSide, errSide(8)), null, 'non-TRIM accept to reject')
-  // Valid TRIM call, accepted by the baseline and rejected by the candidate.
-  assert.equal(classifyTrimExtended('SELECT TRIM(a) FROM t', okSide, errSide(12)), null, 'valid TRIM accept to reject')
-  // Candidate error before the TRIM( call.
-  assert.equal(classifyTrimExtended('SELECT a, TRIM() (1) FROM t', errSide(20), errSide(3)), null, 'error before TRIM')
-  // Baseline offset smaller than the candidate offset.
-  assert.equal(classifyTrimExtended('SELECT TRIM() (1) FROM t', errSide(12), errSide(14)), null, 'baseline before candidate')
-}
-selfCheckTrimJudge()
 
 function mutateParseResult(value: unknown): void {
   if (!value || typeof value !== 'object') return
@@ -428,9 +406,7 @@ console.log(`inputs:              ${inputs.size} (fixed ${fixedCount}, generated
 console.log(`names:               ${ADDED.length} added, ${Object.keys(EXCLUDED).length} excluded`)
 console.log(`deep-checked:        ${deepChecked} (every 4th input: success/failure/success, mutation)`)
 console.log(`total fast hits:     ${totalHits}`)
-const trimCounts = { T1: 0, T2: 0, T3: 0 }
-for (const rule of trimCorrectedSql.values()) trimCounts[rule] += 1
-console.log(`corrected: ${trimCorrectedSql.size} (T1 ${trimCounts.T1}, T2 ${trimCounts.T2}, T3 ${trimCounts.T3})`)
+console.log('corrected: 0 (no classifier, every difference is a problem)')
 console.log(`mismatching inputs:  ${failures.length}`)
 console.log(`distinct minimized:  ${minimizedSeen.size}`)
 for (const failure of failures.slice(0, 20)) {

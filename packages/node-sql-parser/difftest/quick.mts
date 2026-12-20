@@ -19,7 +19,7 @@ type Check =
   | { name: string; cmd: string[]; rerun: string }
 
 const CHECKS: Check[] = [
-  { name: 'reference', cmd: ['node', 'bench/reference.mjs', 'verify'], rerun: 'node bench/reference.mjs verify' },
+  { name: 'reference', cmd: ['node', 'bench/reference.mjs', 'verify', '--quick'], rerun: 'node bench/reference.mjs verify --quick' },
   { name: 'corrections', file: 'corrections.mts' },
   { name: 'compare-selftest', file: 'compare-selftest.mts' },
   { name: 'astify-meta', file: 'astify-meta.mts' },

@@ -23,13 +23,12 @@ import { buildCorpusManifest } from '../bench/manifest.mjs'
 import { FIXTURE_DIR, splitFixture } from '../bench/fixture-manifest.mjs'
 import { isAST, isTableColumnAst } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
+import { CANDIDATE_BUILD } from './build-candidate.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PACKAGE_DIR = path.resolve(HERE, '..')
 const OUT_DIR = path.join(PACKAGE_DIR, 'bench-results', 'shape-inventory')
-const BUILD = path.join(PACKAGE_DIR, 'build', 'mysql.mjs')
-
-const { Parser } = (await import(pathToFileURL(BUILD).href)) as {
+const { Parser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => {
     astify(sql: string, opts?: unknown): unknown
     parse(sql: string, opts?: unknown): unknown

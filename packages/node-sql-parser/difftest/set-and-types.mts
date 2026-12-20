@@ -17,6 +17,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { inspect } from 'node:util'
 import { Parser as Peggy } from '../bench/baseline/mysql.mjs'
+import { CANDIDATE_BUILD } from './build-candidate.mts'
 
 const TRAP = 'MYSQL_FAST_ONLY_TRAP'
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -37,7 +38,7 @@ type Outcome =
 
 function candidatePath(): string {
   const i = process.argv.indexOf('--candidate')
-  if (i < 0) return path.join(PKG, 'build', 'mysql.mjs')
+  if (i < 0) return CANDIDATE_BUILD
   const value = process.argv[i + 1]
   if (!value) throw new Error('usage: --candidate <bundle.mjs>')
   return path.resolve(value)

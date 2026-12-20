@@ -23,7 +23,6 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts'
 import { mismatchWriter } from './mismatch-output.mts'
-import { classifyCorrection, type ErrorSide, type Rule, type Side } from './ctas-empty-tail-classifier.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
@@ -227,9 +226,17 @@ let handled = 0
 let declined = 0
 let controlMisses = 0
 
-const corrected: Record<Rule, number> = { R1: 0, R2: 0 }
-function toSide(result: RunResult): Side {
-  return result.ok ? { ok: true } : { ok: false, err: result.error as unknown as ErrorSide }
+// Incomplete CREATE TABLE forms that MySQL 8.4 rejects with 1064. Both parsers must reject them.
+const INCOMPLETE_CTAS = [
+  'CREATE TABLE t (id INT) IGNORE',
+  'CREATE TABLE t (id INT) IGNORE REPLACE AS SELECT 1',
+]
+for (const sql of INCOMPLETE_CTAS) {
+  const basRes = run(() => baseline.parse(sql, OPTION_SETS[0].opts))
+  const candRes = run(() => candidate.parse(sql, OPTION_SETS[0].opts))
+  if (basRes.ok || candRes.ok) {
+    problems.push({ sql, kind: 'incomplete-ctas', detail: 'MySQL 8.4 rejects this statement; a parser accepted it' })
+  }
 }
 
 function check(sql: string, kind: string): boolean {
@@ -240,13 +247,7 @@ function check(sql: string, kind: string): boolean {
       const candRes = run(() => candidate[api](sql, opts))
       if (!basRes.ok) baselineThrew = true
       if (encode(candRes) !== encode(basRes)) {
-        // The CREATE TABLE empty-tail correction (R1, R2) is accepted only when the shared classifier matches it.
-        const rule = classifyCorrection(sql, toSide(basRes), toSide(candRes))
-        if (rule !== null) {
-          corrected[rule] += 1
-        } else {
-          problems.push({ sql, kind: `${api}-${opts.trimQuery === false ? 'notrim' : 'default'}`, detail: 'candidate public result differs from baseline' })
-        }
+        problems.push({ sql, kind: `${api}-${opts.trimQuery === false ? 'notrim' : 'default'}`, detail: 'candidate public result differs from baseline' })
       }
     }
   }
@@ -363,7 +364,7 @@ if (problems.length > 0) {
   }
 }
 
-console.log(`corrected: ${corrected.R1 + corrected.R2} (R1 ${corrected.R1}, R2 ${corrected.R2})`)
+console.log('corrected: 0 (no classifier, every difference is a problem)')
 console.log(`handled by fast path: ${handled}, declined: ${declined}, mismatches: ${problems.length}, control misses: ${controlMisses}`)
 if (problems.length > 0 || controlMisses > 0) process.exit(1)
 console.log('ok')

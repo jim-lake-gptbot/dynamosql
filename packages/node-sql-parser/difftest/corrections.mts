@@ -7,8 +7,9 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { CANDIDATE_BUILD } from './build-candidate.mts'
 
-const buildPath = process.argv[2] ?? process.env.NODE_SQL_PARSER_BUILD ?? 'build/mysql.mjs'
+const buildPath = process.argv[2] ?? process.env.NODE_SQL_PARSER_BUILD ?? CANDIDATE_BUILD
 const { Parser } = await import(pathToFileURL(path.resolve(buildPath)).href)
 const parser = new Parser()
 const OPT = { database: 'MySQL' }

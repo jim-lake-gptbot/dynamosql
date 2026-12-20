@@ -32,8 +32,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { encodeValue } from '../bench/oracle.mjs'
 import { mismatchWriter } from './mismatch-output.mts'
-import { classifyTrimExtended, type TrimRuleExtended } from './trim-classifier.mts'
-import type { ErrorSide, Side } from './ctas-empty-tail-classifier.mts'
 import assert from 'node:assert/strict'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -135,48 +133,26 @@ function compare(label: string, base: Outcome, cand: Outcome): Problem | null {
   return { kind: `${label}-outcome`, detail: 'unreachable' }
 }
 
-// TRIM corrections accepted by the shared classifier, keyed by SQL. Counted once per input.
-const correctedSeen = new Map<string, TrimRuleExtended>()
-
-function toSide(outcome: Outcome): Side {
-  return outcome.ok ? { ok: true } : { ok: false, err: outcome.error as unknown as ErrorSide }
+// TRIM forms checked against MySQL 8.4: TRIM(a) is valid, TRIM() and TRIM(a,b) are syntax errors (1064).
+// Each form must parse on both sides with the same result, and the baseline must agree with MySQL.
+const TRIM_FORMS: Array<[string, boolean]> = [
+  ['SELECT TRIM(a) FROM t', true],
+  ['SELECT TRIM() FROM t', false],
+  ['SELECT TRIM(a,b) FROM t', false],
+]
+function selfCheckTrimForms(): void {
+  for (const [sql, valid] of TRIM_FORMS) {
+    const accepted = run(() => baseline.parse(sql, PARSE_OPTS)).ok
+    assert.equal(accepted, valid, `baseline acceptance of ${sql}`)
+    const candAccepted = run(() => candParser.parse(sql, PARSE_OPTS)).ok
+    assert.equal(candAccepted, valid, `candidate acceptance of ${sql}`)
+  }
 }
+selfCheckTrimForms()
 
-// compare, except that a difference the TRIM classifier accepts (T1, T2 or T3) is not a problem.
 function judge(sql: string, label: string, base: Outcome, cand: Outcome): Problem | null {
-  const problem = compare(label, base, cand)
-  if (problem === null) return null
-  const rule = classifyTrimExtended(sql, toSide(base), toSide(cand))
-  if (rule === null) return problem
-  correctedSeen.set(sql, rule)
-  return null
+  return compare(label, base, cand)
 }
-
-// Checks the classifier against inputs that must not be accepted, and one that must be.
-function selfCheckTrimClassifier(): void {
-  const errSide = (offset: number): Side => ({
-    ok: false,
-    err: {
-      name: 'SyntaxError',
-      message: 'Expected something else',
-      location: { start: { offset, line: 1, column: offset + 1 }, end: { offset, line: 1, column: offset + 1 } },
-      found: null,
-      expected: [{ type: 'literal', text: '(' }],
-    },
-  })
-  const OK: Side = { ok: true }
-  // Positive control: the candidate stops on the ')' of TRIM() and the baseline reads past it.
-  assert.equal(classifyTrimExtended('SELECT TRIM() (1) FROM t', errSide(14), errSide(12)), 'T3')
-  // Not a TRIM call.
-  assert.equal(classifyTrimExtended('SELECT ABS(, a) (1) FROM t', errSide(14), errSide(8)), null)
-  // Candidate error before the TRIM( call.
-  assert.equal(classifyTrimExtended('SELECT a, TRIM() (1) FROM t', errSide(20), errSide(3)), null)
-  // Baseline offset smaller than the candidate offset.
-  assert.equal(classifyTrimExtended('SELECT TRIM() (1) FROM t', errSide(12), errSide(14)), null)
-  // Accepted to rejected on a valid TRIM call. Only T1 covers that, and only for bad argument lists.
-  assert.equal(classifyTrimExtended('SELECT TRIM(a) FROM t', OK, errSide(12)), null)
-}
-selfCheckTrimClassifier()
 
 function mutateResult(value: unknown): void {
   if (!value || typeof value !== 'object') return
@@ -478,9 +454,7 @@ for (const family of Object.keys(hits).sort()) {
 }
 const totalHandled = Object.values(hits).reduce((sum, h) => sum + h.handled, 0)
 const totalDeclined = Object.values(hits).reduce((sum, h) => sum + h.declined, 0)
-const correctedByRule: Record<TrimRuleExtended, number> = { T1: 0, T2: 0, T3: 0 }
-for (const rule of correctedSeen.values()) correctedByRule[rule] += 1
-console.log(`corrected: ${correctedSeen.size} (T1 ${correctedByRule.T1}, T2 ${correctedByRule.T2}, T3 ${correctedByRule.T3})`)
+console.log('corrected: 0 (no classifier, every difference is a problem)')
 console.log(`fast hits: ${totalHandled}, declines: ${totalDeclined}, mismatches: ${mismatches.length}, control misses: ${controlMisses}, family misses: ${familyMisses.length}${familyMisses.length ? ` (${familyMisses.join(', ')})` : ''}`)
 console.log(`elapsed: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`)
 if (mismatches.length > 0 || controlMisses > 0 || familyMisses.length > 0 || declineMisses > 0) process.exit(1)

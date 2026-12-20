@@ -18,10 +18,10 @@ import { buildCorpusManifest } from '../bench/manifest.mjs'
 import { familyOf } from '../bench/corpus.mjs'
 import { mismatchWriter } from './mismatch-output.mts'
 import { isAST, isTableColumnAst } from '../test/types/mysql/types.guard.ts'
+import { CANDIDATE_BUILD } from './build-candidate.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-const BUILD = path.resolve(HERE, '..', 'build', 'mysql.mjs')
-const { Parser } = (await import(pathToFileURL(BUILD).href)) as {
+const { Parser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => {
     astify(sql: string, opts?: unknown): unknown
     parse(sql: string, opts?: unknown): unknown

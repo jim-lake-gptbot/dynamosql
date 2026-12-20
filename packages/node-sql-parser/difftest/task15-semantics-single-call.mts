@@ -1,106 +1,67 @@
-// Regression test for bench/investigation/task15-semantics.mjs. Each parser must be called exactly once per input,
-// and the diff and the observation record must come from that same captured value.
+// Regression test for bench/investigation/task15-semantics.mjs. Each parser must be called exactly once per case
+// (one astify per side per input variant), and a candidate result that differs from the reference must be counted
+// as a result difference. The fake parsers count the calls they actually receive, so the test measures the real
+// call counts instead of assuming them.
 //
-// The candidate fake returns a wrong result on its first call and the correct result on any later call. If the sweep
-// reran the candidate for the observation record, the second call would make the mismatch disappear from the record
-// and the rejection would be lost. The test asserts the mismatch is reported, the recorded candidate value is the first
-// (wrong) one, and each side was called exactly once.
-//
-//   npx tsx difftest/task15-semantics-single-call.mts
+//   node --import tsx difftest/task15-semantics-single-call.mts
 
 import assert from 'node:assert/strict'
-import { runSemantics } from '../bench/investigation/task15-semantics.mjs'
-import { encodeValue } from '../bench/oracle.mjs'
+import { runSemantics, variantsOf } from '../bench/investigation/task15-semantics.mjs'
 
 const SQL = 'SELECT a FROM t'
 const RIGHT = [{ type: 'select', columns: ['a'] }]
 const WRONG = [{ type: 'select', columns: ['b'] }]
 
+// Returns `results[n]` on call n (the last entry repeats). Each call is recorded so the test can count them.
 function fakeParser(results: unknown[]) {
-  const state = { calls: 0 }
+  const state = { calls: 0, inputs: [] as string[] }
   return {
     state,
     astify(sql: string, options: object): unknown {
-      assert.equal(sql, SQL)
       assert.deepEqual(options, { database: 'MySQL' })
       const index = state.calls
       state.calls += 1
-      const next = results[Math.min(index, results.length - 1)]
-      return next
+      state.inputs.push(sql)
+      return results[Math.min(index, results.length - 1)]
     },
   }
 }
 
-// Candidate returns WRONG on call 1 and RIGHT on call 2. Only the first call should be used.
-const base = fakeParser([RIGHT])
-const cand = fakeParser([WRONG, RIGHT])
+// One case: the candidate returns WRONG on its first call. The reference and candidate must each be called once,
+// and the difference must be counted as a result difference.
+{
+  const ref = fakeParser([RIGHT])
+  const cand = fakeParser([WRONG, RIGHT])
+  const out = runSemantics({
+    refParser: ref,
+    candParser: cand,
+    cases: [{ variant: 'full', source: SQL, sql: SQL }],
+  })
+  assert.equal(ref.state.calls, 1, 'reference must be called exactly once')
+  assert.equal(cand.state.calls, 1, 'candidate must be called exactly once')
+  assert.deepEqual(ref.state.inputs, [SQL])
+  assert.deepEqual(cand.state.inputs, [SQL])
+  assert.equal(out.counts.variants, 1)
+  assert.equal(out.counts.identical, 0)
+  assert.equal(out.counts.resultDiffer, 1)
+  assert.equal(out.counts.referenceOk, 1)
+  console.log('ok: wrong candidate result rejected, one reference call and one candidate call')
+}
 
-const out = runSemantics({
-  baseParser: base,
-  candParser: cand,
-  cases: [{ variant: 'full', source: SQL, sql: SQL }],
-  withObservations: true,
-})
-
-assert.equal(base.state.calls, 1, 'baseline must be called exactly once')
-assert.equal(cand.state.calls, 1, 'candidate must be called exactly once')
-
-// The mismatch is rejected: it is counted as a result difference, not as identical.
-assert.equal(out.counts.identical, 0)
-assert.equal(out.counts.resultDiffer, 1)
-assert.equal(out.counts.variants, 1)
-
-// The approval record holds the same captured values the diff used.
-assert.equal(out.observations.length, 1)
-const [obs] = out.observations
-assert.equal(obs.scope, 'variant')
-assert.equal(obs.variant, 'full')
-assert.deepEqual(obs.options, { database: 'MySQL' })
-assert.deepEqual(obs.baseline, { ok: true, value: encodeValue(RIGHT) })
-assert.deepEqual(obs.candidate, { ok: true, value: encodeValue(WRONG) })
-
-// Without the observation flag the sweep still rejects, and still calls each side once.
-const base2 = fakeParser([RIGHT])
-const cand2 = fakeParser([WRONG, RIGHT])
-const plain = runSemantics({
-  baseParser: base2,
-  candParser: cand2,
-  cases: [{ variant: 'full', source: SQL, sql: SQL }],
-})
-assert.equal(plain.counts.resultDiffer, 1)
-assert.equal(plain.observations.length, 0)
-assert.equal(base2.state.calls, 1)
-assert.equal(cand2.state.calls, 1)
-
-console.log('ok: wrong first result rejected, one call per side, observation matches the diff')
-
-// Nested wrapper restoration. The reference carries tableList and columnList on a nested query wrapper.
-// A candidate without those lists matches the projected reference, so it is explained and is not a
-// checked observation. A candidate restored to the frozen lists equals the raw reference, yet checked
-// mode must record it as a projection-only observation.
-const WRAPPED_REF = [{ type: 'select', from: [{ expr: { ast: { type: 'select', columns: ['a'] }, tableList: ['t'], columnList: ['a'] } }] }]
-const WRAPPED_CAND = [{ type: 'select', from: [{ expr: { ast: { type: 'select', columns: ['a'] } } }] }]
-
-const wrappedOk = runSemantics({
-  baseParser: fakeParser([WRAPPED_REF]),
-  candParser: fakeParser([WRAPPED_CAND]),
-  cases: [{ variant: 'full', source: SQL, sql: SQL }],
-  withObservations: true,
-})
-assert.equal(wrappedOk.counts.rawDiffering, 1)
-assert.equal(wrappedOk.counts.explainedByProjection, 1)
-assert.equal(wrappedOk.counts.projectionOnly, 0)
-assert.equal(wrappedOk.observations.length, 0)
-
-const wrappedRestored = runSemantics({
-  baseParser: fakeParser([WRAPPED_REF]),
-  candParser: fakeParser([WRAPPED_REF]),
-  cases: [{ variant: 'full', source: SQL, sql: SQL }],
-  withObservations: true,
-})
-assert.equal(wrappedRestored.counts.identical, 1)
-assert.equal(wrappedRestored.counts.projectionOnly, 1)
-assert.equal(wrappedRestored.observations.length, 1)
-assert.deepEqual(wrappedRestored.observations[0].candidate, { ok: true, value: encodeValue(WRAPPED_REF) })
-
-console.log('ok: projected match is explained, restored nested lists are a checked observation')
+// Every variant of one source string: one call per side for each variant. The counts must equal the number of
+// cases, with no extra calls for any variant.
+{
+  const cases = variantsOf(SQL).map(({ variant, sql }) => ({ variant, source: SQL, sql }))
+  const ref = fakeParser([RIGHT])
+  const cand = fakeParser([RIGHT])
+  const out = runSemantics({ refParser: ref, candParser: cand, cases })
+  assert.equal(cases.length, 5, 'variantsOf must yield the full string, three cuts and the junk insert')
+  assert.equal(ref.state.calls, cases.length, 'reference must be called once per variant')
+  assert.equal(cand.state.calls, cases.length, 'candidate must be called once per variant')
+  assert.deepEqual(ref.state.inputs, cases.map((c) => c.sql))
+  assert.deepEqual(cand.state.inputs, cases.map((c) => c.sql))
+  assert.equal(out.counts.variants, cases.length)
+  assert.equal(out.counts.identical, cases.length)
+  assert.equal(out.counts.resultDiffer, 0)
+  console.log(`ok: ${cases.length} variants, ${ref.state.calls} reference calls and ${cand.state.calls} candidate calls`)
+}

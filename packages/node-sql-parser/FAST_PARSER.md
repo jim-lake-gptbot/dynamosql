@@ -36,7 +36,8 @@ After the fix, repeat the write with identical inputs and compare all four files
 
 | When | Command | Scope |
 | --- | --- | --- |
-| During edits | `npm run test:mysql:quick` | Rebuild when stale and run focused checks. Time warm runs separately. |
+| During edits | `npm run test:mysql:quick` | Rebuild when stale and run focused checks. The reference step only checks file hashes and bindings (`reference.mjs verify --quick`). Time warm runs separately. |
+| Difftest scripts | `node bench/difftests.mjs --group a\|b\|refresh` or `--only name` | Two workers by default (`--jobs N`). Prints a rerun command per failure and writes timings to `bench-results/difftest-times.txt`. |
 | On failure | Use the printed rerun command | Reuse the current build. Rebuild first if parser sources changed. |
 | Before handoff | `npm run verify:mysql` | Build release and Peggy-only once. Record stage times, hashes, counts and failures. |
 

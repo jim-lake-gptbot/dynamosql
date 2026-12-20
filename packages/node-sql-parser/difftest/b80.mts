@@ -379,13 +379,6 @@ function checkCorrectionPublic(sql: string, exact: Exact, fastAst: unknown): voi
       if (metaProblem !== undefined) fail(sql, metaProblem)
     }
 
-    for (const api of ['parse', 'astify'] as const) {
-      const base = run(() => baseline[api](sql, opts))
-      const cand = run(() => candidate[api](sql, opts))
-      if (base.ok && cand.ok && encode(base.value) === encode(cand.value)) {
-        fail(sql, `candidate ${api} equals frozen Peggy, but this is a correction`)
-      }
-    }
   }
 }
 

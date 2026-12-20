@@ -26,23 +26,32 @@ import {
 
 const PACKAGE_DIR = realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
 const requireFromPackage = createRequire(path.join(PACKAGE_DIR, 'package.json'));
-const ts = requireFromPackage('typescript');
+// TypeScript 7 has no stable parse or transpile API, so esbuild strips the types instead.
+const esbuild = requireFromPackage('esbuild');
 
 const HELPER_PATH = path.join(CORPUS_DIR, 'test_sql_helper.ts');
 const SETUP_JS_PATH = path.join(CORPUS_DIR, 'setup', 'setup.js');
 
+// Strips types from the whole helper, then cuts out the readSqlStatements declaration by brace
+// matching. The helper has no braces inside that function's string or regex literals.
 function loadRealReadSqlStatements() {
   const source = readFileSync(HELPER_PATH, 'utf8');
-  const sourceFile = ts.createSourceFile('test_sql_helper.ts', source, ts.ScriptTarget.Latest, true);
-  const declarations = sourceFile.statements.filter(
-    (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'readSqlStatements'
-  );
-  assert.equal(declarations.length, 1, 'readSqlStatements declared exactly once');
-  const fnText = declarations[0].getText(sourceFile);
-  const js = ts.transpileModule(fnText, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  return new Function('fs', 'exports', `${js}\nreturn readSqlStatements;`)(fs, {});
+  const js = esbuild.transformSync(source, { loader: 'ts', format: 'cjs', target: 'es2022' }).code;
+  const marker = 'function readSqlStatements(';
+  assert.equal(js.split(marker).length - 1, 1, 'readSqlStatements declared exactly once');
+  const start = js.indexOf(marker);
+  let depth = 0;
+  let end = -1;
+  for (let i = js.indexOf('{', start); i < js.length && end < 0; i += 1) {
+    if (js[i] === '{') depth += 1;
+    if (js[i] === '}') {
+      depth -= 1;
+      if (depth === 0) end = i + 1;
+    }
+  }
+  assert.ok(end > start, 'readSqlStatements body closes');
+  // esbuild names the helper's default fs import `import_node_fs`. Bind it to the real fs module.
+  return new Function('import_node_fs', `${js.slice(start, end)}\nreturn readSqlStatements;`)({ default: fs });
 }
 
 function loadRealSetupReaders() {

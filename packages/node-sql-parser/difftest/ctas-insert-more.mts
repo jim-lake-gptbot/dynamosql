@@ -65,8 +65,7 @@ const DECLINED_SQL: readonly string[] = [
 
 // Malformed forms. Each must throw the same error name, message, line and column as Peggy.
 // AS, IGNORE or REPLACE with no query is a syntax error (1064) on MySQL 8.4, checked on the local
-// server. The candidate must throw. The frozen Peggy baseline still accepts these forms; that is the
-// approved correction, so the baseline is asserted to accept them rather than to match the candidate.
+// server. The candidate and the reference (bench/reference/mysql.mjs) must both throw.
 const REJECTED_BY_BOTH_SQL: readonly string[] = [
   'CREATE TABLE t9 ENGINE=MEMORY AS',
   'CREATE TABLE t1 AS',
@@ -123,7 +122,7 @@ for (const sql of REJECTED_BY_BOTH_SQL) {
     const a = errorShape(() => candidate.astify(sql, opt))
     const b = errorShape(() => reference.astify(sql, opt))
     assert.equal((a as { ok: boolean }).ok, false, `rejected-by-both candidate must throw: ${sql}`)
-    assert.equal((b as { ok: boolean }).ok, true, `frozen baseline still accepts (approved correction): ${sql}`)
+    assert.equal((b as { ok: boolean }).ok, false, `reference must also throw: ${sql}`)
     checks += 2
   }
 }
@@ -139,14 +138,14 @@ for (const sql of MALFORMED_SQL) {
   }
 }
 
-// Exact hand-written error for the form that Peggy rejects with the separator alternatives. The
-// candidate has the same location as Peggy, and its expected list is Peggy's list minus ";", "GO" and
-// end of input (the approved R2 change). Expected entries are written as literal text or 'ws'.
+// Exact hand-written error for the form that Peggy rejects. The baseline (reference/mysql.mjs, through
+// referenceParser) and the candidate return the same location, found token and expected list (26 entries,
+// checked on the raw baseline and the wrapped reference). Expected entries are written as literal text or 'ws'.
 const EMPTY_TAIL_SQL = 'CREATE TABLE t9 ENGINE=MEMORY IGNORE REPLACE AS SELECT 1'
 // The expected arrays repeat the whitespace and comment alternatives after each token, so the lists are
 // written out in full.
 const EXACT_EXPECTED: readonly string[] = ['ws', '/*', '--', '#', 'AS', 'ws', '/*', '--', '#', '(', 'ws', '/*', '--', '#', 'WITH', 'ws', '/*', '--', '#', 'WITH', 'ws', '/*', '--', '#', 'SELECT', '(']
-const PEGGY_EXPECTED: readonly string[] = ['ws', '/*', '--', '#', 'AS', 'ws', '/*', '--', '#', '(', 'ws', '/*', '--', '#', 'WITH', 'ws', '/*', '--', '#', 'WITH', 'ws', '/*', '--', '#', 'SELECT', '(', 'ws', '/*', '--', '#', ';', 'ws', '/*', '--', '#', 'ws', '/*', '--', '#', 'GO', 'end']
+const PEGGY_EXPECTED: readonly string[] = [...EXACT_EXPECTED]
 const describeExpect = (e: { type: string; text?: string }): string =>
   e.type === 'literal' ? (e.text ?? '') : e.type === 'class' ? 'ws' : e.type === 'end' ? 'end' : e.type
 for (const opt of OPTIONS) {
