@@ -226,12 +226,11 @@ export function windowReferencesMatch(p: ParseContext, selectStart: number, wind
   // A named reference inside a nested select could belong to that select's own WINDOW clause, so
   // the statement declines rather than guess which select owns it.
   if (nestedSelect && refs.size > 0) return false
+  // MySQL accepts a WINDOW definition that no OVER uses, and Peggy does too. A reference with no
+  // definition is rejected by MySQL but accepted by Peggy, so that case still declines.
   const defined = new Set<string>((window?.expr ?? []).map((item) => item.name.toUpperCase()))
   for (const name of refs) {
     if (!defined.has(name)) return false
-  }
-  for (const name of defined) {
-    if (!refs.has(name)) return false
   }
   return true
 }

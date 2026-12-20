@@ -39,6 +39,14 @@ const SELECT_OPTION_LIST: readonly string[] = [
   'HIGH_PRIORITY', 'STRAIGHT_JOIN',
 ]
 
+// The option words that the fast path models as an exact match, in the uppercase form Peggy keeps.
+export type SelectOptionWord = 'SQL_CALC_FOUND_ROWS' | 'SQL_NO_CACHE' | 'SQL_BIG_RESULT' | 'SQL_SMALL_RESULT'
+  | 'SQL_BUFFER_RESULT' | 'HIGH_PRIORITY' | 'STRAIGHT_JOIN'
+
+export function isSelectOptionWord(upper: string): upper is SelectOptionWord {
+  return SELECT_OPTION_LIST.includes(upper)
+}
+
 // True for a word that is one of the SELECT option words or starts with one. Peggy splits
 // `SQL_NO_CACHEx` into the option and the column `x`, so a longer word declines too.
 export function startsWithSelectOption(upper: string): boolean {
@@ -48,7 +56,7 @@ export function startsWithSelectOption(upper: string): boolean {
   return false
 }
 
-export const CAST_TARGETS: ReadonlySet<string> = new Set(['CHAR', 'SIGNED', 'UNSIGNED', 'DECIMAL', 'DATE', 'DATETIME', 'DOUBLE', 'TIME', 'JSON', 'BINARY', 'YEAR', 'FLOAT', 'REAL'])
+export const CAST_TARGETS: ReadonlySet<string> = new Set(['CHAR', 'NCHAR', 'SIGNED', 'UNSIGNED', 'DECIMAL', 'DEC', 'DATE', 'DATETIME', 'DOUBLE', 'TIME', 'JSON', 'BINARY', 'YEAR', 'FLOAT', 'REAL', 'POINT', 'LINESTRING', 'POLYGON', 'MULTIPOINT', 'MULTILINESTRING', 'MULTIPOLYGON', 'GEOMETRYCOLLECTION'])
 
 export const COMPARISON_OPS: ReadonlySet<string> = new Set(['<=>', '>=', '>', '<=', '<>', '<', '=', '!='])
 // Names that a plain object inherits from Object.prototype. See finishColumnList.

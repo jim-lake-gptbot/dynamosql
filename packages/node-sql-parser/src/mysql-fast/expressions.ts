@@ -8,7 +8,7 @@ import RESERVED_WORDS from './reserved-words'
 import { numericLiteral } from './number'
 import { parseCollateSuffix } from './collate'
 import { COMPARISON_OPS, UNARY_OPS, AGGREGATE_FUNCTIONS, STAT_AGGREGATE_FUNCTIONS, OBJECT_PROTOTYPE_NAMES } from './constants'
-import { parseFunction, parseDefaultFunction, parseUtcFunction, UTC_FUNCTIONS, parseCurrentTimeFunction, CURRENT_TIME_FUNCTIONS,parseAggregate, parseStatAggregate, parseCast, parseCase, parseIntervalExpr, parseJsonValue, parseTimestampDiff, parseTrim, parsePosition, parseExtract, parseConvert, parseGroupConcat, parseArgFunction, parseNotCall } from './functions'
+import { parseFunction, parseDefaultFunction, parseUtcFunction, UTC_FUNCTIONS, parseCurrentTimeFunction, CURRENT_TIME_FUNCTIONS,parseAggregate, parseStatAggregate, parseCast, parseMatch, parseCase, parseIntervalExpr, parseJsonValue, parseTimestampDiff, parseTrim, parsePosition, parseExtract, parseConvert, parseGroupConcat, parseArgFunction, parseNotCall } from './functions'
 import type { WordToken, Token, VariableToken, LiteralToken } from './scanner'
 
 type OperatorMatcher = (token: Token | undefined) => string | null
@@ -25,6 +25,7 @@ type OperatorMatcher = (token: Token | undefined) => string | null
 // nested path. Both forms build the same tree.
 export function parseExpression(p: ParseContext): ExprResult {
   if (isWord(p.current(), 'NOT')) return parseOr(p)
+  if (isWord(p.current(), 'INTERVAL') && !isOp(p.peekAt(1), '(')) return parseOr(p)
   const first = parseUnary(p)
   if (first === NO_MATCH) return NO_MATCH
   if (!mayExtend(p.current())) return first
@@ -204,7 +205,8 @@ function comparisonFrom(p: ParseContext, first: Expr): ExprResult {
     const token = p.current()
     if (token && token.kind === 'op' && COMPARISON_OPS.has(token.text)) {
       p.index += 1
-      const right = parseBitOr(p)
+      const quantified = isQuantifierWord(p.current()) && isOp(p.peekAt(1), '(')
+      const right = quantified ? parseQuantified(p, token.text) : parseBitOr(p)
       if (right === NO_MATCH) return NO_MATCH
       // A row on one side must match a row of the same width on the other. Peggy gives a different
       // shape for a width mismatch, so it declines here.
@@ -218,7 +220,7 @@ function comparisonFrom(p: ParseContext, first: Expr): ExprResult {
       if (negated) p.index += 1
       let right: Expr | NoMatch
       if (isWord(p.current(), 'UNKNOWN')) {
-        right = { type: 'origin', value: 'UNKNOWN' } as unknown as Expr
+        right = { type: 'origin', value: 'UNKNOWN' }
         p.index += 1
       } else {
         right = parseBitOr(p)
@@ -429,10 +431,23 @@ function parseLikeOperand(p: ParseContext): Expr | NoMatch {
   if (operand === NO_MATCH) return NO_MATCH
   if (isRow(operand)) return p.fail('like-operand', p.current())
   const next = p.current()
+  if (isWord(next, 'ESCAPE')) {
+    // Peggy attaches ESCAPE to the operand node for these kinds only. Other kinds decline.
+    const typed = operand as unknown as { type: string, collate?: unknown, suffix?: unknown }
+    if (!LIKE_ESCAPE_OPERAND_TYPES.has(typed.type) || (typed.collate ?? null) !== null || (typed.suffix ?? null) !== null) {
+      return p.fail('like-escape', next)
+    }
+    const escape = parseLikeEscape(p)
+    if (escape === NO_MATCH) return NO_MATCH
+    return { ...operand, escape } as unknown as Expr
+  }
   if (isWord(next, 'AND') || isWord(next, 'OR') || isOp(next, '||') || isWord(next, 'XOR') || isOp(next, '&&')) return operand
-  if (mayExtend(next) || isWord(next, 'ESCAPE')) return p.fail('like-operand', next ?? null)
+  if (mayExtend(next)) return p.fail('like-operand', next ?? null)
   return operand
 }
+
+// Operand node types that Peggy accepts an ESCAPE clause on, probed against Peggy and MySQL 8.4.
+const LIKE_ESCAPE_OPERAND_TYPES: ReadonlySet<string> = new Set(['column_ref', 'unary_expr', 'var', 'function', 'cast', 'case'])
 
 // The right operand of REGEXP and RLIKE. Peggy accepts a function call, a string, NULL or a column
 // ref there. This subset takes a string, NULL or a column ref. It declines a function call, a
@@ -484,12 +499,59 @@ function parseShift(p: ParseContext): ExprResult {
   return chain(p, parseAdditive, matchShift)
 }
 
-// additive_expr. Only the right operand may start with INTERVAL (see parseAdditiveOperand).
-// A leading INTERVAL reaches parsePrimary and declines as a reserved word.
+// additive_expr. A leading INTERVAL term and the right operands of + and - are handled below.
 export function parseAdditive(p: ParseContext): ExprResult {
+  // A leading INTERVAL is the first operand of the additive_expr, as in `INTERVAL 1 DAY + NOW()`.
+  // INTERVAL( is the function, so it takes the normal path.
+  if (isWord(p.current(), 'INTERVAL') && !isOp(p.peekAt(1), '(')) {
+    const leading = parseIntervalOperand(p)
+    if (leading === NO_MATCH) return NO_MATCH
+    return chainAfterLeadingInterval(p, leading)
+  }
   const first = parseMultiplicative(p)
   if (first === NO_MATCH) return NO_MATCH
   return chainFrom(p, first, parseAdditiveOperand, matchAdditive)
+}
+
+// The chain after a leading INTERVAL term. The operands are collected first, then checked against
+// the shapes MySQL 8.4 accepts (probed on the server):
+//   - a chain with a later INTERVAL operand needs at least one plain operand somewhere in it, so
+//     `INTERVAL 1 DAY + INTERVAL 2 HOUR` and `... + INTERVAL 2 HOUR - INTERVAL 3 MINUTE` decline;
+//   - an INTERVAL operand with a `*` or `^` tail is accepted only as the last operand.
+function chainAfterLeadingInterval(p: ParseContext, leading: Expr): ExprResult {
+  let left: Expr = leading
+  const operands: Array<{ isInterval: boolean, tailed: boolean }> = []
+  const ops: string[] = []
+  for (;;) {
+    const operator = matchAdditive(p.current())
+    if (operator === null) break
+    p.index += 1
+    const isInterval = isWord(p.current(), 'INTERVAL')
+    const right = isInterval ? parseAdditiveOperand(p) : parseMultiplicative(p)
+    if (right === NO_MATCH) return NO_MATCH
+    operands.push({ isInterval, tailed: isInterval && right.type === 'binary_expr' })
+    ops.push(operator)
+    left = binaryNode(operator, left, right)
+  }
+  // The operators up to and including the first plain operand must all be '+'. A '-' before that
+  // operand declines, as MySQL rejects `INTERVAL 1 DAY - NOW() + INTERVAL 1 DAY` and
+  // `INTERVAL 1 DAY + INTERVAL 1 DAY - NOW()`.
+  const firstPlain = operands.findIndex((operand) => !operand.isInterval)
+  if (firstPlain === -1) return p.fail('interval-operand', p.current())
+  if (ops.slice(0, firstPlain + 1).some((operator) => operator !== '+')) return p.fail('interval-operand', p.current())
+  const tailedIndex = operands.findIndex((operand) => operand.tailed)
+  if (tailedIndex !== -1 && tailedIndex !== operands.length - 1) return p.fail('interval-operand', p.current())
+  return left
+}
+
+// INTERVAL expr unit, then the ^ and multiplicative operators that Peggy's interval operand takes.
+function parseIntervalOperand(p: ParseContext): ExprResult {
+  const interval = parseIntervalExpr(p)
+  if (interval === NO_MATCH) return NO_MATCH
+  // bit_xor_interval_expr: INTERVAL expr unit (^ unary_expr_or_primary)*
+  const caret = chainFrom(p, interval, parseUnary, matchBitXor)
+  if (caret === NO_MATCH) return NO_MATCH
+  return chainFrom(p, caret, parseBitXor, matchMultiplicative)
 }
 
 // Right operand of + or -. Peggy's additive_operand starts with an optional INTERVAL
@@ -620,7 +682,7 @@ function parseParamMarker(p: ParseContext, token: ParamToken): ExprResult {
   p.index += 1
   const suffix = parseCollateSuffix(p)
   if (suffix !== null) return NO_MATCH
-  return { type: 'origin', value: '?' } as unknown as Expr
+  return { type: 'origin', value: '?' }
 }
 
 // A double-quoted literal is a general primary. Peggy gives it type double_quote_string and keeps
@@ -708,8 +770,56 @@ function parseTypedLiteral(p: ParseContext, token: WordToken): ExprResult {
   return (suffix === null ? node : { ...node, collate: suffix }) as unknown as Expr
 }
 
+// Each charset introducer with the charset name its COLLATE must start with. _utf8 is utf8mb3 in
+// MySQL 8.4. _BINARY is not listed here, because MySQL rejects every COLLATE after it (1253).
+const INTRODUCER_CHARSETS: ReadonlyMap<string, string> = new Map([
+  ['_UTF8MB4', 'utf8mb4'], ['_UTF8MB3', 'utf8mb3'], ['_UTF8', 'utf8mb3'], ['_LATIN1', 'latin1'], ['_ASCII', 'ascii'],
+])
+
+// National string N'x' (type natural_string) and charset introducers such as _utf8mb4'x'. The
+// literal must touch the word, and an adjacent second literal declines. Peggy keeps the prefix as
+// typed. N'x' with a COLLATE suffix declines, because MySQL rejects it with utf8mb3. An introducer
+// with a COLLATE suffix declines unless the collation name starts with the introducer's charset,
+// because MySQL rejects a mismatched pair (1253). _BINARY with any COLLATE declines. Other forms
+// return null and fall through to the normal word handling.
+function parseIntroducer(p: ParseContext, token: WordToken): ExprResult | null {
+  const literal = p.peekAt(1)
+  if (!literal || literal.pos !== token.end) return null
+  const charset = INTRODUCER_CHARSETS.get(token.upper)
+  const isNational = token.upper === 'N' && literal.kind === 'string'
+  const isBinary = token.upper === '_BINARY' && (literal.kind === 'string' || literal.kind === 'dq')
+  const isCharset = charset !== undefined && literal.kind === 'string'
+  // Peggy reads `_utf8mb4"x"` as a column named _utf8mb4 with the alias x, so that form declines.
+  if (charset !== undefined && literal.kind === 'dq') return p.fail('introducer', literal)
+  if (!isNational && !isBinary && !isCharset) return null
+  const after = p.peekAt(2)
+  if (after && (after.kind === 'string' || after.kind === 'dq')) return p.fail('introducer', after)
+  p.index += 2
+  if (isNational) {
+    if (isWord(p.current(), 'COLLATE')) return p.fail('introducer', p.current())
+    return { type: 'natural_string', value: literal.value } as unknown as Expr
+  }
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  if (suffix !== null && (charset === undefined || !suffix.collate.name.toLowerCase().startsWith(`${charset}_`))) {
+    return p.fail('introducer', p.current())
+  }
+  // Peggy lowercases the prefix of a double-quoted _binary, and keeps the typed spelling for a
+  // single-quoted literal.
+  const isDouble = literal.kind === 'dq'
+  const node = {
+    type: isDouble ? 'double_quote_string' : 'single_quote_string',
+    value: literal.value,
+    prefix: isDouble ? '_binary' : token.text,
+  }
+  return (suffix === null ? node : { ...node, suffix: { collate: suffix } }) as unknown as Expr
+}
+
 function parseWordPrimary(p: ParseContext, token: WordToken): ExprResult {
+  const introducer = parseIntroducer(p, token)
+  if (introducer !== null) return introducer
   if (token.upper === 'CAST' && isOp(p.peekAt(1), '(')) return parseCast(p)
+  if (token.upper === 'MATCH' && isOp(p.peekAt(1), '(')) return parseMatch(p)
   if (token.upper === 'DEFAULT' && isOp(p.peekAt(1), '(')) return parseDefaultFunction(p, token)
   if (UTC_FUNCTIONS.has(token.upper)) return parseUtcFunction(p, token)
   if (CURRENT_TIME_FUNCTIONS.has(token.upper)) return parseCurrentTimeFunction(p, token)
@@ -819,6 +929,31 @@ function subqueryFollowOk(token: Token | undefined): boolean {
   return isOp(token, ',') || isOp(token, ')')
 }
 
+const QUANTIFIER_WORDS: ReadonlySet<string> = new Set(['ANY', 'SOME', 'ALL'])
+
+function isQuantifierWord(token: Token | undefined): boolean {
+  return token !== undefined && token.kind === 'word' && QUANTIFIER_WORDS.has(token.upper)
+}
+
+// The right operand of a comparison operator when it is ANY, SOME or ALL followed by a parenthesized
+// subquery. Peggy has no rule for it. It parses the keyword as a generic function call, named with the
+// input spelling, whose only argument is the subquery. MySQL 8.4 rejects `<=> ALL (...)`, so that
+// operator declines and Peggy decides it.
+function parseQuantified(p: ParseContext, operator: string): ExprResult {
+  if (operator === '<=>') return p.fail('quantified-operator', p.current())
+  const keyword = p.current() as WordToken
+  p.index += 1
+  const subquery = p.parseSubquery()
+  if (subquery === NO_MATCH) return NO_MATCH
+  if (!subqueryFollowOk(p.current())) return p.fail('quantified-follow', p.current())
+  return {
+    type: 'function',
+    name: { name: [{ type: 'default', value: keyword.text }] },
+    args: { type: 'expr_list', value: [subquery] },
+    over: null,
+  } as unknown as Expr
+}
+
 // EXISTS (SELECT ...). The subquery node has no parentheses key, as in Peggy's function node. The
 // function node has the same shape as a plain function call: name, args and over.
 function parseExists(p: ParseContext, token: WordToken): ExprResult {
@@ -844,7 +979,10 @@ function parseParenthesized(p: ParseContext): ExprResult {
     const ast = (subquery as unknown as { ast: { columns: unknown[] } }).ast
     if (ast.columns.length !== 1) return p.fail('scalar-subquery-columns', p.current())
     subquery.parentheses = true
-    return subquery
+    // Peggy puts a COLLATE suffix on the subquery node as a direct `collate` key.
+    const collate = parseCollateSuffix(p)
+    if (collate === NO_MATCH) return NO_MATCH
+    return collate === null ? subquery : ({ ...subquery, collate } as unknown as Expr)
   }
   p.index += 1
   const inner = p.parseExpr()

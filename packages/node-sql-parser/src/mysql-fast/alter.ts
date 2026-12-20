@@ -3,7 +3,7 @@ import { NO_MATCH } from './ast'
 import type { ExprResult, NoMatch } from './ast'
 import { ParseContext } from './context'
 import { parseExpression } from './expressions'
-import { parseColumn, parseIndexColumns, parseTablePrimaryKey } from './create-table'
+import { isExtraTableOptionStart, isSharedTableOptionStart, parseColumn, parseIndexColumns, parseSharedTableOption, parseTableOption, parseTablePrimaryKey } from './create-table'
 import type { CreateNode } from './create-table'
 import { identAt, parseTableName } from './insert'
 import { TokenStream, isOp, isWord } from './tokens'
@@ -65,11 +65,19 @@ function parseAlterStatement(p: ParseContext): AlterTableParse | NoMatch {
   const name = parseTableName(p)
   if (name === NO_MATCH) return NO_MATCH
   const expr: CreateNode[] = []
+  // Peggy reads a leading run of table options separated by whitespace only. Once an action that is
+  // not an option appears, every later item needs a comma.
+  let leadingOptions = true
   for (;;) {
+    const startsOption = isSharedTableOptionStart(p)
     const item = parseAlterItem(p)
     if (item === NO_MATCH) return NO_MATCH
     expr.push(item)
+    if (!startsOption) leadingOptions = false
+    if (leadingOptions && isSharedTableOptionStart(p)) continue
     if (!isOp(p.current(), ',')) break
+    // Peggy allows a space-separated option run only before the first comma.
+    leadingOptions = false
     p.index += 1
   }
   if (!p.atEnd()) return p.fail('trailing-token', p.current())
@@ -82,6 +90,7 @@ function parseAlterStatement(p: ParseContext): AlterTableParse | NoMatch {
 
 function parseAlterItem(p: ParseContext): CreateNode | NoMatch {
   const token = p.current()
+  const word = token?.kind === 'word' ? token.upper : ''
   if (isWord(token, 'ADD')) {
     p.index += 1
     return parseAddItem(p)
@@ -107,7 +116,44 @@ function parseAlterItem(p: ParseContext): CreateNode | NoMatch {
     p.index += 1
     return parseModifyItem(p)
   }
+  if (isSharedTableOptionStart(p)) return parseAlterTableOption(p)
+  if (isExtraTableOptionStart(token)) return parseAlterExtraOption(p)
+  if (isWord(token, 'ANALYZE') || isWord(token, 'CHECK') || isWord(token, 'TRUNCATE')) {
+    return parsePartitionAction(p, word.toLowerCase())
+  }
+  if (word === 'ENABLE' || word === 'DISABLE') return parseSimpleAlterAction(p, word)
+  if (isWord(token, 'FORCE')) return parseSimpleAlterAction(p, 'FORCE')
   return p.fail('alter-action', token)
+}
+
+// An option only ALTER TABLE reads from parseTableOption: COMMENT, COMPRESSION, AUTO_INCREMENT and the
+// numeric and boolean-style options. The output has the ALTER shape, with the value stored under its
+// keyword and `resource` repeating the keyword, as Peggy's alter_table_option does.
+function parseAlterExtraOption(p: ParseContext): CreateNode | NoMatch {
+  const option = parseTableOption(p)
+  if (option === NO_MATCH) return NO_MATCH
+  const keyword = option.keyword as string
+  return {
+    type: 'alter',
+    keyword,
+    symbol: option.symbol,
+    resource: keyword,
+    [keyword]: option.value,
+  }
+}
+
+// A table option shared with CREATE TABLE, in ALTER's shape: the value is stored under its keyword,
+// and `resource` repeats the keyword, as Peggy's alter_table_option does.
+function parseAlterTableOption(p: ParseContext): CreateNode | NoMatch {
+  const option = parseSharedTableOption(p)
+  if (option === NO_MATCH) return NO_MATCH
+  return {
+    type: 'alter',
+    keyword: option.keyword,
+    symbol: option.symbol,
+    resource: option.keyword,
+    [option.keyword]: option.value,
+  }
 }
 
 // RENAME TO name or RENAME AS name, where name is `name` or `db.name`. The bare RENAME name form
@@ -168,6 +214,7 @@ function parseAlterOption(p: ParseContext): CreateNode | NoMatch {
 // parser, so the value node keeps the `parentheses` flag Peggy sets. A bare literal, a SELECT and a
 // row constructor decline. The column entry is recorded before the value, as the text order.
 function parseAlterColumnDefault(p: ParseContext): CreateNode | NoMatch {
+  if (isWord(p.current(), 'CHECK') || isWord(p.current(), 'CONSTRAINT')) return parseAlterEnforced(p)
   if (!isWord(p.current(), 'COLUMN')) return p.fail('alter-action', p.current())
   p.index += 1
   const name = identAt(p, p.current())
@@ -175,8 +222,21 @@ function parseAlterColumnDefault(p: ParseContext): CreateNode | NoMatch {
   if (isOp(p.peekAt(1), '.')) return p.fail('alter-column-qualified', p.peekAt(1))
   p.index += 1
   p.addColumnEntry(`select${QSEP}null${QSEP}${escData(name)}`)
+  const column = { type: 'column_ref', table: null, column: name, collate: null }
+  if (isWord(p.current(), 'DROP')) {
+    p.index += 1
+    if (!isWord(p.current(), 'DEFAULT')) return p.fail('alter-action', p.current())
+    p.index += 1
+    return { action: 'drop default', column, keyword: 'column', resource: 'column', type: 'alter' }
+  }
   if (!isWord(p.current(), 'SET')) return p.fail('alter-action', p.current())
   p.index += 1
+  if (isWord(p.current(), 'VISIBLE') || isWord(p.current(), 'INVISIBLE')) {
+    const visToken = p.current()
+    const visibility = visToken?.kind === 'word' ? visToken.upper : ''
+    p.index += 1
+    return { action: 'set visibility', column, keyword: 'column', resource: 'column', type: 'alter', visibility }
+  }
   if (!isWord(p.current(), 'DEFAULT')) return p.fail('alter-action', p.current())
   p.index += 1
   if (!isOp(p.current(), '(') || isWord(p.peekAt(1), 'SELECT')) return p.fail('alter-default-form', p.current())
@@ -185,12 +245,64 @@ function parseAlterColumnDefault(p: ParseContext): CreateNode | NoMatch {
   if ((value as unknown as { type: string }).type === 'expr_list') return p.fail('alter-default-form', p.current())
   return {
     action: 'set default',
-    column: { type: 'column_ref', table: null, column: name, collate: null },
+    column,
     keyword: 'column',
     resource: 'column',
     type: 'alter',
     default: value as unknown as CreateNode,
   }
+}
+
+// ALTER CHECK name [NOT] ENFORCED or ALTER CONSTRAINT name [NOT] ENFORCED. Peggy keeps the keyword
+// and the enforced phrase in lowercase, whatever the input casing.
+function parseAlterEnforced(p: ParseContext): CreateNode | NoMatch {
+  const kwToken = p.current()
+  const keyword = kwToken?.kind === 'word' ? kwToken.upper.toLowerCase() : ''
+  p.index += 1
+  const constraint = identAt(p, p.current())
+  if (constraint === NO_MATCH) return NO_MATCH
+  p.index += 1
+  let enforced: string
+  if (isWord(p.current(), 'NOT')) {
+    if (!isWord(p.peekAt(1), 'ENFORCED')) return p.fail('alter-action', p.peekAt(1))
+    enforced = 'not enforced'
+    p.index += 2
+  } else {
+    if (!isWord(p.current(), 'ENFORCED')) return p.fail('alter-action', p.current())
+    enforced = 'enforced'
+    p.index += 1
+  }
+  return { action: 'alter', constraint, keyword, enforced, resource: 'constraint', type: 'alter' }
+}
+
+// ANALYZE, CHECK or TRUNCATE PARTITION name [, name]*. The keyword is uppercase in Peggy's output.
+// ALL and a numeric partition list decline.
+function parsePartitionAction(p: ParseContext, action: string): CreateNode | NoMatch {
+  p.index += 1
+  if (!isWord(p.current(), 'PARTITION')) return p.fail('alter-action', p.current())
+  p.index += 1
+  // ALL means every partition, which Peggy emits as a `*` column. That form declines here.
+  if (isWord(p.current(), 'ALL')) return p.fail('alter-partition-all', p.current())
+  const partitions: CreateNode[] = []
+  for (;;) {
+    const name = identAt(p, p.current())
+    if (name === NO_MATCH) return NO_MATCH
+    p.index += 1
+    p.addColumnEntry(`select${QSEP}null${QSEP}${escData(name)}`)
+    partitions.push({ expr: { type: 'column_ref', table: null, column: name, collate: null }, as: null })
+    if (!isOp(p.current(), ',')) break
+    p.index += 1
+  }
+  return { action, keyword: 'PARTITION', resource: 'partition', type: 'alter', partitions }
+}
+
+// ENABLE KEYS, DISABLE KEYS, or FORCE, which have no operands.
+function parseSimpleAlterAction(p: ParseContext, word: 'ENABLE' | 'DISABLE' | 'FORCE'): CreateNode | NoMatch {
+  p.index += 1
+  if (word === 'FORCE') return { action: 'force', resource: 'force', type: 'alter' }
+  if (!isWord(p.current(), 'KEYS')) return p.fail('alter-action', p.current())
+  p.index += 1
+  return { action: word.toLowerCase(), resource: 'keys', type: 'alter' }
 }
 
 // ADD [COLUMN] col type [options] [FIRST | AFTER col]. Column entries come from parseColumn. The

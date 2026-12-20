@@ -196,9 +196,14 @@ function isVarNamePart(code: number): boolean {
   return isIdentPart(code) || code >= 0x80
 }
 
-// Body of `@name`, `@@name`, `@name.part...` after the sigil(s). Returns null for any form
-// Peggy rejects: no name, a digit, a quote or backtick start, `$` start, or a dot without a
-// name part. The caller turns null into a decline. The grammar allows no whitespace here.
+// Body of `@name`, `@@name`, `@name.part...` after the sigil(s). Mirrors the Peggy rules
+// var_dot_name, without_prefix_var_decl and mem_chain. Returns null for any form Peggy would
+// not parse as a variable here: no name, a digit or quote or backtick start, `$` start, or a
+// leading dot after `@@`. The caller turns null into a decline. The grammar allows no whitespace.
+//
+// A single `@` may start with a dot (`@.1`, `@.x`, `@.`). That name is the whole run of name
+// characters and dots, so its members stay empty. After an identifier, each dotted member is a
+// run of name characters that may start with a digit or be empty (`@a.1`, `@a..b`, `@a.`).
 function scanVariable(input: string, start: number): { prefix: '@' | '@@', name: string, members: string[], end: number } | null {
   const len = input.length
   let pos = start + 1
@@ -208,6 +213,11 @@ function scanVariable(input: string, start: number): { prefix: '@' | '@@', name:
     pos += 1
   }
   const nameStart = pos
+  if (input.charCodeAt(pos) === 46) {
+    if (prefix === '@@') return null
+    while (pos < len && (isVarNamePart(input.charCodeAt(pos)) || input.charCodeAt(pos) === 46)) pos += 1
+    return { prefix, name: input.slice(nameStart, pos), members: [], end: pos }
+  }
   if (!isVarNameStart(input.charCodeAt(pos))) return null
   pos += 1
   while (pos < len && isVarNamePart(input.charCodeAt(pos))) pos += 1
@@ -215,9 +225,9 @@ function scanVariable(input: string, start: number): { prefix: '@' | '@@', name:
   const members: string[] = []
   while (input.charCodeAt(pos) === 46) {
     const partStart = pos + 1
-    if (!isVarNameStart(input.charCodeAt(partStart))) return null
-    let end = partStart + 1
+    let end = partStart
     while (end < len && isVarNamePart(input.charCodeAt(end))) end += 1
+    if (end === partStart && prefix === '@@') return null
     members.push(input.slice(partStart, end))
     pos = end
   }
@@ -509,7 +519,15 @@ export function lexToken(input: string, from: number, prev: Token | undefined, s
     }
     const text = input.slice(pos, end)
     const upper = lower ? text.toUpperCase() : text
-    const exempt = slot === 'name' || (slot === 'modify' && upper === 'MODIFY')
+    // MODE in LOCK IN SHARE MODE is not a split MOD operand. Only that exact preceding text counts.
+    const lockInShareMode = upper === 'MODE' && prev?.kind === 'word' && prev.upper === 'SHARE' &&
+      /\bLOCK\s+IN\s+$/i.test(input.slice(0, prev.pos))
+    // MODE in MATCH ... AGAINST (... IN BOOLEAN MODE) or IN NATURAL LANGUAGE MODE is not a split MOD
+    // operand either. Only those exact preceding words count.
+    const matchMode = upper === 'MODE' && prev?.kind === 'word' &&
+      (prev.upper === 'BOOLEAN' || prev.upper === 'LANGUAGE') &&
+      /\bIN\s+(NATURAL\s+)?$/i.test(input.slice(0, prev.pos))
+    const exempt = slot === 'name' || (slot === 'modify' && upper === 'MODIFY') || lockInShareMode || matchMode
     if (!exempt && isSplitDivModWord(upper, prev)) return lexFail('ambiguous-word', pos, text)
     // `u&'..'` and `U&'..'` are unicode string literals in Peggy, not `u & '..'`. Without a space,
     // a bare `u` or `U` followed by `&'` declines. The spaced forms and `u&"..."` match Peggy as AND.

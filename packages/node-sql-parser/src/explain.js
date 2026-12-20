@@ -1,4 +1,4 @@
-import { selectToSQL } from './select'
+import { unionToSQL } from './union'
 import { toUpper } from './util'
 
 function explainToSQL(stmt) {
@@ -7,7 +7,7 @@ function explainToSQL(stmt) {
   if (format) {
     parts.push(`FORMAT=${format}`)
   }
-  parts.push(selectToSQL(expr))
+  parts.push(unionToSQL(expr))
   return parts.join(' ')
 }
 

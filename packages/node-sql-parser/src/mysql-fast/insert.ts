@@ -205,7 +205,7 @@ function parseRow(p: ParseContext): ExprListNode | NoMatch {
       // A bare DEFAULT item is the baseline's origin node. Other DEFAULT uses decline in parseExpr.
       const next = p.peekAt(1)
       if (isWord(p.current(), 'DEFAULT') && (isOp(next, ',') || isOp(next, ')'))) {
-        values.push({ type: 'origin', value: 'default' } as unknown as Expr)
+        values.push({ type: 'origin', value: 'default' })
         p.index += 1
       } else {
         const value = p.parseExpr()

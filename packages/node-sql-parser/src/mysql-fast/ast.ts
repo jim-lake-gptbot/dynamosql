@@ -2,6 +2,7 @@ import type { Binary, Unary, Column, Function as FunctionAst, Var } from '../../
 import type { NumericLiteral } from './number'
 import type { DeclineInfo } from './scanner'
 import type { CreateNode } from './create-table'
+import type { SelectOptionWord } from './constants'
 
 // Returned by every method that declines. Null is a valid AST value (NULL
 // literal), so a separate sentinel keeps "declined" distinct from "null".
@@ -104,11 +105,28 @@ export interface ColumnRefNode {
   column: string
   collate?: CollateNode | null
   parentheses?: boolean
+  // Set only when `column` is `*` from a backtick-quoted name, such as `` `*` ``. An unquoted
+  // wildcard never reaches this type.
+  quoted_star?: true
 }
 
 export interface QuotedPart {
   type: 'backticks_quote_string'
   value: string
+}
+
+// Peggy's origin node: a `?` marker, DEFAULT, UNKNOWN, FROM, or a keyword kept as its source text.
+export interface OriginNode {
+  type: 'origin'
+  value: string
+  parentheses?: boolean
+}
+
+// The `*` argument of COUNT(*) and similar aggregates.
+export interface StarNode {
+  type: 'star'
+  value: '*'
+  parentheses?: boolean
 }
 
 export type Expr =
@@ -122,6 +140,8 @@ export type Expr =
   | NullNode
   | FunctionNode
   | NumericLiteral
+  | OriginNode
+  | StarNode
 
 export type ExprResult = Expr | NoMatch
 
@@ -207,22 +227,36 @@ export interface SelectBody {
   window?: WindowClause | null
   orderby: OrderByItem[] | null
   limit: LimitNode | null
+  // The locking clause text (FOR UPDATE, FOR SHARE, LOCK IN SHARE MODE), or null when absent.
+  locking_read?: string | null
   // Set when the select has INTO @var, at the position Peggy records for it.
   into?: SelectInto
+  // Leading query options (SQL_NO_CACHE, HIGH_PRIORITY, ...) in source order. Absent or empty means none.
+  options?: SelectOptionWord[]
   next?: SelectLink
 }
 
-// SELECT ... INTO @var [, @var]. `position` is where the INTO clause sat: after the columns
-// (column), directly after FROM (from), or after any later clause (end).
-export interface SelectInto {
+// SELECT ... INTO @var [, @var] or SELECT ... INTO OUTFILE | DUMPFILE 'path'. `position` is where the
+// INTO clause sat: after the columns (column), directly after FROM (from), or after any later clause (end).
+export type SelectInto = SelectIntoVars | SelectIntoFile
+
+export interface SelectIntoVars {
   keyword: 'var'
   type: 'into'
   expr: Expr[]
   position: 'column' | 'from' | 'end'
 }
 
+// The file form. The path is one quoted literal, as Peggy keeps it under `expr`.
+export interface SelectIntoFile {
+  keyword: 'OUTFILE' | 'DUMPFILE'
+  type: 'into'
+  expr: StringNode | DoubleQuoteStringNode
+  position: 'column' | 'from' | 'end'
+}
+
 // The set operator that joins a branch to the next one. The spelling is Peggy's set_op value.
-export type SetOp = 'union' | 'union all' | 'union distinct'
+export type SetOp = 'union' | 'union all' | 'union distinct' | 'intersect' | 'except'
 
 export interface SelectLink {
   op: SetOp
@@ -232,13 +266,25 @@ export interface SelectLink {
 export interface SelectParse extends SelectBody {
   columnList: ColumnListEntry[]
   tableList: string[]
+  // The WITH clause's CTEs, in source order. Absent when the statement has no WITH.
+  with?: CteNode[]
+}
+
+// One common table expression, `name [(cols)] AS (SELECT ...)`. Peggy's shape: `name` is a default
+// name object, `stmt.ast` is the CTE's select, and `columns` is the column list or null.
+export interface CteNode {
+  name: { type: 'default', value: string }
+  stmt: { ast: SelectAst }
+  columns: ColumnRefNode[] | null
+  // Set only on the first CTE of a WITH RECURSIVE clause. Peggy adds it after columns.
+  recursive?: true
 }
 
 // Peggy's select node. Keys are in the grammar's order.
 export interface SelectAst {
-  with: null
+  with: CteNode[] | null
   type: 'select'
-  options: null
+  options: SelectOptionWord[] | null
   distinct: SelectDistinct
   columns: ColumnNode[]
   into: SelectInto | { position: null }
@@ -249,7 +295,7 @@ export interface SelectAst {
   having: Expr | null
   orderby: OrderByItem[] | null
   limit: LimitNode | null
-  locking_read: null
+  locking_read: string | null
   window: WindowClause | null
   collate: null
   // Set only on a select inside CREATE TABLE t (SELECT ...). Peggy adds it as the last key.
@@ -268,11 +314,11 @@ function soleLeadingGroup(from: FromItem[] | null): FromItem[] | GroupNode | nul
   return isGroup(only) && only.parentheses !== undefined ? only : from
 }
 
-export function selectAst(parsed: SelectBody): SelectAst {
+export function selectAst(parsed: SelectBody & { with?: CteNode[] }): SelectAst {
   return {
-    with         : null,
+    with         : parsed.with ?? null,
     type         : 'select',
-    options      : null,
+    options      : parsed.options && parsed.options.length > 0 ? parsed.options : null,
     distinct     : parsed.distinct,
     columns      : parsed.columns,
     into         : parsed.into ?? { position: null },
@@ -283,7 +329,7 @@ export function selectAst(parsed: SelectBody): SelectAst {
     having       : parsed.having,
     orderby      : parsed.orderby,
     limit        : parsed.limit,
-    locking_read : null,
+    locking_read : parsed.locking_read ?? null,
     window       : parsed.window ?? null,
     collate      : null,
     ...(parsed.next ? { _next: selectAst(parsed.next.body), set_op: parsed.next.op } : {}),
@@ -401,9 +447,22 @@ export interface FromNode {
   db: string | null
   table: string
   as: string | null
+  // Partition names from `PARTITION (p0, ...)`, set only when the clause is present. Peggy keeps
+  // them as bare names, without backticks.
+  partition?: string[]
+  index_hints?: IndexHint[]
   join?: JoinKeyword
   on?: Expr | null
   using?: UsingColumn[]
+}
+
+// One `USE | IGNORE | FORCE INDEX | KEY [FOR JOIN | ORDER BY | GROUP BY] (names)` hint. Index names
+// are stored without backticks, with doubled backticks reduced to one.
+export interface IndexHint {
+  action: 'USE' | 'IGNORE' | 'FORCE'
+  type: 'INDEX' | 'KEY'
+  for: 'JOIN' | 'ORDER BY' | 'GROUP BY' | null
+  indexes: string[]
 }
 
 export type JoinKeyword = 'INNER JOIN' | 'LEFT JOIN' | 'RIGHT JOIN' | 'CROSS JOIN' | 'NATURAL JOIN' | 'NATURAL LEFT JOIN' | 'NATURAL RIGHT JOIN' | 'STRAIGHT_JOIN'

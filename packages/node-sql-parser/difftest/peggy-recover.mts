@@ -99,6 +99,7 @@ const SECTIONS: Section[] = [
       "SELECT id, code NOT LIKE 'A!_B' ESCAPE '!' AS m FROM _dynamodb.like_escape_col ORDER BY id",
       "SELECT a FROM t WHERE a LIKE 'x!_' ESCAPE '!'",
       "SELECT a FROM t WHERE a NOT LIKE 'x!_' ESCAPE '!' AND b = 1",
+      "SELECT a LIKE b ESCAPE '!' AS m FROM t",
     ],
   },
   {
@@ -114,7 +115,6 @@ const SECTIONS: Section[] = [
       "SELECT 'a' LIKE 'a' ESCAPE '!' = 1 AS m",
       "SELECT 'a' LIKE 'a' ESCAPE '!' 'b' AS m",
       "SELECT 'a' SOUNDS LIKE 'a' ESCAPE '!' AS m",
-      "SELECT a LIKE b ESCAPE '!' AS m FROM t",
       "SELECT 'a' LIKE 'a' ESCAPE",
       "SELECT 'a' LIKE 'a' ESCAPE 'x' 'y'",
     ],

@@ -273,7 +273,7 @@ export function parseAggregate(p: ParseContext, nameToken: WordToken): ExprResul
     return {
       type: 'aggr_func',
       name,
-      args: { expr: { type: 'star', value: '*' } as unknown as Expr },
+      args: { expr: { type: 'star', value: '*' } },
       over: starOver,
     } as unknown as Expr
   }
@@ -286,8 +286,7 @@ export function parseAggregate(p: ParseContext, nameToken: WordToken): ExprResul
   if (expr === NO_MATCH) return NO_MATCH
   // A bare or qualified unquoted * never reaches this point, because parseColumnRef needs a word or
   // backtick part. A backtick `*` column is valid in COUNT, so only a wildcard node declines here.
-  const asRef = expr as unknown as { type?: unknown; column?: unknown; quoted_star?: unknown }
-  if (asRef.type === 'column_ref' && asRef.column === '*' && asRef.quoted_star !== true) return NO_MATCH
+  if (expr.type === 'column_ref' && expr.column === '*' && expr.quoted_star !== true) return NO_MATCH
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
   const over = parseOverClause(p)
@@ -409,21 +408,24 @@ function parseCastBody(p: ParseContext): ExprResult {
   let length: number | null = null
   let scale: number | null = null
   if (isOp(p.current(), '(')) {
-    if (dataType !== 'DECIMAL' && dataType !== 'CHAR' && dataType !== 'TIME' && dataType !== 'DATETIME'
-      && dataType !== 'BINARY' && dataType !== 'FLOAT') {
+    if (dataType !== 'DECIMAL' && dataType !== 'DEC' && dataType !== 'CHAR' && dataType !== 'NCHAR' && dataType !== 'TIME'
+      && dataType !== 'DATETIME' && dataType !== 'BINARY' && dataType !== 'FLOAT') {
       return p.fail('cast-target', p.current())
     }
     const parsedLength = plainLength(p.peekAt(1))
     if (parsedLength === null) return p.fail('cast-target', p.current())
     // DATETIME(n) takes a fractional precision from 0 to 6. MySQL rejects 7 and above.
     if (dataType === 'DATETIME' && parsedLength.value > 6) return p.fail('cast-target', p.peekAt(1))
+    const lengthToken = p.peekAt(1)
+    // BINARY(n) takes n up to 4294967295. MySQL rejects 4294967296 and above (error 1439).
+    if (dataType === 'BINARY' && parsedLength.value > 4294967295) return p.fail('cast-target', lengthToken ?? null)
     length = parsedLength.value
     p.index += 2
-    if ((dataType === 'CHAR' || dataType === 'TIME' || dataType === 'DATETIME' || dataType === 'BINARY' || dataType === 'FLOAT')
+    if ((dataType === 'CHAR' || dataType === 'NCHAR' || dataType === 'TIME' || dataType === 'DATETIME' || dataType === 'BINARY' || dataType === 'FLOAT')
       && !isOp(p.current(), ')')) {
       return p.fail('cast-target', p.current())
     }
-    if (dataType === 'DECIMAL' && isOp(p.current(), ',')) {
+    if ((dataType === 'DECIMAL' || dataType === 'DEC') && isOp(p.current(), ',')) {
       const parsedScale = plainLength(p.peekAt(1))
       if (parsedScale === null) return p.fail('cast-target', p.current())
       scale = parsedScale.value
@@ -432,14 +434,38 @@ function parseCastBody(p: ParseContext): ExprResult {
     if (!isOp(p.current(), ')')) return p.fail('cast-target', p.current())
     p.index += 1
   }
-  if (isWord(p.current(), 'CHARACTER') || isWord(p.current(), 'CHARSET') || isWord(p.current(), 'ARRAY')
-    || isWord(p.current(), 'BINARY') || isWord(p.current(), 'ASCII') || isWord(p.current(), 'UNICODE')) {
+  // A charset clause follows CHAR only, as MySQL 8.4 accepts it. Other targets decline.
+  let charset: Array<Record<string, unknown>> | null = null
+  if (dataType === 'CHAR' && (isWord(p.current(), 'CHARSET') || (isWord(p.current(), 'CHARACTER') && isWord(p.peekAt(1), 'SET')))) {
+    const parsed = parseCastCharset(p)
+    if (parsed === NO_MATCH) return NO_MATCH
+    charset = parsed
+  }
+  // CHAR takes one text suffix, ASCII, UNICODE or BINARY, after its optional length. Peggy keeps the
+  // upper-case word as an origin token in the suffix list.
+  let textSuffix: string | null = null
+  const suffixWord = p.current()
+  if (charset === null && dataType === 'CHAR' && suffixWord?.kind === 'word'
+    && (suffixWord.upper === 'ASCII' || suffixWord.upper === 'UNICODE' || suffixWord.upper === 'BINARY')) {
+    textSuffix = suffixWord.upper
+    p.index += 1
+  }
+  if (charset === null && (isWord(p.current(), 'CHARACTER') || isWord(p.current(), 'CHARSET') || isWord(p.current(), 'ARRAY')
+    || isWord(p.current(), 'BINARY') || isWord(p.current(), 'ASCII') || isWord(p.current(), 'UNICODE'))) {
     return p.fail('cast-target', p.current())
   }
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
+  // DECIMAL and DEC take a precision up to 65 and a scale up to 30 and at most the precision. MySQL rejects the rest.
+  if ((dataType === 'DECIMAL' || dataType === 'DEC') && length !== null && !convertSizeInRange('DECIMAL', length, scale)) {
+    return p.fail('cast-target', typeToken)
+  }
+  if (charset !== null) return castNode(expr, [{ dataType: length === null ? 'CHAR' : `CHAR(${length})`, suffix: charset }])
+  if (textSuffix !== null) {
+    return castNode(expr, [{ dataType: length === null ? 'CHAR' : `CHAR(${length})`, suffix: [{ type: 'origin', value: textSuffix }] }])
+  }
   if (dataType === 'DOUBLE') return castNode(expr, [{ dataType, suffix: [] }])
-  if (dataType === 'DECIMAL') {
+  if (dataType === 'DECIMAL' || dataType === 'DEC') {
     // DECIMAL's grammar node always has a suffix key, empty when there is no suffix.
     if (length === null) return castNode(expr, [{ dataType, suffix: [] }])
     return castNode(expr, [{ dataType, length, scale, parentheses: true, suffix: [] }])
@@ -461,7 +487,7 @@ function parseCastBody(p: ParseContext): ExprResult {
   if (dataType === 'BINARY' && length !== null) {
     return castNode(expr, [{ dataType, length, parentheses: true, suffix: [] }])
   }
-  if (dataType === 'CHAR' && length !== null) {
+  if ((dataType === 'CHAR' || dataType === 'NCHAR') && length !== null) {
     return castNode(expr, [{ dataType, length, parentheses: true, suffix: null }])
   }
   return castNode(expr, [{ dataType }])
@@ -476,6 +502,86 @@ function plainLength(token: Token | undefined): { value: number } | null {
   const value = Number(intDigits)
   if (!Number.isSafeInteger(value)) return null
   return { value }
+}
+
+// fulltext_search: MATCH (col[, col]...) AGAINST (expr [search_modifier]). The AGAINST operand is a
+// single string, double-quoted string or `?`. Peggy's expr is a general expression, but a
+// wider operand declines here so IN and WITH cannot be read as operators. The modifiers are the
+// four forms MySQL 8.4 accepts, with words upper-cased and joined by one space, as Peggy stores them.
+const MATCH_MODES: ReadonlyArray<string> = [
+  'IN NATURAL LANGUAGE MODE', 'IN NATURAL LANGUAGE MODE WITH QUERY EXPANSION',
+  'IN BOOLEAN MODE', 'WITH QUERY EXPANSION',
+]
+const MATCH_MODE_WORDS: ReadonlySet<string> = new Set(['IN', 'NATURAL', 'LANGUAGE', 'MODE', 'BOOLEAN', 'WITH', 'QUERY', 'EXPANSION'])
+
+export function parseMatch(p: ParseContext): ExprResult {
+  p.index += 2
+  const columns: Expr[] = []
+  for (;;) {
+    const column = p.parseExpr()
+    if (column === NO_MATCH) return NO_MATCH
+    if (column.type !== 'column_ref' || column.column === '*' || (column.collate !== undefined && column.collate !== null)) {
+      return p.fail('match-column', p.current())
+    }
+    columns.push(column)
+    if (!isOp(p.current(), ',')) break
+    p.index += 1
+  }
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  if (!isWord(p.current(), 'AGAINST') || !isOp(p.peekAt(1), '(')) return p.fail('unexpected-token', p.current())
+  p.index += 2
+  const operand = p.current()
+  const after = p.peekAt(1)
+  let expr: Expr
+  if (operand?.kind === 'string' && after?.kind !== 'string') {
+    expr = { type: 'single_quote_string', value: operand.value } as unknown as Expr
+  } else if (operand?.kind === 'dq' && after?.kind !== 'dq') {
+    expr = { type: 'double_quote_string', value: operand.value } as unknown as Expr
+  } else if (operand?.kind === 'param' && after?.kind !== 'param') {
+    expr = { type: 'origin', value: '?' } as unknown as Expr
+  } else {
+    return p.fail('match-operand', operand ?? null)
+  }
+  p.index += 1
+  if (isWord(p.current(), 'COLLATE')) return p.fail('match-operand', p.current())
+  let mode: { type: 'origin', value: string } | null = null
+  if (!isOp(p.current(), ')')) {
+    const words: string[] = []
+    for (let i = 0; ; i += 1) {
+      const token = p.peekAt(i)
+      if (token?.kind !== 'word' || !MATCH_MODE_WORDS.has(token.upper)) break
+      words.push(token.upper)
+    }
+    const text = words.join(' ')
+    if (!MATCH_MODES.includes(text)) return p.fail('match-mode', p.current())
+    p.index += words.length
+    mode = { type: 'origin', value: text }
+  }
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  return { against: 'against', columns, expr, match: 'match', mode, type: 'fulltext_search', as: null } as unknown as Expr
+}
+
+// A charset name: a bare word, a single-quoted or a double-quoted string.
+function parseCastCharset(p: ParseContext): Array<Record<string, unknown>> | NoMatch {
+
+  const origin = isWord(p.current(), 'CHARSET') ? 'CHARSET' : 'CHARACTER SET'
+  p.index += origin === 'CHARSET' ? 1 : 2
+  const name = p.current()
+  let value: Record<string, unknown>
+  if (name?.kind === 'word' && (!RESERVED_WORDS.has(name.upper) || name.upper === 'BINARY')) {
+    value = { type: 'default', value: name.text }
+  } else if (name?.kind === 'string') {
+    value = { type: 'single_quote_string', value: name.value }
+  } else if (name?.kind === 'dq') {
+    value = { type: 'double_quote_string', value: name.value }
+  } else {
+    return p.fail('cast-target', name ?? null)
+  }
+  if (name?.kind === 'string' && p.peekAt(1)?.kind === 'string') return p.fail('cast-target', p.peekAt(1) ?? null)
+  p.index += 1
+  return [{ type: 'origin', value: origin }, value]
 }
 
 function castNode(expr: Expr, target: Array<Record<string, unknown>>): Expr {
@@ -515,7 +621,11 @@ export function parseCase(p: ParseContext): ExprResult {
   if (!isWord(p.current(), 'END')) return p.fail('unexpected-token', p.current())
   p.index += 1
   if (isWord(p.current(), 'CASE')) return p.fail('case-end-case', p.current())
-  return { type: 'case', expr: operand, args } as unknown as Expr
+  // Peggy puts a COLLATE suffix after END on the case node as a direct `collate` key.
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  const node = { type: 'case', expr: operand, args }
+  return (suffix === null ? node : { ...node, collate: suffix }) as unknown as Expr
 }
 
 // json_value_func: JSON_VALUE with exactly two arguments, then an optional RETURNING type, then
@@ -587,7 +697,7 @@ export function parseTrim(p: ParseContext): ExprResult {
   let position = false
   if (first?.kind === 'word' && TRIM_POSITIONS.has(first.upper)) {
     position = true
-    args.push({ type: 'origin', value: first.text } as unknown as Expr)
+    args.push({ type: 'origin', value: first.text })
     p.index += 1
   }
   // The remove string, or the string itself when no FROM follows.
@@ -599,7 +709,7 @@ export function parseTrim(p: ParseContext): ExprResult {
   }
   if (isWord(p.current(), 'FROM')) {
     if (operand !== null) args.push(operand)
-    args.push({ type: 'origin', value: 'from' } as unknown as Expr)
+    args.push({ type: 'origin', value: 'from' })
     p.index += 1
     const str = p.parseExpr()
     if (str === NO_MATCH) return NO_MATCH
@@ -610,10 +720,14 @@ export function parseTrim(p: ParseContext): ExprResult {
   }
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
+  // Peggy puts a COLLATE suffix on the trim node as a direct `collate` key.
+  const collate = parseCollateSuffix(p)
+  if (collate === NO_MATCH) return NO_MATCH
   return {
     type : 'function',
     name : { name: [{ type: 'origin', value: 'trim' }] },
     args : { type: 'expr_list', value: args },
+    ...(collate === null ? {} : { collate }),
   } as unknown as Expr
 }
 
@@ -693,7 +807,7 @@ export function parseExtract(p: ParseContext): ExprResult {
 // function calls (aggregates and ordinary calls differ from the baseline node shape), unary
 // expressions, parenthesized operands, CASE and OVER.
 const CONVERT_LEAVES: ReadonlySet<string> = new Set(['column_ref', 'single_quote_string', 'number', 'null'])
-const CONVERT_SIZED: ReadonlySet<string> = new Set(['CHAR', 'DECIMAL', 'DATETIME', 'TIME'])
+const CONVERT_SIZED: ReadonlySet<string> = new Set(['CHAR', 'DECIMAL', 'DATETIME', 'TIME', 'BINARY'])
 
 function isConvertOperand(node: unknown): boolean {
   const n = node as { type: string, operator?: string, left?: unknown, right?: unknown }
@@ -772,7 +886,6 @@ function parseConvertTarget(p: ParseContext): Record<string, unknown> | NoMatch 
     case 'DATE':
     case 'DATETIME':
     case 'JSON':
-    case 'BINARY':
       if (length !== null && dataType !== 'DATETIME') return p.fail('convert-target', tok)
       if (length !== null) return datatype({ length, parentheses: true, suffix: [] })
       return datatype({})
@@ -786,6 +899,9 @@ function parseConvertTarget(p: ParseContext): Record<string, unknown> | NoMatch 
     case 'CHAR':
       if (length === null) return datatype({})
       return datatype({ length, parentheses: true, suffix: null })
+    case 'BINARY':
+      if (length === null) return datatype({})
+      return datatype({ length, parentheses: true, suffix: [] })
     case 'TIME':
       if (length === null) return datatype({ suffix: null })
       return datatype({ length, parentheses: true, suffix: null })
@@ -803,6 +919,7 @@ const CONVERT_TARGET_NAMES: ReadonlySet<string> = new Set([
 // DECIMAL precision up to 65 and scale up to 30 and at most the precision.
 function convertSizeInRange(dataType: string, length: number, scale: number | null): boolean {
   if (dataType === 'CHAR') return length <= 255
+  if (dataType === 'BINARY') return length <= 4294967295
   if (dataType === 'DATETIME' || dataType === 'TIME') return length <= 6
   if (dataType === 'DECIMAL') {
     if (length > 65) return false
@@ -828,7 +945,7 @@ export function parseTimestampDiff(p: ParseContext, nameToken: WordToken): ExprR
   if (!isOp(after, ',') && !isOp(after, ')')) return p.fail('timestampdiff-unit', after)
   p.index += 3
   p.addColumnEntry(`select${QSEP}null${QSEP}${escData(unit.text)}`)
-  const args: Expr[] = [{ type: 'origin', value: unit.text } as unknown as Expr]
+  const args: Expr[] = [{ type: 'origin', value: unit.text }]
   while (isOp(p.current(), ',')) {
     p.index += 1
     const arg = parseArg(p)

@@ -163,7 +163,7 @@ function parseSetValue(p: MiscParser, userVariable: boolean): ExprResult {
   if (next !== undefined && !isOp(next, ',')) return p.fail('set-value', token)
   p.index += 1
   if (token?.kind !== 'word') return p.fail('set-value', token)
-  if (token.upper === 'DEFAULT') return { type: 'origin', value: 'default' } as unknown as Expr
+  if (token.upper === 'DEFAULT') return { type: 'origin', value: 'default' }
   return { type: 'bool', value: token.upper === 'ON' }
 }
 

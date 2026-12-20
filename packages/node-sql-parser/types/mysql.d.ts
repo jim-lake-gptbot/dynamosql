@@ -5,9 +5,11 @@
 // TypeScript Version: 2.4
 
 export interface With {
-  name: { value: string };
+  name: { type: 'default'; value: string };
   stmt: NestedQueryAst;
   columns: ColumnRef[] | null;
+  /** Set only on the first entry of a WITH RECURSIVE clause. Absent otherwise. */
+  recursive?: true;
 }
 /** Position within the parsed source. */
 export interface Location {
@@ -75,6 +77,8 @@ export interface BaseFrom {
   as: string | null;
   schema?: string;
   addition?: boolean;
+  /** Never present on a plain table. A joined table is a `Join`, which has a `join` keyword, so this keeps a malformed join from matching BaseFrom. */
+  join?: never;
   /** `true` when the table name is wrapped in parentheses, such as `FROM (a)`. Absent otherwise. */
   parentheses?: true;
   /** Index hints after the table reference. Absent when there are none. */
@@ -83,7 +87,7 @@ export interface BaseFrom {
   partition?: string[];
   loc?: LocationRange;
 }
-export interface Join extends BaseFrom {
+export interface Join extends Omit<BaseFrom, "join"> {
   join: "INNER JOIN" | "LEFT JOIN" | "RIGHT JOIN" | "CROSS JOIN" | "STRAIGHT_JOIN" | "NATURAL JOIN" | "NATURAL LEFT JOIN" | "NATURAL RIGHT JOIN";
   /** `USING (col, ...)` column names. Each item keeps the quote style of the source. */
   using?: { type: "default" | "backticks_quote_string"; value: string }[];
@@ -478,6 +482,8 @@ export type Assign = {
   left: Var;
   symbol: ":=";
   right: ExpressionValue;
+  /** True when the assignment is written inside parentheses, as in `(@x := ?)`. */
+  parentheses?: true;
   loc?: LocationRange;
 };
 
@@ -514,6 +520,9 @@ export interface ExtractFunc {
   loc?: LocationRange;
 }
 
+/** A `?` placeholder in a prepared statement. The parser emits it as an origin node. */
+export type ParamMarker = { type: "origin"; value: "?"; loc?: LocationRange };
+
 export type ExpressionValue =
   | ColumnRef
   | Var
@@ -524,7 +533,11 @@ export type ExpressionValue =
   | Binary
   | Unary
   | Cast
-  | NestedQueryAst;
+  | NestedQueryAst
+  | ExtractFunc
+  | Assign
+  | FulltextSearch
+  | ParamMarker;
 
 /** Expression used as a WHERE, ON, or join condition. The parser emits the same shapes in all three positions. */
 export type PredicateExpr = ExpressionValue;
@@ -1821,8 +1834,8 @@ export interface SetAssign {
   type: "assign";
   left: {
     type: "var";
-    /** A numeric name such as `1` in `@1` is a number, not a string. */
-    name: string | number;
+    /** The name as source text. A digit-led name such as `01` in `@01` stays the string "01". */
+    name: string;
     members: string[];
     prefix: string | null;
   };

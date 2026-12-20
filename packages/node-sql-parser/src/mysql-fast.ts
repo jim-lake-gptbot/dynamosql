@@ -128,12 +128,13 @@ function isDefaultOptions(parseOptions: unknown): boolean {
 // no allocation and no whole-input work. Returns the leading keyword (SELECT, DROP, INSERT, UPDATE, DELETE, CREATE, SHOW, USE, SET, START, BEGIN, COMMIT or ROLLBACK) when the input
 // starts with that keyword followed by whitespace, '(' (SELECT only), or the end of input.
 // Otherwise null.
-type LeadKeyword = 'SELECT' | 'EXPLAIN' | 'DROP' | 'ALTER' | 'OPTIMIZE' | 'DESC' | 'DESCRIBE' | 'INSERT' | 'REPLACE' | 'UPDATE' | 'DELETE' | 'CREATE' | 'SHOW' | 'USE' | 'SET' | 'START' | 'BEGIN' | 'COMMIT' | 'ROLLBACK'
+type LeadKeyword = 'SELECT' | 'WITH' | 'EXPLAIN' | 'DROP' | 'ALTER' | 'OPTIMIZE' | 'DESC' | 'DESCRIBE' | 'INSERT' | 'REPLACE' | 'UPDATE' | 'DELETE' | 'CREATE' | 'SHOW' | 'USE' | 'SET' | 'START' | 'BEGIN' | 'COMMIT' | 'ROLLBACK'
 
 function leadingKeyword(input: string): LeadKeyword | null {
   let pos = 0
   while (pos < input.length && SPACE_CODES.has(input.charCodeAt(pos))) pos += 1
   const kind: LeadKeyword | null = matchesKeyword(input, pos, 'SELECT') ? 'SELECT'
+    : matchesKeyword(input, pos, 'WITH') ? 'WITH'
     : matchesKeyword(input, pos, 'EXPLAIN') ? 'EXPLAIN'
     : matchesKeyword(input, pos, 'DROP') ? 'DROP'
     : matchesKeyword(input, pos, 'ALTER') ? 'ALTER'
@@ -186,13 +187,13 @@ function declineWith(diag: Diag | undefined, reason: string, pos: number | null,
 
 export type ExplainFormat = 'JSON' | 'TREE' | 'TRADITIONAL'
 
-// EXPLAIN [FORMAT=...] SELECT. Peggy's node has `format` only when the FORMAT clause is present.
+// EXPLAIN [FORMAT=...] SELECT, UPDATE, DELETE, INSERT or REPLACE. Peggy's node has `format` only when the FORMAT clause is present.
 export interface ExplainResult {
   tableList: string[]
   columnList: string[]
   ast: {
     type: 'explain'
-    expr: SelectAst
+    expr: SelectAst | UpdateParse['ast'] | DeleteParse['ast'] | InsertParse['ast']
     format?: ExplainFormat
   }
 }
@@ -284,7 +285,7 @@ function tryFastStatementInner(input: string, diag?: Diag): FastResult | Unsuppo
     }
     return { tableList: paren.tableList, columnList: paren.columnList, ast: paren.ast }
   }
-  if (lead !== 'SELECT') return declineWith(diag, 'not-select', null, null)
+  if (lead !== 'SELECT' && lead !== 'WITH') return declineWith(diag, 'not-select', null, null)
   const parsed: SelectParse | SelectDecline = parseSelectWithoutFrom(input)
   if ('decline' in parsed) {
     const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
@@ -322,7 +323,23 @@ function tryExplain(input: string, diag?: Diag): ExplainResult | Unsupported {
     format = name
     pos = skipSpaceCodes(input, pos)
   }
-  const parsed: SelectParse | SelectDecline = parseSelectWithoutFrom(input.slice(pos))
+  const rest = input.slice(pos)
+  const child = leadingKeyword(rest)
+  if (child === 'UPDATE' || child === 'DELETE' || child === 'INSERT' || child === 'REPLACE') {
+    // The write readers decline with their own reason. Their result already has Peggy's shape.
+    const inner = child === 'UPDATE' ? tryUpdate(rest, diag)
+      : child === 'DELETE' ? tryDelete(rest, diag)
+      : tryInsert(rest, diag)
+    if (inner === UNSUPPORTED) return UNSUPPORTED
+    return {
+      tableList  : inner.tableList,
+      columnList : inner.columnList,
+      ast        : format === undefined
+        ? { type: 'explain', expr: inner.ast }
+        : { type: 'explain', expr: inner.ast, format },
+    }
+  }
+  const parsed: SelectParse | SelectDecline = parseSelectWithoutFrom(rest)
   if ('decline' in parsed) {
     const { reason, pos: declinePos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
     return declineWith(diag, reason, declinePos, token)

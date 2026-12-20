@@ -497,14 +497,6 @@
     return col === '*' ? { quoted_star: true } : {}
   }
 
-  // Wildcard columns (t.* and *) as an aggregate argument. MySQL 8.4 rejects them in COUNT, with
-  // or without DISTINCT, in every argument of the list. A quoted `*` column is allowed.
-  function containsWildcardArg(c) {
-    if (Array.isArray(c)) return c.some(containsWildcardArg)
-    if (c && c.type === 'expr_list') return containsWildcardArg(c.value)
-    if (c && c.type === undefined && c.expr) return containsWildcardArg(c.expr)
-    return !!c && (c.type === 'star' || (c.type === 'column_ref' && c.column === '*' && !c.quoted_star))
-  }
 }
 
 // MySQL has no GO statement separator (1064). GO stays available as an alias, as in
@@ -2835,8 +2827,19 @@ explain_format_value
 explain_format_name
   = n:('JSON'i / 'TREE'i / 'TRADITIONAL'i) !ident_part { return n.toUpperCase() }
 
+// The statement EXPLAIN describes. A set operation chain or a write statement. Each child rule
+// returns either the node itself or a { ast } wrapper, and the wrapper is unwrapped here.
+explain_child
+  = t:set_op_stmt { return t.ast }
+  / t:update_stmt { return t.ast }
+  / t:delete_stmt { return t.ast }
+  / t:replace_insert_stmt { return t.ast }
+  / t:insert_no_columns_stmt { return t.ast }
+  / t:insert_into_set { return t.ast }
+  / t:replace_stmt { return t.ast }
+
 explain_stmt
-  = KW_EXPLAIN __ f:explain_format __ t:select_stmt_nake {
+  = KW_EXPLAIN __ f:explain_format __ t:explain_child {
     return {
       tableList: Array.from(tableList),
       columnList: columnListTableAlias(columnList),
@@ -2844,6 +2847,27 @@ explain_stmt
         type: 'explain',
         expr: t,
         format: f
+      }
+    }
+  }
+  / KW_EXPLAIN __ f:explain_format __ t:select_stmt_nake {
+    return {
+      tableList: Array.from(tableList),
+      columnList: columnListTableAlias(columnList),
+      ast: {
+        type: 'explain',
+        expr: t,
+        format: f
+      }
+    }
+  }
+  / KW_EXPLAIN __ t:explain_child {
+    return {
+      tableList: Array.from(tableList),
+      columnList: columnListTableAlias(columnList),
+      ast: {
+        type: 'explain',
+        expr: t
       }
     }
   }
@@ -4518,7 +4542,7 @@ binary_column_expr
   = head:expr tail:(__ (KW_AND / KW_OR / LOGIC_OPERATOR) __ expr)* {
     const ast = head.ast
     if (ast && ast.type === 'select') {
-      if (!(head.parentheses_symbol || head.parentheses || head.ast.parentheses || head.ast.parentheses_symbol) || ast.columns.length !== 1 || ast.columns[0].expr.column === '*') throw new Error('invalid column clause with select statement')
+      if (!(head.parentheses_symbol || head.parentheses || head.ast.parentheses || head.ast.parentheses_symbol) || ast.columns.length !== 1) throw new Error('invalid column clause with select statement')
     }
     if (!tail || tail.length === 0) return head
     const len = tail.length
@@ -4944,19 +4968,6 @@ column_ref
         ...getLocationObject(),
       };
     }
-  / tbl:(table_ident_without_dq __ DOT)? __ STAR {
-    const table =  tbl && tbl[0] || null
-      columnList.add(`select::${table}::(.*)`);
-      return {
-        expr: {
-          type: 'column_ref',
-          table,
-          column: '*'
-        },
-        as: null,
-        ...getLocationObject(),
-      };
-    }
   / col:column ce:(__ collate_expr)? {
       columnList.add(`select::null::${col}`);
       return {
@@ -5291,7 +5302,7 @@ concat_separator
 
 count_arg
   = e:star_expr { return { expr: e, ...getLocationObject() }; }
-  / d:KW_DISTINCT? __ c:or_and_where_expr &{ return !containsWildcardArg(c) } __ or:order_by_clause? __ s:concat_separator? {
+  / d:KW_DISTINCT? __ c:or_and_where_expr __ or:order_by_clause? __ s:concat_separator? {
     return {
       distinct: d,
       expr: c,
@@ -6071,7 +6082,14 @@ var_decl_list
 // MySQL has only @ and @@ user/system variables. A leading $ is an identifier
 // (see ident_name), so it must not reach this rule.
 var_decl
-  = p: (KW_VAR__PRE_AT_AT / KW_VAR__PRE_AT) d: without_prefix_var_decl {
+  = p: KW_VAR__PRE_AT_AT d: without_prefix_var_decl {
+    return {
+      type: 'var',
+      ...d,
+      prefix: p
+    };
+  }
+  / p: KW_VAR__PRE_AT d: user_var_decl {
     return {
       type: 'var',
       ...d,
@@ -6086,6 +6104,53 @@ var_decl
       quoted: q.quoted,
       prefix: p
     };
+  }
+  / p: KW_VAR__PRE_AT d: var_dot_name {
+    return {
+      type: 'var',
+      name: d,
+      members: [],
+      prefix: p
+    };
+  }
+
+// A user variable name that starts with a dot, `@.1`, `@.x` or `@.`. Only a single `@` takes this
+// form, `@@.1` is a syntax error in MySQL. As with var_numeric_name, MySQL reads the whole run of
+// name characters and dots as one name, so the name is the source text and members stays empty.
+var_dot_name
+  = $('.' (ident_part / '.')*)
+
+// A single-@ user variable. MySQL accepts an empty member here (`@a.`, `@a..b`), which it rejects
+// for `@@` and for a bare name, so only this rule allows it. Each member is a run of name
+// characters, as in mem_chain.
+user_var_decl
+  = name:ident_name m:user_mem_chain {
+    //push for analysis
+    varList.push(name);
+    return {
+      type: 'var',
+      name: name,
+      members: m,
+      prefix: null,
+    };
+  }
+  / n:var_numeric_name {
+    return {
+      type: 'var',
+      name: n,
+      members: [],
+      quoted: null,
+      prefix: null,
+    }
+  }
+
+user_mem_chain
+  = l:('.' $(ident_part*))* {
+    const s = [];
+    for (let i = 0; i < l.length; i++) {
+      s.push(l[i][1]);
+    }
+    return s;
   }
 
 without_prefix_var_decl
@@ -6123,8 +6188,10 @@ quoted_var_name
   / "'" n:$(("''" / '\\' . / [^'\\])+) "'" { return { name: n, quoted: "'" } }
   / '"' n:$(('""' / '\\' . / [^"\\])+) '"' { return { name: n, quoted: '"' } }
 
+// Each member after a dot is a run of name characters that may start with a digit (`@@a.1`,
+// `SET a.1`). It is never empty here: `SET a. = 1` and `SELECT @@a..b` are syntax errors in MySQL.
 mem_chain
-  = l:('.' ident_name)* {
+  = l:('.' $(ident_part+))* {
     const s = [];
     for (let i = 0; i < l.length; i++) {
       s.push(l[i][1]);

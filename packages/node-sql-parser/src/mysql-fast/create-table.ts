@@ -2,7 +2,7 @@ import { QSEP, escData } from './ast'
 import { NO_MATCH } from './ast'
 import type { NoMatch } from './ast'
 import type { ParseContext } from './context'
-import { identAt } from './insert'
+import { identAt, isDualPrefix, parseTableName } from './insert'
 import { numericLiteral } from './number'
 import RESERVED_WORDS from './reserved-words'
 import type { Token } from './scanner'
@@ -61,8 +61,8 @@ const TYPE_RULES: ReadonlyMap<string, TypeRule> = new Map<string, TypeRule>([
   ['DEC', { sizing: 'decimal', unsigned: true }],
   ['NUMERIC', { sizing: 'decimal', unsigned: true }],
   ['BIGINT', { sizing: 'numeric', unsigned: true }],
-  ['DOUBLE', { sizing: 'numeric', unsigned: true }],
-  ['REAL', { sizing: 'numeric', unsigned: true }],
+  ['DOUBLE', { sizing: 'double', unsigned: true }],
+  ['REAL', { sizing: 'double', unsigned: true }],
   ['SERIAL', { sizing: 'numeric', unsigned: true }],
   ['TINYINT', { sizing: 'numeric', unsigned: true }],
   ['SMALLINT', { sizing: 'numeric', unsigned: true }],
@@ -70,7 +70,7 @@ const TYPE_RULES: ReadonlyMap<string, TypeRule> = new Map<string, TypeRule>([
   ['INTEGER', { sizing: 'numeric', unsigned: true }],
   ['FIXED', { sizing: 'decimal', unsigned: true, output: 'DECIMAL' }],
   ['DOUBLE PRECISION', { sizing: 'double', unsigned: true }],
-  ['FLOAT', { sizing: 'numeric', unsigned: false }],
+  ['FLOAT', { sizing: 'numeric', unsigned: true }],
   ['VARCHAR', { sizing: 'length', unsigned: false }],
   ['CHAR', { sizing: 'length', unsigned: false }],
   ['CHARACTER', { sizing: 'charsized', unsigned: false, output: 'CHAR', bareOutput: 'CHAR' }],
@@ -102,6 +102,9 @@ const TYPE_RULES: ReadonlyMap<string, TypeRule> = new Map<string, TypeRule>([
 // Type keywords written as two words. parseColumn reads the second word only for these pairs.
 const TWO_WORD_TYPES: ReadonlySet<string> = new Set(['DOUBLE PRECISION', 'CHARACTER VARYING', 'NATIONAL CHAR'])
 
+// Numeric sizings that take ZEROFILL after the size and UNSIGNED.
+const ZEROFILL_SIZINGS: ReadonlySet<Sizing> = new Set<Sizing>(['int', 'decimal', 'numeric', 'double'])
+
 // Longer digit runs decline, so the length stays an exact JavaScript number.
 const MAX_SIZE_DIGITS = 9
 
@@ -129,7 +132,7 @@ function parseSize(
   rule: TypeRule,
 ): { length: number, scale: number | null } | null | NoMatch {
   if (!isOp(p.current(), '(')) return null
-  if (rule.sizing === 'numeric' || rule.sizing === 'plain') return p.fail('type-size', p.current())
+  if (rule.sizing === 'plain') return p.fail('type-size', p.current())
   p.index += 1
   if (rule.sizing === 'fsp') {
     // Fractional seconds precision is one digit, 0 through 6, as Peggy's [0-6] accepts.
@@ -139,9 +142,13 @@ function parseSize(
   }
   const length = sizeDigits(p)
   if (length === NO_MATCH) return NO_MATCH
+  // YEAR takes a display width of 2 or 4 only, as Peggy's grammar does.
+  if (rule.sizing === 'year' && length !== 2 && length !== 4) return p.fail('type-size', p.current())
   let scale: number | null = null
   if (isOp(p.current(), ',')) {
-    if (rule.sizing !== 'decimal' && rule.sizing !== 'double') return p.fail('type-size', p.current())
+    if (rule.sizing !== 'decimal' && rule.sizing !== 'double' && rule.sizing !== 'numeric') {
+      return p.fail('type-size', p.current())
+    }
     p.index += 1
     const parsedScale = sizeDigits(p)
     if (parsedScale === NO_MATCH) return NO_MATCH
@@ -181,12 +188,21 @@ function parseDataType(p: ParseContext, upper: string, rule: TypeRule): CreateNo
   const size = parseSize(p, rule)
   if (size === NO_MATCH) return NO_MATCH
   let unsigned = false
-  if (isWord(p.current(), 'UNSIGNED')) {
-    if (!rule.unsigned) return p.fail('type-suffix', p.current())
-    unsigned = true
-    p.index += 1
+  let zerofill = false
+  // UNSIGNED and ZEROFILL come in either order, each at most once. Peggy writes them sorted.
+  for (;;) {
+    if (!unsigned && isWord(p.current(), 'UNSIGNED')) {
+      if (!rule.unsigned) return p.fail('type-suffix', p.current())
+      unsigned = true
+      p.index += 1
+    } else if (!zerofill && isWord(p.current(), 'ZEROFILL') && ZEROFILL_SIZINGS.has(rule.sizing)) {
+      zerofill = true
+      p.index += 1
+    } else {
+      break
+    }
   }
-  const suffix = unsigned ? ['UNSIGNED'] : []
+  const suffix = [...(unsigned ? ['UNSIGNED'] : []), ...(zerofill ? ['ZEROFILL'] : [])]
   if (size === null) {
     if (rule.needsSize) return p.fail('type-size', p.current())
     if (rule.bareOutput !== undefined) return { dataType: rule.bareOutput }
@@ -197,7 +213,7 @@ function parseDataType(p: ParseContext, upper: string, rule: TypeRule): CreateNo
     if (rule.sizing === 'year' && !unsigned) return { dataType: name }
     return { dataType: name, suffix }
   }
-  // DOUBLE PRECISION takes (p, s) only, as Peggy's grammar does.
+  // DOUBLE, REAL and DOUBLE PRECISION take (p, s) only, as Peggy's grammar does.
   if (rule.sizing === 'double' && size.scale === null) return p.fail('type-size', p.current())
   if (rule.sizing === 'charsized') {
     if (unsigned) return p.fail('type-suffix', p.current())
@@ -246,10 +262,89 @@ function plainStringAt(token: Token | undefined): string | null {
   return text
 }
 
+// One FK action word pair for ON DELETE or ON UPDATE. Returns the lowercased action text.
+function referenceActionAt(p: ParseContext): string | NoMatch {
+  const first = p.current()
+  if (first?.kind !== 'word') return p.fail('reference-option', first)
+  if (first.upper === 'RESTRICT' || first.upper === 'CASCADE') {
+    p.index += 1
+    return first.upper.toLowerCase()
+  }
+  const second = p.peekAt(1)
+  if (second?.kind === 'word') {
+    const pair = `${first.upper} ${second.upper}`
+    if (pair === 'SET NULL' || pair === 'SET DEFAULT' || pair === 'NO ACTION') {
+      p.index += 2
+      return pair.toLowerCase()
+    }
+  }
+  return p.fail('reference-option', first)
+}
+
+// REFERENCES tbl (col [, col]*) [MATCH FULL|PARTIAL|SIMPLE] [ON DELETE a] [ON UPDATE a], with the ON
+// clauses in either order. The current token is REFERENCES. Peggy's AST uses the referenced table
+// and columns as written. The referenced columns add select entries to columnList, as Peggy does.
+// Peggy rejects a second ON DELETE or ON UPDATE, and the fast path declines that too.
+function parseReferenceDefinition(p: ParseContext): CreateNode | NoMatch {
+  p.index += 1
+  if (isDualPrefix(p.current())) return p.fail('table-ref', p.current())
+  const tableName = parseTableName(p)
+  if (tableName === NO_MATCH) return NO_MATCH
+  if (!isOp(p.current(), '(')) return p.fail('index-column', p.current())
+  p.index += 1
+  const definition: CreateNode[] = []
+  for (;;) {
+    const name = identAt(p, p.current())
+    if (name === NO_MATCH) return NO_MATCH
+    p.index += 1
+    p.addColumnEntry(`select${QSEP}null${QSEP}${escData(name)}`)
+    definition.push({ type: 'column_ref', table: null, column: name, collate: null })
+    if (!isOp(p.current(), ',')) break
+    p.index += 1
+  }
+  if (!isOp(p.current(), ')')) return p.fail('index-column', p.current())
+  p.index += 1
+
+  let match: string | null = null
+  if (isWord(p.current(), 'MATCH')) {
+    const kind = p.peekAt(1)
+    if (kind?.kind !== 'word' || !['FULL', 'PARTIAL', 'SIMPLE'].includes(kind.upper)) {
+      return p.fail('reference-option', kind)
+    }
+    match = `match ${kind.upper.toLowerCase()}`
+    p.index += 2
+  }
+
+  const onAction: CreateNode[] = []
+  while (isWord(p.current(), 'ON')) {
+    const kw = p.peekAt(1)
+    if (kw?.kind !== 'word' || (kw.upper !== 'DELETE' && kw.upper !== 'UPDATE')) {
+      return p.fail('reference-option', kw)
+    }
+    const type = `on ${kw.upper.toLowerCase()}`
+    if (onAction.some(item => item.type === type)) return p.fail('reference-option', kw)
+    p.index += 2
+    const action = referenceActionAt(p)
+    if (action === NO_MATCH) return NO_MATCH
+    onAction.push({ type, value: { type: 'origin', value: action } })
+  }
+
+  return {
+    definition,
+    table: [{ db: tableName.db, table: tableName.table, as: null }],
+    keyword: 'references',
+    match,
+    on_action: onAction,
+  }
+}
+
 // Reads the options after a column's type. Options are in any order, and each one appears at
 // most once. The object key order is the order the options appear in the source.
 // `inAlter` lets an ALTER ADD item stop at FIRST or AFTER, which its caller reads. CREATE TABLE
 // still declines both words.
+const COLUMN_FORMAT_VALUES = new Set(['FIXED', 'DYNAMIC', 'DEFAULT'])
+const STORAGE_VALUES = new Set(['DISK', 'MEMORY'])
+
 function parseColumnOptions(p: ParseContext, inAlter: boolean): CreateNode | NoMatch {
   const opts: CreateNode = {}
   for (;;) {
@@ -331,6 +426,32 @@ function parseColumnOptions(p: ParseContext, inAlter: boolean): CreateNode | NoM
           expr: { type: 'expr_list', value: [numericLiteral('', digits.parts)] },
         }
       }
+    } else if (token.upper === 'REFERENCES') {
+      if ('reference_definition' in opts) return p.fail('column-option', token)
+      const ref = parseReferenceDefinition(p)
+      if (ref === NO_MATCH) return NO_MATCH
+      opts.reference_definition = ref
+      // Peggy accepts no column option after an inline REFERENCES, and an ALTER item's FIRST or
+      // AFTER is declined here too.
+      const next = p.current()
+      if (next !== undefined && !isOp(next, ',') && !isOp(next, ')')) return p.fail('column-option', next)
+    } else if (token.upper === 'KEY') {
+      // A bare KEY after a column is a primary key. Peggy keeps the keyword as 'key', not 'primary key'.
+      if ('primary_key' in opts) return p.fail('column-option', token)
+      opts.primary_key = 'key'
+      p.index += 1
+    } else if (token.upper === 'COLUMN_FORMAT') {
+      if ('column_format' in opts) return p.fail('column-option', token)
+      const value = p.peekAt(1)
+      if (value?.kind !== 'word' || !COLUMN_FORMAT_VALUES.has(value.upper)) return p.fail('column-option', value)
+      opts.column_format = { type: 'column_format', value: value.upper.toLowerCase() }
+      p.index += 2
+    } else if (token.upper === 'STORAGE') {
+      if ('storage' in opts) return p.fail('column-option', token)
+      const value = p.peekAt(1)
+      if (value?.kind !== 'word' || !STORAGE_VALUES.has(value.upper)) return p.fail('column-option', value)
+      opts.storage = { type: 'storage', value: value.upper.toLowerCase() }
+      p.index += 2
     } else {
       return p.fail('column-option', token)
     }
@@ -567,41 +688,150 @@ function parseTableUnique(p: ParseContext): CreateNode | NoMatch {
   }
 }
 
-// One table option: ENGINE [=] name, or AUTO_INCREMENT [=] n. The engine value is the word in
-// uppercase. The auto-increment value is an unsigned integer with no leading zero.
-function parseTableOption(p: ParseContext): CreateNode | NoMatch {
+// A table option that CREATE TABLE and ALTER TABLE both accept, with the output Peggy gives it in
+// either statement: { keyword, symbol, value }. The keyword is lowercase and keeps a DEFAULT prefix
+// (`default charset`). ROW_FORMAT and ENGINE values are uppercase words. A charset or collation
+// value is a bare non-reserved word, kept in its input casing, and becomes { type: 'default', value }.
+// Backtick and quoted names decline. The optional `=` sets symbol.
+export type SharedTableOption = { keyword: string, symbol: '=' | null, value: string | CreateNode }
+
+const ROW_FORMAT_VALUES: ReadonlySet<string> = new Set(['DEFAULT', 'DYNAMIC', 'FIXED', 'COMPRESSED', 'REDUNDANT', 'COMPACT'])
+
+// True when the current token starts a shared table option: ROW_FORMAT, ENGINE, CHARSET, CHARACTER SET,
+// COLLATE, or one of the charset or collation forms with a DEFAULT prefix.
+export function isSharedTableOptionStart(p: ParseContext): boolean {
+  const token = p.current()
+  if (isWord(token, 'ROW_FORMAT') || isWord(token, 'ENGINE') || isWord(token, 'CHARSET') || isWord(token, 'COLLATE')) {
+    return true
+  }
+  if (isWord(token, 'CHARACTER')) return isWord(p.peekAt(1), 'SET')
+  if (isWord(token, 'DEFAULT')) {
+    const next = p.peekAt(1)
+    return isWord(next, 'CHARSET') || isWord(next, 'COLLATE') || (isWord(next, 'CHARACTER') && isWord(p.peekAt(2), 'SET'))
+  }
+  return false
+}
+
+// The optional `=` after a table option keyword. Returns '=' when present, otherwise null.
+function optionalEquals(p: ParseContext): '=' | null {
+  if (!isOp(p.current(), '=')) return null
+  p.index += 1
+  return '='
+}
+
+// Reads one shared table option at the current token, which isSharedTableOptionStart accepted.
+export function parseSharedTableOption(p: ParseContext): SharedTableOption | NoMatch {
+  let prefix: string | null = null
+  if (isWord(p.current(), 'DEFAULT')) {
+    prefix = 'default'
+    p.index += 1
+  }
+  const kw = p.current()
+  const upper = kw?.kind === 'word' ? kw.upper : null
+  if (upper === 'ROW_FORMAT' || upper === 'ENGINE') {
+    // Peggy has no DEFAULT prefix for these two keywords.
+    if (prefix !== null) return p.fail('table-option', kw)
+    p.index += 1
+    const symbol = optionalEquals(p)
+    const value = p.current()
+    const valueUpper = value?.kind === 'word' ? value.upper : null
+    if (valueUpper === null) return p.fail('table-option', value)
+    if (upper === 'ROW_FORMAT' && !ROW_FORMAT_VALUES.has(valueUpper)) return p.fail('table-option', value)
+    if (upper === 'ENGINE' && RESERVED_WORDS.has(valueUpper)) return p.fail('table-option', value)
+    p.index += 1
+    return { keyword: upper.toLowerCase(), symbol, value: valueUpper }
+  }
+  let name: string
+  if (upper === 'CHARACTER') {
+    if (!isWord(p.peekAt(1), 'SET')) return p.fail('table-option', p.peekAt(1))
+    name = 'character set'
+    p.index += 2
+  } else if (upper === 'CHARSET' || upper === 'COLLATE') {
+    name = upper.toLowerCase()
+    p.index += 1
+  } else {
+    return p.fail('table-option', kw)
+  }
+  const keyword = prefix === null ? name : `${prefix} ${name}`
+  const symbol = optionalEquals(p)
+  const word = plainWordAt(p.current())
+  if (word === null) return p.fail('table-option', p.current())
+  p.index += 1
+  return { keyword, symbol, value: { type: 'default', value: word } }
+}
+
+// One table option: a shared option, AUTO_INCREMENT [=] n, or COMMENT [=] 'text'. The auto-increment
+// value is an unsigned integer with no leading zero.
+// Table options whose value is an unsigned integer, and the lowercase keyword Peggy emits for each.
+const NUMERIC_TABLE_OPTIONS: ReadonlyMap<string, string> = new Map([
+  ['AUTO_INCREMENT', 'auto_increment'],
+  ['AVG_ROW_LENGTH', 'avg_row_length'],
+  ['KEY_BLOCK_SIZE', 'key_block_size'],
+  ['MAX_ROWS', 'max_rows'],
+  ['MIN_ROWS', 'min_rows'],
+  ['STATS_SAMPLE_PAGES', 'stats_sample_pages'],
+])
+
+// Table options whose value is a single-quoted string, which Peggy keeps with its quotes.
+const STRING_TABLE_OPTIONS: ReadonlyMap<string, string> = new Map([
+  ['CONNECTION', 'connection'],
+  ['SECONDARY_ENGINE_ATTRIBUTE', 'secondary_engine_attribute'],
+])
+
+// COMPRESSION values MySQL 8.4 accepts, which Peggy keeps with their quotes.
+const COMPRESSION_VALUES: ReadonlySet<string> = new Set(["'ZLIB'", "'LZ4'", "'NONE'"])
+
+// CHECKSUM and DELAY_KEY_WRITE take 0 or 1. Peggy emits the digit as a string.
+const BOOLEAN_TABLE_OPTIONS: ReadonlyMap<string, string> = new Map([
+  ['CHECKSUM', 'checksum'],
+  ['DELAY_KEY_WRITE', 'delay_key_write'],
+])
+
+// True when the token starts an option that parseTableOption reads beyond the shared set: COMMENT,
+// COMPRESSION, and the numeric, quoted and boolean-style options above.
+export function isExtraTableOptionStart(token: Token | undefined): boolean {
+  if (token?.kind !== 'word') return false
+  return token.upper === 'COMMENT' || token.upper === 'COMPRESSION' || NUMERIC_TABLE_OPTIONS.has(token.upper) ||
+    STRING_TABLE_OPTIONS.has(token.upper) || BOOLEAN_TABLE_OPTIONS.has(token.upper)
+}
+
+export function parseTableOption(p: ParseContext): CreateNode | NoMatch {
+  if (isSharedTableOptionStart(p)) return parseSharedTableOption(p)
   const keyword = p.current()
-  if (!isWord(keyword, 'ENGINE') && !isWord(keyword, 'AUTO_INCREMENT') && !isWord(keyword, 'COMMENT')) {
+  const upper = keyword?.kind === 'word' ? keyword.upper : null
+  const numericName = upper === null ? undefined : NUMERIC_TABLE_OPTIONS.get(upper)
+  const stringName = upper === null ? undefined : STRING_TABLE_OPTIONS.get(upper)
+  const booleanName = upper === null ? undefined : BOOLEAN_TABLE_OPTIONS.get(upper)
+  if (upper !== 'COMMENT' && upper !== 'COMPRESSION' && numericName === undefined && stringName === undefined && booleanName === undefined) {
     return p.fail('table-option', keyword)
   }
+  // Peggy accepts CHECKSUM and DELAY_KEY_WRITE only in uppercase, so the fast path matches that.
+  if (booleanName !== undefined && keyword?.kind === 'word' && keyword.text !== upper) return p.fail('table-option', keyword)
   p.index += 1
-  let symbol: '=' | null = null
-  if (isOp(p.current(), '=')) {
-    symbol = '='
-    p.index += 1
-  }
+  const symbol = optionalEquals(p)
   // COMMENT takes a single-quoted string with no quote or backslash inside, as the column option does.
   // The value keeps the quotes, as Peggy's raw text does.
-  if (isWord(keyword, 'COMMENT')) {
+  if (upper === 'COMMENT' || stringName !== undefined || upper === 'COMPRESSION') {
     const token = p.current()
     if (plainStringAt(token) === null) return p.fail('table-option', token)
+    if (upper === 'COMPRESSION' && !COMPRESSION_VALUES.has(token?.text ?? '')) return p.fail('table-option', token)
     p.index += 1
-    return { keyword: 'comment', symbol, value: token?.text }
-  }
-  if (isWord(keyword, 'ENGINE')) {
-    const value = p.current()
-    if (value?.kind !== 'word' || RESERVED_WORDS.has(value.upper)) return p.fail('table-option', value)
-    p.index += 1
-    return { keyword: 'engine', symbol, value: value.upper }
+    const name = upper === 'COMMENT' ? 'comment' : upper === 'COMPRESSION' ? 'compression' : stringName
+    return { keyword: name, symbol, value: token?.text }
   }
   const digits = p.current()
   if (digits?.kind !== 'number' || digits.parts.dot || digits.parts.exp) return p.fail('table-option', digits)
   const text = digits.parts.intDigits
+  if (booleanName !== undefined) {
+    if (text !== '0' && text !== '1') return p.fail('table-option', digits)
+    p.index += 1
+    return { keyword: booleanName, symbol, value: text }
+  }
   if (text.length > MAX_SIZE_DIGITS || (text.length > 1 && text.startsWith('0'))) {
     return p.fail('table-option', digits)
   }
   p.index += 1
-  return { keyword: 'auto_increment', symbol, value: Number(text) }
+  return { keyword: numericName ?? 'auto_increment', symbol, value: Number(text) }
 }
 
 // Table options separated by optional commas, read to the end of the statement.
