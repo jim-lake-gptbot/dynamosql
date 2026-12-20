@@ -1,23 +1,23 @@
-# Make MySQL types and guards match real parser output
+# Speed up parameterized SQL and EXPLAIN, then fix expression parsing
 
-Work only in `packages/node-sql-parser`. Start with the [reproduction steps](FAST_PARSER.md). Record evidence in the [checklist](BENCH_TODO_STATUS.md). The priority is correct SQL and a trustworthy public AST. Keep verification changes limited to the failures below. Defer new fast paths, lexer tuning, throughput work and Peggy retirement.
+Implement these changes entirely inside `packages/node-sql-parser/`. Use only this package's code, fixtures, tests and builds. Start with the [measured cases](BENCH_TODO_STATUS.md) and follow the [runbook](FAST_PARSER.md). Deliver parser changes and regression tests. Keep timing and correctness results separate.
 
-## 1. Reproduce and classify the guard failures
+## 1. Parse parameter markers on the fast path
 
-- Expose the existing fixed and generated SQL from `difftest/b1.mts` through `b24.mts` for reuse. Keep seeds and inputs stable. Audit every successful release parse, including fallbacks. Count a failed guard even when Peggy returns an identical tree. The starting sample has 2,757 such failures.
-- Group by statement, failing field path and actual shape. Keep a minimal SQL example per group. Separate invalid SQL accepted by both parsers, valid shapes missing from declarations, inconsistent AST construction and tests applying the wrong guard. Tackle shared shapes first.
-- Make unexplained failures fail the audit with the SQL, suite, path and a focused rerun. Preserve the original differential, mutation and parser reuse checks. No skipped shared failures, count-based allowances or candidate-derived snapshots.
+- Make all six [marker examples](BENCH_TODO_STATUS.md#parameter-markers) fast on both `astify` and `parse`. Add a token for a bare `?` in [scanner.ts](src/mysql-fast/scanner.ts). Reuse expression parsing for values and handle the narrower LIMIT and OFFSET positions explicitly. Emit the existing `{ type: 'origin', value: '?' }` node. Preserve parameter order, repeated markers, and both LIMIT syntaxes.
+- Test multi-row VALUES, IN lists, comparisons, arithmetic, nested queries and mixed marker/literal limits. Quoted text, quoted names and comments containing `?` must retain their meaning. Test illegal identifier positions, adjacent markers, truncated expressions and trailing tokens. Leave ambiguous or unsupported input intact for Peggy. Never substitute literal values into the SQL.
+- Measure the marker cases against the same SQL before the change. Check their literal twins and the existing fast fixture subset for scanner regressions.
 
-## 2. Fix the contract one shape at a time
+## 2. Reuse SELECT parsing for EXPLAIN
 
-- Write an independent positive and negative test for each group. For disputed syntax use MySQL 8.4 with the relevant SQL mode. Distinguish syntax errors from missing names, execution errors and prepared-statement restrictions. Agreement between the two parsers alone cannot establish validity.
-- For invalid syntax, fix the [grammar](pegjs/mysql.pegjs) and any fast path that accepts it. For legitimate output, describe the observed alternatives precisely in [the MySQL declarations](types/mysql.d.ts) and regenerate guards. Test malformed neighbors too. Avoid `any`, catch-all index signatures and broadly optional fields.
-- Small AST normalizations are fine where they simplify production or consumption. Check the DynamoSQL expression and statement readers on `master` before changing shapes. Preserve meaning, quoting, public metadata and nested AST traversal. Document any small caller adjustment separately. Keep app changes and structural rewrites out of this branch.
-- Preserve raw comparison with an independently built Peggy reference. Review each intentional semantic delta before refreshing. Make the refresh checks below safe before writing any reference files.
+- Extend [statement dispatch](src/mysql-fast.ts) for plain `EXPLAIN SELECT`. Reuse the existing SELECT reader and build `{ type: 'explain', expr: select }`. Preserve public lists once, aliases, nested queries and the outer terminator. Avoid recursive calls into the public parser. If the child declines, let Peggy parse the original statement once.
+- Target the [previously fast children](BENCH_TODO_STATUS.md#explain) on each API (243 for `astify`, 242 for `parse`). Preserve metadata even when that requires fallback. Track additional hits from step 1 separately. Exercise mixed case, comments, UNION, a nested SELECT, trailing garbage, multiple statements and location requests. Keep `EXPLAIN t` and `EXPLAIN t col` on their existing description semantics.
+- Add `EXPLAIN FORMAT=JSON SELECT …`, `FORMAT=TREE` and `FORMAT=TRADITIONAL` in the [MySQL grammar](pegjs/mysql.pegjs) and fast path. Use the existing `Explain.format` field, preserve absence on plain EXPLAIN, and emit the format in [sqlify](src/explain.js). Check round trips, a missing child, duplicate FORMAT and unknown formats. Leave ANALYZE and unrelated statement families for another round.
 
-## 3. Make verification reproducible and keep the edit loop short
+## 3. Fix known expression bugs
 
-- Fix the build race and the five suites that depend on ignored reports. Use stable workload IDs or small committed regression inputs. Keep the assertions that exercised those inputs.
-- Centralize release and reference selection. Remove historical correctness imports and nested projection code. Compare raw results, including errors. Keep `bench/baseline/` exclusively for timing. Prove alternate candidates reach every release check.
-- Reject partial reference installations and validate the actual staged ESM artifact. Test both failures in isolation. Preserve rollback, explicit semantic review and repeatable writes.
-- Implement the [three verification levels](FAST_PARSER.md#verification-levels). Reuse the existing runner and share builds. Spend the remaining effort on guard coverage. Update the runbook with the commands that shipped.
+- Preserve the difference between a quoted column named `*` and a wildcard through aggregate parsing and serialization. Check every argument of COUNT DISTINCT. Cover the [positive and negative examples](BENCH_TODO_STATUS.md#expression-regressions) in both builds. Keep multiplication and `COUNT(*)` working.
+- Preserve numeric-looking user variable names as source text through SET, expression parsing and sqlify. Check leading zeros, names beyond safe integer precision and quoted names. Keep actual numeric literals numeric.
+- Run the [80 predicate cases](BENCH_TODO_STATUS.md#expression-regressions). Share an accurate predicate type where the emitted shapes match. Update [declarations](types/mysql.d.ts), regenerate guards and test malformed AST mutations. Require precise narrowing and zero misses on valid results. Never reject valid SQL to satisfy a guard.
+
+Use small AST changes where needed to preserve meaning. Fix shared syntax bugs in both parsers. Keep legacy quirks out of new expectations. Skip broad rewrites, unrelated cleanup and verification tooling projects.
