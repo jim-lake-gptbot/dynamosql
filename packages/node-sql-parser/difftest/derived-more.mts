@@ -1,10 +1,10 @@
 // Checks a leading parenthesized join group at the start of a FROM list (batch 4b), and the comma
 // derived table. Run from the package dir: node --import tsx difftest/derived-more.mts
 //
-// Each input runs on the candidate build (build/mysql.mjs) and on the frozen Peggy reference
-// (bench/baseline/mysql.mjs), through parse() and astify(), with and without location options.
+// Each input runs on the candidate build (build/mysql.mjs) and on the Peggy reference
+// (bench/reference/mysql.mjs), through parse() and astify(), with and without location options.
 // - If Peggy throws, the candidate must throw the same error name and message (first 200 chars).
-// - If Peggy parses, the candidate result must deep-equal the reference after projectReference.
+// - If Peggy parses, the candidate result must deep-equal the reference raw.
 // - Positive fast hits: the statement on the default-options astify path must record a SELECT route
 //   event with restart:false and no Peggy call.
 // - Fallback controls must reach Peggy, and their results must still match.
@@ -14,7 +14,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CANDIDATE_BUILD, BASELINE_BUILD } from './build-candidate.mts'
-import { projectReference } from './nested-projection.mts'
 
 const RESTART_NEEDLE = 'if (body !== RESTART) {'
 const PEGGY_ASTONLY = '  const result = peggyParse(input, parseOptions);'
@@ -79,7 +78,7 @@ function compare(sql: string): void {
       } else {
         assert.equal(actual.ok, true, `candidate threw, Peggy parses: ${where}: ${actual.ok ? '' : actual.message}`)
         if (actual.ok) {
-          assert.deepEqual(actual.value, projectReference(api, expected.value), `result differs from Peggy: ${where}`)
+          assert.deepEqual(actual.value, expected.value, `result differs from Peggy: ${where}`)
         }
       }
       checks += 1

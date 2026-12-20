@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // Regression and divergence test for ALTER TABLE statements whose column name is `column` followed by
 // a digit (`column1`, `column9x`, `COLUMN1`) in a plain CHANGE or ADD item (no COLUMN keyword).
 //
@@ -26,10 +25,12 @@ import { referenceParser } from './nested-projection.mts'
 //     accepted. Both parsers reject the first two. The fast path declines the column9x form, so the
 //     candidate returns Peggy's tree for it. That is equal to frozen Peggy.
 //   - DROP column1 and ADD column1 INT: accepted. Peggy and the fast path agree.
-//   - CHANGE column1 y INT AFTER column1: MySQL rejects it (1054, the old name no longer exists after
-//     the rename) and Peggy rejects it too. The fast path accepted it, a real divergence, so
-//     parseChangeItem now declines an AFTER target equal to the old name (case-insensitive). It is a
-//     must-decline control, not a pinned input.
+//   - CHANGE column1 y INT AFTER column1: MySQL gives 1054 (the old name no longer exists after the
+//     rename), which is a semantic error, so the syntax is valid. Peggy once rejected it only because
+//     it split `column1` into COLUMN and 1 (fixed with KW_COLUMN_WORD). Both now accept it, like
+//     CHANGE x y INT AFTER x below. parseChangeItem still declines an AFTER target equal to the old
+//     name (case-insensitive), so callers get Peggy's tree. It is no longer a must-decline control
+//     (those require Peggy to reject) and is compared raw with the reference as a generated input.
 //   - CHANGE x y INT AFTER x and AFTER X: MySQL gives 1054, and Peggy accepts both. The fast path
 //     declines them too, so callers get Peggy's result. Shared bug in Peggy, not fixed here.
 //
@@ -69,7 +70,7 @@ interface ParserLike {
 }
 const { Parser: BaseParser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = referenceParser(new BaseParser())
+const baseline = new BaseParser()
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [
@@ -249,7 +250,6 @@ const MUST_HIT = [
 const MUST_DECLINE = [
   'ALTER TABLE t CHANGE column1 COLUMN y INT',
   'ALTER TABLE t CHANGE column9x COLUMN y INT',
-  'ALTER TABLE t CHANGE column1 y INT AFTER column1',
   'ALTER TABLE t ALTER column1 SET DEFAULT (2)',
   'ALTER TABLE t ALTER column1 SET DEFAULT 2',
 ]

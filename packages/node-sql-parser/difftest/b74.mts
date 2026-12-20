@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // Escaped column defaults and window partition or order keys. Generated inputs cover the control
 // escapes (\b \f \n \r \t), other escapes, doubled quotes, raw backslashes and real control characters
 // inside single- and double-quoted strings. Defaults run in CREATE TABLE and ALTER TABLE, bare,
@@ -40,7 +39,7 @@ interface ParserLike {
 }
 const { Parser: BaseParser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = referenceParser(new BaseParser())
+const baseline = new BaseParser()
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [

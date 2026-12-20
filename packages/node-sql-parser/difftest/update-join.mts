@@ -1,28 +1,28 @@
 // Parity for the UPDATE with JOIN fast path in src/mysql-fast/update.ts. The candidate build is
 // compared with the frozen Peggy reference for parse and astify, with and without includeLocations.
-// The reference is projected with projectReference, because the candidate omits the tableList and
-// columnList keys on nested select wrappers. Thrown errors are compared by message.
+// The reference is compared raw.
+// Thrown errors are compared by class and message.
 // A counted copy of the candidate bundle must show a fast astify hit, and no Peggy call, for the
 // plain INNER JOIN ... ON form.
 import assert from 'node:assert/strict'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { CANDIDATE_BUILD } from './build-candidate.mts'
-import { Parser as Peggy } from '../bench/baseline/mysql.mjs'
-import { Parser as Candidate } from '../build/mysql.mjs'
-import { projectReference } from './nested-projection.mts'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { candidatePath } from '../bench/select.mjs'
+import { loadReference, loadRelease } from '../bench/select.mjs'
+
+const Peggy = await loadReference()
+const Candidate = await loadRelease()
 
 interface ParserLike {
   astify(sql: string, opt?: unknown): unknown
   parse(sql: string, opt?: unknown): unknown
 }
 
-const CORPUS = JSON.parse(readFileSync(path.resolve(path.dirname(CANDIDATE_BUILD), '..', 'bench-results', 'fallback-classes', 'classes.json'), 'utf8')) as {
-  occurrences: Array<{ id: string, sql: string, feature: string }>
-}
-const corpusSql = CORPUS.occurrences.filter((o) => o.feature === 'UPDATE JOIN').map((o) => o.sql)
+// Tracked inputs: bench/regressions/update-join.json (statements frozen from the ignored reports).
+const REGRESSIONS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bench', 'regressions')
+const corpusSql = (JSON.parse(readFileSync(path.join(REGRESSIONS, 'update-join.json'), 'utf8')) as { statements: string[] }).statements
 assert.equal(corpusSql.length, 15, 'expected 15 UPDATE JOIN corpus statements')
 
 const HAND = [
@@ -101,7 +101,7 @@ function outcome(fn: () => unknown): { ok: true, value: unknown } | { ok: false,
   try {
     return { ok: true, value: fn() }
   } catch (e) {
-    return { ok: false, message: String((e as Error).message) }
+    return { ok: false, name: (e as Error).name, message: String((e as Error).message) }
   }
 }
 
@@ -117,12 +117,13 @@ for (const sql of ALL) {
       if (cand.ok && ref.ok) {
         assert.equal(
           JSON.stringify(cand.value),
-          JSON.stringify(projectReference(api, ref.value)),
+          JSON.stringify(ref.value),
           `output differs from Peggy: ${label}`,
         )
       } else {
         assert.equal(cand.ok, ref.ok, `accept/reject differs: ${label}`)
         assert.equal(cand.ok ? '' : cand.message, ref.ok ? '' : ref.message, `error differs: ${label}`)
+        assert.equal(cand.ok ? '' : cand.name, ref.ok ? '' : ref.name, `error class differs: ${label}`)
       }
       checks += 1
     }
@@ -130,7 +131,7 @@ for (const sql of ALL) {
 }
 
 // Route check: a counted copy of the candidate bundle records the route for the plain INNER JOIN form.
-const bundle = readFileSync(CANDIDATE_BUILD, 'utf8')
+const bundle = readFileSync(candidatePath(), 'utf8')
 const FAST_ASTIFY = '    if (fast !== UNSUPPORTED) return fast.ast;'
 const PEGGY_ASTONLY = '  const result = peggyParse(input, parseOptions);'
 assert.equal(bundle.split(FAST_ASTIFY).length - 1, 1, 'one AST-only fast return expected')

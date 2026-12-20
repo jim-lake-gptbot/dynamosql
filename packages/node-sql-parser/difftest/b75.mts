@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // Client wrapping groups for the fast path: leading and trailing comments, `;` terminators, hints,
 // unclosed comments, delimiters inside quotes, empty statements, inline and `--`/`#` comments,
 // placeholders and two-statement batches. Each group wraps a sample of corpus statements plus
@@ -42,7 +41,7 @@ const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href
 const { buildCorpusManifest } = (await import(pathToFileURL(path.join(PKG_DIR, 'bench/manifest.mjs')).href)) as {
   buildCorpusManifest: () => { inputs: { id: string, sql: string }[] }
 }
-const baseline = referenceParser(new BaseParser())
+const baseline = new BaseParser()
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [

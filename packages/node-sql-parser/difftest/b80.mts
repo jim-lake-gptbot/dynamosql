@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // Regression test for LIKE and NOT LIKE with a signed 0x or 0b literal as the pattern (the 60 T26 LIKE
 // cases). Frozen Peggy reads `-0x01` after LIKE as the number 0 with the alias `x01` when no alias
 // follows, and rejects the forms with a following AND, OR or alias. MySQL 8.4 reads the whole signed
@@ -42,7 +41,7 @@ interface ParserLike {
 const { Parser: BaseParser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
 // `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
-const baseline = referenceParser(orCorrected(new BaseParser()))
+const baseline = orCorrected(new BaseParser())
 assertOrAdapter(new BaseParser(), { database: 'mysql' })
 const candidate = new CandParser()
 

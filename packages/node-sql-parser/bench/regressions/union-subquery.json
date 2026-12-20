@@ -1,0 +1,27 @@
+{
+  "suite": "union-subquery",
+  "description": "UNION statements whose batch6 route is peggy",
+  "frozenFrom": "ignored bench-results (fallback-classes/classes.json plus batch route reports) as of 2026-12-20",
+  "statements": [
+    "CREATE TEMPORARY TABLE t_s11 AS (SELECT id AS x FROM s1 ORDER BY id LIMIT 2) UNION ALL (SELECT m FROM s2 ORDER BY m LIMIT 1) ORDER BY x LIMIT 2",
+    "CREATE TEMPORARY TABLE t_u1 AS (SELECT id, n FROM s1 UNION SELECT id, m FROM s2) UNION SELECT id, id FROM s3",
+    "CREATE TEMPORARY TABLE t_u3 AS (SELECT id AS x, v AS y, dt AS z FROM s1 UNION SELECT m, v, dt FROM s2) UNION ALL SELECT NULL, d, NULL FROM s3",
+    "CREATE TEMPORARY TABLE t_u4 AS (SELECT id AS x, d AS y FROM s1 UNION SELECT m, d FROM s2) UNION SELECT u, NULL FROM s3 ORDER BY x DESC LIMIT 3",
+    "SELECT * FROM (SELECT 1 + 1 FROM (SELECT 1 a) t WHERE 1 = 0 UNION SELECT 3 + 3 FROM (SELECT 2 b) u WHERE 1 = 0) x",
+    "SELECT d.id FROM (SELECT id FROM ta) AS d RIGHT JOIN (SELECT id FROM tb) AS s ON d.id = s.id UNION ALL SELECT s.id FROM (SELECT id FROM tc) AS d RIGHT JOIN (SELECT id FROM tu) AS s ON d.id = s.id ORDER BY id",
+    "SELECT a.id, b.v FROM ua a JOIN ub b ON a.id = b.id UNION SELECT b.id, a.v FROM ub b JOIN ua a ON a.id = b.id ORDER BY 1, 2",
+    "SELECT a.id, b.v FROM ua a LEFT JOIN ub b ON a.id = b.id UNION ALL SELECT b.id, a.v FROM ub b LEFT JOIN ua a ON a.id = b.id ORDER BY 1, 2",
+    "(SELECT id FROM ua ORDER BY id DESC LIMIT 2) UNION ALL (SELECT id FROM ub ORDER BY id LIMIT 1) ORDER BY 1",
+    "(SELECT id FROM ua ORDER BY id LIMIT 3) UNION (SELECT id FROM ub ORDER BY id DESC LIMIT 2) ORDER BY id DESC LIMIT 3",
+    "(SELECT id FROM ua WHERE v IS NOT NULL ORDER BY id LIMIT 2) UNION SELECT id FROM ub ORDER BY id",
+    "SELECT id FROM sub_mem.t WHERE EXISTS (SELECT 1 FROM sub_mem.u WHERE c = 5 UNION SELECT 1 FROM sub_mem.v WHERE c = 7) ORDER BY id",
+    "(SELECT 1 AS a) UNION (SELECT 2)",
+    "(SELECT 1 AS a) UNION ALL (SELECT 1)",
+    "(SELECT 1 AS a) UNION (SELECT 2) ORDER BY 1 DESC LIMIT 1",
+    "(SELECT 1 AS a) UNION ALL (SELECT 2) ORDER BY a DESC",
+    "(SELECT 1 AS a ORDER BY a LIMIT 1) UNION ALL (SELECT 2)",
+    "(SELECT id FROM _dynamodb.foo WHERE id LIKE \"un%\" ORDER BY id DESC LIMIT 2) UNION ALL (SELECT id FROM _dynamodb.bar WHERE id LIKE \"un%\" ORDER BY id LIMIT 1) ORDER BY id",
+    "(SELECT id FROM _dynamodb.foo WHERE id LIKE \"un%\" ORDER BY id LIMIT 2) UNION (SELECT id FROM _dynamodb.foo WHERE id LIKE \"un%\" ORDER BY id DESC LIMIT 2) ORDER BY id",
+    "(SELECT other AS v FROM _dynamodb.foo WHERE id = \"un3\") UNION (SELECT other FROM _dynamodb.foo WHERE id = \"un1\") ORDER BY v DESC LIMIT 1"
+  ]
+}

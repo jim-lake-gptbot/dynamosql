@@ -109,30 +109,21 @@ function parseExprArray(p: ParseContext): Expr[] | NoMatch {
 export function parseWhere(p: ParseContext): ExprResult {
   const first = p.parseExpr()
   if (first === NO_MATCH) return NO_MATCH
+  // A top-level comma is not valid SQL here (MySQL 8.4 gives 1064). Decline so Peggy rejects it.
   if (!isOp(p.current(), ',')) return first
-  const values: Expr[] = [first]
-  while (isOp(p.current(), ',')) {
-    p.index += 1
-    const value = p.parseExpr()
-    if (value === NO_MATCH) return NO_MATCH
-    values.push(value)
-  }
-  return { type: 'expr_list', value: values } as unknown as Expr
+  return NO_MATCH
 }
 
-// number_or_param for LIMIT, restricted to plain numbers. A sign counts only when it touches
-// the digits, as in `-1`. `- 1` declines because Peggy rejects it. `?` and other forms decline.
+// number_or_param for LIMIT. MySQL takes unsigned digits only, so signs, decimals, exponents
+// and hex decline. `?` declines too. Values above MySQL's 18446744073709551615 maximum decline,
+// so Peggy decides them (it currently accepts larger values, see the report). Values above
+// Number.MAX_SAFE_INTEGER become bigint nodes through numericLiteral, as Peggy does.
+const LIMIT_MAX = BigInt('18446744073709551615')
 function parseLimitNumber(p: ParseContext): Expr | NoMatch {
   const token = p.current()
-  if (token && (isOp(token, '-') || isOp(token, '+'))) {
-    const next = p.peekAt(1)
-    if (next && next.kind === 'number' && next.pos === token.end && next.parts.intDigits !== '') {
-      p.index += 2
-      return numericLiteral(token.text, next.parts)
-    }
-    return p.fail('limit-value', token)
-  }
-  if (token && token.kind === 'number' && token.parts.intDigits !== '') {
+  if (token && token.kind === 'number' && token.parts.intDigits !== '' &&
+      !token.parts.dot && token.parts.fracDigits === '' && token.parts.exp === null &&
+      token.text === token.parts.intDigits && BigInt(token.parts.intDigits) <= LIMIT_MAX) {
     p.index += 1
     return numericLiteral('', token.parts)
   }

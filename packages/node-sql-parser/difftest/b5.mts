@@ -1,4 +1,3 @@
-import { projectReference } from './nested-projection.mts'
 // Differential check for increment B5 of the MySQL fast path: SELECT FROM joins and aliases.
 //
 // For every input:
@@ -15,7 +14,8 @@ import { projectReference } from './nested-projection.mts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { loadReference } from '../bench/select.mjs'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
 import { mismatchWriter } from './mismatch-output.mts'
@@ -29,17 +29,15 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
   tryFast: (sql: string, opts?: unknown, diag?: { reason?: string, token?: string | null }) => unknown
   UNSUPPORTED: symbol
 }
-const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
-  Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
-}
+const Parser = (await loadReference()) as new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any }
 }
 const baseline = new Parser()
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
-const peggyParse = (sql: string) => projectReference('parse', baseline.parse(sql, PARSE_OPTS))
-const peggyAstify = (sql: string) => projectReference('astify', baseline.astify(sql, PARSE_OPTS))
+const peggyParse = (sql: string) => baseline.parse(sql, PARSE_OPTS)
+const peggyAstify = (sql: string) => baseline.astify(sql, PARSE_OPTS)
 const candOpts = { includeLocations: false }
 
 function encode(value: any): string {
@@ -215,7 +213,7 @@ const FIXED: string[] = [
   'SELECT * FROM a JOIN b ON 1;', 'SELECT * FROM a JOIN b ON 1 ;;', 'SELECT * FROM a JOIN b ON 1 GO SELECT 1',
   'SELECT 1; SELECT * FROM a JOIN b ON 1', 'SELECT * FROM a JOIN b ON 1 UNION SELECT 1', 'SELECT * FROM a JOIN b ON 1 FOR UPDATE',
   'SELECT * FROM a JOIN b ON 1 INTO @x', 'SELECT * FROM a JOIN b ON 1 LOCK IN SHARE MODE',
-  // Bare names starting with DUAL: the baseline rejects these in any table_ref (Peggy's KW_DUAL has no word boundary)
+  // Bare names starting with DUAL: the reference rejects these in any table_ref (Peggy's KW_DUAL has no word boundary)
   'SELECT * FROM t1 y JOIN dualas b ON a = 1', 'SELECT * FROM t1 JOIN dualx b ON 1', 'SELECT * FROM dualx',
   'SELECT * FROM dualx.t', 'SELECT * FROM t1 JOIN DUAL_t ON 1', 'SELECT * FROM t1 JOIN duals ON 1',
   'SELECT x.k FROM t1 y JOIN dualas b ON @v', 'SELECT * FROM db.dualx', 'SELECT * FROM t1 dualx',
@@ -271,7 +269,8 @@ function generate(count: number): string[] {
 }
 
 const GENERATED = generate(3000)
-const inputs = [...new Set([...FIXED, ...GENERATED])]
+export const inputs = [...new Set([...FIXED, ...GENERATED])]
+if (import.meta.main) {
 
 let handled = 0
 let fellBack = 0
@@ -309,3 +308,4 @@ for (const f of failures.slice(0, 20)) {
   for (const m of f.messages) console.log(`    ${m}`)
 }
 process.exit(failures.length > 0 || guardViolations > 0 ? 1 : 0)
+}

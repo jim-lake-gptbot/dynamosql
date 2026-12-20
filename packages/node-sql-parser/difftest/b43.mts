@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // Differential check for increment B43 of the MySQL fast path: EXISTS and NOT EXISTS subqueries, and
 // scalar subqueries `(SELECT ...)` used as an operand in the select list, in comparisons, in SET values
 // and as function arguments.
@@ -14,7 +13,7 @@ import { referenceParser } from './nested-projection.mts'
 //
 // For every input:
 //   - parse() and astify() on the candidate public Parser (build/mysql.mjs) must equal the
-//     frozen baseline (bench/baseline/mysql.mjs), including error name, message, location,
+//     Peggy reference (bench/reference/mysql.mjs), including error name, message, location,
 //     found and expected.
 //   - tryFast must return UNSUPPORTED whenever the baseline throws.
 //   - A handled tryFast result must deep-equal the baseline parse and astify, with key order
@@ -62,7 +61,7 @@ const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = referenceParser(new Parser())
+const baseline = new Parser()
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }

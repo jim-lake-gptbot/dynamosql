@@ -284,6 +284,9 @@ export function parseAggregate(p: ParseContext, nameToken: WordToken): ExprResul
   }
   const expr = p.parseExpr()
   if (expr === NO_MATCH) return NO_MATCH
+  // COUNT(t.*) and COUNT(DISTINCT t.*) are a syntax error in MySQL 8.4. Decline so Peggy rejects it.
+  const asRef = expr as unknown as { type?: unknown; column?: unknown }
+  if (asRef.type === 'column_ref' && asRef.column === '*') return NO_MATCH
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
   const over = parseOverClause(p)

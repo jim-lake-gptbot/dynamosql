@@ -1,6 +1,5 @@
-import { referenceParser } from './nested-projection.mts'
-// Release-level differential for T29. Compares a candidate release bundle with the control fixture
-// (difftest/fixtures/t29-control.mjs, loaded through control-loader.mts). Run before and after the optimization.
+// Release-level differential. Compares a candidate release bundle with the current Peggy reference
+// (bench/reference/mysql.mjs, through bench/select.mjs), raw and without projection. Run before and after the optimization.
 //
 // Usage (from the package dir, on Node 24): tsx difftest/t29-release-diff.mts [candidate.mjs]
 // The default candidate is build/mysql.mjs. Exit 1 on any unexpected difference or any category with zero checks.
@@ -11,10 +10,8 @@ import { referenceParser } from './nested-projection.mts'
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 import { CANDIDATE_BUILD } from './build-candidate.mts'
-import { CONTROL_FIXTURE, loadControlCtor } from './control-loader.mts'
-import { assertOrAdapter, orCorrected } from './or-reference.mts'
+import { loadReference } from '../bench/select.mjs'
 
-const CONTROL_BUILD = CONTROL_FIXTURE
 const CANDIDATE = process.argv[2] ?? CANDIDATE_BUILD
 
 interface ParserLike {
@@ -30,10 +27,9 @@ async function loadParser(file: string): Promise<ParserLike> {
   const mod = (await import(pathToFileURL(file).href)) as { Parser: ParserCtor }
   return new mod.Parser()
 }
-// `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
-const ControlCtor = await loadControlCtor<ParserLike>(CONTROL_BUILD)
-const control = referenceParser(orCorrected(new ControlCtor()))
-assertOrAdapter(new ControlCtor(), { database: 'mysql' })
+// The current reference already groups `||` at the OR level, so no adapter is applied.
+const ReferenceCtor = (await loadReference()) as ParserCtor
+const control = new ReferenceCtor()
 const candidate = await loadParser(CANDIDATE)
 
 // Key-order and undefined preserving encoder (copied from b80.mts). JSON.stringify would drop undefined properties.
@@ -102,11 +98,10 @@ function findObject(
 }
 
 // Failing-control mutators. Each returns false when it finds nothing to change.
-function removeNested(v: unknown): boolean {
-  const hit = findObject(v, (o, root) => !root && (Array.isArray(o.tableList) || Array.isArray(o.columnList)))
+function removeRootList(v: unknown): boolean {
+  const hit = findObject(v, (o, root) => root && Array.isArray(o.tableList))
   if (!hit) return false
-  if (Array.isArray(hit.columnList)) delete hit.columnList
-  else delete hit.tableList
+  delete hit.tableList
   return true
 }
 function reorderFirst(v: unknown): boolean {
@@ -331,12 +326,12 @@ for (const opt of OPTIONS) {
 }
 
 // Failing controls: each comparison must report a difference for a deliberately broken copy.
-// The raw control build still emits nested lists, so the mutator has something to remove.
-const nestedSource = run(() => new ControlCtor().parse(NESTED_SQL, DEFAULT_OPT))
+// The reference emits root-level tableList and columnList, so the mutator has something to remove.
+const nestedSource = run(() => control.parse(NESTED_SQL, DEFAULT_OPT))
 const undefSource = run(() => candidate.parse('SELECT UTC_DATE', DEFAULT_OPT))
 assert.ok(nestedSource.ok && undefSource.ok, 'failing-control sources must parse')
 const controls: { label: string, original: unknown, mutate: (c: unknown) => boolean }[] = [
-  { label: 'nested list removed', original: nestedSource.value, mutate: removeNested },
+  { label: 'root list removed', original: nestedSource.value, mutate: removeRootList },
   { label: 'key reordered', original: nestedSource.value, mutate: reorderFirst },
   { label: 'undefined own property dropped', original: undefSource.value, mutate: dropUndefined },
 ]
@@ -349,7 +344,7 @@ for (const ctl of controls) {
 
 // Print counts and decide.
 console.log(`candidate: ${CANDIDATE}`)
-console.log(`control:   ${CONTROL_BUILD}`)
+console.log(`reference: bench/reference/mysql.mjs`)
 console.log(`inputs: ${INPUTS.length}, option sets: ${OPTIONS.length}, successful array-shaped ast: ${mixArray}, scalar: ${mixScalar}`)
 check('array-vs-scalar', 'both array and scalar ast were compared', mixArray > 0 && mixScalar > 0)
 for (const cat of CATS) {

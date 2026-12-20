@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // Differential check for increment B35 of the MySQL fast path: UNION, UNION ALL and UNION DISTINCT
 // chains of plain SELECTs at the top level, with an optional trailing ORDER BY and LIMIT on the
 // last branch.
@@ -14,10 +13,10 @@ import { referenceParser } from './nested-projection.mts'
 //
 // For every input:
 //   - parse() and astify() on the candidate public Parser (build/mysql.mjs) must equal the
-//     frozen baseline (bench/baseline/mysql.mjs), including error name, message, location,
+//     reference (bench/reference/mysql.mjs), including error name, message, location,
 //     found and expected.
-//   - tryFast must return UNSUPPORTED whenever the baseline throws.
-//   - A handled tryFast result must deep-equal the baseline parse and astify, with key order
+//   - tryFast must return UNSUPPORTED whenever the reference throws.
+//   - A handled tryFast result must deep-equal the reference parse and astify, with key order
 //     and undefined-vs-missing preserved. It must also pass isSelect, unless Peggy's own
 //     output fails the guard too (logged to bench-results/mismatches/).
 // On every 4th input (a deterministic sample), it also runs success -> failure -> success on
@@ -33,7 +32,8 @@ import { referenceParser } from './nested-projection.mts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { loadReference } from '../bench/select.mjs'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
 import { mismatchWriter } from './mismatch-output.mts'
@@ -56,13 +56,11 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
   tryFast: (sql: string, opts?: unknown, diag?: { reason?: string, token?: string | null }) => unknown
   UNSUPPORTED: symbol
 }
-const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
-  Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
-}
+const Parser = (await loadReference()) as new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = referenceParser(new Parser())
+const baseline = new Parser()
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }

@@ -450,26 +450,58 @@
   function isSpatialDataType(d) {
     return !!d && typeof d.dataType === 'string' && SPATIAL_DATA_TYPES[d.dataType.toUpperCase()] === true
   }
+
+  // Words MySQL 8.4 reserves (information_schema.KEYWORDS, RESERVED=1). MySQL rejects
+  // one as the first qualifier before a backquoted part (`mod.`a``, 1064). GO and MINUS
+  // are not in this set: MySQL accepts them there.
+  const RESERVED_QUALIFIER_WORDS = new Set([
+    'ACCESSIBLE', 'ADD', 'ALL', 'ALTER', 'ANALYZE', 'AND', 'AS', 'ASC',
+    'ASENSITIVE', 'BEFORE', 'BETWEEN', 'BIGINT', 'BINARY', 'BLOB', 'BOTH', 'BY',
+    'CALL', 'CASCADE', 'CASE', 'CHANGE', 'CHAR', 'CHARACTER', 'CHECK', 'COLLATE',
+    'COLUMN', 'CONDITION', 'CONSTRAINT', 'CONTINUE', 'CONVERT', 'CREATE', 'CROSS', 'CUBE',
+    'CUME_DIST', 'CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP', 'CURRENT_USER', 'CURSOR', 'DATABASE', 'DATABASES',
+    'DAY_HOUR', 'DAY_MICROSECOND', 'DAY_MINUTE', 'DAY_SECOND', 'DEC', 'DECIMAL', 'DECLARE', 'DEFAULT',
+    'DELAYED', 'DELETE', 'DENSE_RANK', 'DESC', 'DESCRIBE', 'DETERMINISTIC', 'DISTINCT', 'DISTINCTROW',
+    'DIV', 'DOUBLE', 'DROP', 'DUAL', 'EACH', 'ELSE', 'ELSEIF', 'EMPTY',
+    'ENCLOSED', 'ESCAPED', 'EXCEPT', 'EXISTS', 'EXIT', 'EXPLAIN', 'FALSE', 'FETCH',
+    'FIRST_VALUE', 'FLOAT', 'FLOAT4', 'FLOAT8', 'FOR', 'FORCE', 'FOREIGN', 'FROM',
+    'FULLTEXT', 'FUNCTION', 'GENERATED', 'GET', 'GRANT', 'GROUP', 'GROUPING', 'GROUPS',
+    'HAVING', 'HIGH_PRIORITY', 'HOUR_MICROSECOND', 'HOUR_MINUTE', 'HOUR_SECOND', 'IF', 'IGNORE', 'IN',
+    'INDEX', 'INFILE', 'INNER', 'INOUT', 'INSENSITIVE', 'INSERT', 'INT', 'INT1',
+    'INT2', 'INT3', 'INT4', 'INT8', 'INTEGER', 'INTERSECT', 'INTERVAL', 'INTO',
+    'IO_AFTER_GTIDS', 'IO_BEFORE_GTIDS', 'IS', 'ITERATE', 'JOIN', 'JSON_TABLE', 'KEY', 'KEYS',
+    'KILL', 'LAG', 'LAST_VALUE', 'LATERAL', 'LEAD', 'LEADING', 'LEAVE', 'LEFT',
+    'LIKE', 'LIMIT', 'LINEAR', 'LINES', 'LOAD', 'LOCALTIME', 'LOCALTIMESTAMP', 'LOCK',
+    'LONG', 'LONGBLOB', 'LONGTEXT', 'LOOP', 'LOW_PRIORITY', 'MATCH', 'MAXVALUE', 'MEDIUMBLOB',
+    'MEDIUMINT', 'MEDIUMTEXT', 'MIDDLEINT', 'MINUTE_MICROSECOND', 'MINUTE_SECOND', 'MOD', 'MODIFIES', 'NATURAL',
+    'NO_WRITE_TO_BINLOG', 'NOT', 'NTH_VALUE', 'NTILE', 'NULL', 'NUMERIC', 'OF', 'ON',
+    'OPTIMIZE', 'OPTIMIZER_COSTS', 'OPTION', 'OPTIONALLY', 'OR', 'ORDER', 'OUT', 'OUTER',
+    'OUTFILE', 'OVER', 'PARTITION', 'PERCENT_RANK', 'PRECISION', 'PRIMARY', 'PROCEDURE', 'PURGE',
+    'QUALIFY', 'RANGE', 'RANK', 'READ', 'READ_WRITE', 'READS', 'REAL', 'RECURSIVE',
+    'REFERENCES', 'REGEXP', 'RELEASE', 'RENAME', 'REPEAT', 'REPLACE', 'REQUIRE', 'RESIGNAL',
+    'RESTRICT', 'RETURN', 'REVOKE', 'RIGHT', 'RLIKE', 'ROW', 'ROW_NUMBER', 'ROWS',
+    'SCHEMA', 'SCHEMAS', 'SECOND_MICROSECOND', 'SELECT', 'SENSITIVE', 'SEPARATOR', 'SET', 'SHOW',
+    'SIGNAL', 'SMALLINT', 'SPATIAL', 'SPECIFIC', 'SQL', 'SQL_BIG_RESULT', 'SQL_CALC_FOUND_ROWS', 'SQL_SMALL_RESULT',
+    'SQLEXCEPTION', 'SQLSTATE', 'SQLWARNING', 'SSL', 'STARTING', 'STORED', 'STRAIGHT_JOIN', 'SYSTEM',
+    'TABLE', 'TABLESAMPLE', 'TERMINATED', 'THEN', 'TINYBLOB', 'TINYINT', 'TINYTEXT', 'TO',
+    'TRAILING', 'TRIGGER', 'TRUE', 'UNDO', 'UNION', 'UNIQUE', 'UNLOCK', 'UNSIGNED',
+    'UPDATE', 'USAGE', 'USE', 'USING', 'UTC_DATE', 'UTC_TIME', 'UTC_TIMESTAMP', 'VALUES',
+    'VARBINARY', 'VARCHAR', 'VARCHARACTER', 'VARYING', 'VIRTUAL', 'WHEN', 'WHERE', 'WHILE',
+    'WINDOW', 'WITH', 'WRITE', 'XOR', 'YEAR_MONTH', 'ZEROFILL',
+  ])
+
+  // t.* as a whole aggregate argument. MySQL 8.4 rejects it in COUNT, with or without DISTINCT.
+  function isStarColumnArg(c) {
+    const ref = c && c.expr && c.expr.type === 'column_ref' ? c.expr : c
+    return !!ref && ref.type === 'column_ref' && ref.column === '*'
+  }
 }
 
+// MySQL has no GO statement separator (1064). GO stays available as an alias, as in
+// `SELECT 1 GO`, so it is not handled here.
 start
-  = head:start_item __ tail:(__ KW_GO __ start_item)* {
-    if (!tail || tail.length === 0) return head
-    delete head.tableList
-    delete head.columnList
-    let cur = head
-    for (let i = 0; i < tail.length; i++) {
-      delete tail[i][3].tableList
-      delete tail[i][3].columnList
-      cur.go_next = tail[i][3]
-      cur.go = 'go'
-      cur = cur.go_next
-    }
-    return {
-        tableList: Array.from(tableList),
-        columnList: columnListTableAlias(columnList),
-        ast: head
-      }
+  = head:start_item __ {
+    return head
   }
 
 start_item
@@ -1694,7 +1726,7 @@ ALTER_OPERATE_PARTITION
 
 // MySQL 8.4: ALTER [COLUMN] col SET {VISIBLE | INVISIBLE}
 ALTER_COLUMN_VISIBILITY
-  = KW_ALTER __ KW_COLUMN __ c:column_ref __ KW_SET __ v:('VISIBLE'i / 'INVISIBLE'i) {
+  = KW_ALTER __ KW_COLUMN_WORD __ c:column_ref __ KW_SET __ v:('VISIBLE'i / 'INVISIBLE'i) {
     return {
       action: 'set visibility',
       column: c,
@@ -1706,7 +1738,7 @@ ALTER_COLUMN_VISIBILITY
   }
 
 ALTER_COLUMN_DEFAULT
-  = KW_ALTER __ KW_COLUMN __ c:column_ref __ KW_SET __ KW_DEFAULT __ v:expr {
+  = KW_ALTER __ KW_COLUMN_WORD __ c:column_ref __ KW_SET __ KW_DEFAULT __ v:expr {
     return {
       action: 'set default',
       column: c,
@@ -1716,7 +1748,7 @@ ALTER_COLUMN_DEFAULT
       default: v,
     }
   }
-  / KW_ALTER __ KW_COLUMN __ c:column_ref __ KW_DROP __ KW_DEFAULT {
+  / KW_ALTER __ KW_COLUMN_WORD __ c:column_ref __ KW_DROP __ KW_DEFAULT {
     return {
       action: 'drop default',
       column: c,
@@ -1787,7 +1819,7 @@ ALTER_KEYS_SWITCH
   }
 
 ALTER_ADD_COLUMN
-  = KW_ADD __ KW_COLUMN __ LPAREN __ cds:create_column_definition_list __ RPAREN {
+  = KW_ADD __ KW_COLUMN_WORD __ LPAREN __ cds:create_column_definition_list __ RPAREN {
     return {
       action: 'add',
       keyword: 'column',
@@ -1805,7 +1837,7 @@ ALTER_ADD_COLUMN
     }
   }
   / KW_ADD __
-    kc:KW_COLUMN __
+    kc:KW_COLUMN_WORD __
     cd:create_column_definition __ af:alter_column_suffix? __ COMMA __ vl:alter_validation {
       return {
         action: 'add',
@@ -1829,7 +1861,7 @@ ALTER_ADD_COLUMN
       }
     }
   / KW_ADD __
-    kc:KW_COLUMN __
+    kc:KW_COLUMN_WORD __
     cd:create_column_definition __ af:alter_column_suffix? {
       return {
         action: 'add',
@@ -1859,7 +1891,7 @@ alter_validation
 
 ALTER_MODIFY_COLUMN
   = KW_MODIFY __
-    kc:KW_COLUMN? __
+    kc:KW_COLUMN_WORD? __
     cd:create_column_definition __ af:alter_column_suffix? {
       return {
         action: 'modify',
@@ -1873,7 +1905,7 @@ ALTER_MODIFY_COLUMN
 
 ALTER_DROP_COLUMN
   = KW_DROP __
-    kc:KW_COLUMN __
+    kc:KW_COLUMN_WORD __
     c:column_ref {
       return {
         action: 'drop',
@@ -1949,7 +1981,7 @@ ALTER_TABLESPACE
   }
 
 ALTER_RENAME_COLUMN
-  = KW_RENAME __ KW_COLUMN __ c:column_ref __
+  = KW_RENAME __ KW_COLUMN_WORD __ c:column_ref __
   KW_TO __
   tn:column_ref {
     return {
@@ -1986,7 +2018,7 @@ ALTER_LOCK
   }
 
 ALTER_CHANGE_COLUMN
-  = 'CHANGE'i __ kc:KW_COLUMN? __ od:column_ref __ cd:create_column_definition __ af:alter_column_suffix? {
+  = 'CHANGE'i __ kc:KW_COLUMN_WORD? __ od:column_ref __ cd:create_column_definition __ af:alter_column_suffix? {
     return {
         action: 'change',
         old_column: od,
@@ -2385,7 +2417,7 @@ set_stmt
       }
     }
   }
-  / KW_SET __ scope:(KW_GLOBAL / KW_SESSION)? __ 'TRANSACTION'i __ m:transaction_mode_list {
+  / KW_SET __ scope:(KW_GLOBAL / KW_SESSION)? __ 'TRANSACTION'i __ m:set_transaction_mode_list {
     return {
       tableList: Array.from(tableList),
       columnList: columnListTableAlias(columnList),
@@ -2826,7 +2858,10 @@ transaction_mode_isolation_level
     }
   }
 
-transaction_mode
+// SET TRANSACTION takes one isolation level and one access mode, in either order. MySQL
+// rejects DEFERRABLE, NOT DEFERRABLE and WITH CONSISTENT SNAPSHOT here, and rejects a repeated
+// level or access mode.
+set_transaction_mode
   = 'ISOLATION'i __ 'LEVEL'i __ l:transaction_mode_isolation_level {
     return {
       type: 'origin',
@@ -2839,22 +2874,14 @@ transaction_mode
       value: `read ${e.toLowerCase()}`
     }
   }
-  / n:KW_NOT? __ 'DEFERRABLE'i {
-    return {
-      type: 'origin',
-      value: n ? 'not deferrable' : 'deferrable'
-    }
-  }
-  / 'WITH'i __ 'CONSISTENT'i __ 'SNAPSHOT'i {
-    return {
-      type: 'origin',
-      value: 'with consistent snapshot'
-    }
-  }
 
-transaction_mode_list
-  = head: transaction_mode tail:(__ COMMA __ transaction_mode)* {
-    return createList(head, tail)
+set_transaction_mode_list
+  = head: set_transaction_mode tail:(__ COMMA __ set_transaction_mode)* {
+    const list = createList(head, tail)
+    const levels = list.filter(m => m.value.startsWith('isolation level ')).length
+    const access = list.filter(m => m.value.startsWith('read ')).length
+    if (levels > 1 || access > 1) error('SET TRANSACTION takes at most one isolation level and one access mode')
+    return list
   }
 
 // START TRANSACTION takes only access modes and WITH CONSISTENT SNAPSHOT. The isolation
@@ -2892,7 +2919,7 @@ transaction_stmt
           type: 'origin',
           value: k
         },
-        keyword: w,
+        keyword: w ? w.toUpperCase() : w,
         savepoint: t && t[3]
       }
     }
@@ -2929,7 +2956,7 @@ transaction_stmt
           type: 'origin',
           value: 'begin'
         },
-        keyword: k ? k[1] : null
+        keyword: k ? k[1].toUpperCase() : null
       }
     }
   }
@@ -2941,7 +2968,7 @@ transaction_stmt
           type: 'origin',
           value: 'start'
         },
-        keyword: k,
+        keyword: k.toUpperCase(),
         modes: m
       }
     }
@@ -3396,7 +3423,7 @@ query_option
         / OPT_SQL_BIG_RESULT
         / OPT_SQL_SMALL_RESULT
         / OPT_SQL_BUFFER_RESULT
-    ) { return option; }
+    ) { return option.toUpperCase(); }
 
 column_clause
   = head: (KW_ALL / (STAR !ident_start) / STAR) tail:(__ COMMA __ column_list_item)* {
@@ -3486,14 +3513,21 @@ column_list_item
     return { expr: e, as: alias };
   }
 
+// MySQL accepts GO as a bare or AS alias (`SELECT 1 GO`), but reservedMap lists GO. This rule
+// runs before alias_ident, because alias_ident throws on reserved words instead of failing.
+go_alias_ident
+  = KW_AS? __ n:ident_name &{ return n.toUpperCase() === 'GO' } { return n }
+
 alias_clause
-  = KW_AS __ i:alias_ident { return i; }
+  = go_alias_ident
+  / KW_AS __ i:alias_ident { return i; }
   / KW_AS? __ i:ident { return i; }
 
 // Table and derived-table aliases. MySQL without ANSI_QUOTES reads "..." as a
 // string, so a double-quoted token is not a table alias.
 table_alias_clause
-  = KW_AS __ i:table_alias_ident { return i; }
+  = go_alias_ident
+  / KW_AS __ i:table_alias_ident { return i; }
   / KW_AS? __ i:table_ident { return i; }
 
 table_alias_ident
@@ -3668,8 +3702,10 @@ table_group_nested
       return { expr: tail, parentheses: { length: 1 }, joins: [] };
     }
 
+// MySQL rejects a comma table that is followed by ON (`JOIN b, c ON x`, 1064). The
+// negative lookahead makes the comma item fail there.
 table_ref
-  = __ COMMA __ t:(odbc_outer_join_ref / table_base / table_group_nested) { return t; }
+  = __ COMMA __ t:(odbc_outer_join_ref / table_base / table_group_nested) !(__ KW_ON) { return t; }
   / __ t:table_join { return t; }
 
 // ODBC outer join escape, `{ OJ a LEFT JOIN b ON ... }`. Inside the braces the
@@ -3912,7 +3948,7 @@ on_clause
   = KW_ON __ e:or_and_expr { return e; }
 
 where_clause
-  = KW_WHERE __ e:or_and_where_expr {
+  = KW_WHERE __ e:expr {
     return e;
   }
 
@@ -3941,7 +3977,7 @@ column_ref_list
     }
 
 having_clause
-  = KW_HAVING __ e:or_and_where_expr { return e; }
+  = KW_HAVING __ e:expr { return e; }
 
 partition_by_clause
   = KW_PARTITION __ KW_BY __ bc:column_clause { return bc; }
@@ -3961,7 +3997,16 @@ order_by_element
   }
 
 number_or_param
-  = literal_numeric
+  // LIMIT takes unsigned digits only. MySQL rejects signs, decimals, exponents and hex here.
+  // MySQL 8.4 rejects values above 18446744073709551615 (1064). Leading zeros do not count toward the length.
+  = s:$[0-9]+ ![.eExX_a-zA-Z] &{
+    const t = s.replace(/^0+(?=[0-9])/, '')
+    return t.length < 20 || (t.length === 20 && t <= '18446744073709551615')
+  } {
+    const n = Number(s)
+    if (Number.isSafeInteger(n)) return { type: 'number', value: n }
+    return { type: 'bigint', value: s }
+  }
   / '?' {
     return {
       type: 'origin',
@@ -4237,7 +4282,7 @@ replace_priority
 
 replace_insert_stmt
   = ri:replace_insert &{ return ri === "insert" } __
-    pr:dml_priority_list __
+    pr:insert_priority_list __
     ig:KW_IGNORE?  __
     it:KW_INTO? __
     t:table_name  __
@@ -4278,7 +4323,7 @@ replace_insert_stmt
 
 insert_no_columns_stmt
   = ri:replace_insert &{ return ri === "insert" } __
-    pr:dml_priority_list __
+    pr:insert_priority_list __
     ig:KW_IGNORE?  __
     it:KW_INTO?   __
     t:table_name  __
@@ -4308,7 +4353,7 @@ insert_no_columns_stmt
 
 insert_into_set
   = ri:replace_insert &{ return ri === "insert" } __
-    pr:dml_priority_list __
+    pr:insert_priority_list __
     ig:KW_IGNORE?  __
     it:KW_INTO? __
     t:table_name  __
@@ -4357,6 +4402,14 @@ replace_insert
 
 dml_priority_list
   = l:dml_priority* { return l }
+
+// INSERT takes no QUICK. MySQL 8.4 rejects `INSERT QUICK` and `REPLACE QUICK` with 1064.
+// MySQL 8.4 takes at most one priority keyword, and it must come before IGNORE.
+insert_priority_list
+  = l:insert_priority? { return l ? [l] : [] }
+
+insert_priority
+  = k:(KW_LOW_PRIORITY / KW_HIGH_PRIORITY / KW_DELAYED) __ { return k[0].toLowerCase() }
 
 dml_priority
   = k:(KW_LOW_PRIORITY / KW_HIGH_PRIORITY / KW_DELAYED / KW_QUICK) __ { return k[0].toLowerCase() }
@@ -4830,8 +4883,13 @@ primary
     }
   }
 
+// A reserved word as the first qualifier before a backquoted part is a syntax error in MySQL
+// (`mod.`a``, 1064). Both column_ref forms below check it.
+reserved_qualifier_before_quoted
+  = w:ident_name __ DOT __ backticks_quoted_ident &{ return RESERVED_QUALIFIER_WORDS.has(w.toUpperCase()) }
+
 column_ref
-  = db:(ident_name / backticks_quoted_ident) __ DOT __ tbl:(ident_name / backticks_quoted_ident) __ DOT __ col:column_without_kw ce:(__ collate_expr)? {
+  = !reserved_qualifier_before_quoted db:(ident_name / backticks_quoted_ident) __ DOT __ tbl:(ident_name / backticks_quoted_ident) __ DOT __ col:column_without_kw ce:(__ collate_expr)? {
       columnList.add(`select::${typeof db === 'object' ? db.value : db}::${typeof tbl === 'object' ? tbl.value : tbl}::${col}`);
       return {
         type: 'column_ref',
@@ -4842,7 +4900,7 @@ column_ref
         ...getLocationObject(),
       };
     }
-  / tbl:(ident_name / backticks_quoted_ident) __ DOT __ col:column_without_kw ce:(__ collate_expr)? {
+  / !reserved_qualifier_before_quoted tbl:(ident_name / backticks_quoted_ident) __ DOT __ col:column_without_kw ce:(__ collate_expr)? {
       columnList.add(`select::${typeof tbl === 'object' ? tbl.value : tbl}::${col}`);
       return {
         type: 'column_ref',
@@ -5198,7 +5256,7 @@ concat_separator
 
 count_arg
   = e:star_expr { return { expr: e, ...getLocationObject() }; }
-  / d:KW_DISTINCT? __ c:or_and_where_expr __ or:order_by_clause? __ s:concat_separator? {
+  / d:KW_DISTINCT? __ c:or_and_where_expr &{ return !isStarColumnArg(c) } __ or:order_by_clause? __ s:concat_separator? {
     return {
       distinct: d,
       expr: c,
@@ -5783,6 +5841,9 @@ ident_part  = [A-Za-z0-9_$\u0080-\uffff]
 column_part  = [A-Za-z0-9_:$\u4e00-\u9fa5\u00C0-\u017F]
 line_terminator = [\n\r]
 
+// MySQL specific: COLUMN keyword. The shared KW_COLUMN only checks ident_start, so `column1` would lex as COLUMN + 1.
+KW_COLUMN_WORD = "COLUMN"i !ident_part { return 'COLUMN' }
+
 interval_unit
   = KW_UNIT_YEAR
   / KW_UNIT_QUARTER
@@ -5821,7 +5882,7 @@ assign_stmt_list
   }
 
 assign_stmt
-  = va:(var_decl / without_prefix_var_decl) __ s:(KW_ASSIGN / KW_ASSIGIN_EQUAL) __ e:expr {
+  = !(KW_SET __ (KW_ASSIGN / KW_ASSIGIN_EQUAL)) va:(var_decl / without_prefix_var_decl) __ s:(KW_ASSIGN / KW_ASSIGIN_EQUAL) __ e:expr {
     return {
       type: 'assign',
       left: va,
@@ -5847,13 +5908,13 @@ set_stmt_assign
       right: e
     };
   }
-  / assign_stmt
+  / !literal_numeric a:assign_stmt { return a; }
 
 set_stmt_sys_var
   = p:KW_VAR__PRE_AT_AT d:without_prefix_var_decl {
     return { type: 'var', ...d, prefix: p };
   }
-  / without_prefix_var_decl
+  / !literal_numeric v:without_prefix_var_decl { return v; }
 
 set_stmt_sys_value
   = KW_ON &set_stmt_value_end { return { type: 'bool', value: true }; }
@@ -5861,7 +5922,7 @@ set_stmt_sys_value
   / expr
 
 set_stmt_value_end
-  = __ (COMMA / SEMICOLON / KW_GO / !.)
+  = __ (COMMA / SEMICOLON / !.)
 
 select_assign_stmt
   = va:(var_decl / without_prefix_var_decl) __ s:KW_ASSIGN __ e:expr {

@@ -1,5 +1,5 @@
 // Parity for parenthesized UNION chains in the fast parser (parseParenUnion in src/mysql-fast/select.ts).
-// The candidate build is compared with the frozen Peggy reference for parse and astify, with and
+// The candidate build is compared with the reference bench/reference/mysql.mjs for parse and astify, with and
 // without includeLocations. Thrown errors are compared by message. The targets are the UNION
 // occurrences in the fallback classes whose route is peggy in batch6-routes, and the paren forms
 // among them. A counted copy of the candidate bundle must show a fast astify hit, and no Peggy call,
@@ -8,30 +8,22 @@ import assert from 'node:assert/strict'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { CANDIDATE_BUILD } from './build-candidate.mts'
-import { Parser as Peggy } from '../bench/reference/mysql.mjs'
-import { Parser as Candidate } from '../build/mysql.mjs'
-import { projectReference } from './nested-projection.mts'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { candidatePath } from '../bench/select.mjs'
+import { loadReference, loadRelease } from '../bench/select.mjs'
+
+const Peggy = await loadReference()
+const Candidate = await loadRelease()
 
 interface ParserLike {
   astify(sql: string, opt?: unknown): unknown
   parse(sql: string, opt?: unknown): unknown
 }
 
-const ROOT = path.resolve(path.dirname(CANDIDATE_BUILD), '..')
-const CLASSES = JSON.parse(readFileSync(path.join(ROOT, 'bench-results', 'fallback-classes', 'classes.json'), 'utf8')) as
-  | Array<{ id: string, sql: string, feature: string }>
-  | { occurrences: Array<{ id: string, sql: string, feature: string }> }
-const classOccurrences = Array.isArray(CLASSES) ? CLASSES : CLASSES.occurrences
-const ROUTES = JSON.parse(readFileSync(path.join(ROOT, 'bench-results', 'batch6-routes', 'route-report.json'), 'utf8')) as {
-  occurrences: Array<{ id: string, route: string }>
-}
-const peggyIds = new Set(ROUTES.occurrences.filter((o) => o.route === 'peggy').map((o) => o.id))
-const targetSql = classOccurrences
-  .filter((o) => o.feature === 'UNION' && peggyIds.has(o.id))
-  .map((o) => o.sql)
-assert.ok(targetSql.length > 0, 'expected peggy-route UNION targets')
+// Tracked inputs: bench/regressions/union-subquery.json (statements frozen from the ignored reports).
+const REGRESSIONS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bench', 'regressions')
+const targetSql = (JSON.parse(readFileSync(path.join(REGRESSIONS, 'union-subquery.json'), 'utf8')) as { statements: string[] }).statements
+assert.equal(targetSql.length, 20, 'expected 20 peggy-route UNION targets')
 
 const VARIANTS = [
   '(SELECT 1 AS a) UNION (SELECT 2)',
@@ -83,7 +75,7 @@ function outcome(fn: () => unknown): { ok: true, value: unknown } | { ok: false,
   try {
     return { ok: true, value: fn() }
   } catch (e) {
-    return { ok: false, message: String((e as Error).message) }
+    return { ok: false, name: (e as Error).name, message: String((e as Error).message) }
   }
 }
 
@@ -99,12 +91,13 @@ for (const sql of ALL) {
       if (cand.ok && ref.ok) {
         assert.equal(
           JSON.stringify(cand.value),
-          JSON.stringify(projectReference(api, ref.value)),
+          JSON.stringify(ref.value),
           `output differs from Peggy: ${label}`,
         )
       } else {
         assert.equal(cand.ok, ref.ok, `accept/reject differs: ${label}`)
         assert.equal(cand.ok ? '' : cand.message, ref.ok ? '' : ref.message, `error differs: ${label}`)
+        assert.equal(cand.ok ? '' : cand.name, ref.ok ? '' : ref.name, `error class differs: ${label}`)
       }
       checks += 1
     }
@@ -114,7 +107,7 @@ for (const sql of ALL) {
 // Route check: a counted copy of the candidate bundle records the route for a parenthesized
 // two-branch UNION. The input does not start with SELECT, so astOnly sends it to tryFastRoute. That
 // call must give a fast hit, and Peggy must not run.
-const bundle = readFileSync(CANDIDATE_BUILD, 'utf8')
+const bundle = readFileSync(candidatePath(), 'utf8')
 const FAST_CALL = '    const fast = tryFastRoute(input, parseOptions, void 0, false);\n    if (fast !== UNSUPPORTED) return fast.ast;'
 const PEGGY_ASTONLY = '  const result = peggyParse(input, parseOptions);\n  return result && result.ast;'
 assert.equal(bundle.split(FAST_CALL).length - 1, 1, 'one astOnly fast call expected')

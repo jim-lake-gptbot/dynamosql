@@ -1,35 +1,29 @@
 // Parity for named windows (WINDOW clause, OVER name, OVER (name ...)) and session functions
 // (USER, CURRENT_USER, SESSION_USER, SYSTEM_USER with empty parentheses) in src/mysql-fast. The
 // candidate build is compared with the frozen Peggy reference for parse and astify, with and
-// without includeLocations. The reference is projected with projectReference, because the
-// candidate omits the tableList and columnList keys on nested select wrappers. Thrown errors are
+// without includeLocations. The reference is compared raw. Thrown errors are
 // compared by message. A counted copy of the candidate bundle must show a fast astify hit, and no
 // Peggy call, for a plain WINDOW select and for USER().
 import assert from 'node:assert/strict'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { CANDIDATE_BUILD } from './build-candidate.mts'
-import { Parser as Peggy } from '../bench/baseline/mysql.mjs'
-import { Parser as Candidate } from '../build/mysql.mjs'
-import { projectReference } from './nested-projection.mts'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { candidatePath } from '../bench/select.mjs'
+import { loadReference, loadRelease } from '../bench/select.mjs'
+
+const Peggy = await loadReference()
+const Candidate = await loadRelease()
 
 interface ParserLike {
   astify(sql: string, opt?: unknown): unknown
   parse(sql: string, opt?: unknown): unknown
 }
 
-const ROOT = path.resolve(path.dirname(CANDIDATE_BUILD), '..')
-const CLASSES = JSON.parse(readFileSync(path.join(ROOT, 'bench-results', 'fallback-classes', 'classes.json'), 'utf8')) as
-  | Array<{ id: string, sql: string, feature: string, route: string }>
-  | { occurrences: Array<{ id: string, sql: string, feature: string, route: string }> }
-const classOccurrences = Array.isArray(CLASSES) ? CLASSES : CLASSES.occurrences
-const TARGET_FEATURES = new Set(['named windows', 'session functions'])
-const targetSql = classOccurrences
-  .filter((o) => o.route === 'peggy' && TARGET_FEATURES.has(o.feature))
-  .map((o) => o.sql)
-assert.ok(targetSql.length > 0, 'expected peggy-route window and session-function targets')
+// Tracked inputs: bench/regressions/windows-functions.json (statements frozen from the ignored reports).
+const REGRESSIONS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bench', 'regressions')
+const targetSql = (JSON.parse(readFileSync(path.join(REGRESSIONS, 'windows-functions.json'), 'utf8')) as { statements: string[] }).statements
+assert.equal(targetSql.length, 25, 'expected 25 peggy-route window and session-function targets')
 
 const VARIANTS = [
   'SELECT SUM(v) OVER w AS s FROM t WINDOW w AS (ORDER BY id)',
@@ -104,7 +98,7 @@ function outcome(fn: () => unknown): { ok: true, value: unknown } | { ok: false,
   try {
     return { ok: true, value: fn() }
   } catch (e) {
-    return { ok: false, message: String((e as Error).message) }
+    return { ok: false, name: (e as Error).name, message: String((e as Error).message) }
   }
 }
 
@@ -120,12 +114,13 @@ for (const sql of ALL) {
       if (cand.ok && ref.ok) {
         assert.equal(
           JSON.stringify(cand.value),
-          JSON.stringify(projectReference(api, ref.value)),
+          JSON.stringify(ref.value),
           `output differs from Peggy: ${label}`,
         )
       } else {
         assert.equal(cand.ok, ref.ok, `accept/reject differs: ${label}`)
         assert.equal(cand.ok ? '' : cand.message, ref.ok ? '' : ref.message, `error differs: ${label}`)
+        assert.equal(cand.ok ? '' : cand.name, ref.ok ? '' : ref.name, `error class differs: ${label}`)
       }
       checks += 1
     }
@@ -134,7 +129,7 @@ for (const sql of ALL) {
 
 // Route check: a counted copy of the candidate bundle must take the fast path for a plain WINDOW
 // select and for USER(), with no Peggy call.
-const bundle = readFileSync(CANDIDATE_BUILD, 'utf8')
+const bundle = readFileSync(candidatePath(), 'utf8')
 const RESTART_NEEDLE = 'if (body !== RESTART) {'
 const FAST_CALL = '    const fast = tryFastRoute(input, parseOptions, void 0, false);\n    if (fast !== UNSUPPORTED) return fast.ast;'
 const PEGGY_ASTONLY = '  const result = peggyParse(input, parseOptions);\n  return result && result.ast;'

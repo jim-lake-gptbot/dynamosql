@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // INSERT ... VALUES with an AS row alias before ON DUPLICATE KEY UPDATE, INSERT ... SELECT with a
 // trailing ON DUPLICATE KEY UPDATE, and COLLATE after a function in a projection. Generated valid
 // and near-miss inputs for each form are compared with frozen Peggy, using parse and astify, with
@@ -39,7 +38,7 @@ interface ParserLike {
 }
 const { Parser: BaseParser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = referenceParser(new BaseParser())
+const baseline = new BaseParser()
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [

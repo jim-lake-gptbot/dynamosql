@@ -277,7 +277,7 @@ function parseStartTransaction(p: MiscParser): TransactionParse | NoMatch {
   return {
     tableList: [],
     columnList: [],
-    ast: { type: 'transaction', expr: { action: { type: 'origin', value: 'start' }, keyword: keyword.text, modes } },
+    ast: { type: 'transaction', expr: { action: { type: 'origin', value: 'start' }, keyword: keyword.upper, modes } },
   }
 }
 
@@ -287,7 +287,7 @@ function parseBegin(p: MiscParser): TransactionParse | NoMatch {
   let keyword: string | null = null
   const work = p.current()
   if (isWord(work, 'WORK')) {
-    keyword = work.text
+    keyword = work.upper
     p.index += 1
   }
   if (!p.atEnd()) return p.fail('trailing-token', p.current())
@@ -305,7 +305,7 @@ function parseEnd(p: MiscParser, action: Token): TransactionParse | NoMatch {
   let keyword: string | null = null
   const work = p.current()
   if (isWord(work, 'WORK')) {
-    keyword = work.text
+    keyword = work.upper
     p.index += 1
   }
   let savepoint: string | null = null

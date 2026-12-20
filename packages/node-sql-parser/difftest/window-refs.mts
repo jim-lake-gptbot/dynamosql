@@ -1,12 +1,13 @@
 // Window reference checks for windowReferencesMatch. Each case is run through a control bundle and a
 // candidate bundle, both with the Peggy-fallback trap on (route) and with it off (output). Route must be
 // identical between the two bundles and equal to the expected route. Output must equal the frozen Peggy
-// reference (projected with projectReference), and control output must equal candidate output.
+// reference, and control output must equal candidate output.
 // Usage: node --import tsx difftest/window-refs.mts --control <bundle.mjs> --candidate <bundle.mjs>
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
-import { Parser as Peggy } from '../bench/baseline/mysql.mjs'
-import { projectReference } from './nested-projection.mts'
+import { loadReference } from '../bench/select.mjs'
+
+const Peggy = await loadReference()
 
 const TRAP = 'MYSQL_FAST_ONLY_TRAP'
 const OPT = { database: 'MySQL' }
@@ -161,7 +162,7 @@ for (const [sql, expect] of CASES) {
     } else {
       assert.equal(candOut.kind, 'fast', `candidate rejected, Peggy accepted: ${label}`)
       if (candOut.kind !== 'fast' || ref.kind !== 'fast') throw new Error('unreachable')
-      assert.equal(JSON.stringify(candOut.value), JSON.stringify(projectReference(api, ref.value)), `output differs from Peggy: ${label}`)
+      assert.equal(JSON.stringify(candOut.value), JSON.stringify(ref.value), `output differs from Peggy: ${label}`)
     }
     checks += 3
   }

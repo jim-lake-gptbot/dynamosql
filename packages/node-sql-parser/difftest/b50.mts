@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // INSERT ... SELECT and bare DEFAULT items in VALUES, for production 3 of the MySQL fast path.
 //
 // The fast path adds these to INSERT/REPLACE [modifiers] [INTO] tbl [(cols)] SELECT ...:
@@ -48,7 +47,7 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
 type ParserLike = { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = referenceParser(new Parser())
+const baseline = new Parser()
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }

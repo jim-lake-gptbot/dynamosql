@@ -10,16 +10,17 @@ import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { CANDIDATE_BUILD } from './build-candidate.mts'
-import { Parser as Peggy } from '../bench/baseline/mysql.mjs'
-import { projectReference } from './nested-projection.mts'
+import { candidatePath } from '../bench/select.mjs'
+import { loadReference } from '../bench/select.mjs'
+
+const Peggy = await loadReference()
 
 const RESTART_NEEDLE = 'if (body !== RESTART) {'
 const PEGGY_ASTONLY = '  const result = peggyParse(input, parseOptions);'
 const PEGGY_PARSE = 'if (result === UNSUPPORTED) return peggyParse(input, parseOptions);'
 const FAST_ASTIFY = '    if (fast !== UNSUPPORTED) return fast.ast;'
 
-const bundle = readFileSync(CANDIDATE_BUILD, 'utf8')
+const bundle = readFileSync(candidatePath(), 'utf8')
 assert.equal(bundle.split(RESTART_NEEDLE).length - 1, 1, 'one RESTART test expected')
 assert.equal(bundle.split(PEGGY_ASTONLY).length - 1, 1, 'one astOnly Peggy fallback expected')
 assert.equal(bundle.split(PEGGY_PARSE).length - 1, 1, 'one parse Peggy fallback expected')
@@ -95,8 +96,7 @@ for (const sql of FAST_SQL) {
     }
 
     const expected = api === 'astify' ? reference.astify(sql, OPT) : reference.parse(sql, OPT)
-    const projected = projectReference(api, expected)
-    assert.deepEqual(result, projected, `result differs from Peggy after projection: ${label}`)
+    assert.deepEqual(result, expected, `result differs from the reference: ${label}`)
     checks += 1
   }
 }

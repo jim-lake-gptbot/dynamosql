@@ -1,10 +1,10 @@
 // Checks for derived tables whose body is a UNION chain: `(SELECT ... UNION [ALL|DISTINCT] SELECT ...) alias`.
 // Run from the package dir: node --import tsx difftest/union-derived.mts
 //
-// Each input runs on the candidate build (build/mysql.mjs) and on the frozen Peggy reference
-// (bench/baseline/mysql.mjs), through both parse() and astify(), with and without location options.
+// Each input runs on the candidate build (build/mysql.mjs) and on the Peggy reference
+// (bench/reference/mysql.mjs), through both parse() and astify(), with and without location options.
 // - If Peggy throws, the candidate must throw the same error name and message (first 200 chars).
-// - If Peggy parses, the candidate result must deep-equal the reference after projectReference,
+// - If Peggy parses, the candidate result must deep-equal the reference, raw.
 //   which removes only the lists on nested wrappers from the reference side.
 // - Positive fast hits: the derived-chain statements on the default-options astify path must record
 //   a SELECT route event with no restart and no Peggy call. A fallback control must reach Peggy.
@@ -16,7 +16,6 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CANDIDATE_BUILD } from './build-candidate.mts'
 import { BASELINE_BUILD } from './build-candidate.mts'
-import { projectReference } from './nested-projection.mts'
 
 const RESTART_NEEDLE = 'if (body !== RESTART) {'
 const PEGGY_ASTONLY = '  const result = peggyParse(input, parseOptions);'
@@ -81,7 +80,7 @@ function compare(sql: string): void {
       } else {
         assert.equal(actual.ok, true, `candidate threw, Peggy parses: ${where}: ${actual.ok ? '' : actual.message}`)
         if (actual.ok) {
-          assert.deepEqual(actual.value, projectReference(api, expected.value), `result differs from Peggy: ${where}`)
+          assert.deepEqual(actual.value, expected.value, `result differs from Peggy: ${where}`)
         }
       }
       checks += 1

@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // ALTER TABLE and UPDATE forms added to the fast path: ALTER COLUMN SET DEFAULT (expr), ALGORITHM
 // and LOCK options, RENAME TO, CHANGE, and two-table UPDATE with no aliases. MODIFY stays declined
 // because the scanner reads MODIFY as a split MOD operator. Generated valid inputs and near misses
@@ -39,7 +38,7 @@ interface ParserLike {
 }
 const { Parser: BaseParser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = referenceParser(new BaseParser())
+const baseline = new BaseParser()
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [

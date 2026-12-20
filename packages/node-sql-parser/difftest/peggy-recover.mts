@@ -1,6 +1,6 @@
-// Checks the Peggy blockers recovered in the fast parser against the control build (frozen Peggy release).
+// Checks the Peggy blockers recovered in the fast parser against the current Peggy reference (bench/reference/mysql.mjs).
 // Each step adds its statements to SECTIONS. For every SQL string the check compares astify and parse
-// output with exact key-order, undefined-preserving encoding, and compares error name, message, location,
+// output (raw, no projection) with exact key-order, undefined-preserving encoding, and compares error name, message, location,
 // found and expected for invalid input. It also counts Peggy fallbacks on the candidate build with a
 // throwaway copy of build/mysql.mjs, so the must-hit and must-decline expectations are checked.
 //
@@ -13,8 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CANDIDATE_BUILD } from './build-candidate.mts'
-import { CONTROL_FIXTURE, loadControlCtor } from './control-loader.mts'
-import { projectReference } from './nested-projection.mts'
+import { loadReference } from '../bench/select.mjs'
 
 // Route hooks. Each occurrence of the Peggy fallback in the bundle is counted separately.
 const PARSE_NEEDLE = '    if (result === UNSUPPORTED) return peggyParse(input, parseOptions);'
@@ -43,10 +42,10 @@ interface ParserLike {
 }
 type ParserCtor = new () => ParserLike
 
-const ControlCtor = await loadControlCtor<ParserLike>(CONTROL_FIXTURE)
+const ReferenceCtor = (await loadReference()) as ParserCtor
 const { Parser: CountedCtor } = (await import(pathToFileURL(COUNTED_BUILD).href)) as { Parser: ParserCtor }
 rmSync(countedDir, { recursive: true, force: true })
-const control = new ControlCtor()
+const control = new ReferenceCtor()
 const counted = new CountedCtor()
 const CONTROL_OPTS = { database: 'mysql' }
 const OPTS = { database: 'mysql', trimQuery: true }
@@ -181,7 +180,7 @@ for (const section of SECTIONS) {
   let sectionFallbacks = 0
   for (const sql of section.sql) {
     for (const api of ['astify', 'parse'] as const) {
-      const expected = run(() => projectReference(api, api === 'astify' ? control.astify(sql, CONTROL_OPTS) : control.parse(sql, CONTROL_OPTS)))
+      const expected = run(() => (api === 'astify' ? control.astify(sql, CONTROL_OPTS) : control.parse(sql, CONTROL_OPTS)))
       fallbacks = []
       const actual = run(() => (api === 'astify' ? counted.astify(sql, OPTS) : counted.parse(sql, OPTS)))
       checks += 1

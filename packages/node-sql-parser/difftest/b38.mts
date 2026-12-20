@@ -1,7 +1,6 @@
-import { referenceParser } from './nested-projection.mts'
 // EXTRACT differential check for increment B38 of the MySQL fast path.
 //
-// Generated calls cover EXTRACT(field FROM source) with every field word the baseline accepts
+// Generated calls cover EXTRACT(field FROM source) with every field word the reference accepts
 // (both casings), a source of a column, literal, NULL, CAST, or expression, and the typed form
 // EXTRACT(field FROM {TIME|DATE|TIMESTAMP} 'str'). They sit in SELECT list, WHERE, binary,
 // nested and ORDER BY contexts. Near misses cover TIMEZONE, DAYS, INTERVAL as the typed
@@ -10,10 +9,10 @@ import { referenceParser } from './nested-projection.mts'
 //
 // For every input:
 //   - parse() and astify() on the candidate public Parser (build/mysql.mjs) must equal the
-//     frozen baseline (bench/baseline/mysql.mjs), including error name, message, location,
+//     reference (bench/reference/mysql.mjs), including error name, message, location,
 //     found and expected.
-//   - tryFast must return UNSUPPORTED whenever the baseline throws.
-//   - A handled tryFast result must deep-equal the baseline parse and astify, with key order
+//   - tryFast must return UNSUPPORTED whenever the reference throws.
+//   - A handled tryFast result must deep-equal the reference parse and astify, with key order
 //     and undefined-vs-missing preserved.
 // On every 4th input (a deterministic sample), it also runs success -> failure -> success on
 // one candidate Parser instance, and checks that mutating a returned object does not change
@@ -29,7 +28,8 @@ import { referenceParser } from './nested-projection.mts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { loadReference } from '../bench/select.mjs'
 import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -50,13 +50,11 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
   tryFast: (sql: string, opts?: unknown) => unknown
   UNSUPPORTED: symbol
 }
-const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
-  Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
-}
+const Parser = (await loadReference()) as new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = referenceParser(new Parser())
+const baseline = new Parser()
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
@@ -267,7 +265,7 @@ const REQUIRED_CONTROLS = [
   "SELECT EXTRACT(HOUR FROM TIME '10:11:12') AS x",
   "SELECT EXTRACT(day FROM timestamp '2024-01-01 00:00:00') AS x",
 ]
-// Near misses. The baseline handles or rejects each one, and the fast path must not claim it wrongly.
+// Near misses. The reference handles or rejects each one, and the fast path must not claim it wrongly.
 const FIXED_BOUNDARY = [
   'SELECT EXTRACT(TIMEZONE FROM d) AS x FROM t',
   'SELECT EXTRACT(timezone FROM d) AS x FROM t',

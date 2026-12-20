@@ -1,38 +1,27 @@
 // Parity for scalar, IN and EXISTS subqueries inside UPDATE, INSERT, REPLACE and DELETE in
-// src/mysql-fast. The candidate build is compared with the frozen Peggy reference for parse and
-// astify, with and without includeLocations. The reference is projected with projectReference,
-// because the candidate omits the tableList and columnList keys on nested select wrappers. Thrown
-// errors are compared by message. A counted copy of the candidate bundle must show a fast astify
+// src/mysql-fast. The candidate build is compared with the reference bench/reference/mysql.mjs for parse and
+// astify, with and without includeLocations. The reference is compared raw. Thrown errors are compared by class and message. A counted copy of the candidate bundle must show a fast astify
 // hit, and no Peggy call, for an UPDATE with a scalar subquery in SET.
 import assert from 'node:assert/strict'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { CANDIDATE_BUILD } from './build-candidate.mts'
-import { Parser as Peggy } from '../bench/baseline/mysql.mjs'
-import { Parser as Candidate } from '../build/mysql.mjs'
-import { projectReference } from './nested-projection.mts'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { candidatePath } from '../bench/select.mjs'
+import { loadReference, loadRelease } from '../bench/select.mjs'
+
+const Peggy = await loadReference()
+const Candidate = await loadRelease()
 
 interface ParserLike {
   astify(sql: string, opt?: unknown): unknown
   parse(sql: string, opt?: unknown): unknown
 }
 
-const ROOT = path.resolve(path.dirname(CANDIDATE_BUILD), '..')
-const CLASSES = JSON.parse(readFileSync(path.join(ROOT, 'bench-results', 'fallback-classes', 'classes.json'), 'utf8')) as
-  | Array<{ id: string, sql: string, feature: string }>
-  | { occurrences: Array<{ id: string, sql: string, feature: string }> }
-const classOccurrences = Array.isArray(CLASSES) ? CLASSES : CLASSES.occurrences
-const ROUTES = JSON.parse(readFileSync(path.join(ROOT, 'bench-results', 'batch7-routes', 'route-report.json'), 'utf8')) as {
-  occurrences: Array<{ id: string, route: string }>
-}
-const peggyIds = new Set(ROUTES.occurrences.filter((o) => o.route === 'peggy').map((o) => o.id))
-const DML_SUBQUERY = /^(UPDATE|INSERT|REPLACE|DELETE|SET)\b/i
-const targetSql = classOccurrences
-  .filter((o) => o.feature === 'subquery' && peggyIds.has(o.id) && DML_SUBQUERY.test(o.sql))
-  .map((o) => o.sql)
-assert.ok(targetSql.length > 0, 'expected peggy-route DML subquery targets')
+// Tracked inputs: bench/regressions/dml-subquery.json (statements frozen from the ignored reports).
+const REGRESSIONS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bench', 'regressions')
+const targetSql = (JSON.parse(readFileSync(path.join(REGRESSIONS, 'dml-subquery.json'), 'utf8')) as { statements: string[] }).statements
+assert.equal(targetSql.length, 17, 'expected 17 peggy-route DML subquery targets')
 
 const VARIANTS = [
   'UPDATE m1 SET v = (SELECT MAX(v) FROM m2) WHERE id = 1',
@@ -137,7 +126,7 @@ function outcome(fn: () => unknown): { ok: true, value: unknown } | { ok: false,
   try {
     return { ok: true, value: fn() }
   } catch (e) {
-    return { ok: false, message: String((e as Error).message) }
+    return { ok: false, name: (e as Error).name, message: String((e as Error).message) }
   }
 }
 
@@ -153,12 +142,13 @@ for (const sql of ALL) {
       if (cand.ok && ref.ok) {
         assert.equal(
           JSON.stringify(cand.value),
-          JSON.stringify(projectReference(api, ref.value)),
+          JSON.stringify(ref.value),
           `output differs from Peggy: ${label}`,
         )
       } else {
         assert.equal(cand.ok, ref.ok, `accept/reject differs: ${label}`)
         assert.equal(cand.ok ? '' : cand.message, ref.ok ? '' : ref.message, `error differs: ${label}`)
+        assert.equal(cand.ok ? '' : cand.name, ref.ok ? '' : ref.name, `error class differs: ${label}`)
       }
       checks += 1
     }
@@ -167,7 +157,7 @@ for (const sql of ALL) {
 
 // Route check: a counted copy of the candidate bundle records the route for an UPDATE with a
 // scalar subquery in SET. That call must take the fast path, and Peggy must not run.
-const bundle = readFileSync(CANDIDATE_BUILD, 'utf8')
+const bundle = readFileSync(candidatePath(), 'utf8')
 const FAST_CALL = '    const fast = tryFastRoute(input, parseOptions, void 0, false);\n    if (fast !== UNSUPPORTED) return fast.ast;'
 const PEGGY_ASTONLY = '  const result = peggyParse(input, parseOptions);\n  return result && result.ast;'
 assert.equal(bundle.split(FAST_CALL).length - 1, 1, 'one astOnly fast call expected')

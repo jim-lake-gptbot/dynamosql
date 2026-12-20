@@ -29,12 +29,34 @@ For a reviewed grammar change, run `npm run build:mysql:peggy` and `npm run refe
 
 ## Verification levels
 
-At `07fa742`, `verify:mysql` still runs everything. Implement the split below. The timing goals are indicative on comparable hardware.
+Three levels, all run by `bench/verify.mjs --level quick|standard|exhaustive`. `--plan --level <name>` prints the stage graph for a level. `--release <build.mjs>` replaces the candidate in every stage that reads one.
 
-| Level | Proposed command | Coverage |
+| Level | Command | Stages | Coverage |
+| --- | --- | --- | --- |
+| Quick | `npm run test:mysql:quick` | 1 (`quick`) | Freshness check (`bench/ensure-build.mjs` rebuilds if `src/`, `pegjs/`, or build config is newer), then `difftest/quick.mts`: reference `--quick`, corrections, compare selftest, astify metadata, Peggy recover, nested lists, fast hits, and `quick-guard-cases.mts` (13 accepted SQL statements checked with `isAST`, 4 rejected statements). |
+| Standard | `npm run verify:mysql` | 19 | Release and Peggy-only builds once, lint, `typecheck:src`, mocha, `test:types:mysql`, `test:types:mysql:both-builds`, reference grammar check with the Peggy hash, workload compare (25,610 calls), edge cases, Peggy-vs-release fixtures/edge/parse, guard cases, guard audit (b1..b24, 46 s measured), guard audit selftest, corrections on release and Peggy, compare selftest, focused regressions (update-join, collate, union-subquery, dml-subquery, windows-functions, nested-lists, fast-hits, set-and-types), candidate control. |
+| Exhaustive | `npm run verify:mysql:exhaustive` | 30 | Standard stages once (not rerun), with the guard audit also run with `--peggy`. Adds the 115,990-variant semantics sweep, difftest groups a and b in full, difftest refresh, route report, fixture routes, corpus guards, reference quick selftest, verify propagation, corpus check, and timing smoke (exclusive). |
+
+Not in standard: the semantics sweep, difftest groups a and b, difftest refresh, route and fixture reports, corpus checks, and timing smoke. Those run only at exhaustive.
+
+### Measured times
+
+Quick, `npm run test:mysql:quick` on 2 CPUs (Node 24.22.1):
+
+| Run | Wall | Quick checks total |
 | --- | --- | --- |
-| Edit | `npm run test:mysql:quick` | Freshness, cheap reference checks, focused regressions and representative guard cases. Aim for 1.5 s warm. |
-| Standard | `npm run verify:mysql` | Build once, lint, strict types, Mocha, reference integrity, workload and fixture parity, guards, edge cases and focused regressions. Aim for 60 s. |
-| Exhaustive | `npm run verify:mysql:exhaustive` | Standard once, both differential groups, complete generated guard audit, all variants, route reports, refresh and failure controls. Use for infrastructure changes and before merge. |
+| First run after the session started | 5.59 s | 979 ms |
+| Warm 1 | 1.29 s | 967 ms |
+| Warm 2 | 1.31 s | 972 ms |
+| After `touch src/mysql-fast.ts` (rebuild) | 5.53 s | 978 ms |
 
-During edits use a focused rerun. Run exhaustive once at handoff this round. Report each level's actual coverage and elapsed time. Do not omit assertions to hit a timing goal.
+Standard, `npm run verify:mysql` (one run, 161.1 s wall, pool 1, all stages PASS). Per-stage seconds: build-release 4.2, build-peggy 3.8, lint 2.1, typecheck 0.3, mocha 10.0 (exclusive), types 33.4, both-builds 1.5, reference 2.8, workload-compare 2.9, edge-candidate 0.7, peggy-vs-release 20.4, guard-cases 0.3, guard-audit 46.0, guard-audit-selftest 0.8, corrections-release 0.3, corrections-peggy 0.3, compare-selftest 0.1, regressions 5.0, candidate-control 26.4. Standard is above the 60 s goal. The largest costs are the types stage (33 s) and the guard audit (46 s), and the brief forbids cutting assertions to reach the goal.
+
+Exhaustive, run once at handoff (2 CPUs, pool size 1, Node 24.22.1).
+
+- Wall time 908.6 s, log directory `bench-results/verify-2026-12-20T04-27-08-657Z`. Largest stages: difftest-b 281.7 s, difftest-a 197.6 s, difftest-refresh 133.0 s, semantics 109.6 s, guard-audit 45.8 s.
+- 29 of 30 stages passed. `difftest-b` failed on b81: a must-decline control expected `CHANGE column1 y INT AFTER column1` to be rejected, but Peggy rejected it only because of the `column1` lexing bug fixed in this branch. After updating that control, b81 passes and `node bench/difftests.mjs --group b` passes 72 of 72 (285.1 s). The full exhaustive command was not rerun after that edit, which changed only `difftest/b81.mts`.
+
+Known open items: MySQL 8.4 accepts `PREPARE s1 FROM 'SELECT 1 FROM t LIMIT ?'`, and the release parser rejects it. This is a grammar gap, so it is not covered by the guard cases.
+
+During edits use a focused rerun. Run exhaustive once at handoff. Do not omit assertions to hit a timing goal.

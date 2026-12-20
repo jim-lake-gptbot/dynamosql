@@ -1,0 +1,24 @@
+{
+  "suite": "dml-subquery",
+  "description": "subquery statements under UPDATE/INSERT/REPLACE/DELETE/SET whose batch7 route is peggy",
+  "frozenFrom": "ignored bench-results (fallback-classes/classes.json plus batch route reports) as of 2026-12-20",
+  "statements": [
+    "SET @sub = (SELECT 'q')",
+    "SET @result = (SELECT 42)",
+    "INSERT INTO ins_sub.dst (id, v, s) VALUES (1, (SELECT MAX(v) FROM ins_sub.src), NULL)",
+    "INSERT INTO ins_sub.dst (id, v, s) VALUES (2, (SELECT v FROM ins_sub.src WHERE id > 99), NULL)",
+    "INSERT INTO ins_sub.dst SET id = 3, v = (SELECT MIN(v) FROM ins_sub.src), s = NULL",
+    "INSERT INTO ins_sub.dst2 (id, v, s) VALUES (4, (SELECT v FROM ins_sub.src WHERE id = 1) * 2 + 1, (SELECT s FROM ins_sub.src2 WHERE id = 2))",
+    "INSERT INTO ins_sub.dst3 (id, v) VALUES (5, (SELECT COUNT(*) FROM ins_sub.src))",
+    "REPLACE INTO ins_sub.dst3 (id, v) VALUES (5, (SELECT SUM(v) FROM ins_sub.src))",
+    "INSERT INTO ins_sub_err.dst (id, v) VALUES (1, (SELECT v FROM ins_sub_err.src))",
+    "INSERT INTO colref_pk (id, a, b) VALUES (1, 2, (SELECT x FROM colref_src) + a)",
+    "UPDATE sub_mem.v SET c = 0 WHERE c = (SELECT MAX(c) FROM sub_mem.u)",
+    "DELETE FROM sub_mem.v WHERE c = (SELECT MIN(c) FROM sub_mem.u)",
+    "UPDATE upd_sub.m1 SET v = (SELECT MAX(v) FROM upd_sub.m2) WHERE id = 1",
+    "UPDATE upd_sub.m1 SET v = (SELECT v FROM upd_sub.m2 WHERE id > 99), s = NULL WHERE id = 2",
+    "UPDATE upd_sub.m1 SET v = (SELECT v FROM upd_sub.m3 WHERE id = 2) * 2 + 1, s = (SELECT s FROM upd_sub.m2 WHERE id = 1) WHERE id = 3",
+    "UPDATE upd_sub.m1 SET v = (SELECT COUNT(*) FROM upd_sub.m2) WHERE id > 0",
+    "UPDATE upd_sub_err.m1 SET v = (SELECT v FROM upd_sub_err.m2) WHERE id = 1"
+  ]
+}

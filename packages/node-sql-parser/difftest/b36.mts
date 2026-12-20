@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // TRIM differential check for increment B36 of the MySQL fast path.
 //
 // Generated calls cover TRIM(str), TRIM(remstr FROM str) and TRIM({BOTH|LEADING|TRAILING}
@@ -9,10 +8,10 @@ import { referenceParser } from './nested-projection.mts'
 //
 // For every input:
 //   - parse() and astify() on the candidate public Parser (build/mysql.mjs) must equal the
-//     frozen baseline (bench/baseline/mysql.mjs), including error name, message, location,
+//     reference (bench/reference/mysql.mjs), including error name, message, location,
 //     found and expected.
-//   - tryFast must return UNSUPPORTED whenever the baseline throws.
-//   - A handled tryFast result must deep-equal the baseline parse and astify, with key order
+//   - tryFast must return UNSUPPORTED whenever the reference throws.
+//   - A handled tryFast result must deep-equal the reference parse and astify, with key order
 //     and undefined-vs-missing preserved.
 // On every 4th input (a deterministic sample), it also runs success -> failure -> success on
 // one candidate Parser instance, and checks that mutating a returned object does not change
@@ -28,7 +27,8 @@ import { referenceParser } from './nested-projection.mts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { loadReference } from '../bench/select.mjs'
 import { mismatchWriter } from './mismatch-output.mts'
 import assert from 'node:assert/strict'
 
@@ -50,13 +50,11 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
   tryFast: (sql: string, opts?: unknown) => unknown
   UNSUPPORTED: symbol
 }
-const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
-  Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
-}
+const Parser = (await loadReference()) as new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = referenceParser(new Parser())
+const baseline = new Parser()
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
@@ -135,7 +133,7 @@ function compare(label: string, base: Outcome, cand: Outcome): Problem | null {
 }
 
 // TRIM forms checked against MySQL 8.4: TRIM(a) is valid, TRIM() and TRIM(a,b) are syntax errors (1064).
-// Each form must parse on both sides with the same result, and the baseline must agree with MySQL.
+// Each form must parse on both sides with the same result, and the reference must agree with MySQL.
 const TRIM_FORMS: Array<[string, boolean]> = [
   ['SELECT TRIM(a) FROM t', true],
   ['SELECT TRIM() FROM t', false],
@@ -286,7 +284,7 @@ const REQUIRED_CONTROLS = [
   'SELECT TRIM(LEADING FROM s) FROM t',
   'SELECT TRIM(TRAILING s FROM t) FROM t2',
 ]
-// Near misses. The baseline handles or rejects each one, and the fast path must not claim it wrongly.
+// Near misses. The reference handles or rejects each one, and the fast path must not claim it wrongly.
 const FIXED_BOUNDARY = [
   'SELECT TRIM(BOTHER FROM s) FROM t',
   'SELECT TRIM(LEADINGX FROM s) FROM t',

@@ -1,18 +1,18 @@
 {
   "schema": "node-sql-parser-reference/v1",
-  "sourceRevision": "8d70f9385455fe0cc653c260f3163ec4e19e08b1",
+  "sourceRevision": "431fed262a4f32843ac4ea54e7839bf6a4f6676a",
   "bundle": {
     "file": "mysql.mjs",
-    "sha256": "f54f24eeae34ada763831a57a861270d8878799cc4dd5a21ea8ee63ef8b0bc35",
-    "bytes": 1344783
+    "sha256": "6c5b49152bfcb33af110e20df3d4ce087c70f1943c8d02d38ce99af476c437ef",
+    "bytes": 1353189
   },
   "oracle": {
     "file": "oracle.jsonl.gz",
     "schema": "node-sql-parser-oracle/v1",
     "compression": "gzip level 9 (zlib, header mtime 0)",
-    "gzipSha256": "5743dabb809db791f46e5d7a5430060683b0a2f69696ac79f05e5ecec9ca1f35",
-    "gzipBytes": 530748,
-    "sha256": "9b27dd36eea688fb91b692cdfbf18b97347bc58d3bcde933e4418590271e6b98",
+    "gzipSha256": "9f1a40e1a1b504f612bb13eb00c1dc419880b69bdef4f605139b09141d52fa3c",
+    "gzipBytes": 530750,
+    "sha256": "16a5cae4bd49fd2887c5d7e4c26b751ea24c05796231d867ce5a532e129d899c",
     "bodySha256": "043fd3698a49bfe37229f69ac8413545570c980621b3eeadc30807c256dbf94c",
     "bytes": 21422734,
     "lines": 25610
@@ -32,14 +32,14 @@
   },
   "fixtures": {
     "file": "bench/fixture-manifest.json",
-    "identitySha256": "9a1afde6148c3fa1b8738d07fda21910d2944895812b9b83a28027e20c802e28",
+    "identitySha256": "de391469c31380a7bd15a1c0420b985c90f3f369c6e387c1fba1dd3faa4d328d",
     "referenceFile": "bench/reference/mysql.mjs",
-    "referenceSha256": "f54f24eeae34ada763831a57a861270d8878799cc4dd5a21ea8ee63ef8b0bc35",
-    "calls": 3603
+    "referenceSha256": "6c5b49152bfcb33af110e20df3d4ce087c70f1943c8d02d38ce99af476c437ef",
+    "calls": 3692
   },
   "grammar": {
     "entry": "pegjs/mysql.pegjs",
-    "expandedSha256": "dcd11b59799b8536356443f0be89fe3ebed5e345cecae3d761d0ebbdaa933439",
+    "expandedSha256": "9dafe62b891100cbe90ca3aa622d5876e152fc438a169bd9515b6d0f3236025f",
     "inputs": [
       {
         "path": "pegjs/common/comment.pegjs",
@@ -131,10 +131,10 @@
       },
       {
         "path": "pegjs/mysql.pegjs",
-        "sha256": "cbc00a0f1e08516566e45fe91935e1d3f91976e0ce8c029d2c9da9455528e5ff"
+        "sha256": "65609a963bd3f7e98e7c50a7a2e91eb00fa55504e60399e266b8530ae9288d9c"
       }
     ],
-    "inputsSha256": "ee9b527413c0697800faeac7c3a07e6b24006d63d68c6432ebcdc311126e2568"
+    "inputsSha256": "e592994c1aeab4b457c8d402791d89c55a595f96e09807a2acdeb6b10983742b"
   },
   "toolchain": {
     "node": "v24.22.1",

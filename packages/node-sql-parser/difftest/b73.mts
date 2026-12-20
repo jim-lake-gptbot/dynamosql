@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // LIKE and NOT LIKE with a literal-looking or operator-adjacent right operand. Generated inputs cover
 // numbers, signed numbers, hex and bit literals, typed literals, strings, columns, functions and
 // adjacent operators (+ - * / DIV MOD || & | ^), COLLATE, ESCAPE and AND, OR, in SELECT, WHERE,
@@ -41,7 +40,7 @@ interface ParserLike {
 const { Parser: BaseParser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
 // `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
-const baseline = referenceParser(orCorrected(new BaseParser()))
+const baseline = orCorrected(new BaseParser())
 assertOrAdapter(new BaseParser(), { database: 'mysql' })
 const candidate = new CandParser()
 

@@ -11,7 +11,7 @@ import { parseExpression } from './expressions'
 import type { DeclineInfo, Token } from './scanner'
 
 // INSERT and REPLACE for the subset:
-//   INSERT [LOW_PRIORITY | HIGH_PRIORITY | DELAYED | QUICK]* [IGNORE] [INTO] tbl
+//   INSERT [LOW_PRIORITY | HIGH_PRIORITY | DELAYED]* [IGNORE] [INTO] tbl
 //     [(col [, col]*)] VALUES row [, row]*  [ON DUPLICATE KEY UPDATE assignment [, assignment]*]
 //   INSERT [modifiers] [INTO] tbl SET assignment [, assignment]* [ON DUPLICATE KEY UPDATE ...]
 //   REPLACE [LOW_PRIORITY | DELAYED] [INTO] tbl [(col [, col]*)] VALUES row [, row]*
@@ -25,12 +25,16 @@ import type { DeclineInfo, Token } from './scanner'
 // combination outside the allowed prefixes, and ON DUPLICATE KEY UPDATE on REPLACE. Peggy throws
 // on a width mismatch, so the error must come from Peggy.
 
-const PRIORITY_WORDS: ReadonlySet<string> = new Set(['LOW_PRIORITY', 'HIGH_PRIORITY', 'DELAYED', 'QUICK'])
+// QUICK is not an INSERT modifier in MySQL 8.4 (1064), so it is absent here and declines.
+const PRIORITY_WORDS: ReadonlySet<string> = new Set(['LOW_PRIORITY', 'HIGH_PRIORITY', 'DELAYED'])
 
 // The prefixes the Insert_Replace type in types/mysql.d.ts allows for INSERT. Any other
 // modifier combination declines, because its output would fail the type guard.
 const ALLOWED_PREFIXES: ReadonlySet<string> = new Set([
-  '', 'ignore', 'into', 'ignore into', 'low_priority into', 'delayed into', 'low_priority', 'delayed',
+  '', 'ignore', 'into', 'ignore into',
+  'low_priority', 'low_priority ignore', 'low_priority into', 'low_priority ignore into',
+  'delayed', 'delayed ignore', 'delayed into', 'delayed ignore into',
+  'high_priority', 'high_priority ignore', 'high_priority into', 'high_priority ignore into',
 ])
 
 // REPLACE takes only LOW_PRIORITY or DELAYED, with or without INTO. Peggy throws on IGNORE,
@@ -320,10 +324,11 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
   if (!isReplace && !isWord(verb, 'INSERT')) return p.fail('not-insert', verb)
   p.index += 1
   const modifiers: string[] = []
-  for (;;) {
-    const token = p.current()
-    if (token?.kind !== 'word' || !PRIORITY_WORDS.has(token.upper)) break
-    modifiers.push(token.upper.toLowerCase())
+  // At most one priority keyword, before IGNORE. MySQL 8.4 rejects a second one and any priority
+  // after IGNORE (1064), so the fast path declines when a priority word appears in another place.
+  const first = p.current()
+  if (first?.kind === 'word' && PRIORITY_WORDS.has(first.upper)) {
+    modifiers.push(first.upper.toLowerCase())
     p.index += 1
   }
   if (!isReplace && isWord(p.current(), 'IGNORE')) {

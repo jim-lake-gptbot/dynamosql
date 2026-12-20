@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // LATERAL derived tables on the MySQL fast path (BENCH_TODO 4z). A LATERAL derived table is handled in a
 // top-level FROM, as the comma form `FROM t, LATERAL (SELECT ...) alias` or a JOIN operand
 // `[INNER|LEFT|RIGHT|CROSS] JOIN LATERAL (SELECT ...) alias [ON expr]`. Everything else declines.
@@ -49,7 +48,7 @@ const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href
 const { buildCorpusManifest } = (await import(pathToFileURL(path.join(PKG_DIR, 'bench/manifest.mjs')).href)) as {
   buildCorpusManifest: () => { inputs: { id: string, sql: string }[] }
 }
-const baseline = referenceParser(new BaseParser())
+const baseline = new BaseParser()
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [

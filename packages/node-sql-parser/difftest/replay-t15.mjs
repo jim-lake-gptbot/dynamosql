@@ -3,20 +3,17 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { diffValues, encodeValue } from '../bench/oracle.mjs'
-import { projectReference } from './nested-projection.mts'
+import { candidatePath, loadReference, loadRelease, referencePath } from '../bench/select.mjs'
 
-function hash(url) {
-  return createHash('sha256').update(readFileSync(url)).digest('hex')
+function hash(file) {
+  return createHash('sha256').update(readFileSync(file)).digest('hex')
 }
 
-const reference = new URL('../bench/baseline/mysql.mjs', import.meta.url)
-const candidate = new URL('../build/mysql.mjs', import.meta.url)
-const identity = JSON.parse(readFileSync(new URL('../bench/baseline/identity.json', import.meta.url), 'utf8'))
-if (hash(reference) !== identity.baseline.sha256) throw new Error('Unexpected frozen Peggy baseline SHA-256')
-const candidateHash = hash(candidate)
-if (candidateHash === identity.baseline.sha256) throw new Error('Candidate is the frozen reference. Rebuild before replay.')
-const { Parser: Peggy } = await import(reference.href)
-const { Parser: Candidate } = await import(candidate.href)
+const candidateFile = candidatePath()
+const candidateHash = hash(candidateFile)
+if (candidateHash === hash(referencePath())) throw new Error('Candidate is the reference Peggy bundle. Rebuild before replay.')
+const Peggy = await loadReference()
+const Candidate = await loadRelease()
 
 const cases = [
   "SELECT rank() over (partition by 'ab' order by b)",
@@ -84,7 +81,6 @@ for (const sql of cases) {
   const failures = {}
   for (const method of ['parse', 'astify']) {
     const expected = outcome(Peggy, method, sql)
-    if (expected.ok) expected.result = projectReference(method, expected.result)
     const actual = outcome(Candidate, method, sql)
     const diff = mismatch(expected, actual)
     if (diff !== null) {

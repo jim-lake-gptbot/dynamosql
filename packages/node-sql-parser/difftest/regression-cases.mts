@@ -3,7 +3,7 @@
 // The old files are not restored. Their statements are listed inline here.
 //
 // For each case:
-//   - If the frozen Peggy reference (bench/baseline/mysql.mjs) throws, the fast path must return
+//   - If the Peggy reference (bench/reference/mysql.mjs) throws, the fast path must return
 //     UNSUPPORTED.
 //   - If Peggy parses, a handled fast result must deep-equal Peggy's parse() and astify() output,
 //     with key order and undefined-vs-missing preserved.
@@ -12,7 +12,6 @@
 // Usage (from the package dir):
 //   node --import tsx difftest/regression-cases.mts
 
-import { projectReference } from './nested-projection.mts'
 import { BASELINE_BUILD, buildFastBundle } from './build-candidate.mts'
 
 interface Case {
@@ -62,8 +61,8 @@ for (const { origin, sql } of CASES) {
   let peggyAstify: unknown
   let peggyOk = true
   try {
-    peggyParse = projectReference('parse', baseline.parse(sql, PARSE_OPTS))
-    peggyAstify = projectReference('astify', baseline.astify(sql, PARSE_OPTS))
+    peggyParse = baseline.parse(sql, PARSE_OPTS)
+    peggyAstify = baseline.astify(sql, PARSE_OPTS)
   } catch {
     peggyOk = false
   }

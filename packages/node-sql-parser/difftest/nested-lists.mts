@@ -1,19 +1,19 @@
 // Regression checks for removing tableList/columnList from nested query wrappers.
 // The candidate (build/mysql.mjs) must omit the keys on nested wrappers and keep the outer lists.
-// The Peggy reference (bench/baseline/mysql.mjs) is wrapped with referenceParser, which projects
-// its nested wrappers. The candidate is never projected.
-// The error checks compare against the same committed Peggy reference (bench/baseline/mysql.mjs).
+// The reference (bench/reference/mysql.mjs) and the candidate are compared raw, with no projection.
+// The error checks compare against the same reference.
 // Usage (from the package dir): node --import tsx difftest/nested-lists.mts
 // Exit 1 on any failure.
 
 import assert from 'node:assert/strict'
-import { Parser as Candidate } from '../build/mysql.mjs'
-import { Parser as Peggy } from '../bench/baseline/mysql.mjs'
-import { referenceParser } from './nested-projection.mts'
+import { loadReference, loadRelease } from '../bench/select.mjs'
+
+const Peggy = await loadReference()
+const Candidate = await loadRelease()
 
 const candidate = new Candidate()
-const reference = referenceParser(new Peggy())
-const peggy = new Peggy()
+const reference = new Peggy()
+const peggy = reference
 
 const OPT = { database: 'MySQL' }
 const NO_TRIM = { database: 'MySQL', trimQuery: false }
@@ -175,7 +175,7 @@ for (const sql of BAD) {
     assert.equal((got as { ok: boolean }).ok, false)
     assert.deepStrictEqual(got, want)
     const expected = (want as { expected: unknown[] }).expected
-    assert.equal(Array.isArray(expected) && expected.length === 150, true, `expected 150 ordered expectations, got ${Array.isArray(expected) ? expected.length : 'none'}`)
+    assert.equal(Array.isArray(expected) && expected.length === 135, true, `expected 135 ordered expectations, got ${Array.isArray(expected) ? expected.length : 'none'}`)
   })
 }
 

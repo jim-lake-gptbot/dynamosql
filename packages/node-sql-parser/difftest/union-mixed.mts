@@ -2,8 +2,8 @@
 // `(SELECT ...) UNION [ALL|DISTINCT] SELECT ...`, with the trailing ORDER BY and LIMIT on the last branch.
 // Run from the package dir: node --import tsx difftest/union-mixed.mts
 //
-// Each input runs on the candidate build (build/mysql.mjs) and on the frozen Peggy reference
-// (bench/baseline/mysql.mjs), through astify() and parse(). Every result is compared with
+// Each input runs on the candidate build (build/mysql.mjs) and on the Peggy reference
+// (bench/reference/mysql.mjs), through astify() and parse(). Every result is compared with
 // deepStrictEqual, including tableList and columnList on parse().
 // - If Peggy throws, the candidate must throw the same error name and message (first 200 chars).
 // - Moved cases must take the fast route with the trap on (assertFastOnly).
@@ -12,7 +12,6 @@ import assert from 'node:assert/strict'
 import { CANDIDATE_BUILD, BASELINE_BUILD } from './build-candidate.mts'
 import { assertFastOnly, run } from './fast-only.mts'
 import { pathToFileURL } from 'node:url'
-import { projectReference } from './nested-projection.mts'
 
 interface ParserLike {
   astify(sql: string, opt?: unknown): unknown
@@ -56,9 +55,7 @@ function compareMoved(sql: string): void {
 }
 
 // Rejected or unmoved cases: candidate must match Peggy's error name and message, or both must parse.
-// With `projected`, a successful Peggy result is compared after removing the nested subquery
-// tableList/columnList wrappers (the approved nested-lists difference). Errors are never projected.
-function compareAny(sql: string, projected = false): void {
+function compareAny(sql: string): void {
   const reference = new Reference()
   const candidate = new Candidate()
   for (const { label, opt } of OPTIONS) {
@@ -74,7 +71,7 @@ function compareAny(sql: string, projected = false): void {
         }
       } else {
         assert.equal(actual.ok, true, `candidate threw, Peggy parses: ${where}`)
-        const want = projected ? projectReference(api, expected.value) : expected.value
+        const want = expected.value
         if (actual.ok) assert.deepStrictEqual(actual.value, want, `result differs from Peggy: ${where}`)
       }
       checks += 1
@@ -109,8 +106,8 @@ const NEIGHBOR_SQL = [
   '(SELECT id FROM ua ORDER BY id LIMIT 2) UNION SELECT a.id FROM ub a',
 ]
 // Coverage of the parseParenBareUnion declines (union-subquery, union-derived, union-odbc,
-// union-qualifier, union-json-table). MySQL 8.4 accepts each. Two contain a nested select, so they
-// are compared through the nested-lists projection.
+// union-qualifier, union-json-table). MySQL 8.4 accepts each. Two contain a nested select, and
+// they are compared raw like the rest.
 const COVERAGE_NEIGHBOR_SQL = [
   '(SELECT a FROM t) UNION SELECT b FROM u WHERE b IN (SELECT c FROM w)',
   '(SELECT a FROM t) UNION SELECT b FROM (SELECT 1 AS b) AS d',
@@ -124,7 +121,7 @@ for (const sql of [...NEIGHBOR_SQL, ...COVERAGE_NEIGHBOR_SQL]) {
     assert.equal(outcome.kind, 'trap', `neighbor must still decline to Peggy: ${api} ${sql}`)
     checks += 1
   }
-  compareAny(sql, COVERAGE_NEIGHBOR_SQL.includes(sql))
+  compareAny(sql)
 }
 
 // Malformed and edge inputs around the moved shape. Errors must equal Peggy's.

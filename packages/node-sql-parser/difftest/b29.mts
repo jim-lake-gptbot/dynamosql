@@ -1,17 +1,16 @@
-import { referenceParser } from './nested-projection.mts'
 // Generic function-call differential for increment B29 of the MySQL fast path.
 //
 // Names added to SIMPLE_FUNCTIONS (ADDED) and names left out on purpose (EXCLUDED, with the reason
-// each one is out). Excluded names must still match the baseline, which means the fast path declines
+// each one is out). Excluded names must still match the reference, which means the fast path declines
 // them. Every name runs through SELECT list, WHERE, ORDER BY, GROUP BY, HAVING, INSERT VALUES and
 // UPDATE SET, with 0 to 4 arguments, nested calls, casing, whitespace and comments between the name
 // and "(", and near misses (missing paren, trailing comma, bare name, NAME$, NAME1, NAME_, unclosed).
 //
 // For every input:
 //   - parse() and astify() on the candidate public Parser (build/mysql.mjs) must equal the frozen
-//     baseline (bench/baseline/mysql.mjs), including error name, message, location, found and expected.
-//   - tryFast must return UNSUPPORTED whenever the baseline throws.
-//   - A handled tryFast result must deep-equal the baseline parse and astify, with key order and
+//     baseline (bench/reference/mysql.mjs), including error name, message, location, found and expected.
+//   - tryFast must return UNSUPPORTED whenever the reference throws.
+//   - A handled tryFast result must deep-equal the reference parse and astify, with key order and
 //     undefined-vs-missing preserved.
 // Every 4th input also runs success -> failure -> success on one candidate Parser instance, and checks
 // that mutating a returned object does not change a later parse.
@@ -25,7 +24,8 @@ import { referenceParser } from './nested-projection.mts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { loadReference } from '../bench/select.mjs'
 import { mismatchWriter } from './mismatch-output.mts'
 import assert from 'node:assert/strict'
 
@@ -42,7 +42,7 @@ if (!Number.isInteger(SEED)) {
 }
 console.log(`seed: ${SEED}`)
 
-// Names added to SIMPLE_FUNCTIONS in this increment. Each one was probed against the baseline for the
+// Names added to SIMPLE_FUNCTIONS in this increment. Each one was probed against the reference for the
 // generic node shape: {type:'function', name:{name:[{type:'default', value:<spelling>}]}, args:{type:'expr_list'}, over:null}.
 const ADDED = [
   'TIME', 'FORMAT_BYTES', 'STATEMENT_DIGEST_TEXT', 'TO_BASE64', 'QUOTE', 'SOUNDEX', 'YEARWEEK', 'MAKE_SET',
@@ -58,7 +58,7 @@ const ADDED = [
 // Already in SIMPLE_FUNCTIONS before this increment. They are tested as well, but are not counted as added.
 const PRE_EXISTING = ['FIELD', 'ELT', 'INET_ATON', 'JSON_SCHEMA_VALID']
 
-// Names left out, with the reason. Each one must still match the baseline (decline or equal).
+// Names left out, with the reason. Each one must still match the reference (decline or equal).
 const EXCLUDED: Record<string, string> = {
   TRIM: 'own Peggy rule', POSITION: 'own Peggy rule', CONVERT: 'own Peggy rule', EXTRACT: 'own Peggy rule',
   TIMESTAMPDIFF: 'own Peggy rule', TIMESTAMPADD: 'own Peggy rule (requires unit argument form)',
@@ -82,13 +82,11 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
   tryFast: (sql: string, opts?: unknown) => unknown
   UNSUPPORTED: symbol
 }
-const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
-  Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
-}
+const Parser = (await loadReference()) as new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = referenceParser(new Parser())
+const baseline = new Parser()
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
@@ -161,7 +159,7 @@ function compare(label: string, base: Outcome, cand: Outcome): Problem | null {
 }
 
 // TRIM forms checked against MySQL 8.4: TRIM(a) is valid, TRIM() and TRIM(a,b) are syntax errors (1064).
-// Each form must parse on both sides with the same result, and the baseline must agree with MySQL.
+// Each form must parse on both sides with the same result, and the reference must agree with MySQL.
 const TRIM_FORMS: Array<[string, boolean]> = [
   ['SELECT TRIM(a) FROM t', true],
   ['SELECT TRIM() FROM t', false],
@@ -277,7 +275,7 @@ function makeCall(name: string): string {
   return `${casify(name)}${pick(WS)}(${args.join(pick([', ', ',', ' , ']))})`
 }
 
-// Near misses. Each one should decline or match the baseline, never be wrongly handled.
+// Near misses. Each one should decline or match the reference, never be wrongly handled.
 function makeNearMiss(name: string): string {
   const shape = pick(['no-close', 'trailing-comma', 'bare', 'dollar', 'digit', 'underscore', 'double-paren', 'missing-open', 'nested-open'])
   const n = casify(name)

@@ -1,14 +1,13 @@
-import { referenceParser } from './nested-projection.mts'
 // Regression replay for increment B26 of the MySQL fast path. Replays every
 // difftest/regressions/b26-*.json case.
 //
 // For each case:
 //   - parse() and astify() on the candidate public Parser (build/mysql.mjs) must
-//     deep-equal the frozen baseline (bench/baseline/mysql.mjs), with key order and
+//     deep-equal the reference (bench/reference/mysql.mjs), with key order and
 //     undefined-vs-missing preserved.
-//   - When the baseline throws, the candidate must throw with the same name, message,
+//   - When the reference throws, the candidate must throw with the same name, message,
 //     location, found, and expected.
-//   - tryFast must return UNSUPPORTED whenever the baseline throws.
+//   - tryFast must return UNSUPPORTED whenever the reference throws.
 // Exits non-zero on any mismatch and prints the SQL and both outputs.
 //
 // Usage (from the package dir):
@@ -17,7 +16,8 @@ import { referenceParser } from './nested-projection.mts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { loadReference } from '../bench/select.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REGRESSIONS = path.join(HERE, 'regressions')
@@ -27,13 +27,11 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
   tryFast: (sql: string, opts?: unknown) => unknown
   UNSUPPORTED: symbol
 }
-const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
-  Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
-}
+const Parser = (await loadReference()) as new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = referenceParser(new Parser())
+const baseline = new Parser()
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
 const candOpts = { includeLocations: false }

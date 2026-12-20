@@ -1,4 +1,3 @@
-import { projectReference } from './nested-projection.mts'
 // Differential check for hex and bit literals (0x41, X'41', 0b1010, b'1010' and their negated forms)
 // and for CAST(expr AS DATETIME(n)) and CAST(expr AS JSON), added to the MySQL fast path. Each form
 // is checked in a select list, WHERE, function arguments, INSERT VALUES, CTAS and arithmetic.
@@ -16,7 +15,8 @@ import { projectReference } from './nested-projection.mts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { loadReference } from '../bench/select.mjs'
 import { isSelect, isCreate, isDropDatabase } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
 import { mismatchWriter } from './mismatch-output.mts'
@@ -30,17 +30,15 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
   tryFast: (sql: string, opts?: unknown, diag?: { reason?: string, token?: string | null }) => unknown
   UNSUPPORTED: symbol
 }
-const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
-  Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
-}
+const Parser = (await loadReference()) as new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any }
 }
 const baseline = new Parser()
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
-const peggyParse = (sql: string) => projectReference('parse', baseline.parse(sql, PARSE_OPTS))
-const peggyAstify = (sql: string) => projectReference('astify', baseline.astify(sql, PARSE_OPTS))
+const peggyParse = (sql: string) => baseline.parse(sql, PARSE_OPTS)
+const peggyAstify = (sql: string) => baseline.astify(sql, PARSE_OPTS)
 const candOpts = { includeLocations: false }
 
 function encode(value: any): string {
@@ -150,7 +148,7 @@ function checkMutation(sql: string): string[] {
   return out
 }
 
-// Literal forms. Valid ones are followed by near misses that the baseline accepts but MySQL 8.4
+// Literal forms. Valid ones are followed by near misses that the reference accepts but MySQL 8.4
 // rejects or reads differently (X'4', X'GG', b'102', 0x, 0xZ, 0b, 0b2, 0x4G, 0x41.5).
 const LITERALS: string[] = [
   '0xFF', '0xff', '0XFF', '0x00112233', '0x0', '0x41abc', '0x4142', '0xAbCd',
@@ -248,7 +246,8 @@ for (let i = shuffled.length - 1; i > 0; i -= 1) {
   ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
 }
 const sampled = shuffled.slice(0, Math.min(SAMPLE_TARGET, shuffled.length))
-const inputs = [...new Set([...FIXED, ...sampled])]
+export const inputs = [...new Set([...FIXED, ...sampled])]
+if (import.meta.main) {
 
 let handled = 0
 let fellBack = 0
@@ -288,3 +287,4 @@ for (const f of failures.slice(0, 20)) {
   for (const m of f.messages) console.log(`    ${m}`)
 }
 process.exit(failures.length > 0 || guardViolations > 0 ? 1 : 0)
+}

@@ -189,7 +189,55 @@ function bundleCheck() {
     ],
     { encoding: 'utf8', timeout: 60000 }
   );
-  return { ok: result.status === 0, output: `${result.stdout}${result.stderr}`.trim() };
+  const output = `${result.stdout}${result.stderr}`.trim();
+  const problems = output.split('\n').filter((line) => line.startsWith('FAIL:')).map((line) => line.slice(5).trim());
+  return { ok: result.status === 0, output, problems };
+}
+
+// The ESM bundle is what gets installed, so it is checked at the point of staging, not only the CommonJS build.
+// The scan is the same one bundleCheck runs. The ESM map must also describe the same Peggy-only modules as the
+// CommonJS map from the same build, and the bundle must point at that map.
+export function esmProblems({ bundle: stagedBundle, mapPath, cjsMapPath }) {
+  const problems = [];
+  const scan = spawnSync(process.execPath, [path.join(BENCH_DIR, 'peggy-build-check.mjs'), stagedBundle, mapPath], {
+    encoding: 'utf8',
+    timeout: 60000,
+  });
+  if (scan.status !== 0) {
+    const failures = `${scan.stdout}${scan.stderr}`.split('\n').filter((line) => line.startsWith('FAIL:'));
+    problems.push(`staged ${BUNDLE_FILE} fails the fast-parser scan (${failures.join('; ') || `exit ${scan.status}`})`);
+  }
+  const text = readFileSync(stagedBundle, 'utf8');
+  if (!/\n\/\/# sourceMappingURL=mysql\.mjs\.map\s*$/.test(text)) {
+    problems.push(`staged ${BUNDLE_FILE} does not end with sourceMappingURL=mysql.mjs.map`);
+  }
+  const cjsMap = readJson(cjsMapPath);
+  const esmMap = readJson(mapPath);
+  if (esmMap.file !== BUNDLE_FILE) problems.push(`ESM map names file ${esmMap.file}, expected ${BUNDLE_FILE}`);
+  if (JSON.stringify(esmMap.sources) !== JSON.stringify(cjsMap.sources)) {
+    problems.push(`ESM map lists ${esmMap.sources?.length} sources, the CommonJS map lists ${cjsMap.sources?.length}`);
+  }
+  if (JSON.stringify(esmMap.sourcesContent) !== JSON.stringify(cjsMap.sourcesContent)) {
+    problems.push('ESM map sourcesContent differs from the CommonJS map');
+  }
+  return { ok: problems.length === 0, problems, mapSha256: sha256File(mapPath) };
+}
+
+function esmCheck(stagedBundle) {
+  return esmProblems({
+    bundle: stagedBundle,
+    mapPath: path.join(PEGGY_BUILD_DIR, 'mysql.mjs.map'),
+    cjsMapPath: path.join(PEGGY_BUILD_DIR, 'mysql.js.map'),
+  });
+}
+
+// Combines the CommonJS scan with the ESM check on the staged artifact. Both must pass.
+function stagedCheck(staged) {
+  const cjs = bundleCheck();
+  const problems = [];
+  if (!cjs.ok) problems.push('CommonJS peggy bundle fails the fast-parser scan (see the peggy-build-check output)');
+  problems.push(...staged.esm.problems);
+  return { ok: cjs.ok && staged.esm.ok, problems };
 }
 
 function buildIdentity({ bundleBytes, plain, gz, manifest, counts, fixture }) {
@@ -243,7 +291,15 @@ async function stage(manifest) {
     fixtures: path.join(STAGING_DIR, 'fixture-manifest.json'),
     identity: path.join(STAGING_DIR, IDENTITY_FILE),
   };
+  // Checked before the sweep, so a bad ESM artifact is refused without spending time on outcomes.
+  const source = esmCheck(PEGGY_BUNDLE);
+  if (!source.ok) fail(`${rel(PEGGY_BUNDLE)} is not a Peggy-only ESM bundle: ${source.problems.join('; ')}. Nothing was changed.`);
   copyFileSync(PEGGY_BUNDLE, files.bundle);
+  if (sha256File(files.bundle) !== sha256File(PEGGY_BUNDLE)) {
+    fail(`staged ${BUNDLE_FILE} bytes differ from ${rel(PEGGY_BUNDLE)} after the copy. Nothing was changed.`);
+  }
+  const esm = esmCheck(files.bundle);
+  if (!esm.ok) fail(`staged ${BUNDLE_FILE} is not a Peggy-only ESM bundle: ${esm.problems.join('; ')}. Nothing was changed.`);
   const { counts, plain } = await sweep(files.bundle, manifest, path.join(STAGING_DIR, 'oracle.jsonl'));
   const gz = gzipSync(plain, { level: 9 });
   writeFileSync(files.oracle, gz);
@@ -251,17 +307,47 @@ async function stage(manifest) {
   writeFileSync(files.fixtures, `${JSON.stringify(fixtureManifestBody(fixture), null, 2)}\n`);
   const identity = buildIdentity({ bundleBytes: readFileSync(files.bundle), plain, gz, manifest, counts, fixture });
   writeFileSync(files.identity, identityText(identity));
-  return { identity, plain, fixture, files };
+  return { identity, plain, fixture, files, esm };
 }
 
-// Reads the installed set. Returns null when any of the files the comparison needs is missing.
-function readInstalled() {
-  const identityPath = path.join(INSTALL_DIR, IDENTITY_FILE);
-  const oraclePath = path.join(INSTALL_DIR, ORACLE_FILE);
-  if (![identityPath, oraclePath, FIXTURE_FILE].every((file) => existsSync(file))) return null;
+// Reports which of the four installed files exist. 'none' is a first install, 'all' is a complete reference, and
+// 'partial' is any other subset. A partial set has no trustworthy baseline, so write and preview refuse it.
+export function installState({ dir, fixturePath }) {
+  const files = [
+    [BUNDLE_FILE, path.join(dir, BUNDLE_FILE)],
+    [ORACLE_FILE, path.join(dir, ORACLE_FILE)],
+    ['fixture manifest', fixturePath],
+    [IDENTITY_FILE, path.join(dir, IDENTITY_FILE)],
+  ];
+  const present = files.filter(([, file]) => existsSync(file)).map(([label]) => label);
+  const missing = files.filter(([, file]) => !existsSync(file)).map(([, file]) => rel(file));
+  let state = 'partial';
+  if (present.length === 0) state = 'none';
+  else if (missing.length === 0) state = 'all';
+  return { state, present, missing };
+}
+
+function partialMessage(install) {
+  return (
+    `the installed reference in ${rel(INSTALL_DIR)} is partial (missing ${install.missing.join(', ')}; ` +
+    `present ${install.present.join(', ')}). Restore the missing files, or remove the remaining ones to start a ` +
+    'first install.'
+  );
+}
+
+// Refuses a partial installed set before anything is staged or written.
+function requireWholeInstall() {
+  const install = installState({ dir: INSTALL_DIR, fixturePath: FIXTURE_FILE });
+  if (install.state === 'partial') fail(`${partialMessage(install)} Nothing was changed.`);
+  return install;
+}
+
+// Reads the installed set. Returns null for a first install (no installed files). Refuses a partial set.
+function readInstalled(install) {
+  if (install.state === 'none') return null;
   return {
-    identity: readJson(identityPath),
-    plain: gunzipSync(readFileSync(oraclePath)),
+    identity: readJson(path.join(INSTALL_DIR, IDENTITY_FILE)),
+    plain: gunzipSync(readFileSync(path.join(INSTALL_DIR, ORACLE_FILE))),
     fixture: readJson(FIXTURE_FILE),
   };
 }
@@ -374,7 +460,7 @@ function printChanges(review, drift) {
 function assessStaged({ check, installed, staged, manifest }) {
   const hard = [];
   const changes = [];
-  if (!check.ok) hard.push('bundle check failed (see the peggy-build-check output)');
+  if (!check.ok) hard.push(`bundle check failed: ${check.problems.join('; ')}`);
   let review = null;
   let drift = { inputs: [], expectations: [] };
   if (installed) {
@@ -529,19 +615,21 @@ async function stagedValidationMessage(staged, manifest) {
 
 async function preview() {
   const manifest = currentManifest();
+  const install = requireWholeInstall();
   const staged = await stage(manifest);
-  const check = bundleCheck();
+  const check = stagedCheck(staged);
   const { identity } = staged;
   console.log(`staged in ${rel(STAGING_DIR)}`);
   console.log(`  bundle sha256        ${identity.bundle.sha256}  (${identity.bundle.bytes} bytes)`);
   console.log(`  oracle gzip sha256   ${identity.oracle.gzipSha256}  (${identity.oracle.gzipBytes} bytes)`);
   console.log(`  fixture identity     ${identity.fixtures.identitySha256} (reference ${identity.fixtures.referenceSha256})`);
   console.log(`  cases ${fmt(identity.counts.cases)}, success ${fmt(identity.counts.success)}, rejections ${fmt(identity.counts.rejections)}`);
-  console.log(`  bundle check: ${check.ok ? 'OK' : 'FAIL'}`);
+  console.log(`  bundle check: ${check.ok ? 'OK' : `FAIL (${check.problems.join('; ')})`}`);
+  console.log(`  ESM artifact and map: ${staged.esm.ok ? 'OK' : `FAIL (${staged.esm.problems.join('; ')})`} (map sha256 ${staged.esm.mapSha256})`);
   const stagedProblem = await stagedValidationMessage(staged, manifest);
   console.log(`  staged set validates: ${stagedProblem === null ? 'yes' : `NO (${stagedProblem})`}`);
 
-  const installed = readInstalled();
+  const installed = readInstalled(install);
   if (!installed) {
     console.log(`\nno complete installed reference in ${rel(INSTALL_DIR)} and ${rel(FIXTURE_FILE)}; nothing to compare`);
   } else {
@@ -614,9 +702,10 @@ function installSet(stagedFiles) {
 
 async function write({ acceptChanges }) {
   const manifest = currentManifest();
+  const install = requireWholeInstall();
   const staged = await stage(manifest);
-  const check = bundleCheck();
-  const installed = readInstalled();
+  const check = stagedCheck(staged);
+  const installed = readInstalled(install);
   const gate = assessStaged({ check, installed, staged, manifest });
   if (gate.hard.length > 0) fail(`not writing ${rel(INSTALL_DIR)}: ${gate.hard.join('; ')}. Nothing was changed.`);
   if (gate.changes.length > 0 && !acceptChanges) {

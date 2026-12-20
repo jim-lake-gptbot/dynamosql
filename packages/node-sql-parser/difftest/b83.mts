@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // Differential test for a column alias list on a sole derived FROM item: `FROM (SELECT ...) [AS] alias(c1, ..., cn)`.
 //
 // Frozen Peggy keeps the list as `column_aliases` on the derived from item and takes the names as typed. It does not
@@ -49,7 +48,7 @@ interface ParserLike {
 }
 const { Parser: BaseParser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = referenceParser(new BaseParser())
+const baseline = new BaseParser()
 const candidate = new CandParser()
 
 const OPTION_SETS: { name: string, opts: Record<string, unknown> }[] = [

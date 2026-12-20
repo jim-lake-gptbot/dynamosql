@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // LIKE and NOT LIKE differential check for increment B28 of the MySQL fast path.
 //
 // Patterns are single-quoted or double-quoted literals, in SELECT WHERE, SELECT list, and
@@ -8,10 +7,10 @@ import { referenceParser } from './nested-projection.mts'
 //
 // For every input:
 //   - parse() and astify() on the candidate public Parser (build/mysql.mjs) must equal the
-//     frozen baseline (bench/baseline/mysql.mjs), including error name, message, location,
+//     reference (bench/reference/mysql.mjs), including error name, message, location,
 //     found and expected.
-//   - tryFast must return UNSUPPORTED whenever the baseline throws.
-//   - A handled tryFast result must deep-equal the baseline parse and astify, with key order
+//   - tryFast must return UNSUPPORTED whenever the reference throws.
+//   - A handled tryFast result must deep-equal the reference parse and astify, with key order
 //     and undefined-vs-missing preserved.
 // On every 4th input (a deterministic sample), it also runs success -> failure -> success on
 // one candidate Parser instance, and checks that mutating a returned object does not change
@@ -27,7 +26,8 @@ import { referenceParser } from './nested-projection.mts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { loadReference } from '../bench/select.mjs'
 import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -48,13 +48,11 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
   tryFast: (sql: string, opts?: unknown) => unknown
   UNSUPPORTED: symbol
 }
-const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
-  Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
-}
+const Parser = (await loadReference()) as new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = referenceParser(new Parser())
+const baseline = new Parser()
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
@@ -318,7 +316,7 @@ const REQUIRED_CONTROLS = [
   'SHOW COLUMNS FROM t LIKE "p%"',
   'SELECT a FROM t WHERE id LIKE ""',
 ]
-// Near misses the baseline handles or rejects, and the fast path must not claim wrongly.
+// Near misses the reference handles or rejects, and the fast path must not claim wrongly.
 const FIXED_BOUNDARY = [
   'SELECT a FROM t WHERE id LIKE "a" "b"',
   'SELECT a FROM t WHERE id LIKE "a" \'b\'',

@@ -1,4 +1,3 @@
-import { projectReference } from './nested-projection.mts'
 // Differential check for increment B1 of the MySQL fast path: lexical and column
 // coverage for SELECT without FROM (backtick and double-quoted names, string escapes,
 // comments, trailing semicolons, column refs, qualified names, star items).
@@ -20,7 +19,8 @@ import { projectReference } from './nested-projection.mts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { BASELINE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { buildFastBundle } from './build-candidate.mts'
+import { loadReference } from '../bench/select.mjs'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
 import { recordTypesIssue, typesIssueTotals, writeTypesIssues } from './types-issue.mts'
@@ -35,13 +35,11 @@ const { tryFast, UNSUPPORTED } = (await import(CAND_BUNDLE)) as {
   tryFast: (sql: string, opts?: unknown, diag?: Record<string, unknown>) => unknown
   UNSUPPORTED: symbol
 }
-const { Parser } = (await import(BASELINE_BUILD)) as {
-  Parser: new () => { parse(sql: string, opts?: unknown): { ast: unknown, tableList: string[], columnList: string[] } } & Record<string, any>
-}
+const Parser = (await loadReference()) as new () => { parse(sql: string, opts?: unknown): { ast: unknown, tableList: string[], columnList: string[] } } & Record<string, any>
 const baseline = new Parser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
-const peggyParse = (sql: string) => projectReference('parse', baseline.parse(sql, PARSE_OPTS))
-const peggyAstify = (sql: string) => projectReference('astify', baseline.astify(sql, PARSE_OPTS))
+const peggyParse = (sql: string) => baseline.parse(sql, PARSE_OPTS)
+const peggyAstify = (sql: string) => baseline.astify(sql, PARSE_OPTS)
 // The fast path accepts only { includeLocations: false }. Its results are compared with Peggy
 // run under PARSE_OPTS, so the fast path never sees database or trimQuery.
 const candOpts = { includeLocations: false }
@@ -207,7 +205,8 @@ function generate(count: number): string[] {
 }
 
 const GENERATED = generate(4000)
-const inputs = [...new Set([...FIXED, ...GENERATED])]
+export const inputs = [...new Set([...FIXED, ...GENERATED])]
+if (import.meta.main) {
 
 const failures: { sql: string, messages: string[] }[] = []
 let handled = 0
@@ -257,3 +256,4 @@ console.log(`types-issue cases:   ${issues.cases} (Peggy output fails the guard;
 console.log(`types-issue shapes:  ${issues.shapes} distinct`)
 writeTypesIssues()
 process.exit(failures.length > 0 || guardViolations > 0 ? 1 : 0)
+}

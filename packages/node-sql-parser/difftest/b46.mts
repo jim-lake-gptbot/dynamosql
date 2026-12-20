@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // JSON_ARRAYAGG, JSON_OBJECTAGG, BIT_OR, BIT_AND and BIT_XOR, with an optional OVER clause, for
 // increment B46 of the MySQL fast path.
 //
@@ -50,7 +49,7 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
 type ParserLike = { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = referenceParser(new Parser())
+const baseline = new Parser()
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }

@@ -1,0 +1,32 @@
+{
+  "suite": "windows-functions",
+  "description": "named window and session-function statements whose classes route is peggy",
+  "frozenFrom": "ignored bench-results (fallback-classes/classes.json plus batch route reports) as of 2026-12-20",
+  "statements": [
+    "CREATE TEMPORARY TABLE c_sess AS SELECT DATABASE() AS z1, SCHEMA() AS z2, COLLATION('abc') AS z3, COERCIBILITY('abc') AS z4, COLLATION(1) AS z5, COERCIBILITY(1) AS z6, COERCIBILITY(NULL) AS z7, COLLATION(CAST('a' AS CHAR)) AS z8, COERCIBILITY(USER()) AS z9, COLLATION(DATABASE()) AS z10, COLLATION(1.5) AS z11, COLLATION(CAST('2020-01-01' AS DATE)) AS z12, COERCIBILITY(CAST('2020-01-01' AS DATE)) AS z13",
+    "CREATE TEMPORARY TABLE c_sess_user AS SELECT USER() AS u1, CURRENT_USER() AS u2, SESSION_USER() AS u3, SYSTEM_USER() AS u4",
+    "SELECT COLLATION(CONCAT(g, USER())) c1, COERCIBILITY(CONCAT(g, USER())) d FROM collation_charset_mix.c LIMIT 1",
+    "SELECT COLLATION(CONCAT(USER(), 'é')) c1, COERCIBILITY(CONCAT(USER(), 'é')) d",
+    "SELECT COLLATION(USER()) AS a, COERCIBILITY(USER()) AS b",
+    "SELECT COLLATION(CURRENT_USER()) AS a, COERCIBILITY(CURRENT_USER()) AS b",
+    "SELECT COLLATION(SESSION_USER()) AS a, COERCIBILITY(SESSION_USER()) AS b",
+    "SELECT COLLATION(SYSTEM_USER()) AS a, COERCIBILITY(SYSTEM_USER()) AS b",
+    "SELECT LENGTH(USER()) > 0 AS user_test",
+    "SELECT LENGTH(CURRENT_USER()) > 0 AS current_user_test",
+    "SELECT LENGTH(SESSION_USER()) > 0 AS session_user_test",
+    "SELECT LENGTH(SYSTEM_USER()) > 0 AS system_user_test",
+    "CREATE TEMPORARY TABLE utf8mb3_ctas AS SELECT USER() AS u, DATABASE() AS db, VERSION() AS v, CHARSET('a') AS cs, COLLATION('a') AS co, N'x' AS nx",
+    "SELECT id, SUM(v) OVER w AS s FROM win_named.wn_t WINDOW w AS (ORDER BY id) ORDER BY id",
+    "SELECT id, SUM(v) OVER w AS s FROM win_named.wn_t WINDOW w AS (PARTITION BY grp ORDER BY id) ORDER BY id",
+    "SELECT id, ROW_NUMBER() OVER w AS r FROM win_named.wn_t WINDOW w AS (PARTITION BY grp ORDER BY v) ORDER BY id",
+    "SELECT id, RANK() OVER w AS r FROM win_named.wn_t WINDOW w AS (ORDER BY grp) ORDER BY id",
+    "SELECT id, SUM(v) OVER w AS s FROM win_named.wn_t WINDOW w AS (PARTITION BY grp ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY id",
+    "SELECT id, FIRST_VALUE(v) OVER w AS f FROM win_named.wn_t WINDOW w AS (PARTITION BY grp ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) ORDER BY id",
+    "SELECT id, SUM(v) OVER W AS s FROM win_named.wn_t WINDOW w AS (ORDER BY id) ORDER BY id",
+    "SELECT id, SUM(v) OVER w AS s FROM win_named.wn_t WINDOW W AS (ORDER BY id) ORDER BY id",
+    "SELECT id, SUM(v) OVER w1 AS s1, ROW_NUMBER() OVER w2 AS r2 FROM win_named.wn_t WINDOW w1 AS (ORDER BY id), w2 AS (PARTITION BY grp ORDER BY id) ORDER BY id",
+    "SELECT id, COUNT(*) OVER w AS c FROM win_named.wn_t WINDOW w AS (), unused AS (ORDER BY id) ORDER BY id",
+    "SELECT grp, SUM(SUM(v)) OVER w AS t FROM win_named.wn_t GROUP BY grp WINDOW w AS (ORDER BY grp) ORDER BY grp",
+    "SELECT d.id, d.s FROM (SELECT id, SUM(v) OVER w AS s FROM win_named.wn_t WINDOW w AS (ORDER BY id)) AS d ORDER BY d.id"
+  ]
+}

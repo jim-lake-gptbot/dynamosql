@@ -87,8 +87,8 @@ export interface Join extends BaseFrom {
   join: "INNER JOIN" | "LEFT JOIN" | "RIGHT JOIN" | "CROSS JOIN" | "STRAIGHT_JOIN" | "NATURAL JOIN" | "NATURAL LEFT JOIN" | "NATURAL RIGHT JOIN";
   /** `USING (col, ...)` column names. Each item keeps the quote style of the source. */
   using?: { type: "default" | "backticks_quote_string"; value: string }[];
-  /** `ON` condition. `ON TRUE` gives a bool literal, `ON EXISTS (...)` gives a Function. */
-  on?: Binary | Function | { type: "bool"; value: boolean } | null;
+  /** `ON` condition. `ON TRUE` gives a bool literal, `ON EXISTS (...)` gives a Function, `ON 1` gives a number literal, and `ON x` gives a column reference. */
+  on?: Binary | Function | NumberValueExpr | ColumnRef | { type: "bool"; value: boolean } | null;
 }
 export interface Values {
   type: "values";
@@ -136,8 +136,8 @@ export interface JoinGroup {
 export interface LeftmostJoinGroup {
   expr: From[];
   parentheses: { length: number };
-  /** Joins after the group. A parenthesized right-side group is a JoinGroup. */
-  joins: (Join | JoinGroup)[];
+  /** Joins after the group. A parenthesized right-side group is a JoinGroup, and a plain table after a comma is a BaseFrom. */
+  joins: From[];
 }
 /**
  * An ODBC outer join escape, `{ OJ a LEFT JOIN b ON ... }`. `expr` holds the
@@ -159,13 +159,15 @@ export interface Dual {
   loc?: LocationRange;
 }
 export type From = BaseFrom | Join | TableExpr | Dual | JoinGroup | OdbcOuterJoinGroup;
-export interface LimitValue {
-  type: string;
-  value: number;
-  loc?: LocationRange;
-}
+/** One LIMIT or OFFSET operand: a numeric literal, or the `?` placeholder of a prepared statement. */
+export type LimitValue =
+  | { type: "number"; value: number; loc?: LocationRange }
+  /** A LIMIT or OFFSET value whose number is not a safe JavaScript integer. `value` is the source digits as written, leading zeros included, so no precision is lost. The grammar accepts at most 18446744073709551615. */
+  | { type: "bigint"; value: string; loc?: LocationRange }
+  | { type: "origin"; value: "?"; loc?: LocationRange };
 export interface Limit {
-  seperator: string;
+  /** `","` for `LIMIT offset, count`, `"offset"` for `LIMIT count OFFSET offset`, and `""` for a bare `LIMIT count`. */
+  seperator: "" | "," | "offset";
   value: LimitValue[];
   loc?: LocationRange;
 }
@@ -242,6 +244,15 @@ export type DefaultValue = {
   value: string;
 };
 
+/** A backtick-quoted identifier, e.g. `` `a` ``. The value is the text between the backticks, with doubled backticks still doubled. */
+export type QuotedName = {
+  type: "backticks_quote_string";
+  value: string;
+};
+
+/** One identifier part of a schema or database name. Unquoted names are `default`; backtick names are `backticks_quote_string`. */
+export type NamePart = DefaultValue | QuotedName;
+
 export type NumberValue = {
   type: "number";
   value: number;
@@ -261,8 +272,10 @@ export interface ColumnRefItem {
   type: "column_ref";
   escape?: LikeEscape;
   /** Set for a schema-qualified reference such as `db.t.*` or `db.t.col`. */
-  db?: string | null;
-  table?: string | null;
+  /** A quoted qualifier such as `` `a` `` in `` `a`.b `` is a `QuotedName` object. An unquoted one is a string. */
+  db?: string | QuotedName | null;
+  /** A quoted qualifier is a `QuotedName` object. An unquoted one is a string. */
+  table?: string | QuotedName | null;
   column: string;
   options?: ExprList;
   loc?: LocationRange;
@@ -452,7 +465,7 @@ export interface Interval {
 }
 
 /** prefix is "@" for a user variable, "@@" for a system variable, or null for a bare SET name. MySQL has no $ variables. */
-export type Var = { type: "var"; name: string; members: string[]; prefix: "@" | "@@" | null; loc?: LocationRange; escape?: LikeEscape };
+export type Var = { type: "var"; name: string | number; members: string[]; prefix: "@" | "@@" | null; loc?: LocationRange; escape?: LikeEscape };
 
 export type Assign = {
   type: "assign";
@@ -560,8 +573,10 @@ export type WindowExpr = {
 export interface Select {
   with: With[] | null;
   type: "select";
-  options: ("SQL_CALC_FOUND_ROWS" | "SQL_NO_CACHE" | "SQL_SMALL_RESULT" | "SQL_BIG_RESULT" | "SQL_BUFFER_RESULT")[] | null;
-  distinct: "DISTINCT" | null;
+  /** Uppercased query options and select modifiers between SELECT and the columns, in source order. */
+  options: ("SQL_CALC_FOUND_ROWS" | "SQL_NO_CACHE" | "SQL_SMALL_RESULT" | "SQL_BIG_RESULT" | "SQL_BUFFER_RESULT" | "HIGH_PRIORITY" | "STRAIGHT_JOIN")[] | null;
+  /** Set quantifier as written in uppercase. `ALL` and `DISTINCTROW` are emitted as their own values. */
+  distinct: "DISTINCT" | "DISTINCTROW" | "ALL" | null;
   columns: Column[];
   into: {
     keyword?: string;
@@ -598,8 +613,17 @@ export interface Insert_Replace {
   } | Select;
   set?: SetList[];
   partition: string[] | null;
-  /** Modifiers between the verb and the table. REPLACE allows only `low_priority`/`delayed` and `into`. INSERT allows the `ignore` forms too. */
-  prefix: "" | "ignore" | "into" | "ignore into" | "low_priority into" | "delayed into" | "low_priority" | "delayed";
+  /**
+   * Modifiers between the verb and the table, in the order priority, IGNORE, INTO, joined by a space.
+   * At most one priority keyword. The union covers all INSERT forms; REPLACE only emits the
+   * subset without `ignore` and `high_priority`.
+   */
+  prefix:
+    | ""
+    | "ignore" | "into" | "ignore into"
+    | "low_priority" | "low_priority ignore" | "low_priority into" | "low_priority ignore into"
+    | "delayed" | "delayed ignore" | "delayed into" | "delayed ignore into"
+    | "high_priority" | "high_priority ignore" | "high_priority into" | "high_priority ignore into";
   /** Always null for REPLACE. */
   on_duplicate_update: {
     keyword: "on duplicate key update",
@@ -618,7 +642,7 @@ export interface Update {
   ignore?: "ignore" | null;
   table: Array<From | Dual> | null;
   set: SetList[];
-  where: Binary | Unary | Function | FulltextSearch | null;
+  where: Binary | Unary | Function | FulltextSearch | ColumnRef | null;
   orderby: OrderBy[] | null;
   limit: Limit | null;
   loc?: LocationRange;
@@ -635,7 +659,7 @@ export interface Delete {
   from: Array<From | Dual>;
   /** Tables listed after USING in a multi-table DELETE. */
   using?: Array<From | Dual> | null;
-  where: Binary | Unary | Function | FulltextSearch | null;
+  where: Binary | Unary | Function | FulltextSearch | ColumnRef | null;
   orderby: OrderBy[] | null;
   limit: Limit | null;
   loc?: LocationRange;
@@ -1329,7 +1353,7 @@ export interface CreateDatabase {
   type: "create";
   keyword: "database";
   if_not_exists?: "IF NOT EXISTS" | null;
-  database?: string | { schema: DefaultValue[] };
+  database?: string | { schema: NamePart[] };
   create_definitions?: DatabaseOption[] | null;
   loc?: LocationRange;
 }
@@ -1338,7 +1362,7 @@ export interface CreateSchema {
   type: "create";
   keyword: "schema";
   if_not_exists?: "IF NOT EXISTS" | null;
-  schema?: { schema: DefaultValue[] };
+  schema?: { schema: NamePart[] };
   create_definitions?: DatabaseOption[] | null;
   loc?: LocationRange;
 }
@@ -1787,7 +1811,8 @@ export interface SetAssign {
   type: "assign";
   left: {
     type: "var";
-    name: string;
+    /** A numeric name such as `1` in `@1` is a number, not a string. */
+    name: string | number;
     members: string[];
     prefix: string | null;
   };
@@ -1808,6 +1833,23 @@ export interface SetNames {
   keyword: "names";
   charset: string;
   collate: string | null;
+  loc?: LocationRange;
+}
+
+/** `SET CHARSET name` or `SET CHARACTER SET name`. The keyword is always the lowercase literal "charset". */
+export interface SetCharset {
+  type: "set";
+  keyword: "charset";
+  charset: string;
+  loc?: LocationRange;
+}
+
+/** `SET [GLOBAL | SESSION] TRANSACTION mode [, mode]`. Modes are lowercase origin values such as "isolation level read committed". */
+export interface SetTransaction {
+  type: "set";
+  keyword: "transaction";
+  scope: "GLOBAL" | "SESSION" | null;
+  modes: OriginValue[];
   loc?: LocationRange;
 }
 
@@ -1958,6 +2000,8 @@ export type AST =
   | Call
   | SetStatement
   | SetNames
+  | SetCharset
+  | SetTransaction
   | SetPassword
   | Lock
   | Unlock

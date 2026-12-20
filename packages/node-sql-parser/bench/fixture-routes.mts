@@ -12,7 +12,7 @@
 //
 // Checks, per entry:
 //   route write count is 1, and only Peggy may reject (same as the workload report)
-//   the outcome matches `expected` in the manifest (frozen reference bench/baseline/mysql.mjs)
+//   the outcome matches `expected` in the manifest (the reference bench/reference/mysql.mjs)
 //   the outcome matches the uninstrumented copy of the same build
 //   every ok result passes the generated isAST guard (arrays are checked element by element)
 //

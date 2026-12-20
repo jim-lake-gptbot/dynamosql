@@ -16,8 +16,11 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { inspect } from 'node:util'
-import { Parser as Peggy } from '../bench/baseline/mysql.mjs'
-import { CANDIDATE_BUILD } from './build-candidate.mts'
+import { candidatePath } from '../bench/select.mjs'
+
+import { loadReference } from '../bench/select.mjs'
+
+const Peggy = await loadReference()
 
 const TRAP = 'MYSQL_FAST_ONLY_TRAP'
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -36,15 +39,15 @@ type Outcome =
   | { kind: 'error'; name: string; message: string; line: number | null; column: number | null }
   | { kind: 'trap'; reason: string }
 
-function candidatePath(): string {
+function argCandidate(): string | null {
   const i = process.argv.indexOf('--candidate')
-  if (i < 0) return CANDIDATE_BUILD
+  if (i < 0) return null
   const value = process.argv[i + 1]
   if (!value) throw new Error('usage: --candidate <bundle.mjs>')
   return path.resolve(value)
 }
 
-const candidateFile = candidatePath()
+const candidateFile = argCandidate() ?? candidatePath()
 const candidateMod = (await import(pathToFileURL(candidateFile).href)) as { Parser: new () => ParserLike }
 const candidate = new candidateMod.Parser()
 const reference = new Peggy() as unknown as ParserLike

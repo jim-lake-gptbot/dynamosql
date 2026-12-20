@@ -1,18 +1,20 @@
-// Run after npm run build. Compare the two public APIs against the pinned Peggy parser.
+// Run after npm run build. Compare the two public APIs against the Peggy reference parser.
 // The Cartesian products deliberately include nearby matching controls.
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 import { diffValues, encodeValue } from '../bench/oracle.mjs'
+import { candidatePath, referencePath } from '../bench/select.mjs'
 
-const reference = new URL('../bench/baseline/mysql.mjs', import.meta.url)
-const candidate = new URL('../build/mysql.mjs', import.meta.url)
-const identity = JSON.parse(readFileSync(new URL('../bench/baseline/identity.json', import.meta.url), 'utf8'))
+const reference = pathToFileURL(referencePath())
+const candidate = pathToFileURL(candidatePath())
+const identity = JSON.parse(readFileSync(new URL('../bench/reference/identity.json', import.meta.url), 'utf8'))
 function hash(url) {
   return createHash('sha256').update(readFileSync(url)).digest('hex')
 }
-if (hash(reference) !== identity.baseline.sha256) throw new Error('Unexpected frozen Peggy baseline')
+if (hash(reference) !== identity.bundle.sha256) throw new Error('Unexpected Peggy reference bundle')
 const candidateHash = hash(candidate)
-if (candidateHash === identity.baseline.sha256) throw new Error('Rebuild the candidate before replay')
+if (candidateHash === identity.bundle.sha256) throw new Error('Rebuild the candidate before replay')
 const { Parser: Peggy } = await import(reference.href)
 const { Parser: Candidate } = await import(candidate.href)
 

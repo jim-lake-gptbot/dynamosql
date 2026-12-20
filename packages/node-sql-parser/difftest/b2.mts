@@ -1,4 +1,3 @@
-import { projectReference } from './nested-projection.mts'
 // Differential check for increment B2 of the MySQL fast path: FROM clause with plain
 // table references (db.tbl, backticks, alias with and without AS), comma lists, the
 // tableList and columnList alias rewrite, and the prototype-name decline.
@@ -22,7 +21,8 @@ import { projectReference } from './nested-projection.mts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BASELINE_BUILD, CANDIDATE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts'
+import { CANDIDATE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts'
+import { loadReference } from '../bench/select.mjs'
 import { assertOrAdapter, orCorrected } from './or-reference.mts'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
@@ -40,16 +40,14 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
   tryFast: (sql: string, opts?: unknown, diag?: { reason?: string, token?: string | null }) => unknown
   UNSUPPORTED: symbol
 }
-const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
-  Parser: new () => { parse(sql: string, opts?: unknown): { ast: unknown, tableList: string[], columnList: string[] } } & Record<string, any>
-}
+const Parser = (await loadReference()) as new () => { parse(sql: string, opts?: unknown): { ast: unknown, tableList: string[], columnList: string[] } } & Record<string, any>
 // `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
 const baseline = orCorrected(new Parser())
 assertOrAdapter(new Parser(), { database: 'mysql' })
 const candParser = new (await import(pathToFileURL(CAND_BUNDLE_PARSER).href)).Parser() as { parse(sql: string, opts?: unknown): any }
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
-const peggyParse = (sql: string) => projectReference('parse', baseline.parse(sql, PARSE_OPTS))
-const peggyAstify = (sql: string) => projectReference('astify', baseline.astify(sql, PARSE_OPTS))
+const peggyParse = (sql: string) => baseline.parse(sql, PARSE_OPTS)
+const peggyAstify = (sql: string) => baseline.astify(sql, PARSE_OPTS)
 // The fast path accepts only { includeLocations: false }.
 const candOpts = { includeLocations: false }
 
@@ -353,7 +351,8 @@ const GENERATED = generate(3000)
 const corpusCalls = buildCorpusManifest().inputs.map((input) => input.sql.trim())
 const CORPUS_FROM = [...new Set(corpusCalls.filter((sql) => /^\s*select\b/i.test(sql) && /\bfrom\b/i.test(sql)))]
 
-const inputs = [...new Set([...FIXED, ...GENERATED, ...CORPUS_FROM])]
+export const inputs = [...new Set([...FIXED, ...GENERATED, ...CORPUS_FROM])]
+if (import.meta.main) {
 
 let handled = 0
 let fellBack = 0
@@ -406,3 +405,4 @@ for (const f of failures.slice(0, 20)) {
 }
 writeTypesIssues()
 process.exit(failures.length > 0 || guardViolations > 0 ? 1 : 0)
+}

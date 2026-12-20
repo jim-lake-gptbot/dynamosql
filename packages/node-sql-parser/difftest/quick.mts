@@ -26,6 +26,7 @@ const CHECKS: Check[] = [
   { name: 'peggy-recover', file: 'peggy-recover.mts' },
   { name: 'nested-lists', file: 'nested-lists.mts' },
   { name: 'fast-hits', file: 'fast-hits.mts' },
+  { name: 'guard-cases', file: 'quick-guard-cases.mts' },
 ]
 
 const rerunOf = (check: Check): string =>

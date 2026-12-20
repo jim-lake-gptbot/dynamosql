@@ -1,4 +1,4 @@
-// Explicit expected trees for a signed 0x or 0b literal as the LIKE operand. Frozen Peggy (bench/baseline)
+// Explicit expected trees for a signed 0x or 0b literal as the LIKE operand. Frozen Peggy (bench/reference)
 // reads `-0x01` as the number `-0` followed by the alias `x01`. MySQL 8.4 reads the whole signed literal as
 // one unary operand, so the expected tree is unary_expr '-' over full_hex_string '01' (or bit_string).
 // Expectations are written from the SQL text and the MySQL 8.4 results recorded in the report.

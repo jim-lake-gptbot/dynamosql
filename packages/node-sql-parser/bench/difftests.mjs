@@ -270,7 +270,10 @@ async function main() {
     return;
   }
   const { candidate } = opts;
-  if (!existsSync(candidate)) throw new Error(`candidate build not found: ${candidate}`);
+  // Only release-kind scripts read the candidate. A group of self or source scripts runs without a build.
+  if (selected.some((entry) => entry.kind === 'release') && !existsSync(candidate)) {
+    throw new Error(`candidate build not found: ${candidate} (needed by release scripts; run npm run build:mysql first)`);
+  }
   console.log(`difftest runner: ${selected.length} scripts, candidate ${rel(candidate)}`);
   const started = Date.now();
   const results = await runPool(selected, candidate, opts.jobs);

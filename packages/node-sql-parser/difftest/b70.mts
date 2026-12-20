@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // First-decline groups converted to fast-path hits (LIKE operands, CAST targets, UPDATE forms,
 // DATE_ADD and DATE_SUB interval arguments). Each section compares every generated input and every
 // corpus call of its group with frozen Peggy, using parse and astify, with default and trimQuery:false
@@ -43,7 +42,7 @@ const { buildCorpusManifest } = (await import(pathToFileURL(path.join(PKG_DIR, '
   buildCorpusManifest: () => { inputs: { id: string, sql: string }[] }
 }
 // `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
-const baseline = referenceParser(orCorrected(new BaseParser()))
+const baseline = orCorrected(new BaseParser())
 assertOrAdapter(new BaseParser(), { database: 'mysql' })
 const candidate = new CandParser()
 

@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // JSON_VALUE differential check for increment B30 of the MySQL fast path.
 //
 // Generated calls cover the two-argument form with optional RETURNING and ON EMPTY / ON ERROR
@@ -8,10 +7,10 @@ import { referenceParser } from './nested-projection.mts'
 //
 // For every input:
 //   - parse() and astify() on the candidate public Parser (build/mysql.mjs) must equal the
-//     frozen baseline (bench/baseline/mysql.mjs), including error name, message, location,
+//     reference (bench/reference/mysql.mjs), including error name, message, location,
 //     found and expected.
-//   - tryFast must return UNSUPPORTED whenever the baseline throws.
-//   - A handled tryFast result must deep-equal the baseline parse and astify, with key order
+//   - tryFast must return UNSUPPORTED whenever the reference throws.
+//   - A handled tryFast result must deep-equal the reference parse and astify, with key order
 //     and undefined-vs-missing preserved.
 // On every 4th input (a deterministic sample), it also runs success -> failure -> success on
 // one candidate Parser instance, and checks that mutating a returned object does not change
@@ -27,7 +26,8 @@ import { referenceParser } from './nested-projection.mts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { loadReference } from '../bench/select.mjs'
 import { mismatchWriter } from './mismatch-output.mts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -48,13 +48,11 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
   tryFast: (sql: string, opts?: unknown) => unknown
   UNSUPPORTED: symbol
 }
-const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
-  Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
-}
+const Parser = (await loadReference()) as new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 }
-const baseline = referenceParser(new Parser())
+const baseline = new Parser()
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
@@ -219,7 +217,7 @@ function casify(text: string): string {
 const SEPARATORS = [' ', ' ', ' ', '  ', ' /* c */ ', '/* c */', ' -- x\n', '\n', '\t']
 const DOCS = ['doc', 'j.doc', 'd.t.doc', '`doc`', "'{\"a\":1}'", '1', 'NULL', '(doc)', 'doc + 1', 'js']
 const PATHS = ["'$.a'", '"$.a"', "'$'", "'a'", '`x`', "'$[0]'", '1', "'$.\"k\"'"]
-// RETURNING types. Some are invalid, and the baseline decides whether each parses.
+// RETURNING types. Some are invalid, and the reference decides whether each parses.
 const RETURNING = [
   'RETURNING SIGNED', 'RETURNING SIGNED INTEGER', 'RETURNING UNSIGNED', 'RETURNING UNSIGNED INTEGER',
   'RETURNING DATE', 'RETURNING DATETIME', 'RETURNING DATETIME(0)', 'RETURNING DATETIME(3)',
@@ -232,7 +230,7 @@ const RETURNING = [
   'RETURNING CHAR ARRAY', 'RETURNING CHARSET utf8mb4', 'RETURNING SIGNED UNSIGNED', 'RETURNING FLOAT',
   'RETURNING BINARY', 'RETURNING DECIMAL(10,)', 'RETURNING DATETIME(-1)', 'RETURNING CHAR(1e2)',
 ]
-// ON clauses. ON EMPTY and ON ERROR may come in either order, and the baseline decides.
+// ON clauses. ON EMPTY and ON ERROR may come in either order, and the reference decides.
 const ON_CLAUSES = [
   'NULL ON EMPTY', 'ERROR ON EMPTY', "DEFAULT 'x' ON EMPTY", 'DEFAULT 1 ON EMPTY', 'DEFAULT -1 ON EMPTY',
   'DEFAULT 1.5 ON EMPTY', 'DEFAULT 0.5 ON EMPTY', 'DEFAULT 1e2 ON EMPTY', 'DEFAULT TRUE ON EMPTY',
@@ -293,7 +291,7 @@ const REQUIRED_CONTROLS = [
   "SELECT JSON_VALUE(doc, '$.a' NULL ON EMPTY) FROM t",
   "SELECT JSON_VALUE(doc, '$.a' DEFAULT -1 ON ERROR) FROM t",
 ]
-// Near misses. The baseline handles or rejects each one, and the fast path must not claim it wrongly.
+// Near misses. The reference handles or rejects each one, and the fast path must not claim it wrongly.
 const FIXED_BOUNDARY = [
   "SELECT JSON_VALUE(doc, '$.a') OVER () FROM t",
   "SELECT JSON_VALUE(doc) FROM t",

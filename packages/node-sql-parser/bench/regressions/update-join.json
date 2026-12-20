@@ -1,0 +1,22 @@
+{
+  "suite": "update-join",
+  "description": "UPDATE JOIN corpus statements (feature UPDATE JOIN) from fallback-classes",
+  "frozenFrom": "ignored bench-results (fallback-classes/classes.json plus batch route reports) as of 2026-12-20",
+  "statements": [
+    "UPDATE ta JOIN tu ON ta.id = tu.id SET ta.x = tu.v",
+    "UPDATE ta JOIN tu USING (id) SET ta.x = ta.x + tu.v WHERE tu.v > 0",
+    "UPDATE ta JOIN (SELECT id, v FROM tu) AS d ON ta.id = d.id SET ta.x = d.v + 1",
+    "UPDATE mt_a a JOIN mt_b b ON a.id = b.id SET a.v = a.v + 1, b.w = b.w + 1 WHERE a.id = 1",
+    "UPDATE mt_a a JOIN mt_b b ON a.id = b.id SET a.v = 99 WHERE a.id = 2",
+    "UPDATE der_mem.t t JOIN (SELECT id, nc FROM der_mem.u) s ON s.id = t.id SET t.c = s.nc",
+    "UPDATE der_mem.t t JOIN (SELECT id FROM der_mem.u WHERE nc > 600) s ON s.id = t.id SET t.name = 'matched'",
+    "UPDATE der_mem_err.t t JOIN (SELECT id, nc FROM der_mem_err.u) s ON s.id = t.id SET t.c = s.nc",
+    "UPDATE der_mem_err.t t JOIN (SELECT id FROM der_mem_err.u WHERE nc > 600) s ON s.id = t.id SET t.name = 'matched'",
+    "UPDATE a JOIN b USING (id) SET a.v = 0",
+    "UPDATE a JOIN b ON a.id = b.id SET a.v = 1",
+    "UPDATE a JOIN b USING (id) SET a.v = b.w",
+    "UPDATE a JOIN b USING (id) SET a.v = a.v + b.w",
+    "UPDATE c JOIN d USING (id, k) SET c.v = 0",
+    "UPDATE upd_sub.m1 JOIN upd_sub.m3 ON upd_sub.m1.id = upd_sub.m3.id SET upd_sub.m1.v = (SELECT SUM(v) FROM upd_sub.m2) + upd_sub.m3.v"
+  ]
+}

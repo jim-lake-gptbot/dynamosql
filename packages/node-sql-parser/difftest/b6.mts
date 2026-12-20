@@ -1,4 +1,3 @@
-import { projectReference } from './nested-projection.mts'
 // Differential check for increment B6 of the MySQL fast path: FROM (SELECT ...) alias.
 //
 // For every input:
@@ -15,7 +14,8 @@ import { projectReference } from './nested-projection.mts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BASELINE_BUILD, CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
+import { loadReference } from '../bench/select.mjs'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
 import { mismatchWriter } from './mismatch-output.mts'
@@ -29,17 +29,15 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
   tryFast: (sql: string, opts?: unknown, diag?: { reason?: string, token?: string | null }) => unknown
   UNSUPPORTED: symbol
 }
-const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as {
-  Parser: new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
-}
+const Parser = (await loadReference()) as new () => { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as {
   Parser: new () => { parse(sql: string, opts?: unknown): any }
 }
 const baseline = new Parser()
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
-const peggyParse = (sql: string) => projectReference('parse', baseline.parse(sql, PARSE_OPTS))
-const peggyAstify = (sql: string) => projectReference('astify', baseline.astify(sql, PARSE_OPTS))
+const peggyParse = (sql: string) => baseline.parse(sql, PARSE_OPTS)
+const peggyAstify = (sql: string) => baseline.astify(sql, PARSE_OPTS)
 const candOpts = { includeLocations: false }
 
 function encode(value: any): string {
@@ -231,7 +229,8 @@ function generate(count: number): string[] {
 }
 
 const GENERATED = generate(3000)
-const inputs = [...new Set([...FIXED, ...GENERATED])]
+export const inputs = [...new Set([...FIXED, ...GENERATED])]
+if (import.meta.main) {
 
 let handled = 0
 let fellBack = 0
@@ -269,3 +268,4 @@ for (const f of failures.slice(0, 20)) {
   for (const m of f.messages) console.log(`    ${m}`)
 }
 process.exit(failures.length > 0 || guardViolations > 0 ? 1 : 0)
+}

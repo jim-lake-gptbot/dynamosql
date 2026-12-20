@@ -1,10 +1,10 @@
-import { referenceParser } from './nested-projection.mts'
 // Targeted parity for the fused operand read (BENCH_TODO experiment 3). Compares the candidate
-// build with the frozen control for astify and parse, with key order, undefined and error text.
+// build with the current Peggy reference (bench/reference/mysql.mjs) for astify and parse, raw and
+// without projection, with key order, undefined and error text.
 // Usage (package dir): tsx difftest/exp3-parity.mts. Exit 1 on any difference.
 import assert from 'node:assert/strict'
 import { CANDIDATE_BUILD } from './build-candidate.mts'
-import { loadControlCtor } from './control-loader.mts'
+import { loadReference } from '../bench/select.mjs'
 
 interface ParserLike {
   astify(sql: string, opt?: unknown): unknown
@@ -12,9 +12,9 @@ interface ParserLike {
 }
 
 const CandidateCtor = (await import(CANDIDATE_BUILD)).Parser as new () => ParserLike
-const ControlCtor = await loadControlCtor<ParserLike>()
+const ReferenceCtor = (await loadReference()) as new () => ParserLike
 const candidate = new CandidateCtor()
-const control = referenceParser(new ControlCtor())
+const control = new ReferenceCtor()
 
 // Encodes a value with key order and undefined preserved.
 function encode(value: unknown): string {

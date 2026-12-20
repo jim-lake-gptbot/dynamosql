@@ -1,6 +1,6 @@
 // Differential check for SLICE 1 of the MySQL fast path.
 //
-// Compares candidate tryFast against the baseline Peggy parser on:
+// Compares candidate tryFast against the Peggy reference parser on:
 //   1. deterministic generated SELECT-without-FROM inputs (valid and near-miss),
 //   2. every SELECT-without-FROM statement harvested from the corpus, using the
 //      same parser-input rewrites as bench/manifest.mjs.
@@ -15,14 +15,13 @@
 // Usage: npm run difftest (or tsx difftest/slice1.mts from the package dir)
 // The fast path is bundled from src/mysql-fast.ts by buildFastBundle() (build-candidate.mts),
 // so this check never runs a stale bundle.
-// and the committed baseline build at bench/baseline/mysql.mjs (BASELINE_BUILD).
+// and the committed baseline build at bench/reference/mysql.mjs (BASELINE_BUILD).
 
 import path from 'node:path'
 import { BASELINE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts'
 import { assertOrAdapter, orCorrected } from './or-reference.mts'
 import { isSelect } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
-import { projectReference } from './nested-projection.mts'
 import { recordTypesIssue, typesIssueTotals, writeTypesIssues } from './types-issue.mts'
 
 const MIN_GENERATED = 3000
@@ -216,7 +215,7 @@ function check(sql: string, source: string): void {
   let peggy: any
   let peggyThrew = false
   try {
-    peggy = projectReference('parse', peggyParse(sql))
+    peggy = peggyParse(sql)
   } catch {
     peggyThrew = true
   }

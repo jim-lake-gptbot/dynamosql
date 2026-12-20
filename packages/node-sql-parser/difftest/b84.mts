@@ -1,5 +1,6 @@
-// T29 check for the AST-only astify route. Compares the candidate release (build/mysql.mjs) with the control fixture
-// (difftest/fixtures/t29-control.mjs, loaded through control-loader.mts). Exact encoded equality is used throughout.
+// Check for the AST-only astify route. Compares the candidate release (build/mysql.mjs) with the current Peggy
+// reference (bench/reference/mysql.mjs, through bench/select.mjs), raw and without projection. Exact encoded
+// equality is used throughout.
 // Route coverage comes from a throwaway copy of the candidate bundle in a fresh temp directory, with one counter
 // inserted at the RESTART test. The temp directory is removed after the copy is loaded. src/ is not touched.
 //
@@ -15,9 +16,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CANDIDATE_BUILD } from './build-candidate.mts'
-import { CONTROL_FIXTURE, loadControlCtor } from './control-loader.mts'
-import { assertOrAdapter, orCorrected } from './or-reference.mts'
-import { projectOutcome } from './nested-projection.mts'
+import { loadReference } from '../bench/select.mjs'
 
 const NEEDLE = 'if (body !== RESTART) {'
 
@@ -49,13 +48,12 @@ async function loadCtor(file: string): Promise<ParserCtor> {
   const mod = (await import(pathToFileURL(file).href)) as { Parser: ParserCtor }
   return mod.Parser
 }
-const ControlCtor = await loadControlCtor<ParserLike>(CONTROL_FIXTURE)
+const ReferenceCtor = (await loadReference()) as ParserCtor
 const CandidateCtor = await loadCtor(CANDIDATE_BUILD)
 const CountedCtor = await loadCtor(COUNTED_BUILD)
 rmSync(countedDir, { recursive: true, force: true })
-// `||` inputs are compared with the OR-level grouping (T30 correction, see or-reference.mts).
-const control = orCorrected(new ControlCtor())
-assertOrAdapter(new ControlCtor(), { database: 'mysql' })
+// The current reference already groups `||` at the OR level, so no adapter is applied.
+const control = new ReferenceCtor()
 const candidate = new CandidateCtor()
 const counted = new CountedCtor()
 
@@ -152,10 +150,9 @@ function removeNestedAst(v: unknown): boolean {
   delete hit.ast
   return true
 }
-// The baseline (control) result is projected with the shared reference-only projection. The
-// candidate is never projected.
-function runControl(api: 'parse' | 'astify', fn: () => unknown): Outcome {
-  return projectOutcome(api, run(fn)) as Outcome
+// The reference result is compared raw. Neither side is projected.
+function runControl(_api: 'parse' | 'astify', fn: () => unknown): Outcome {
+  return run(fn) as Outcome
 }
 function reorderFirst(v: unknown): boolean {
   const hit = findObject(v, (o) => Object.keys(o).length >= 2)

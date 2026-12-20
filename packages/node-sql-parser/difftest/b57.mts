@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // ODBC outer join groups in FROM, production 2 of the MySQL fast path.
 //
 // The fast path accepts `{ OJ tbl [join_op tbl [ON | USING]] ... }` as a FROM item, as the leading item
@@ -47,7 +46,7 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
 type ParserLike = { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = referenceParser(new Parser())
+const baseline = new Parser()
 // One candidate instance is shared by every input, so state carried between calls is tested too.
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }

@@ -2,17 +2,15 @@
 // column references, that now take the fast path. Run from the package dir:
 //   node --import tsx difftest/ctas-insert-more.mts
 //
-// - Moved statements: the candidate build must match the frozen Peggy reference through astify and
+// - Moved statements: the candidate build must match the Peggy reference through astify and
 //   parse, with and without locations, including tableList and columnList, and must take the fast
 //   route with the trap set (fast-only.mts assertFastOnly).
 // - Neighbours that still decline must reach Peggy and match it.
 // - Malformed forms must throw the same error name, message, line and column as Peggy.
-// The reference is wrapped with referenceParser, which removes the nested wrapper tableList and
-// columnList keys (the approved nested-lists difference). The candidate is never projected.
+// The reference (bench/reference/mysql.mjs) is compared raw, with no projection.
 import assert from 'node:assert/strict'
 import { CANDIDATE_BUILD, BASELINE_BUILD } from './build-candidate.mts'
 import { assertFastOnly } from './fast-only.mts'
-import { referenceParser } from './nested-projection.mts'
 import { pathToFileURL } from 'node:url'
 
 interface ParserLike {
@@ -20,7 +18,7 @@ interface ParserLike {
   parse(sql: string, opt?: unknown): unknown
 }
 const candidate = new ((await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }).Parser()
-const reference = referenceParser(new ((await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }).Parser())
+const reference = new ((await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }).Parser()
 
 const OPTIONS: unknown[] = [
   { database: 'mysql' },
@@ -50,7 +48,7 @@ const MOVED_SQL: readonly string[] = [
 
 // Neighbours that stay on Peggy. Each is valid MySQL and each must reach Peggy and match it.
 const DECLINED_SQL: readonly string[] = [
-  // Derived table in the select (nested wrapper; compared through the projection).
+  // Derived table in the select (nested wrapper; compared raw).
   'CREATE TABLE t9 ENGINE=MEMORY AS SELECT id FROM (SELECT id FROM src) s',
   // Parenthesized select with a subquery.
   'CREATE TABLE t9 ENGINE=MEMORY AS (SELECT 1)',
@@ -138,9 +136,8 @@ for (const sql of MALFORMED_SQL) {
   }
 }
 
-// Exact hand-written error for the form that Peggy rejects. The baseline (reference/mysql.mjs, through
-// referenceParser) and the candidate return the same location, found token and expected list (26 entries,
-// checked on the raw baseline and the wrapped reference). Expected entries are written as literal text or 'ws'.
+// Exact hand-written error for the form that Peggy rejects. The reference (bench/reference/mysql.mjs) and the candidate return the same location, found token and expected list (26 entries,
+// checked on the raw reference). Expected entries are written as literal text or 'ws'.
 const EMPTY_TAIL_SQL = 'CREATE TABLE t9 ENGINE=MEMORY IGNORE REPLACE AS SELECT 1'
 // The expected arrays repeat the whitespace and comment alternatives after each token, so the lists are
 // written out in full.

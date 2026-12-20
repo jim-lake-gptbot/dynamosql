@@ -1,4 +1,3 @@
-import { referenceParser } from './nested-projection.mts'
 // CONVERT combinations, production 7 of the MySQL fast path (T15 CONVERT family).
 //
 // The cross product covers operands (column, parenthesized column, unary minus, scalar calls, an
@@ -37,7 +36,7 @@ const { tryFast, UNSUPPORTED } = (await import(pathToFileURL(CAND_BUNDLE).href))
 type ParserLike = { parse(sql: string, opts?: unknown): any, astify(sql: string, opts?: unknown): any }
 const { Parser } = (await import(pathToFileURL(BASELINE_BUILD).href)) as { Parser: new () => ParserLike }
 const { Parser: CandParser } = (await import(pathToFileURL(CANDIDATE_BUILD).href)) as { Parser: new () => ParserLike }
-const baseline = referenceParser(new Parser())
+const baseline = new Parser()
 const candParser = new CandParser()
 const PARSE_OPTS = { database: 'mysql', trimQuery: false }
 const FAST_OPTS = { includeLocations: false }

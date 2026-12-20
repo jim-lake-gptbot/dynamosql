@@ -1,11 +1,11 @@
-// Parser API parity: candidate build (build/mysql.mjs) against the frozen Peggy reference
-// (bench/reference/mysql.mjs, projected with nested-projection.mts on the reference side only).
+// Parser API parity: candidate build (build/mysql.mjs) against the Peggy reference
+// (bench/reference/mysql.mjs).
 //
 // Run from the package dir: node --import tsx difftest/api-parity.mts
 //
 // (a) Every manifest occurrence: candidate astify() must deep-equal candidate parse().ast (same
 //     keys in the same order, holes and undefined included), and success or failure must agree.
-//     Candidate parse() is compared with the projected frozen parse(), envelope included.
+//     Candidate parse() is compared with the raw Peggy reference parse(), envelope included.
 // (b) The six AST-only hits that full parsing declines: both outcomes are locked explicitly.
 // (c) Successful SELECT occurrences: ordered tableList and columnList from the helpers must equal
 //     the parse() envelope lists. The envelope itself is compared with the frozen reference in (a).
@@ -16,7 +16,6 @@ import { inspect } from 'node:util'
 import { pathToFileURL } from 'node:url'
 import { buildCorpusManifest, readFrozenIdentity } from '../bench/manifest.mjs'
 import { BASELINE_BUILD, CANDIDATE_BUILD } from './build-candidate.mts'
-import { referenceParser } from './nested-projection.mts'
 
 interface ParserLike {
   parse(sql: string, opt?: unknown): unknown
@@ -91,8 +90,8 @@ function record(id: string, check: string, detail: string | null): void {
 }
 
 const cand = new Candidate()
-// Reference is projected on every parse() and astify() result. Used read-only.
-const ref = referenceParser(new Reference()) as unknown as ParserLike
+// Reference is used read-only, with no projection.
+const ref = new Reference() as unknown as ParserLike
 const refParseCache = new Map<string, Outcome>()
 function refParse(sql: string): Outcome {
   let out = refParseCache.get(sql)
@@ -178,7 +177,7 @@ for (const id of AST_ONLY_DECLINED) {
   record(id, 'AST-only parse vs frozen', compareOutcome(parseOut, refParse(sql)))
 }
 
-// (d) Fixtures. Each check runs one call on candidate and on the projected reference.
+// (d) Fixtures. Each check runs one call on candidate and on the reference.
 function checkBoth(label: string, call: (p: ParserLike) => unknown): void {
   const diff = compareOutcome(run(() => call(cand)), run(() => call(ref)))
   record(`fixture:${label}`, 'candidate vs frozen', diff)

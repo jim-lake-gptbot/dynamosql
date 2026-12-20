@@ -37,6 +37,7 @@ const INSTALLED = [
 interface RefModule {
   CheckError: new (message?: string) => Error
   currentManifest: () => unknown
+  installState: (opts: { dir: string; fixturePath: string }) => { state: string; present: string[]; missing: string[] }
   validateSet: (opts: { dir: string; fixturePath: string; manifest: unknown }) => Promise<unknown>
 }
 
@@ -275,10 +276,71 @@ async function main() {
     assert.match(preview.out, /write would be allowed/)
   })
 
+  await step('C partial install (fixture manifest removed) blocks preview and write, nothing written', () => {
+    const manifestPath = path.join(COPY, 'bench/fixture-manifest.json')
+    const full = snapshot()
+    const saved = readFileSync(manifestPath)
+    const others = ['bench/reference/mysql.mjs', 'bench/reference/oracle.jsonl.gz', 'bench/reference/identity.json']
+    const othersBefore = others.map((rel) => sha256(path.join(COPY, rel)))
+    rmSync(manifestPath)
+    try {
+      const preview = reference(['preview'])
+      assert.equal(preview.status, 1, preview.out)
+      assert.match(preview.out, /is partial/)
+      assert.match(preview.out, /missing bench\/fixture-manifest\.json/)
+      const write = reference(['write', '--accept-changes'])
+      assert.equal(write.status, 1, write.out)
+      assert.match(write.out, /is partial/)
+      assert.match(write.out, /missing bench\/fixture-manifest\.json/)
+      assert.equal(existsSync(manifestPath), false, 'refused write created the fixture manifest')
+      assert.deepEqual(others.map((rel) => sha256(path.join(COPY, rel))), othersBefore, 'refused write changed installed files')
+    } finally {
+      writeFileSync(manifestPath, saved)
+    }
+    assert.deepEqual(snapshot(), full, 'restoring the fixture manifest did not restore the installed set')
+  })
+
+  await step('C hybrid ESM staged in place of the Peggy ESM is refused by preview and write, installed set unchanged', () => {
+    // The shipped build/mysql.mjs carries the fast path. The copy has no build/ tree, so read it from the real package.
+    const peggyEsm = path.join(COPY, 'bench-results', 'peggy-build', 'mysql.mjs')
+    const saved = readFileSync(peggyEsm)
+    const hybrid = readFileSync(path.join(PKG, 'build', 'mysql.mjs'))
+    assert.notDeepEqual(hybrid, saved, 'hybrid bundle is identical to the Peggy ESM; the substitution tests nothing')
+    const before = snapshot()
+    writeFileSync(peggyEsm, hybrid)
+    try {
+      const preview = reference(['preview'])
+      assert.equal(preview.status, 1, preview.out)
+      assert.match(preview.out, /is not a Peggy-only ESM bundle/)
+      assert.match(preview.out, /fails the fast-parser scan/)
+      const write = reference(['write', '--accept-changes'])
+      assert.equal(write.status, 1, write.out)
+      assert.match(write.out, /is not a Peggy-only ESM bundle/)
+      assert.deepEqual(snapshot(), before, 'refused hybrid write changed the installed set')
+    } finally {
+      writeFileSync(peggyEsm, saved)
+    }
+    assert.deepEqual(readFileSync(peggyEsm), saved, 'restoring the Peggy ESM failed')
+  })
+
   // In-process checks against the installed C set. validateSet is the gate write runs on the staged set,
   // and write restages from the bundle on every run, so corrupted staging is exercised at this level.
   const ref = (await import(pathToFileURL(path.join(COPY, 'bench', 'reference.mjs')).href)) as RefModule
   const manifest = ref.currentManifest()
+
+  await step('install state: all 16 subsets of the four installed files classify as none, all or partial', () => {
+    const names = ['mysql.mjs', 'oracle.jsonl.gz', 'identity.json', 'fixture-manifest.json']
+    for (let mask = 0; mask < 16; mask += 1) {
+      const dir = path.join(RUN_ROOT, 'subset', String(mask))
+      mkdirSync(dir, { recursive: true })
+      const present = names.filter((_, i) => (mask & (1 << i)) !== 0)
+      for (const name of present) writeFileSync(path.join(dir, name), 'x')
+      const state = ref.installState({ dir, fixturePath: path.join(dir, 'fixture-manifest.json') })
+      const expected = present.length === 0 ? 'none' : present.length === names.length ? 'all' : 'partial'
+      assert.equal(state.state, expected, `subset [${present.join(', ') || 'none'}]`)
+      assert.equal(state.missing.length, names.length - present.length, `subset [${present.join(', ')}] missing list`)
+    }
+  })
 
   await step('control: unmodified installed set validates in process', async () => {
     await ref.validateSet({
