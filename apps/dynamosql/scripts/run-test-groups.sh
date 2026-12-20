@@ -76,6 +76,7 @@ raw_unit_specs=(
   test/unit_misc/raw_ctas_no_pk.test.ts
   test/unit_misc/shared_instance_reads.test.ts
   test/unit_misc/show_raw_format.test.ts
+  test/unit_misc/atomic_update_concurrency.test.ts
 )
 mvcc_specs=(
   test/mvcc_select/*.test.js

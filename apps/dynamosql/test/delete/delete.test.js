@@ -21,4 +21,9 @@ describe('Delete', function () {
   runTests('delete_alias.sql', path.join(__dirname, 'delete_alias.sql'), {
     verify_field_types: true,
   });
+  runTests(
+    'delete_native_raw.sql',
+    path.join(__dirname, 'delete_native_raw.sql'),
+    { verify_field_types: true }
+  );
 });

@@ -1,20 +1,15 @@
 import { logger } from '@dynamosql/shared';
 
 import { NoSingleOperationError } from '@/error';
-import {
-  convertValueExpression,
-  convertWhere,
-} from '@/lib/helpers/convert_partiql/convert_where';
+import { createExpressionBuilder } from '@/lib/helpers/convert_dynamo_expression/builder';
+import { convertConjuncts } from '@/lib/helpers/convert_dynamo_expression/convert_condition';
+import { convertUpdate } from '@/lib/helpers/convert_dynamo_expression/convert_update';
+import { extractKey } from '@/lib/helpers/convert_dynamo_expression/extract_key';
 import { tableIoFor } from '@/lib/perf';
-import type { SetRowByKeys, ItemRecord } from '@/tools/dynamodb';
-import {
-  escapeIdentifier,
-  escapeValue,
-  valueToNative,
-} from '@/tools/dynamodb_helper';
+import type { SetRowByKeys } from '@/tools/dynamodb';
 
 import { toJsonNative } from './insert';
-import { baseKeyNames, decodeRowKey } from './row_key';
+import { baseKeyNames, decodeRowKey, keySchema } from './row_key';
 
 import type { MultiUpdateParams, UpdateParams, ChangedResult } from '../index';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
@@ -24,64 +19,56 @@ export async function singleUpdate(
 ): Promise<ChangedResult> {
   const { dynamodb, session, signal, set, from, where, columnRefMap } = params;
 
-  const where_result = convertWhere(where, {
+  const table_info = (await dynamodb.getTableCached(from.table, signal)).Table;
+  const { key, rest } = extractKey(where, keySchema(table_info ?? {}), {
     session,
     signal,
     from,
     columnRefMap,
+    isWrite: true,
   });
-  if (where_result.err || !where_result.value) {
+  if (!key) {
     throw new NoSingleOperationError();
   }
-  const value_list = set.map((object) => {
-    const { value } = object;
-    if (
-      'type' in value &&
-      (value.type === 'single_quote_string' ||
-        value.type === 'double_quote_string')
-    ) {
-      return escapeValue(toJsonNative(value.value));
-    }
-    let ret: string | number | boolean | null | undefined;
-    const result = convertValueExpression(value, {
-      session,
-      signal,
-      from,
-      columnRefMap,
-    });
-    if (result.err) {
-      throw new NoSingleOperationError();
-    } else {
-      ret = result.value;
-    }
-    return ret;
-  });
+  const builder = createExpressionBuilder();
+  const state = { session, signal, from, columnRefMap, builder, isWrite: true };
+  const update = convertUpdate(set, state);
+  const condition = convertConjuncts(rest, state);
+  if (update.err || condition.err) {
+    throw new NoSingleOperationError();
+  }
+  const [key_name] = Object.keys(key);
+  const conditions = [
+    `attribute_exists(${builder.name(key_name ?? '')})`,
+    ...update.guards,
+    ...(condition.value ? [condition.value] : []),
+  ];
+  const expression = [
+    update.set_clauses.length > 0 ? `SET ${update.set_clauses.join(', ')}` : '',
+    update.remove_clauses.length > 0
+      ? `REMOVE ${update.remove_clauses.join(', ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
-  const sets = set
-    .map((object, i) => escapeIdentifier(object.column) + ' = ' + value_list[i])
-    .join(', ');
-
-  const sql = `
-UPDATE ${escapeIdentifier(from.table)}
-SET ${sets}
-WHERE ${where_result.value}
-RETURNING MODIFIED OLD *
-`;
   try {
-    const results = await dynamodb.queryQL({ sql, signal });
-    const resultArray = (
-      Array.isArray(results[0]) ? results[0] : results
-    ) as ItemRecord[];
-    const result = { affectedRows: 1, changedRows: 0 };
-    set.forEach((object, i) => {
-      const { column } = object;
-      const value = value_list[i];
-      if (
-        value !== escapeValue(valueToNative(resultArray[0]?.[column] ?? null))
-      ) {
-        result.changedRows = 1;
-      }
-    });
+    const old = await dynamodb.updateItem(
+      {
+        table: from.table,
+        key,
+        expression,
+        names: builder.names,
+        values: builder.values,
+        condition: conditions.map((part) => `(${part})`).join(' AND '),
+        returnOnConditionFail: 'ALL_OLD',
+      },
+      signal
+    );
+    const result = {
+      affectedRows: 1,
+      changedRows: update.changed(old) ? 1 : 0,
+    };
     tableIoFor(
       from.db ?? session.getCurrentDatabase(),
       from.table,
@@ -92,7 +79,12 @@ RETURNING MODIFIED OLD *
     if (err instanceof Error) {
       if (err.name === 'ValidationException') {
         throw new NoSingleOperationError();
-      } else if (err.name === 'ConditionalCheckFailedException') {
+      } else if (err.message === 'cond_fail' && update.guards.length > 0) {
+        throw new NoSingleOperationError();
+      } else if (
+        err.message === 'cond_fail' ||
+        err.name === 'ConditionalCheckFailedException'
+      ) {
         return { affectedRows: 0, changedRows: 0 };
       }
     }

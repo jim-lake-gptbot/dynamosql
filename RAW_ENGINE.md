@@ -12,7 +12,25 @@ The raw engine stores data in DynamoDB. This page lists where its behavior diffe
 
 ## UPDATE changedRows
 
-Raw UPDATE `changedRows` does not match MySQL. The raw engine can count rows whose values did not change. MySQL counts only rows whose values changed.
+Raw UPDATE `changedRows` does not match MySQL when the update reads rows and writes them back. In that case the raw engine can count rows whose values did not change. MySQL counts only rows whose values changed. An atomic single-row update (see [UPDATE and DELETE atomicity](#update-and-delete-atomicity)) counts only rows whose values changed.
+
+## UPDATE and DELETE atomicity
+
+A single-table `UPDATE` or `DELETE` is one atomic DynamoDB write when all of these hold:
+
+- The WHERE clause ANDs an equality between each primary key column and a constant of the key's type.
+- Every other WHERE condition compares a column with constants using `=`, `<>`, `<`, `<=`, `>`, `>=`, `<=>`, `[NOT] BETWEEN`, `[NOT] IN` (up to 100 values), `IS NULL` or `IS NOT NULL`, combined with `AND` or `OR`.
+- For `UPDATE`, each SET value is a constant, or one of these on the same column, with constant arguments:
+  - `col = col + n`, `col = n + col`, `col = col - n`
+  - `JSON_SET(col, path, value, ...)`
+  - `JSON_REMOVE(col, path, ...)`
+  - `JSON_ARRAY_APPEND(col, path, value)`, with one path and value
+
+  Paths use only object keys and array indexes, with no `last`, wildcard or range. A call with several paths must not include an array index, and no path may repeat or contain another.
+
+An atomic update applies only when the stored value fits: `col + n` needs a number, `JSON_ARRAY_APPEND` needs an array at the path, and `JSON_SET` and `JSON_REMOVE` need an object or array that holds the path. Otherwise the engine reads the row, computes the new value, and writes it back with no condition check, so a concurrent writer can be overwritten. Any other statement is also handled this way.
+
+Atomic increments use DynamoDB decimal arithmetic, so `0.1 + 0.2` is exactly `0.3`. When the engine reads the row and computes the value, it uses JavaScript doubles.
 
 ## INSERT ... ON DUPLICATE KEY UPDATE
 
@@ -108,7 +126,7 @@ Other DynamoDB types (lists and sets) are out of scope and not supported.
 
 - JSON numbers are JavaScript doubles. Integers beyond ±(2^53 − 1) lose precision. See `QUERY_ERATA.md`, JSON integers outside the safe range.
 - A JSON object shaped `{"type":"Buffer","data":[...]}` cannot be told apart from a binary value.
-- Function-based JSON updates (`JSON_SET`, `JSON_ARRAY_APPEND`, and similar) read the row, compute the new document, and write it back with no condition check. See Atomicity under INSERT ... ON DUPLICATE KEY UPDATE.
+- `JSON_SET`, `JSON_REMOVE` and `JSON_ARRAY_APPEND` updates are atomic in the cases listed under [UPDATE and DELETE atomicity](#update-and-delete-atomicity). Other function-based JSON updates read the row, compute the new document, and write it back with no condition check.
 
 ## Indexes
 

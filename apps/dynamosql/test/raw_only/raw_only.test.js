@@ -62,4 +62,9 @@ describe('Raw only', function () {
     path.join(__dirname, 'ctas_raw_only.sql'),
     { timeout: 15000, slow: true }
   );
+  runDynamoTests(
+    'composite_key_raw_only.sql',
+    path.join(__dirname, 'composite_key_raw_only.sql'),
+    { timeout: 15000, slow: true }
+  );
 });

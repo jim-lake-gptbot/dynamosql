@@ -1,3 +1,5 @@
+import type { KeyAttribute } from '@/lib/helpers/convert_dynamo_expression/extract_key';
+
 import type { RowKey } from '..';
 import type {
   AttributeValue,
@@ -8,6 +10,17 @@ type EncodedAttribute = { S: string } | { N: string } | { B: string };
 
 export function baseKeyNames(table: TableDescription): string[] {
   return (table.KeySchema ?? []).map((key) => key.AttributeName ?? '');
+}
+
+export function keySchema(table: TableDescription): KeyAttribute[] {
+  return (table.KeySchema ?? []).flatMap((key) => {
+    const type = (table.AttributeDefinitions ?? []).find(
+      (def) => def.AttributeName === key.AttributeName
+    )?.AttributeType;
+    return key.AttributeName && (type === 'S' || type === 'N' || type === 'B')
+      ? [{ name: key.AttributeName, type }]
+      : [];
+  });
 }
 
 export function encodeRowKey(

@@ -83,4 +83,14 @@ describe('Update', function () {
       verify_field_types: true,
     }
   );
+  runTests(
+    'update_native_raw.sql',
+    path.join(__dirname, 'update_native_raw.sql'),
+    { verify_field_types: true }
+  );
+  runTests(
+    'update_native_raw_error.sql',
+    path.join(__dirname, 'update_native_raw_error.sql'),
+    { allowedErrors: 'SAME_CODE', skipAffected: true, verify_field_types: true }
+  );
 });

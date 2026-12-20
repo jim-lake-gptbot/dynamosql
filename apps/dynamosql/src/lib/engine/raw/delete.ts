@@ -1,11 +1,12 @@
 import { logger } from '@dynamosql/shared';
 
 import { NoSingleOperationError } from '@/error';
-import { convertWhere } from '@/lib/helpers/convert_partiql/convert_where';
+import { createExpressionBuilder } from '@/lib/helpers/convert_dynamo_expression/builder';
+import { convertConjuncts } from '@/lib/helpers/convert_dynamo_expression/convert_condition';
+import { extractKey } from '@/lib/helpers/convert_dynamo_expression/extract_key';
 import { tableIoFor } from '@/lib/perf';
-import { escapeIdentifier } from '@/tools/dynamodb_helper';
 
-import { baseKeyNames, decodeRowKey } from './row_key';
+import { baseKeyNames, decodeRowKey, keySchema } from './row_key';
 
 import type { DeleteParams, MultiDeleteParams, AffectedResult } from '../index';
 
@@ -14,35 +15,60 @@ export async function singleDelete(
 ): Promise<AffectedResult> {
   const { dynamodb, session, signal, from, where, columnRefMap } = params;
 
-  const result = convertWhere(where, { session, signal, from, columnRefMap });
-  if (result.err || !result.value) {
+  const table_info = (await dynamodb.getTableCached(from.table, signal)).Table;
+  const { key, rest } = extractKey(where, keySchema(table_info ?? {}), {
+    session,
+    signal,
+    from,
+    columnRefMap,
+    isWrite: true,
+  });
+  if (!key) {
+    throw new NoSingleOperationError();
+  }
+  const builder = createExpressionBuilder();
+  const condition = convertConjuncts(rest, {
+    session,
+    signal,
+    from,
+    columnRefMap,
+    builder,
+    isWrite: true,
+  });
+  if (condition.err) {
     throw new NoSingleOperationError();
   }
 
-  const sql = `
-DELETE FROM ${escapeIdentifier(from.table)}
-WHERE ${result.value}
-RETURNING ALL OLD *
-`;
-
   try {
-    const results = await dynamodb.queryQL({ sql, signal });
-    const resultArray = Array.isArray(results[0]) ? results[0] : results;
+    const old = await dynamodb.deleteItem(
+      {
+        table: from.table,
+        key,
+        names: builder.names,
+        values: builder.values,
+        condition: condition.value ?? undefined,
+      },
+      signal
+    );
+    const affectedRows = old ? 1 : 0;
     tableIoFor(
       from.db ?? session.getCurrentDatabase(),
       from.table,
       'RAW'
-    ).delete += resultArray.length;
-    return { affectedRows: resultArray.length };
+    ).delete += affectedRows;
+    return { affectedRows };
   } catch (err: unknown) {
     if (err instanceof Error) {
       if (err.name === 'ValidationException') {
         throw new NoSingleOperationError();
-      } else if (err.name === 'ConditionalCheckFailedException') {
+      } else if (
+        err.message === 'cond_fail' ||
+        err.name === 'ConditionalCheckFailedException'
+      ) {
         return { affectedRows: 0 };
       }
     }
-    logger.error('singleDelete: query err:', err);
+    logger.error('singleDelete: err:', err);
     throw err;
   }
 }

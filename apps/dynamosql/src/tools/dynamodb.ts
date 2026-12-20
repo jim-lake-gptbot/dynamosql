@@ -8,6 +8,7 @@ import {
   ExecuteTransactionCommand,
   TransactWriteItemsCommand,
   CreateTableCommand,
+  DeleteItemCommand,
   DeleteTableCommand,
   DescribeTableCommand,
   ListTablesCommand,
@@ -167,6 +168,14 @@ export interface UpdateItemParams {
   values: ItemRecord;
   condition?: string;
   returnValues?: 'ALL_OLD' | 'ALL_NEW';
+  returnOnConditionFail?: 'ALL_OLD';
+}
+export interface DeleteItemParams {
+  table: string;
+  key: ItemRecord;
+  names?: Record<string, string>;
+  values?: ItemRecord;
+  condition?: string;
 }
 export type TransactWriteEntry =
   | { put: { table: string; item: ItemRecord } }
@@ -590,8 +599,39 @@ export class DynamoDB {
         params.names && Object.keys(params.names).length > 0
           ? params.names
           : undefined,
-      ExpressionAttributeValues: params.values,
+      ExpressionAttributeValues:
+        Object.keys(params.values).length > 0 ? params.values : undefined,
       ReturnValues: params.returnValues ?? 'ALL_OLD',
+      ReturnValuesOnConditionCheckFailure: params.returnOnConditionFail,
+      ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
+    });
+    try {
+      const result = await this._measure(command, () =>
+        this.client.send(command, { abortSignal: signal })
+      );
+      return result.Attributes;
+    } catch (err) {
+      throw safeConvertError(err);
+    }
+  }
+  async deleteItem(
+    params: DeleteItemParams,
+    signal: AbortSignal
+  ): Promise<ItemRecord | undefined> {
+    const command = new DeleteItemCommand({
+      TableName: `${this.namespace}${params.table}`,
+      Key: params.key,
+      ConditionExpression: params.condition,
+      ExpressionAttributeNames:
+        params.names && Object.keys(params.names).length > 0
+          ? params.names
+          : undefined,
+      ExpressionAttributeValues:
+        params.values && Object.keys(params.values).length > 0
+          ? params.values
+          : undefined,
+      ReturnValues: 'ALL_OLD',
+      ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
       ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
     });
     try {
