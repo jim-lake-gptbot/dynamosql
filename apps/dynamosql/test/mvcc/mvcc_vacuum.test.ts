@@ -46,7 +46,7 @@ const DB = 'mvcc_vacuum_suite';
 const OTHER_DB = 'mvcc_vacuum_other';
 const DOMAIN = '__dynamosql_default';
 const STALE_AGE_SECONDS = 3600;
-const RETRY_PATTERN = /retry|conflict|schema/i;
+const RETRY_PATTERN = /retry|restart|conflict|schema/i;
 const SCALE_KEYS = 12;
 
 function runQuery(

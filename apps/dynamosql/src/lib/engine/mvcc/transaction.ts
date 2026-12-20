@@ -818,26 +818,34 @@ async function sendWithRetry(
       await ctx.dynamodb.transactWriteItems(batch, ctx.signal);
       return;
     } catch (err) {
-      const status = httpStatus(err);
-      const transient =
-        (err instanceof Error && THROTTLE_ERRORS.has(err.name)) ||
-        cancellationCodes(err).includes('TransactionConflict') ||
-        (status === undefined
-          ? !(err instanceof TypeError || err instanceof RangeError)
-          : status >= 500);
-      if (
-        ctx.signal.aborted ||
-        isConditionFailed(err) ||
-        !transient ||
-        attempt >= MAX_COMMIT_CONFLICTS
-      ) {
-        throw err;
-      }
-      await sleepMs(Math.min(MAX_BACKOFF_MS, 2 ** attempt * 10), undefined, {
-        signal: ctx.signal,
-      });
+      await backoffTransient(ctx, err, attempt);
     }
   }
+}
+
+async function backoffTransient(
+  ctx: MvccContext,
+  err: unknown,
+  attempt: number
+): Promise<void> {
+  const status = httpStatus(err);
+  const transient =
+    (err instanceof Error && THROTTLE_ERRORS.has(err.name)) ||
+    cancellationCodes(err).includes('TransactionConflict') ||
+    (status === undefined
+      ? !(err instanceof TypeError || err instanceof RangeError)
+      : status >= 500);
+  if (
+    ctx.signal.aborted ||
+    isConditionFailed(err) ||
+    !transient ||
+    attempt >= MAX_COMMIT_CONFLICTS
+  ) {
+    throw err;
+  }
+  await sleepMs(Math.min(MAX_BACKOFF_MS, 2 ** attempt * 10), undefined, {
+    signal: ctx.signal,
+  });
 }
 
 export async function finishCommit(
@@ -877,16 +885,20 @@ function stopRefresh(state: TxState): void {
 }
 
 async function invalidate(ctx: MvccContext, tx: TxInfo): Promise<void> {
-  try {
-    await ctx.dynamodb.transactionQL(
-      [
-        `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET invalidated = true WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND tx_id = ${tx.id} AND tx_uuid = ${escapeValue(tx.uuid)} AND invalidated IS MISSING`,
-      ],
-      ctx.signal
-    );
-  } catch (err) {
-    if (!isConditionFailed(err)) {
-      throw err;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await ctx.dynamodb.transactionQL(
+        [
+          `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET invalidated = true WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND tx_id = ${tx.id} AND tx_uuid = ${escapeValue(tx.uuid)} AND invalidated IS MISSING`,
+        ],
+        ctx.signal
+      );
+      return;
+    } catch (err) {
+      if (isConditionFailed(err)) {
+        return;
+      }
+      await backoffTransient(ctx, err, attempt);
     }
   }
 }

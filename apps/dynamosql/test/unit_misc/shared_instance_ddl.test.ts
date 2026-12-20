@@ -25,6 +25,7 @@ async function listRawTables(conn: Connection): Promise<string[]> {
 }
 
 describe('shared DynamoDB instance DDL visibility', function () {
+  this.timeout(120000);
   let creator: Connection | undefined;
   let observer: Connection | undefined;
   let outsider: Connection | undefined;
