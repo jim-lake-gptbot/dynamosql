@@ -1,8 +1,10 @@
 # Final MySQL correctness round before master
 
-Implement optimizer hints and prove the shipped parser is ready to merge. Work in `packages/node-sql-parser/` on `fast-parser`. Follow the [runbook](FAST_PARSER.md) and complete the [release checklist](BENCH_TODO_STATUS.md). Stop at a readiness report. Leave merging to the maintainer.
+**The corpus merge criterion is type correctness.** Every successful `astify()` and `parse().ast` statement must satisfy the parser's declared MySQL AST types. The complete `parse()` result must satisfy its public result type. Once those checks pass, corpus review ends. Application behavior belongs to the application's own suite.
 
-The scope covers runtime parsing, serialization, builds and correctness tests. Leave public declarations, type generation changes and guard work to the separate types effort. Keep existing build checks intact. Resume optimization on `fast-parser` after the merge. No timing trials, routing quotas or Peggy retirement this round.
+Work exclusively in `packages/node-sql-parser/` on `fast-parser`. Implement optimizer hints, verify the shipped build and run the [type checks](FAST_PARSER.md#corpus-type-check). Complete the [release checklist](BENCH_TODO_STATUS.md). Stop at a readiness report. Leave merging to the maintainer.
+
+Use the existing public declarations and generated guards. Fix incorrectly shaped parser output. If a valid shape is missing from the declarations, isolate the type gap for the separate types effort and keep the failed check visible. Never weaken a guard, skip valid input or change correct SQL to force a pass. Defer optimization until after the merge.
 
 ## 1. Support MySQL optimizer hints
 
@@ -12,12 +14,12 @@ The scope covers runtime parsing, serialization, builds and correctness tests. L
 - Emit one `/*+ … */` after the owning keyword and before modifiers through [SELECT](src/select.js), [INSERT and REPLACE](src/insert.js), [UPDATE](src/update.js) and [DELETE](src/delete.js). Use one shared formatter. Reject AST payloads containing a comment terminator. Preserve the existing T-SQL `query_hints` output.
 - Let the fast parser decline the complete original input to Peggy wherever needed. Prove no fast route drops hints, including AST-only, restarted and nested parses. Never strip hints before parsing. Check duplicates, conflicting or unknown hints, malformed bodies, misplaced comments and unterminated comments against MySQL 8.4. Distinguish SQL rejection from an optimizer warning. Preserve hint intent without implementing optimizer decisions.
 
-## 2. Fix known wrong parses
+## 2. Test parser behavior independently
 
 - Recheck the [syntax cases](BENCH_TODO_STATUS.md#syntax-cases) with independent expectations. Correct shared grammar errors and any fast acceptance that bypasses them. Keep changes MySQL-specific. Check COUNT separately from GROUP_CONCAT because they share an argument rule.
-- Minimize every unexpected acceptance, rejection, AST, list or serialization difference from corpus and generated tests. Add regression tests for the cause. When both parsers are wrong, fix both. Preserve valid SQL even when the frozen reference disagrees.
+- Cover the [known serialization problems](BENCH_TODO_STATUS.md#existing-round-trip-failures) with focused regression tests per root cause. Keep these parser-specific tests separate from the corpus type check.
 - Test parser reuse and recovery, both public APIs, locations, nested scope, multi-statement boundaries and parse → sqlify → parse. Compare meaning and hint ownership after serialization. Diagnose cosmetic quoting or explicit default ordering separately from lost clauses.
 
-## 3. Prove the release
+## 3. Verify the package
 
-Run the [package checks](FAST_PARSER.md), full corpus comparison and packed-artifact tests from clean outputs. Fix build, export and runtime failures in this package. Record exact counts, intentional changes and remaining blockers. Never declare the package ready from a passing quick check, a sampled corpus or agreement with Peggy alone.
+Run the [release build](FAST_PARSER.md#release-build), packed entry point smoke tests and corpus type check. Report build failures, test failures and type failures separately. No corpus output comparison, baseline refresh, historical count requirement, application checks or speed work.

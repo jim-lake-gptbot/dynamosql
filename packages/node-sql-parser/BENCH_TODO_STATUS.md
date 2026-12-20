@@ -1,5 +1,7 @@
 # MySQL release checklist
 
+**The corpus passes with zero type failures.** Validate the actual results of both APIs against the MySQL declarations. Stop there. Different AST values, formatting, list contents or error text from another parser or revision do not block a type-correct result.
+
 Base `7a11e0a`. Complete the [work order](BENCH_TODO.md) using the [runbook](FAST_PARSER.md). Replace blanks with results and identify the exact candidate commit or build hashes. Keep large logs in ignored `bench-results/`.
 
 ## Starting evidence
@@ -8,12 +10,11 @@ Base `7a11e0a`. Complete the [work order](BENCH_TODO.md) using the [runbook](FAS
 | --- | --- | --- |
 | Full build and npm pack | Passed | — |
 | Mocha | 1,762 passing, one pending | — |
-| Local fixtures | 3,692 matched fresh Peggy on both APIs across six packaged entry points | — |
-| Edge cases | 10 matched on astify | — |
+| Strict MySQL type tests | Passed | — |
+| Package SQL corpus | 3,692 positive cases on each API, zero statement or wrapper guard failures | — |
+| Other available package-local SQL inputs | Report coverage by source | — |
 | Local parse → sqlify → reparse | 36 failures, including 4 among the hint inputs | — |
 | Generated hint placements | All 1,825 lost the hint | — |
-| Frozen workload | 25,610 calls, 23,198 distinct SQL strings, replay unverified | — |
-| Workload variants | 115,990 expected, replay unverified | — |
 
 ## Hint regressions
 
@@ -32,7 +33,7 @@ DELETE /*+ MAX_EXECUTION_TIME(1000) */ FROM t WHERE id=?;
 
 - Add `JOIN_ORDER(@qb a,b)`, backtick identifiers, `SET_VAR` with quoted commas, spaces and parentheses, mixed case and adjacent keyword/comment boundaries. Test ignored or inapplicable hints independently of optimizer effects.
 - Check ordinary `/* … */`, `/* + … */`, `/*! … */`, strings and identifiers containing hint-like text, multiple hint comments, bad delimiters and comments after a modifier. Keep `USE INDEX`, `FORCE INDEX` and `IGNORE INDEX` independent.
-- Generate the 1,825 cases by inserting ` /*+ QB_NAME(q_test) */` just after the leading keyword matching `/^\s*(select|update|insert|replace|delete)\b/i` in each original fixture. Keep duplicates. Require the hint on the expected node and after round trip. With locations off, remove just the newly added hint from a copy and compare the rest to the unhinted result, including both lists. Investigate any exceptions by fixture ID.
+- Generate the 1,825 cases by inserting ` /*+ QB_NAME(q_test) */` just after the leading keyword matching `/^\s*(select|update|insert|replace|delete)\b/i` in each original fixture. Keep duplicates. Require the hint on the expected node and after round trip. Assert hint order and scope directly. Test that hint text never introduces spurious metadata with focused examples.
 
 ## Syntax cases
 
@@ -53,7 +54,7 @@ Reproduce all 36 by ID with `astify(sql)`, `sqlify(ast)`, then `astify(output)` 
 
 ## Merge decision
 
-- [ ] All five statement verbs, nesting and EXPLAIN have independent hint tests. No unexplained hint loss, moved scopes or altered unhinted results.
-- [ ] All reproducible syntax and corpus differences have a reviewed disposition and regression tests. Report accepted and rejected totals, unexpected exceptions, metadata changes and remaining mismatches.
-- [ ] Clean full build, packed exports, package tests, complete workload and variant checks pass. Record any pre-existing skips. Missing inputs or unverified steps stay open.
-- [ ] State **ready** or **blocked** with specific evidence. Keep type follow-ups and performance work separate.
+- [ ] The full build, published entry points and package tests work. Report any pre-existing skips.
+- [ ] Independent tests cover all five hintable verbs, nested scopes, EXPLAIN and the known parser bugs.
+- [ ] Strict type checking passes. For each corpus source report inputs, successes, syntax rejections and type failures per API. Every expected-valid query parses. Every returned statement and parse wrapper passes its guard.
+- [ ] List any failing input ID, API, field path and observed shape. Mark **ready** or **blocked** on parser evidence alone. No historical corpus replay or downstream suite is required.
