@@ -1,27 +1,23 @@
-# Faster MySQL SELECT and DDL, broader EXPLAIN and correct expressions
+# Final MySQL correctness round before master
 
-Work exclusively inside `packages/node-sql-parser/`. Implement parser changes and regression tests. Use the [baseline and cases](BENCH_TODO_STATUS.md) and [runbook](FAST_PARSER.md). Measure both public APIs. Keep independent SQL expectations even when both parsers share a bug.
+Implement optimizer hints and prove the shipped parser is ready to merge. Work in `packages/node-sql-parser/` on `fast-parser`. Follow the [runbook](FAST_PARSER.md) and complete the [release checklist](BENCH_TODO_STATUS.md). Stop at a readiness report. Leave merging to the maintainer.
 
-## 1. Move common SELECT forms off Peggy
+The scope covers runtime parsing, serialization, builds and correctness tests. Leave public declarations, type generation changes and guard work to the separate types effort. Keep existing build checks intact. Resume optimization on `fast-parser` after the merge. No timing trials, routing quotas or Peggy retirement this round.
 
-- Start in [select.ts](src/mysql-fast/select.ts) with locking reads. Handle `FOR UPDATE`, `FOR SHARE`, `LOCK IN SHARE MODE`, `OF` lists, `NOWAIT` and `SKIP LOCKED`. Test LIMIT before locking, repeated clauses for different tables, bad ordering and incomplete suffixes. Preserve clause ownership across parentheses and set operations. Keep unsupported combinations on Peggy.
-- In [expressions.ts](src/mysql-fast/expressions.ts), parse comparisons with `ANY`, `SOME` and `ALL` against subqueries. Exercise precedence, correlated references, parameters and empty or incomplete subqueries. Confirm these improvements also reach EXPLAIN.
-- Rank remaining SELECT misses by measured time. Start with index hints, CAST targets, MATCH or simple nonrecursive CTEs. Pick the highest-cost tractable family. Keep function handling specific to the supported syntax. Preserve alias scopes, nested ASTs and metadata.
+## 1. Support MySQL optimizer hints
 
-## 2. Share CREATE TABLE and ALTER TABLE parsing
+- Read the [MySQL 8.4 hint syntax](https://dev.mysql.com/doc/refman/8.4/en/optimizer-hints.html). Add MySQL-specific productions in [mysql.pegjs](pegjs/mysql.pegjs) immediately after SELECT, INSERT, REPLACE, UPDATE and DELETE, before generic whitespace consumes the comment. Cover every statement alternative. Keep ordinary comments, version comments, table index hints and other dialects independent.
+- Attach an optional `optimizer_hints` array to the owning statement or SELECT block. Omit the field entirely on unhinted nodes. For example, `/*+ JOIN_PREFIX(a,b) MAX_EXECUTION_TIME(500) */` yields ordered entries `{ name: 'JOIN_PREFIX', args: 'a,b' }` and `{ name: 'MAX_EXECUTION_TIME', args: '500' }`. Normalize names to uppercase. Preserve argument spelling, internal whitespace, quote escapes, query-block references, empty argument lists and order. Parse boundaries with grammar rules that handle quoted delimiters and balanced parentheses. Avoid a global comment scan or naive splitting.
+- Support nested SELECTs, CTEs, derived tables, individual UNION branches, INSERT or REPLACE … SELECT and statements inside EXPLAIN. Hints belong to their own blocks. Hint contents must never add tables, columns, placeholders or statements. Preserve ordinary metadata and original source offsets.
+- Emit one `/*+ … */` after the owning keyword and before modifiers through [SELECT](src/select.js), [INSERT and REPLACE](src/insert.js), [UPDATE](src/update.js) and [DELETE](src/delete.js). Use one shared formatter. Reject AST payloads containing a comment terminator. Preserve the existing T-SQL `query_hints` output.
+- Let the fast parser decline the complete original input to Peggy wherever needed. Prove no fast route drops hints, including AST-only, restarted and nested parses. Never strip hints before parsing. Check duplicates, conflicting or unknown hints, malformed bodies, misplaced comments and unterminated comments against MySQL 8.4. Distinguish SQL rejection from an optimizer warning. Preserve hint intent without implementing optimizer decisions.
 
-- Start with [CREATE options](src/mysql-fast/create-table.ts) and [ALTER actions](src/mysql-fast/alter.ts). Reuse value readers for ROW_FORMAT, ENGINE, CHARACTER SET / CHARSET and COLLATE where the syntax agrees. Preserve statement-specific AST fields, action order, casing, quoting and optional equals signs.
-- Test mixed option lists, ADD or MODIFY alongside options, missing values, malformed commas and unconsumed tails. Follow the next largest measured group into column options or type sizes. Avoid treating arbitrary key/value pairs as valid options.
+## 2. Fix known wrong parses
 
-## 3. Explain complete queries and writes
+- Recheck the [syntax cases](BENCH_TODO_STATUS.md#syntax-cases) with independent expectations. Correct shared grammar errors and any fast acceptance that bypasses them. Keep changes MySQL-specific. Check COUNT separately from GROUP_CONCAT because they share an argument rule.
+- Minimize every unexpected acceptance, rejection, AST, list or serialization difference from corpus and generated tests. Add regression tests for the cause. When both parsers are wrong, fix both. Preserve valid SQL even when the frozen reference disagrees.
+- Test parser reuse and recovery, both public APIs, locations, nested scope, multi-statement boundaries and parse → sqlify → parse. Compare meaning and hint ownership after serialization. Diagnose cosmetic quoting or explicit default ordering separately from lost clauses.
 
-- Extend [MySQL grammar](pegjs/mysql.pegjs), [fast dispatch](src/mysql-fast.ts) and [serialization](src/explain.js) together. Support EXPLAIN of UNION chains and UPDATE, DELETE, INSERT and REPLACE, plain and with supported FORMAT clauses. Use the existing child readers and serializers. Keep `EXPLAIN t [col]` working.
-- Test UNION ALL, branch parentheses versus outer ORDER BY and LIMIT, placeholders, trailing terminators and malformed children. Assert the entire child survives sqlify and reparse. Check `Explain.expr`, top-level lists and location mode. Decline unsupported fast forms once with the original input intact.
+## 3. Prove the release
 
-## 4. Close the known correctness gaps
-
-- Turn the [28 failures](BENCH_TODO_STATUS.md#expression-cases) into paired positive and negative tests. Keep wildcards out of scalar expressions at the grammar boundary. Preserve valid stars in subqueries and quoted names. Fix both builds where necessary.
-- Update [types](types/mysql.d.ts) and regenerate guards. Require malformed JOIN and SET mutations to fail through the public statement guard. Represent parameter markers and quoted stars directly in [internal AST types](src/mysql-fast/ast.ts) and remove the corresponding unsafe casts. Investigate leading-dot variable names independently of legacy output.
-- Profile the previously fast group, particularly full `parse`. If column construction is hot, try adding `quoted_star` only for the rare quoted name instead of spreading an empty object on common references. Measure in isolation and revert an inconclusive optimization.
-
-Report measured changes and remaining declines. Keep syntax fixes even when they do not improve timing. Limit changes to parser behavior, speed and the tests needed to prove them.
+Run the [package checks](FAST_PARSER.md), full corpus comparison and packed-artifact tests from clean outputs. Fix build, export and runtime failures in this package. Record exact counts, intentional changes and remaining blockers. Never declare the package ready from a passing quick check, a sampled corpus or agreement with Peggy alone.

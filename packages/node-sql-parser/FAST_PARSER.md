@@ -1,64 +1,39 @@
-# MySQL implementation and verification
+# Pre-merge build and correctness runbook
 
-Run from `packages/node-sql-parser/` with Node 24 and the package lockfile. Keep every read, edit, input and test in this package. Follow the [work order](BENCH_TODO.md) and update the [results](BENCH_TODO_STATUS.md). Put temporary scripts and reports under ignored `bench-results/`.
+Run in `packages/node-sql-parser/` with Node 24 and the package lockfile. Use only package sources, tests, builds and SQL inputs. Keep scratch outputs under ignored `bench-results/`. Follow the [work order](BENCH_TODO.md) and record evidence in the [checklist](BENCH_TODO_STATUS.md).
 
-## Before editing
+## Focused development
 
-```sh
-npm run build:mysql
-npm run build:mysql:peggy
-mkdir -p bench-results/control
-cp build/mysql.mjs bench-results/control/mysql.mjs
-node --import tsx bench/fixture-routes.mts --build bench-results/control/mysql.mjs --out bench-results/control/routes
-```
+1. Start from clean generated outputs. Save the original MySQL release and Peggy-only builds before editing. Keep the original fixture IDs, SQL and order. The stored Peggy bundle predates the current grammar.
+2. Rebuild with `npm run build:mysql` and `npm run build:mysql:peggy` after grammar changes. Add runtime tests through the existing package test runner. Exercise both public APIs on each build. Use `npm run test:mysql:quick` during edits.
+3. Add a package-local, rerunnable check for the [hint examples](BENCH_TODO_STATUS.md#hint-regressions), generated placements and round trips. Test untouched SQL alongside the hinted forms. Include quoted delimiters, escaped text, mixed whitespace, semicolons, error recovery and reuse of one parser after a failure. Verify errors still point to the original SQL. Keep assertion failures, crashes and invalid return shapes distinct from syntax errors.
 
-The [fixture report](bench/fixture-routes.mts) measures astify. Get ordered inputs from `(await buildFixtureManifest()).inputs` in [fixture-manifest.mjs](bench/fixture-manifest.mjs). Preserve IDs, bytes and duplicates. For each API separately, classify every control input in a release process with `MYSQL_FAST_ONLY_TRAP=1`. Record only `FastOnlyTrap` as a fallback, with reason, position and token. Fail on other exceptions. Save original fast and declined ID sets. Repeat on the candidate and compare by ID. Use the trap only for routing.
+## Release build
 
-## During development
-
-- Rebuild changed code before testing. Several specs directly load `bench-results/peggy-build/mysql.js`. Build Peggy before running those tests on a clean checkout and after each grammar edit. Regenerate guards with `npm run generate:guards:mysql` after changing declarations.
-- Run the affected specs with `node --import tsx --test test/types/mysql/<name>.spec.ts`. Repeat using `NODE_SQL_PARSER_BUILD=../../../bench-results/peggy-build/mysql.js` for tests using [parser-loader.mjs](test/types/mysql/parser-loader.mjs). Use `npm run test:mysql:quick` for a short regression check.
-- For every syntax change assert independent expected fields and invalid neighbors. Include mixed case, comments, quoted identifiers, parameters, location mode, trailing tokens, semicolons and reuse after failure. Check sqlify on a copy and reparse it. Confirm statement boundaries, clause ownership and metadata survive. Resolve disputed forms using MySQL 8.4 syntax and the relevant SQL mode. Separate syntax errors from name resolution or execution failures.
-
-## Final package checks
+Use a clean copy of the candidate package without old builds or ignored reports. Install from the lockfile. Run the normal build, including all dialect bundles. Do not substitute the MySQL-only build for it.
 
 ```sh
-npm run build:mysql
+npm ci
+mkdir -p bench-results
+npm run build
 npm run build:mysql:peggy
-npm run typecheck:src
-npm run lint
-npm run test:types:mysql
+npm run test:only
 npm run test:mysql:quick
-node --import tsx bench/fixture-routes.mts --build build/mysql.mjs --out bench-results/candidate/routes
 node bench/peggy-vs-release.mjs --only fixtures,edge --release build/mysql.mjs --peggy bench-results/peggy-build/mysql.mjs
+npm pack --json --pack-destination bench-results > bench-results/pack.json
 ```
 
-Compare full parse results with the trap unset. The following check includes top-level lists, ASTs and guards for all currently accepted package fixtures.
+- Install the actual tarball into a temporary project under `bench-results/`. Resolve `node-sql-parser` and `node-sql-parser/build/mysql` with require and import, then load `node-sql-parser/umd` and `node-sql-parser/umd/mysql`. Assert that resolved files come from the installed package. Check the browser global in a clean context. Confirm all declared runtime exports exist and no test, scratch or Peggy-only files leak into the tarball.
+- Use `(await buildFixtureManifest()).inputs` from [fixture-manifest.mjs](bench/fixture-manifest.mjs) for exact local SQL. For every entry point compare `astify` and the full `parse` result with fresh Peggy over every fixture. Check both APIs agree on the AST. Include ordered top-level lists, nested ASTs, locations on targeted cases and termination behavior. Check representative hints and rejection cases on the packed builds too.
+- For accepted SQL run `sqlify` on a copy and reparse. Account for throws, missing output, rejections and semantic differences separately. Check clause structure and names even when reparsing succeeds. Never drop rows, suppress errors or rewrite snapshots to make the report green.
 
-```sh
-node --import tsx --input-type=module <<'NODE'
-import assert from 'node:assert/strict'
-import { Parser } from './build/mysql.mjs'
-import { Parser as Peggy } from './bench-results/peggy-build/mysql.mjs'
-import { buildFixtureManifest } from './bench/fixture-manifest.mjs'
-import { isAST, isTableColumnAst } from './test/types/mysql/types.guard.ts'
-const release = new Parser(), peggy = new Peggy(), options = { database: 'MySQL' }
-const { inputs } = await buildFixtureManifest()
-for (const { id, sql } of inputs) {
-  const result = release.parse(sql, options)
-  assert.deepStrictEqual(result, peggy.parse(sql, options), id)
-  assert.deepStrictEqual(result.ast, release.astify(sql, options), id)
-  assert.ok(isTableColumnAst(result), id)
-  for (const stmt of [result.ast].flat()) assert.ok(isAST(stmt), id)
-}
-console.log(inputs.length, 'fixtures passed')
-NODE
-```
+## Frozen workload
 
-The frozen Peggy reference predates the grammar changes at 8522962. Use the fresh Peggy-only build for behavioral comparisons. The aggregate verification, reference refresh and `--only parse` commands load an external workload. Leave them and the frozen files alone. Keep the timing population fixed. Add regression cases in focused specs. Report intentional changes against the saved control separately.
+The [identity](bench/manifest.identity.json) pins 25,610 ordered calls, 23,198 distinct SQL strings and 1,532,878 UTF-8 bytes after rewrites. The tracked oracle contains expected results and lacks the SQL inputs. The 3,692 fixtures and 10 edge cases are separate populations. Never regenerate input SQL from ASTs.
 
-## Measure speed
+1. Use an exact package-local copy of the original SQL fixtures. Point [corpus.mjs](bench/corpus.mjs) and the workload checks at that copy explicitly. The current default traverses outside this package. Verify the [manifest](bench/manifest.mjs) identity before running any workload command. Preserve rewrite rules, duplicates, IDs and input bytes. If the source inputs are unavailable or drifted, complete all independent checks and report corpus verification as blocked.
+2. Once the local source is verified, run `node bench/peggy-vs-release.mjs --only workload,variants,fixtures,edge,parse --release build/mysql.mjs --peggy bench-results/peggy-build/mysql.mjs` once. This includes 115,990 workload variants and full parse comparisons on both corpora. Replay the workload through the packaged root and MySQL entry points too. Check raw outcomes, error names, messages and locations. Exercise the new syntax with generated mutations and truncations. No timing or guard audits.
+3. Review current outcomes against the saved control and the committed oracle by ID. For changed behavior record minimal SQL, the differing AST path or error and independent MySQL evidence. Shared errors in both builds need tests. Avoid editing unrelated inputs or weakening comparisons.
+4. After all differences are explained, use `npm run reference:preview`. Review the complete diff before `npm run reference:write`. Add `-- --accept-changes` only for reviewed semantic changes. Run `npm run reference:verify -- --grammar` and confirm a repeat preview is clean. Never refresh against a partial corpus or the hybrid build.
 
-- Run uninstrumented bundles sequentially in fresh processes with one reused parser, separate `astify` and `parse` runs and `{ database: 'MySQL' }`. Load inputs before timing. Exclude tracing, guards and serialization. Fail on unexpected errors.
-- Screen each change on its target group and the original fast IDs. Confirm the final candidate on those groups and the complete fixture set. Keep the same input order for each pair. Alternate control first and candidate first, at least three pairs per order, three warm-up passes and five samples per process. Repeat short passes for at least 250 ms per sample.
-- Record median ms/pass, spread, candidate/control ratios by order and identical-build noise. Require repeatable improvement on the target without a repeatable slowdown on existing fast inputs or the full set. Report noisy results as inconclusive. Count newly supported SQL separately from timed speedups.
+Report what passed, deliberate behavior changes and unresolved issues. A successful build alone does not establish readiness.
