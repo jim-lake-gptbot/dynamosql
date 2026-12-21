@@ -1,59 +1,83 @@
-# Parser verification and performance
+# MySQL final verification runbook
 
-Run from `packages/node-sql-parser/` with Node 24. Read the [work order](BENCH_TODO.md) and [acceptance checklist](BENCH_TODO_STATUS.md). Keep all work, tests and scratch files inside this package. Use ignored `bench-results/` for local output.
+Use Node 24 from `packages/node-sql-parser/` only. Follow [BENCH_TODO.md](BENCH_TODO.md) and record results in [BENCH_TODO_STATUS.md](BENCH_TODO_STATUS.md). Keep every temporary file under ignored `bench-results/`. No application checks or historical AST comparisons.
 
-## Save the starting build once
+## Save the control once
 
-Use the unmodified `03bdfd0` parser as the speed and route control. Save both the bundle and the matching source for AST-only restart tracing. Start with a fresh output directory. Reuse the control during the round.
+Before editing parser sources, use a clean package at the `0093094` parser revision. Use a fresh directory so an older control cannot be mistaken for this one. Keep the environment variables in the same shell for subsequent steps.
 
 ```sh
+node -v
 npm ci
 npm run build:mysql
-mkdir -p bench-results/baseline-build
-cp build/mysql.js bench-results/baseline-build/mysql.js
-cp -R src bench-results/baseline-build/src
+mkdir -p bench-results
+control=$(mktemp -d "$PWD/bench-results/control-0093094.XXXXXX")
+cp build/mysql.js "$control/mysql.js"
+cp -R src "$control/src"
+export HINT_BASE="$control/mysql.js" HINT_BASE_SRC="$control/src"
+unset MYSQL_FAST_ONLY_TRAP NODE_SQL_PARSER_BUILD HINT_CAND PEGGY_BUILD
+node_modules/.bin/eslint --version
+node_modules/.bin/eslint --no-eslintrc --config .eslintrc src/optimizer-hints.js
 ```
 
-## Short development loop
+The last command isolates the package config. At the starting revision it may report seven BigInt errors even if normal lint passes. Inspect the isolated environment with `node_modules/.bin/eslint --no-eslintrc --config .eslintrc --print-config src/optimizer-hints.js`. Repeat the isolated command after the config fix without any environment override. Check the actual release build at the end.
 
-- Add failing [CTE tests](BENCH_TODO_STATUS.md#cte-regressions) and DELETE contract tests first. Use `test/types/mysql/strict-types.check.ts` for compile assertions and include required negative cases. Regenerate guards after declaration changes. Commit the generated output with its declaration. No hand edits, broad casts, permissive union branches or weakening other checks.
-- Update the existing hint specs, fixtures, formatter and both bench scripts together. Replace all raw `args` expectations with [structured results](BENCH_TODO_STATUS.md#structured-hints). Exercise release and standalone Peggy with and without locations. Assert meaning independently of property order or historical Peggy output. Keep the Peggy bundle check intact.
-- Rebuild only affected targets while iterating. Rebuild both for shared reader or grammar edits. Run the affected tests first.
+## Short loop
+
+Write failing focused tests first. Verify new SQL and warnings with MySQL 8.4 per package guidance. Use a disposable schema and clean it up. Rebuild both targets after changing the inlined reader, grammar or shared formatter. Generate guards once before first use and again after any declaration changes. Never hand-edit the generated guards.
 
 ```sh
 npm run build:mysql
 npm run build:mysql:peggy
 npm run generate:guards:mysql
 npm run test:types:mysql:strict
-node --import tsx --test test/types/mysql/*optimizer-hints.spec.ts test/types/mysql/ast-guard-mutations.spec.ts
+node --import tsx --test test/types/mysql/structured-hints.spec.ts test/types/mysql/*optimizer-hints.spec.ts test/types/mysql/delete-table.spec.ts test/types/mysql/table-partition-selection.spec.ts
+node --import tsx bench/roundtrip.mjs
 ```
 
-## Make the checks reliable
+Run any new focused specs alongside these. Avoid repeating the full build, corpus, benchmark or tarball installation during routine edits.
 
-1. Share fixture pairs across [placement](bench/hint-placements.mts) and [routing](bench/hint-overhead.mts) checks. Use stable IDs with the owner path and position. Report generated pairs and hand-written extras separately. Keep already hinted inputs distinct from plain controls. Extend beyond the leading verb to nested SELECTs, multiple CTEs, UNION branches, DML subqueries and EXPLAIN. Generate from known positions or token boundaries so strings, identifiers and comments are never edited by mistake.
-2. On each API record plain and hinted routes for **every** pair. Only `FastOnlyTrap` means fallback. Fail unexpected exceptions, previously fast controls that now decline and any fast candidate control whose hinted twin declines. Use `MYSQL_FAST_ONLY_TRAP=1` only on the default production route outside timing. Directly trace AST-only restarts on both versions, including the candidate plain and hinted variants. Test recovered fallbacks separately with the trap off.
-3. Check every expected owner and absence on siblings before and after sqlify. Fail on lost or moved hints, changed metadata, corrupt output, or mutation. Make [roundtrip.mjs](bench/roundtrip.mjs) exit nonzero on failures. A stable second serialization alone can hide a clause lost on the first pass. Keep explicit expected values in focused regressions.
-4. Remove the hardcoded `/tmp` source default. Resolve the saved source relative to the package, retaining overrides. Keep timing independent of correctness instrumentation. Remove silent exception handling from timed positive inputs. Check that the route report matches the builds and fixtures before reuse.
+## Placement and speed
 
-## Final verification
+1. In [hint-fixtures.mts](bench/hint-fixtures.mts) keep all original pairs. Add a second generated variant inserting exactly `/*+ QB_NAME( q_N) */` at the same verb offset using the same ordinal and expected owner. Preserve the leading separator. Use distinct IDs and report padded cases separately. Never rewrite arbitrary SQL text. Include the variants in fixture identity and both checkers. Reuse plain results by ID where safe.
+2. In [hint-placements.mts](bench/hint-placements.mts) validate the public guards, literal expected values, one intended owner for generated pairs, no sibling leaks and unchanged parse metadata. Compare padded owner paths with compact controls. Check explicit paths in nested examples. Read the Peggy reference once per case. Check the **hinted** first and second serialization, reparse owners and metadata, and fail on any input mutation. The current stability check runs only on plain SQL.
+3. In [hint-overhead.mts](bench/hint-overhead.mts) record plain and hinted routes for both builds per ID and API. Use the trap only on default production builds outside timing. Only `FastOnlyTrap` means fallback. Fail every newly declined previously native input and every candidate fast plain input whose valid hinted twin declines, even if the baseline plain input declined. Check fallback owners with the trap off. Trace AST-only SELECT restarts per ID on both versions, plain and hinted. Fail new plain restarts and hint-induced restarts. Exit nonzero on any failure.
+4. Do not mix the old padded-hint fallback with native timings. Form matched sets by ID and API. Compare plain vs plain and compact vs compact on unchanged native routes. Measure padded vs compact and hinted vs plain on the candidate separately. Report route changes independently. Include short SELECTs, the parameterized JOIN_PREFIX join, CTEs and writes. Use five warmed alternating pairs, identical SQL, tracing off and a baseline-vs-baseline noise control. Report median ns/statement, paired ratios and spread. Investigate a consistent slowdown outside control noise with a targeted rerun. No speed claim from a routing change or noisy sample.
 
-Run the full build once after focused checks pass. Use a clean package with the saved control available. Run each command below once for the final candidate, stopping on failure.
+## Final commands
+
+Run once on the final candidate in order. Fix failures and repeat affected steps. The actual `npm run build` includes lint, source typechecking, type generation and Rollup. Run it intact. Its generated outputs stay out of the patch. Build standalone Peggy before the type suite because the specs import it. Keep the saved control and check the hashes before timing.
 
 ```sh
+set -e
+node_modules/.bin/eslint --no-eslintrc --config .eslintrc src/optimizer-hints.js
 npm run build
 npm run build:mysql:peggy
 npm run test:only
 npm run test:types:mysql
 node --import tsx bench/corpus-types.mts
-node bench/roundtrip.mjs
+node --import tsx bench/roundtrip.mjs
 node --import tsx bench/hint-placements.mts
-export HINT_BASE="$PWD/bench-results/baseline-build/mysql.js"
-export HINT_BASE_SRC="$PWD/bench-results/baseline-build/src"
 node --import tsx bench/hint-overhead.mts routes
 node --import tsx bench/hint-overhead.mts timing
 npm pack --json --pack-destination bench-results > bench-results/pack.json
 ```
 
-- **Corpus** — [corpus-types.mts](bench/corpus-types.mts) checks both APIs. Validate every positive statement, array member and parse wrapper. Count intended rejections and empty edge cases separately. Report any type failures with input ID, API and field. Do not require AST equivalence or external workload replay.
-- **Speed** — Warm both production builds under identical settings. Use five alternating paired runs, in-memory SQL, tracing off and separate results per API and route. Report median time per statement, paired variation, plain candidate versus plain control, and incremental hint cost on the same candidate queries. Include short SELECTs, a parameterized `JOIN_PREFIX` join, writes and CTEs. Separate route changes from same-route timings. Isolate and fix repeatable plain-query regressions. Skip broad profiling unless a measurement warrants it.
-- **Package** — Install the tarball into an isolated temporary project under `bench-results/` with its own package.json. Verify imports resolve inside that installation. Exercise root and MySQL via require and import, plus both UMD targets and browser globals. Verify exports, public types, plain and hinted reads and writes, CTE ownership, DELETE targets and serialization. Exclude scratch files and the standalone Peggy build from the tarball.
+## Installed package
+
+Install the tarball named by `pack.json` into a fresh private project under `bench-results/`. Verify resolution inside that project's node_modules. Exclude test files, scratch output and the standalone Peggy bundle from the tarball.
+
+- Run require and import for `node-sql-parser` and `node-sql-parser/build/mysql`. Exercise `node-sql-parser/umd` and `node-sql-parser/umd/mysql` in browser-like VM contexts. Check all six entry points with both APIs using MySQL.
+- Check plain and padded reads and writes, the four ordered hints, CTE owners, a quoted partition round trip and DELETE targets. Include `DELETE FROM a USING a JOIN b ON a.id=b.id` (array) and `DELETE FROM a, b USING a JOIN b ON a.id=b.id` (null). Assert guard and field values before and after sqlify.
+- Compile a consumer importing both the root Parser and MySQL Parser under strict TypeScript with declaration checking enabled. Use the MySQL entry for hint-name narrowing, SET_VAR scale and narrowed DELETE table access. No casts, source imports or path aliases. Record runtime and compile results separately.
+
+Use the following setup from the package directory. Put the runtime assertions above in `$smoke/verify.mjs` and compile assertions in `$smoke/strict.ts` before the final two commands.
+
+```sh
+smoke=$(mktemp -d "$PWD/bench-results/installed.XXXXXX")
+printf '%s\n' '{"name":"mysql-package-check","private":true,"type":"module"}' > "$smoke/package.json"
+archive=$(node -p "require('./bench-results/pack.json')[0].filename")
+npm install --prefix "$smoke" --no-audit --no-fund --no-package-lock "$PWD/bench-results/$archive"
+node --import tsx "$smoke/verify.mjs"
+node_modules/.bin/tsc --ignoreConfig --noEmit --strict --skipLibCheck false --target ES2020 --module esnext --moduleResolution bundler "$smoke/strict.ts"
+```
