@@ -1,5 +1,4 @@
 USE _dynamodb;
-DROP TABLE IF EXISTS desc_probe;
 CREATE TEMPORARY TABLE desc_probe (
   id INT NOT NULL,
   name VARCHAR(20) NOT NULL DEFAULT 'none',

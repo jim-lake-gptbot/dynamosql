@@ -1,5 +1,4 @@
 USE _dynamodb;
-DROP TABLE IF EXISTS show_create_probe;
 CREATE TEMPORARY TABLE show_create_probe (
   id INT NOT NULL,
   a VARCHAR(5) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
@@ -11,7 +10,6 @@ CREATE TEMPORARY TABLE show_create_probe (
 ) ENGINE=MEMORY;
 SHOW CREATE TABLE show_create_probe;
 DROP TEMPORARY TABLE show_create_probe;
-DROP TABLE IF EXISTS show_create_defaults;
 CREATE TEMPORARY TABLE show_create_defaults (
   i INT NOT NULL,
   j INT NOT NULL DEFAULT 5,
@@ -33,8 +31,6 @@ CREATE TEMPORARY TABLE show_create_defaults (
 ) ENGINE=MEMORY;
 SHOW CREATE TABLE show_create_defaults;
 DROP TEMPORARY TABLE show_create_defaults;
-DROP TABLE IF EXISTS show_create_src;
-DROP TABLE IF EXISTS show_create_ctas;
 CREATE TEMPORARY TABLE show_create_src (a INT NOT NULL, b VARCHAR(5) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'q', c DECIMAL(6,1) DEFAULT 2) ENGINE=MEMORY;
 INSERT INTO show_create_src VALUES (1, 'x', 3.25);
 CREATE TEMPORARY TABLE show_create_ctas ENGINE=MEMORY AS SELECT a, b, c, 0 AS z, NULL AS nn, 7 AS k FROM show_create_src;

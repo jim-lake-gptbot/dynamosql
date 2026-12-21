@@ -1,10 +1,4 @@
--- Cleanup any leftover tables from failed tests
 USE _dynamodb;
-DROP TABLE IF EXISTS alter_error_test;
-DROP TABLE IF EXISTS alter_error_test2;
-DROP TABLE IF EXISTS test_unknown_engine;
-DROP TABLE IF EXISTS test_memory_in_dynamodb;
-DROP TABLE IF EXISTS test_dup_pk;
 
 -- Test the fixture tables with database context
 SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('foo', 'bar', 'other', 'otherother', 'empty') ORDER BY TABLE_NAME;

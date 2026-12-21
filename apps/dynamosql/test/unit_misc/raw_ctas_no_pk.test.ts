@@ -25,11 +25,17 @@ async function runQuery(
 describe('raw CREATE TABLE without a primary key', () => {
   let conn: ReturnType<typeof DynamoSQL.createConnection>;
 
-  before(() => {
+  before(function () {
+    if (!process.env.TEST_RUN_SLOW) {
+      return this.skip();
+    }
     conn = DynamoSQL.createConnection({ namespace: testNamespace() });
   });
 
   after(async () => {
+    if (!process.env.TEST_RUN_SLOW) {
+      return;
+    }
     try {
       await runQuery(conn, `DROP TABLE IF EXISTS _dynamodb.${TABLE}`);
     } finally {

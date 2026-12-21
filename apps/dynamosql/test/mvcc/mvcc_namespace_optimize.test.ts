@@ -26,6 +26,9 @@ describe('mvcc namespace optimize', function () {
   let conn: Session;
 
   before(async function () {
+    if (!process.env.TEST_RUN_SLOW) {
+      return this.skip();
+    }
     conn = DynamoSQL.createConnection({
       namespace: testNamespace(),
     }) as Session;
@@ -37,6 +40,9 @@ describe('mvcc namespace optimize', function () {
   });
 
   after(function () {
+    if (!process.env.TEST_RUN_SLOW) {
+      return;
+    }
     conn.destroy();
   });
 

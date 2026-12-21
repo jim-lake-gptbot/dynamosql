@@ -1,5 +1,4 @@
 USE _dynamodb;
-DROP TABLE IF EXISTS show_idx_probe;
 CREATE TEMPORARY TABLE show_idx_probe (
   id INT NOT NULL,
   a VARCHAR(5),

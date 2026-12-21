@@ -188,8 +188,7 @@ describe('Select', function () {
   runTests(
     'derived_table_error.sql',
     path.join(__dirname, 'derived_table_error.sql'),
-    { allowedErrors: 'SAME_CODE', verify_field_types: true },
-    path.join(__dirname, 'advanced.sql')
+    { allowedErrors: 'SAME_CODE', verify_field_types: true }
   );
   runTests('advanced_error.sql', path.join(__dirname, 'advanced_error.sql'), {
     allowedErrors: 'SAME_CODE',
