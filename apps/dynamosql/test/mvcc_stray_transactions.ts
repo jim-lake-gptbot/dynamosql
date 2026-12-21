@@ -11,7 +11,7 @@ export async function invalidateStrayTransactions(
   const dom = escapeValue(domain);
   const txTable = escapeIdentifier(MVCC_TABLES.transaction);
   const [state] = await dynamo.queryQL({
-    sql: `SELECT head_tx_id, highest_committed_tx_id, none_uncommitted_below_tx_id FROM ${escapeIdentifier(MVCC_TABLES.state)} WHERE tx_domain = ${dom}`,
+    sql: `SELECT head_tx_id, highest_committed_tx_id, compacted_below_tx_id FROM ${escapeIdentifier(MVCC_TABLES.state)} WHERE tx_domain = ${dom}`,
     consistent: true,
     limit: 1,
     signal,
@@ -19,7 +19,7 @@ export async function invalidateStrayTransactions(
   if (state === undefined) {
     return;
   }
-  const floor = Number(state.none_uncommitted_below_tx_id?.N);
+  const floor = Number(state.compacted_below_tx_id?.N);
   const highest = Number(state.highest_committed_tx_id?.N);
   const rows = await dynamo.queryQL({
     sql: `SELECT tx_id, parent_tx_id, invalidated FROM ${txTable} WHERE tx_domain = ${dom} AND tx_id >= ${floor}`,

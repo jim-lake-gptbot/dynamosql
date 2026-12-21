@@ -9,7 +9,7 @@ MySQL picks a value from one row of each group for a non-aggregated column. The 
 - `SELECT comment, other, SUM(other) AS t FROM _dynamodb.foo WHERE id LIKE 'win%' GROUP BY comment;` on rows win1 (test, 100), win2 (test, 200), win3 (test, 300), win4 (other, 150): MySQL returns `other = 100` for `test`. DynamoSQL returns `other = 200`.
 - `SELECT comment, SUM(other) OVER () AS s, other FROM _dynamodb.foo WHERE id LIKE 'win%' GROUP BY comment;` on the same rows: MySQL returns `s = 250`. DynamoSQL returns `s = 350`, because the window sums the representative `other` values that DynamoSQL chose.
 
-`ANY_VALUE()` has the same property. It returns an arbitrary value from the group, and the caller cannot control which one. `ANY_VALUE()` is not supported yet (see `FUNCTIONS.md`).
+`ANY_VALUE()` has the same property. It returns an arbitrary value from the group, and the caller cannot control which one.
 
 ## AVG precision
 

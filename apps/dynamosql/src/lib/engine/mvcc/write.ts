@@ -184,7 +184,7 @@ function commitItems(
       bound: Object.values(item),
     })),
     {
-      sql: `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${snapshot.head}, highest_committed_tx_id = ${highest}, schema_id = ${snapshot.schemaId} WHERE tx_domain = ${domain} AND head_tx_id = ${snapshot.head} AND highest_committed_tx_id = ${snapshot.highest} AND none_uncommitted_below_tx_id = ${snapshot.floor} AND schema_id = ${snapshot.schemaId} AND ${tx} >= none_uncommitted_below_tx_id`,
+      sql: `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${snapshot.head}, highest_committed_tx_id = ${highest}, schema_id = ${snapshot.schemaId} WHERE tx_domain = ${domain} AND head_tx_id = ${snapshot.head} AND highest_committed_tx_id = ${snapshot.highest} AND compacted_below_tx_id = ${snapshot.floor} AND schema_id = ${snapshot.schemaId} AND ${tx} >= compacted_below_tx_id`,
     },
     ...trailing,
   ];

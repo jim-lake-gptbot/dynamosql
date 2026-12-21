@@ -315,7 +315,7 @@ async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
     try {
       await ctx.dynamodb.transactionQL(
         [
-          `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${current.head}, highest_committed_tx_id = ${highest}, schema_id = ${schemaId} WHERE tx_domain = ${escapeValue(domain)} AND head_tx_id = ${current.head} AND highest_committed_tx_id = ${current.highest} AND none_uncommitted_below_tx_id = ${current.floor} AND schema_id = ${current.schemaId} AND ${tx} >= none_uncommitted_below_tx_id`,
+          `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${current.head}, highest_committed_tx_id = ${highest}, schema_id = ${schemaId} WHERE tx_domain = ${escapeValue(domain)} AND head_tx_id = ${current.head} AND highest_committed_tx_id = ${current.highest} AND compacted_below_tx_id = ${current.floor} AND schema_id = ${current.schemaId} AND ${tx} >= compacted_below_tx_id`,
           `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET parent_tx_id = ${current.head}, schema_id = ${schemaId} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${tx} AND tx_uuid = ${escapeValue(txUuid)} AND invalidated IS MISSING`,
         ],
         ctx.signal

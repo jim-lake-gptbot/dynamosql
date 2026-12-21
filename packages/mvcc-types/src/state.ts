@@ -7,7 +7,7 @@ export interface MvccStateItem {
   highest_committed_tx_id: NumberAttr;
   parent_tx_id: NumberAttr;
   schema_id: NumberAttr;
-  none_uncommitted_below_tx_id: NumberAttr;
+  compacted_below_tx_id: NumberAttr;
 }
 
 /** `P__mvcc_transaction`: one item per transaction. */

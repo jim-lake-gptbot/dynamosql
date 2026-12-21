@@ -286,7 +286,7 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
           {
             list: [
               {
-                sql: `UPDATE ${stateTable} SET none_uncommitted_below_tx_id = ${floor} WHERE tx_domain = ${dom} AND head_tx_id = ${head} AND highest_committed_tx_id = ${highest} AND none_uncommitted_below_tx_id = ${floor}`,
+                sql: `UPDATE ${stateTable} SET compacted_below_tx_id = ${floor} WHERE tx_domain = ${dom} AND head_tx_id = ${head} AND highest_committed_tx_id = ${highest} AND compacted_below_tx_id = ${floor}`,
               },
               ...batch.map(([id, row]) => ({
                 sql: `UPDATE ${txTable} SET invalidated = true WHERE tx_domain = ${dom} AND tx_id = ${id} AND last_alive = ${row.lastAlive} AND invalidated IS MISSING`,
@@ -517,23 +517,6 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
       ),
     ]);
 
-    try {
-      await ctx.dynamodb.transactionQL(
-        {
-          list: [
-            {
-              sql: `UPDATE ${stateTable} SET none_uncommitted_below_tx_id = ${cutoff} WHERE tx_domain = ${dom} AND none_uncommitted_below_tx_id < ${cutoff}`,
-            },
-          ],
-        },
-        ctx.signal
-      );
-    } catch (err) {
-      if (!isConditionFailed(err)) {
-        throw err;
-      }
-    }
-
     await parallelLimit(
       [...buckets.values()],
       VACUUM_CONCURRENCY,
@@ -603,6 +586,23 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
     stats.lastVersionsRemoved += fencedRemoved;
     stats.lastVersionsRemoved += await deleteKeys(ctx, doomed);
     stats.lastVersionsRemoved += await deleteKeys(ctx, survivors);
+    try {
+      await ctx.dynamodb.updateItem(
+        {
+          table: MVCC_TABLES.state,
+          key: { tx_domain: { S: domain } },
+          expression: 'SET #f = :c',
+          condition: '#f < :c',
+          names: { '#f': 'compacted_below_tx_id' },
+          values: { ':c': { N: String(cutoff) } },
+        },
+        ctx.signal
+      );
+    } catch (err) {
+      if (!isConditionFailed(err)) {
+        throw err;
+      }
+    }
     stats.totalVersionsRemoved += stats.lastVersionsRemoved;
     stats.lastFloor = BigInt(cutoff);
     return;

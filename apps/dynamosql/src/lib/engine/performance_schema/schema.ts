@@ -89,11 +89,7 @@ export const TABLE_COLUMNS: Record<PerformanceSchemaTable, ColumnDef[]> = {
     { name: 'TX_DOMAIN', mysqlType: 'VARCHAR', length: 255 },
     { name: 'HEAD_TX_ID', mysqlType: 'BIGINT', unsigned: true },
     { name: 'HIGHEST_COMMITTED_TX_ID', mysqlType: 'BIGINT', unsigned: true },
-    {
-      name: 'NONE_UNCOMMITTED_BELOW_TX_ID',
-      mysqlType: 'BIGINT',
-      unsigned: true,
-    },
+    { name: 'COMPACTED_BELOW_TX_ID', mysqlType: 'BIGINT', unsigned: true },
     { name: 'SCHEMA_ID', mysqlType: 'BIGINT', unsigned: true },
   ],
   mvcc_transactions: [

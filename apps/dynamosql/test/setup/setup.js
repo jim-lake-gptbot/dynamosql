@@ -1,9 +1,22 @@
 const { expect } = require('chai');
 const fs = require('node:fs');
 const path = require('node:path');
+const { setTimeout: sleep } = require('node:timers/promises');
 const mysql = require('mysql2');
 const Session = require('../../src/session');
+const { createDynamoDB } = require('../../src/lib/dynamodb');
+const { bootstrap } = require('../../src/lib/engine/mvcc/storage');
+const { parallelLimit } = require('../../src/tools/parallel_limit');
 const { testNamespace } = require('../test_namespace');
+
+const CLEAR_CONCURRENCY = 50;
+const BOOTSTRAP_CONCURRENCY = 4;
+const CLEAR_POLL_MS = 1000;
+const CLEAR_RETRYABLE = new Set([
+  'resource_in_use',
+  'LimitExceededException',
+  'ThrottlingException',
+]);
 
 const mysql_conn = mysql.createConnection({
   host: process.env.DB_HOST ?? 'localhost',
@@ -27,6 +40,78 @@ const ddb_session = Session.createSession({ namespace, region });
 after(() => {
   mysql_conn.destroy();
 });
+
+if (!process.env.TEST_SETUP_RAW_ONLY) {
+  before(async function () {
+    this.timeout(600000);
+    const signal = globalThis.AbortSignal.timeout(590000);
+    const dynamodb = createDynamoDB({ namespace: '', region });
+    // Test groups run in their own namespaces, named t<group>_ + namespace.
+    const tables = (await dynamodb.getTableList(signal)).filter((name) => {
+      const at = name.indexOf(namespace);
+      return at !== -1 && /^(t[A-Za-z0-9_]*_)?$/.test(name.slice(0, at));
+    });
+    console.log('clearing tables:', tables.length);
+    await parallelLimit(
+      tables,
+      CLEAR_CONCURRENCY,
+      async (table) => {
+        for (;;) {
+          try {
+            await dynamodb.deleteTable(table, signal);
+            break;
+          } catch (err) {
+            if (err?.message === 'resource_not_found') {
+              return;
+            }
+            if (
+              !CLEAR_RETRYABLE.has(err?.message) &&
+              !CLEAR_RETRYABLE.has(err?.name)
+            ) {
+              throw err;
+            }
+          }
+          await sleep(CLEAR_POLL_MS, undefined, { signal });
+        }
+        for (;;) {
+          try {
+            await dynamodb.getTable(table, signal);
+          } catch (err) {
+            if (err?.message === 'resource_not_found') {
+              return;
+            }
+            throw err;
+          }
+          await sleep(CLEAR_POLL_MS, undefined, { signal });
+        }
+      },
+      signal
+    );
+    const namespaces = [
+      ...new Set(
+        tables.map((name) => name.slice(0, name.indexOf(namespace)) + namespace)
+      ),
+    ];
+    // Recreate system tables here so the parallel test groups do not burst CreateTable.
+    await parallelLimit(
+      namespaces,
+      BOOTSTRAP_CONCURRENCY,
+      async (name) => {
+        const session = Session.createSession({ namespace: name, region });
+        try {
+          await bootstrap({
+            dynamodb: createDynamoDB({ namespace: name, region }),
+            session,
+            signal,
+          });
+        } finally {
+          session.destroy();
+        }
+      },
+      signal
+    );
+  });
+}
 
 const SQL_LIST = fs
   .readFileSync(path.join(__dirname, 'setup.sql'), 'utf8')

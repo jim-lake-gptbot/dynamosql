@@ -119,7 +119,7 @@ describe('mvcc out-of-order chain vacuum', function () {
       const head = num(state, 'head_tx_id');
       const parent = num(state, 'parent_tx_id');
       const highest = num(state, 'highest_committed_tx_id');
-      const floorBefore = num(state, 'none_uncommitted_below_tx_id');
+      const floorBefore = num(state, 'compacted_below_tx_id');
       const headPayload = decodeZstdJson(
         readAttr(await txRecord(head), 'tx', 'payload_zstd', 'B')
       ) as { changes: { kind: string; dynamodb_table: string }[] };
@@ -140,7 +140,7 @@ describe('mvcc out-of-order chain vacuum', function () {
       await runQuery(conn, `OPTIMIZE TABLE ${DB}.t_out_of_order_rows`);
       const optimized = await stateRow();
       assert.isAtLeast(
-        num(optimized, 'none_uncommitted_below_tx_id'),
+        num(optimized, 'compacted_below_tx_id'),
         head,
         'precondition: OPTIMIZE did not advance the floor to the head; off-chain records capped it'
       );
@@ -166,7 +166,7 @@ describe('mvcc out-of-order chain vacuum', function () {
           { id: 1, v: 1 },
           { id: 2, v: 2 },
         ],
-        `head ${num(finalState, 'head_tx_id')}, parent ${num(finalState, 'parent_tx_id')}, highest ${num(finalState, 'highest_committed_tx_id')}, floor ${num(finalState, 'none_uncommitted_below_tx_id')}`
+        `head ${num(finalState, 'head_tx_id')}, parent ${num(finalState, 'parent_tx_id')}, highest ${num(finalState, 'highest_committed_tx_id')}, floor ${num(finalState, 'compacted_below_tx_id')}`
       );
     } finally {
       await Promise.allSettled([aPromise]);
@@ -232,7 +232,7 @@ describe('mvcc out-of-order chain vacuum', function () {
         'the unrelated commit is not the highest committed transaction'
       );
       await runQuery(conn, `OPTIMIZE TABLE ${DB}.t_ooo_lease`);
-      const floor = num(await stateRow(), 'none_uncommitted_below_tx_id');
+      const floor = num(await stateRow(), 'compacted_below_tx_id');
       assert.deepEqual(
         await rowsWithId(physical, 1),
         [],

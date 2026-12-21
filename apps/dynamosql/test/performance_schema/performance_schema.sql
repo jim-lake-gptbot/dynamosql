@@ -36,7 +36,7 @@ SELECT OBJECT_TYPE = 'USER LEVEL LOCK' AS assert_type, OBJECT_SCHEMA IS NULL AS 
 SELECT RELEASE_LOCK('ps_lock_1') = 1 AS assert_released;
 SELECT COUNT(*) = 0 AS assert_lock_gone FROM performance_schema.metadata_locks WHERE OBJECT_NAME = 'ps_lock_1';
 SELECT COUNT(*) = 0 AS assert_no_mvcc_garbage FROM performance_schema.mvcc_transactions WHERE TX_ID < 0;
-SELECT COUNT(*) = 1 AS assert_state, MIN(HEAD_TX_ID) >= MIN(NONE_UNCOMMITTED_BELOW_TX_ID) AS assert_floor, MIN(HIGHEST_COMMITTED_TX_ID) >= MIN(HEAD_TX_ID) AS assert_highest FROM performance_schema.mvcc_state;
+SELECT COUNT(*) = 1 AS assert_state, MIN(HEAD_TX_ID) >= MIN(COMPACTED_BELOW_TX_ID) AS assert_floor, MIN(HIGHEST_COMMITTED_TX_ID) >= MIN(HEAD_TX_ID) AS assert_highest FROM performance_schema.mvcc_state;
 SELECT COUNT(*) >= 0 AS assert_leases FROM performance_schema.mvcc_reader_leases;
 SELECT COUNT(*) >= 1 AS assert_mvcc_tables FROM performance_schema.mvcc_tables WHERE TABLE_SCHEMA = 'mvcc_boot';
 SELECT COUNT(*) = 0 AS assert_tx_states FROM performance_schema.mvcc_transactions WHERE STATE NOT IN ('OPEN', 'COMMITTED', 'INVALIDATED') OR INVALIDATED NOT IN ('YES', 'NO');

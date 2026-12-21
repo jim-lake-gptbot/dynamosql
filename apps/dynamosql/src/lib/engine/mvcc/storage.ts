@@ -332,7 +332,7 @@ export async function bootstrap(ctx: MvccContext): Promise<void> {
       highest_committed_tx_id: { N: '0' },
       parent_tx_id: { N: '0' },
       schema_id: { N: '0' },
-      none_uncommitted_below_tx_id: { N: '0' },
+      compacted_below_tx_id: { N: '0' },
     });
   } catch (err) {
     if (!isConditionFailed(err)) {
@@ -447,12 +447,7 @@ export function readSnapshot(
           'highest_committed_tx_id',
           'N'
         ),
-        floor: readAttr(
-          state,
-          MVCC_TABLES.state,
-          'none_uncommitted_below_tx_id',
-          'N'
-        ),
+        floor: readAttr(state, MVCC_TABLES.state, 'compacted_below_tx_id', 'N'),
         schemaId,
         catalog,
       });

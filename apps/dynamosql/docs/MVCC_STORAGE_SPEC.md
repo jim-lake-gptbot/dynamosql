@@ -25,14 +25,14 @@ Row and spill writes are immutable and retry with identical contents. Each stagi
 
 ## `P__mvcc_state`
 
-| Column                         | Type | Purpose                                                                   |
-| ------------------------------ | ---- | ------------------------------------------------------------------------- |
-| `tx_domain`                    | S    | Partition key                                                             |
-| `head_tx_id`                   | N    | Latest committed transaction H; not necessarily the greatest TX_ID        |
-| `highest_committed_tx_id`      | N    | Greatest TX_ID in the committed chain M                                   |
-| `parent_tx_id`                 | N    | Previous committed head                                                   |
-| `schema_id`                    | N    | Committed schema                                                          |
-| `none_uncommitted_below_tx_id` | N    | Cleanup floor F; no uncommitted row/index records remain strictly below F |
+| Column                    | Type | Purpose                                                                                                                                         |
+| ------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tx_domain`               | S    | Partition key                                                                                                                                   |
+| `head_tx_id`              | N    | Latest committed transaction H; not necessarily the greatest TX_ID                                                                              |
+| `highest_committed_tx_id` | N    | Greatest TX_ID in the committed chain M                                                                                                         |
+| `parent_tx_id`            | N    | Previous committed head                                                                                                                         |
+| `schema_id`               | N    | Committed schema                                                                                                                                |
+| `compacted_below_tx_id`   | N    | Compaction floor F; every record strictly below F is committed, each identity has at most one such record, and that record is never a tombstone |
 
 Genesis values are zero; schema 0 is an empty catalog. M and F are monotonic, with `F<=M`; H may decrease. Commit changes head/parent/maximum/schema; vacuum advances F. Update only affected fields.
 
@@ -452,7 +452,7 @@ For snapshot head H, highest committed TX_ID M, and cleanup floor F:
 
 `visible(tx_id) = tx_id<=M AND (tx_id<F OR tx_id=M OR tx_id is on H's parent chain)`.
 
-Every remaining record strictly below the snapshot's F was committed by H. A reader keeps the F it observed with H even if vacuum later advances the domain's floor.
+Every record strictly below the snapshot's F is committed, each identity has at most one such record, and that record is never a tombstone. A reader may therefore treat any record with `TX_ID<F` as live, never as a tombstone, and never as superseded by another record below F. Records at or above F still require version resolution. A reader keeps the F it observed with H even if vacuum later advances the domain's floor.
 
 Select the greatest visible transaction per PK; a tombstone means absent. Overlay own successful statements. Authoritative reads are strongly consistent. Use H, M, and F from the same snapshot.
 
@@ -460,8 +460,8 @@ F guarantees committed records strictly below F; M identifies a committed transa
 
 1. In order: read current state H, M, F; read every page of the domain's reader leases; then read every transaction with `F<=tx_id<=M`. Use strongly consistent reads and H's committed chain. New readers can acquire H or a later head in commit-chain order, never an earlier head.
 2. Before inspecting a heartbeat, verify that the transaction is absent from the current head's chain. If `last_alive<NOW()-600`, atomically set `invalidated=true` conditioned on the observed heartbeat and head being unchanged. Retry if either changed. Choose C no greater than M or any unfenced transaction ID outside H's chain in the scanned range. Delete fenced transactions' row/index records strictly below C.
-3. Retain the latest record below C committed in H's chain per row PK or logical index identity, and all records at/above C. Use the leased heads to preserve the row and index versions visible to each protected snapshot, including tombstones below C.
-4. After exhaustive cleanup, conditionally set `none_uncommitted_below_tx_id=C` only if `none_uncommitted_below_tx_id<C`. Partial scans are not completion proof. Overlapping workers must preserve each other's protected records.
+3. Delete every superseded record strictly below C, then every tombstone strictly below C, so a crash never leaves an older live version without its tombstone. Use the leased heads to preserve the row and index versions visible to each protected snapshot. Each identity keeps at most one record below C, and that record is not a tombstone. Records at/above C are untouched.
+4. After exhaustive cleanup has finished, conditionally set `compacted_below_tx_id=C` only if `compacted_below_tx_id<C`. Partial scans are not completion proof. Overlapping workers must preserve each other's protected records.
 
 Retain transaction manifests/spills for recovery. Never reclaim an unresolved transaction still eligible to commit. Cleanup above the floor does not advance F. Committed staging retries may confirm existing contents but never recreate reclaimed records.
 

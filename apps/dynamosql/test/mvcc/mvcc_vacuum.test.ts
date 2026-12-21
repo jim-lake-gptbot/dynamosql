@@ -177,7 +177,7 @@ describe('mvcc vacuum', function () {
   }
 
   async function floorTxId(): Promise<number> {
-    return num(await stateRow(), 'none_uncommitted_below_tx_id');
+    return num(await stateRow(), 'compacted_below_tx_id');
   }
 
   async function txRecord(tx: number): Promise<ItemRecord> {

@@ -141,7 +141,7 @@ Global. One row per MVCC domain, read from the durable state table.
 | `TX_DOMAIN` | VARCHAR | MVCC domain name |
 | `HEAD_TX_ID` | BIGINT UNSIGNED | Newest committed transaction at the head of the chain |
 | `HIGHEST_COMMITTED_TX_ID` | BIGINT UNSIGNED | Highest committed transaction id |
-| `NONE_UNCOMMITTED_BELOW_TX_ID` | BIGINT UNSIGNED | Cleanup floor: every transaction below this is resolved |
+| `COMPACTED_BELOW_TX_ID` | BIGINT UNSIGNED | Compaction floor: every record below this is committed, unique per identity, and never a tombstone |
 | `SCHEMA_ID` | BIGINT UNSIGNED | Current schema version |
 
 ### mvcc_transactions

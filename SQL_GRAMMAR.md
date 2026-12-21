@@ -340,7 +340,7 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 | `DELETE ... ORDER BY ... LIMIT n`                                |    ✅     |                    |
 | `DELETE IGNORE`                                                  |    ❌     |                    |
 | `DELETE LOW_PRIORITY`, `DELETE QUICK`                            |    ❌     |                    |
-| Multi-table `DELETE t1[.*] [, t2[.*]] FROM table_references ...` |    ❌     |                    |
+| Multi-table `DELETE t1[.*] FROM table_references ...`            |    ✅     | Mvcc tables.       |
 | Multi-table `DELETE ... USING table_references ...`              |    ❌     |                    |
 | `WITH cte DELETE ...`                                            |    ❌     |                    |
 
@@ -569,7 +569,8 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 
 | Feature                                                                                                                                                                                                                                                                                                   | Supported | Notes                                                           |
 | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------: | --------------------------------------------------------------- |
-| `ALTER TABLE t ADD [COLUMN] col definition`                                                                                                                                                                                                                                                               |    ✅     | Memory tables. DynamoDB tables accept it and change nothing.    |
+| `ALTER TABLE t ADD [COLUMN] col definition`                                                                                                                                                                                                                                                               |    ✅     | Memory and raw tables.                                          |
+| `ALTER TABLE t ADD [COLUMN] col definition` on an mvcc table     |    ❌     |                    |
 | `ADD COLUMN` with `FIRST` or `AFTER col`                                                                                                                                                                                                                                                                  |    ✅     | Memory tables.                                                  |
 | `ADD [COLUMN] (col def, ...)` several columns in one list                                                                                                                                                                                                                                                 |    ✅     | Memory tables.                                                  |
 | Several alter operations in one `ALTER TABLE`                                                                                                                                                                                                                                                             |    ✅     | Memory tables apply all of them or none.                        |

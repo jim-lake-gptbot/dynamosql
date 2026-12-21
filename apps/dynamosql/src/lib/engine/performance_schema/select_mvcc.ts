@@ -50,7 +50,7 @@ export async function mvccStateRows(ctx: MvccContext): Promise<Row[]> {
       tx_domain: ctx.session.transactionDomain,
       head_tx_id: BigInt(snapshot.head),
       highest_committed_tx_id: BigInt(snapshot.highest),
-      none_uncommitted_below_tx_id: BigInt(snapshot.floor),
+      compacted_below_tx_id: BigInt(snapshot.floor),
       schema_id: BigInt(snapshot.schemaId),
     },
   ];

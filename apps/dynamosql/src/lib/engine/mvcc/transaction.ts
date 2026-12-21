@@ -72,7 +72,7 @@ const RECORD_NAMES = {
   '#i': 'invalidated',
 };
 const STATE_CONDITION = '#f <= :t';
-const STATE_NAMES = { '#f': 'none_uncommitted_below_tx_id' };
+const STATE_NAMES = { '#f': 'compacted_below_tx_id' };
 
 interface TxInfo {
   id: number;
@@ -752,7 +752,7 @@ export async function commitTransaction(
           {
             list: [
               `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET parent_tx_id = ${latest.head} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND tx_id = ${id} AND tx_uuid = ${escapeValue(tx.uuid)} AND invalidated IS MISSING`,
-              `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${id}, parent_tx_id = ${latest.head}, highest_committed_tx_id = ${highest} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND head_tx_id = ${latest.head} AND none_uncommitted_below_tx_id = ${latest.floor} AND ${id} >= none_uncommitted_below_tx_id`,
+              `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${id}, parent_tx_id = ${latest.head}, highest_committed_tx_id = ${highest} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND head_tx_id = ${latest.head} AND compacted_below_tx_id = ${latest.floor} AND ${id} >= compacted_below_tx_id`,
               ...(lease === undefined
                 ? []
                 : [

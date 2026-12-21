@@ -435,9 +435,9 @@ describe('mvcc spec storage', function () {
     const state = await stateRow();
     assert.isNumber(num(state, 'head_tx_id'));
     assert.isAtLeast(num(state, 'highest_committed_tx_id'), 0);
-    assert.isAtLeast(num(state, 'none_uncommitted_below_tx_id'), 0);
+    assert.isAtLeast(num(state, 'compacted_below_tx_id'), 0);
     assert.isAtMost(
-      num(state, 'none_uncommitted_below_tx_id'),
+      num(state, 'compacted_below_tx_id'),
       num(state, 'highest_committed_tx_id')
     );
   });
@@ -445,7 +445,7 @@ describe('mvcc spec storage', function () {
   it('spec line 37: F never exceeds M in the state row', async function () {
     const state = await stateRow();
     assert.isAtMost(
-      num(state, 'none_uncommitted_below_tx_id'),
+      num(state, 'compacted_below_tx_id'),
       num(state, 'highest_committed_tx_id')
     );
   });
