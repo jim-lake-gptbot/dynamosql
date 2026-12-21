@@ -125,8 +125,48 @@ test('DELETE FROM a USING ((a JOIN b ON ...)): using group reports two nesting l
   );
 });
 
+test('DELETE zz_parser_chk.a.* FROM zz_parser_chk.a: qualified target keeps db and table', () => {
+  const ast = deleteOf('DELETE zz_parser_chk.a.* FROM zz_parser_chk.a JOIN b ON a.id=b.id');
+  assert.deepStrictEqual(ast.table, [{ db: 'zz_parser_chk', table: 'a', as: null }]);
+});
+
+test('DELETE a, b.*, c FROM a JOIN b JOIN c: three targets in table, using is null', () => {
+  const ast = deleteOf('DELETE a, b.*, c FROM a JOIN b ON a.id=b.id JOIN c ON c.id=a.id');
+  assert.deepStrictEqual(ast.table?.map(t => t.table), ['a', 'b', 'c']);
+  assert.strictEqual(ast.using, null);
+  assert.ok(isDeleteTargets(ast));
+});
+
+test('DELETE FROM a, b.*, c USING a JOIN b JOIN c: three from targets, table is null', () => {
+  const ast = deleteOf('DELETE FROM a, b.*, c USING a JOIN b ON a.id=b.id JOIN c ON c.id=a.id');
+  assert.strictEqual(ast.table, null);
+  assert.deepStrictEqual(ast.from.map(t => t.table), ['a', 'b', 'c']);
+  assert.ok(isDeleteFromTargets(ast));
+});
+
+test('DELETE `dual` FROM `dual`: quoted identifier is a plain target named dual', () => {
+  const ast = deleteOf('DELETE `dual` FROM `dual`');
+  assert.deepStrictEqual(ast.table, [{ db: null, table: 'dual', as: null }]);
+});
+
+test('DELETE a FROM a WHERE id IN (SELECT 1 FROM dual): where is an IN binary_expr', () => {
+  const ast = deleteOf('DELETE a FROM a WHERE id IN (SELECT 1 FROM dual)');
+  assert.ok(isBinary(ast.where));
+  assert.strictEqual(ast.where.operator, 'IN');
+});
+
 // A syntax rejection must not be a TypeError from iterating a parenthesized target.
 const invalid = [
+  'DELETE HIGH_PRIORITY FROM a',
+  'DELETE DELAYED FROM a',
+  'DELETE dual FROM a',
+  'DELETE a AS x FROM a',
+  'DELETE FROM a, b',
+  'DELETE a FROM a, dual',
+  'DELETE FROM a.*',
+  'DELETE (a) FROM a',
+  'DELETE FROM a x USING a x',
+  'DELETE a FROM a ORDER BY id',
   'DELETE FROM dual',
   'DELETE a FROM dual',
   'DELETE FROM a USING dual',
@@ -217,6 +257,8 @@ for (const sql of [
   'DELETE a FROM a',
   'DELETE FROM a USING a JOIN b ON a.id=b.id',
   'DELETE FROM a, b USING a JOIN b ON a.id=b.id',
+  'DELETE FROM a, b, c USING a JOIN b JOIN c',
+  'DELETE a, b.*, c FROM a JOIN b ON a.id=b.id JOIN c ON c.id=a.id',
 ]) {
   test('exactly one DELETE variant accepts ' + sql, () => {
     const ast = deleteOf(sql);
@@ -232,6 +274,10 @@ const mutations = [
   ['mixed forms', 'DELETE a FROM a', { using: [{ db: null, table: 'a', as: null }] }],
   ['false addition', 'DELETE FROM a', { table: [{ db: null, table: 'a', as: null, addition: false }] }],
   ['malformed second target', 'DELETE a, b FROM a, b', { table: [{ db: null, table: 'a', as: null }, 42] }],
+  ['single USING target given two from entries', 'DELETE FROM a USING a', { from: [{ db: null, table: 'a', as: null }, { db: null, table: 'b', as: null }] }],
+  ['corrupt third target', 'DELETE a, b, c FROM a, b, c', { table: [{ db: null, table: 'a', as: null }, { db: null, table: 'b', as: null }, 42] }],
+  ['explicit targets with ORDER BY', 'DELETE a FROM a', { orderby: [] }],
+  ['one target in from-targets shape', 'DELETE FROM a, b USING a, b', { from: [{ db: null, table: 'a', as: null }] }],
 ] as const;
 
 for (const [label, sql, change] of mutations) {

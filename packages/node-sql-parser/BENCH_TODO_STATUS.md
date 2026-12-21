@@ -1,6 +1,6 @@
 # DELETE acceptance checklist
 
-**Open.** The supplied tests fail intentionally against `9838647`. Use the [work order](BENCH_TODO.md) and [verification commands](FAST_PARSER.md). Replace pending entries with results from the final build.
+**Ready.** All DELETE tests and prior checks pass on the final build. Work order: [BENCH_TODO.md](BENCH_TODO.md). Commands: [FAST_PARSER.md](FAST_PARSER.md).
 
 ## Reproduced failures
 
@@ -22,14 +22,23 @@ All DELETE specs together start at **66 passing and 67 failing**. The five wildc
 
 | Gate | Starting point | Candidate |
 | --- | --- | --- |
-| MySQL 8.4 syntax check | Manual consulted. No live server available in the test-authoring environment. | Pending |
-| DELETE specs and strict compile | 67 runtime failures and 6 compile failures | Pending |
-| Release build and standalone Peggy bundle check | Passed | Pending |
-| Mocha | 1,762 passing and 1 pending | Pending |
-| MySQL suite with freshly generated guards | 1,875 passing before these regression tests | Pending |
-| Original corpus and printed SQL on both APIs | 3,751 valid per API, zero guard failures or mutations | Pending |
-| Rejected inputs and edge cases | No unexpected results | Pending |
-| Placement, owner and negative checks | 4,877 pairs per API, four deliberate corruptions caught | Pending |
-| Routes and restarts | 4,879 pairs per API including two additional joins | Pending |
+| MySQL 8.4 syntax check | Manual consulted. No live server available in the test-authoring environment. | 8.4.11 via PREPARE in a scratch schema. Every valid case prepares. Every syntax negative gives 1064. `` DELETE `dual` FROM `dual` `` gives 1146 (missing table), so it is syntactically valid |
+| DELETE specs and strict compile | 67 runtime failures and 6 compile failures | 184 passing, 0 failing. Strict compile clean, no unused directives |
+| Release build and standalone Peggy bundle check | Passed | Passed. `build/mysql.js` sha256 `892b90cb…14c9`, Peggy `ed4280c9…b314b`, no fast-parser markers |
+| Mocha | 1,762 passing and 1 pending | 1,762 passing and 1 pending. One run hit a 100 ms timeout in the Trino deep-nest test, which passed on rerun |
+| MySQL suite with freshly generated guards | 1,875 passing before these regression tests | 2,010 passing, 0 failing |
+| Original corpus and printed SQL on both APIs | 3,751 valid per API, zero guard failures or mutations | 3,758 valid per API (7 new fixtures), 0 type failures, 0 crashes. Round trip 3,758 of 3,758 on both APIs |
+| Rejected inputs and edge cases | No unexpected results | 0 unexpected rejects, 0 crashes. Guard self-test OK |
+| Placement, owner and negative checks | 4,877 pairs per API, four deliberate corruptions caught | 4,893 pairs per API, 0 failures. 4 of 4 corruptions caught |
+| Routes and restarts | 4,879 pairs per API including two additional joins | 4,895 pairs per API, 0 failures. 0 new plain restarts, 0 hint-induced restarts |
 
-Record Node version, MySQL version, bundle hashes and any fixture count changes. Mark **ready** only after all new tests and prior checks pass, including zero invalid public outputs, crashes, new native declines or hint-induced restarts. Otherwise report **blocked** with the command, input, API, build, expected and observed result. Keep missing checks visible. No tests outside this package.
+Node v24.22.1, MySQL 8.4.11. Fixture count went up by 7 (new `delete.sql` statements). The native DELETE path in `src/mysql-fast/delete.ts` is unchanged. It accepts only plain `DELETE FROM tbl` and declines every other form, so its output already matches `DeleteSingleTable`. No timing comparison was needed.
+
+### Resolutions
+
+- **Grammar.** `delete_stmt` now dispatches to three disjoint forms in `delete_body`. Multi-table targets use a dedicated `delete_target_list` of names with an optional `.*`, and the suffix is not kept. That change rejects parenthesized lists, aliases, unquoted DUAL and `@var` before iteration. The single-table path is the only one that takes ORDER BY or LIMIT, and it now also rejects a derived table. DELETE modifiers are limited to LOW_PRIORITY and QUICK, because MySQL rejects HIGH_PRIORITY and DELAYED with 1064 and the old shared rule accepted them.
+- **Types.** The types were edited to match the output. `DeleteTargets` has `using`, `orderby` and `limit` set to `null`, and its targets are `DeleteTargetName` (`as: null`, no `addition`). `DeleteFromTargets` needs two or more targets, since one target with USING produces `DeleteSingleTable`. `DeleteSingleTable` has exactly one target and one `from` entry. `priority` is `DeletePriority[]`.
+- **Guard generator limits.** In the installed ts-auto-guard, a rest tuple `[T, ...T[]]` checks index 1 as well, which rejects one-element lists. A tuple `[T]` checks no length, and generic aliases produce broken guards. Non-empty and exact-length lists are therefore written as concrete `T[] & { 0: T }` and `T[] & { 0: T; length: 1 }` aliases. Those generate `every`, index and length checks. The mutation tests cover a second, a third and an extra entry.
+- **Printer.** No change needed. `deleteToSQL` reprints every form, and the reparse tests pass without mutating the AST.
+
+Mark **ready** only after all new tests and prior checks pass, including zero invalid public outputs, crashes, new native declines or hint-induced restarts. Otherwise report **blocked** with the command, input, API, build, expected and observed result. Keep missing checks visible. No tests outside this package.

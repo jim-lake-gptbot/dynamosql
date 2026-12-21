@@ -4313,54 +4313,84 @@ delete_single_from
       return [ref];
     }
 
+// One name in a multi-table DELETE target list: `t`, `db.t` or an alias, each with an
+// optional `.*` suffix. Targets are names, not table references, so they take no alias,
+// partition, index hints, joins, parentheses, derived tables or unquoted DUAL. The suffix
+// carries no meaning, so it is not kept in the AST.
+delete_target_name
+  = !(KW_DUAL !ident_start) t:table_name &{ return t.type === undefined } (__ DOT __ STAR)? {
+      return {
+        db: t.db,
+        table: t.table,
+        as: null,
+        ...getLocationObject(),
+      };
+    }
+
+delete_target_list
+  = head:delete_target_name tail:(__ COMMA __ delete_target_name)* {
+      return createList(head, tail);
+    }
+
+// The three MySQL 8.4 DELETE forms. Each returns { t, f, u, w, or, l } where t is the explicit
+// target list (or null), f is the FROM side and u the DELETE-level USING side.
+//   Explicit targets: DELETE t1[.*], ... FROM table_references [WHERE]
+//   USING:            DELETE FROM t1[.*], ... USING table_references [WHERE]
+//   Single table:     DELETE FROM t [[AS] alias] [PARTITION (...)] [WHERE] [ORDER BY] [LIMIT]
+delete_body
+  = t:delete_target_list __ f:from_clause __ w:where_clause? {
+      return { t, f, u: null, w, or: null, l: null };
+    }
+  / KW_FROM __ f:delete_target_list __ u:delete_using_clause __ w:where_clause? {
+      return { t: null, f, u, w, or: null, l: null };
+    }
+  / f:(delete_single_from / from_clause) __ w:where_clause? __ or:order_by_clause? __ l:limit_clause? {
+      // MySQL rejects a comma list, a join, index hints, parentheses and a derived table here.
+      const items = Array.isArray(f) ? f : [f]
+      if (items.length > 1 || items[0].join) error('DELETE without a target list takes a single table. Use DELETE ... USING for joins')
+      if (items[0].index_hints) error('Index hints are not allowed in a single-table DELETE')
+      if (items[0].parentheses) error('DELETE FROM takes a table name without parentheses')
+      if (items[0].type !== undefined || items[0].expr !== undefined || typeof items[0].table !== 'string') error('DELETE FROM takes a table name')
+      return { t: null, f: items, u: null, w, or, l };
+    }
+
+// MySQL 8.4 DELETE takes LOW_PRIORITY and QUICK, in any order, and rejects HIGH_PRIORITY
+// and DELAYED with 1064.
+delete_priority_list
+  = l:(k:(KW_LOW_PRIORITY / KW_QUICK) __ { return k[0].toLowerCase() })* { return l }
+
 delete_stmt
   = __ cte:with_clause? __ KW_DELETE    oh:optimizer_hint_slot? __
-    pr:dml_priority_list __
+    pr:delete_priority_list __
     qk:KW_QUICK? __
     ig:KW_IGNORE? __
-    t:table_ref_list? __
-    f:(&{ return t === null } s:delete_single_from { return s } / from_clause) __
-    u:delete_using_clause? __
-    w:where_clause? __
-    or:order_by_clause? __
-    l:limit_clause? {
-      if(f) {
-        const tables = Array.isArray(f) ? f : [f]
-        // MySQL 8.4 has no DUAL in a DELETE (error 1064).
-        if (flattenFromItems(tables).some(item => item.type === 'dual')) error('DELETE does not accept DUAL')
-        collectFromTables(tables, tableList, 'delete')
-        // With a target list, every name in it is deleted from, even when it is joined
-        if (t !== null) {
-          t.forEach(target => {
-            tableList.add(`delete::${target.db}::${target.table}`)
-          })
-        }
-        // USING tables are read from. A name that is also a delete target stays delete only.
-        if (u) collectFromTables(Array.isArray(u) ? u : [u], tableList, 'select')
-        Array.from(tableList).forEach(entry => {
-          if (entry.startsWith('select::')) {
-            const key = entry.slice('select::'.length)
-            if (tableList.has(`delete::${key}`)) tableList.delete(entry)
-          }
-        })
-        flattenFromItems(tables).forEach(tableInfo => {
-          const { table, join } = tableInfo
-          if (table && !join) columnList.add(`delete::${table}::(.*)`);
+    b:delete_body {
+      let { t, f, u, w, or, l } = b
+      const tables = Array.isArray(f) ? f : [f]
+      // MySQL 8.4 has no unquoted DUAL in a DELETE source list (error 1064). DUAL inside a
+      // subquery is not flattened here, so it stays valid.
+      if (flattenFromItems(tables).some(item => item.type === 'dual')) error('DELETE does not accept DUAL')
+      if (u && flattenFromItems(Array.isArray(u) ? u : [u]).some(item => item.type === 'dual')) error('DELETE does not accept DUAL')
+      collectFromTables(tables, tableList, 'delete')
+      // With a target list, every name in it is deleted from, even when it is joined
+      if (t !== null) {
+        t.forEach(target => {
+          tableList.add(`delete::${target.db}::${target.table}`)
         })
       }
-      // A DELETE without a target list is single-table when it has no USING clause. MySQL
-      // rejects a comma list, a join and index hints there. With USING, the FROM list is a
-      // plain list of target table names, so it takes no alias, partition, hint or join.
-      if (t === null) {
-        const items = Array.isArray(f) ? f : [f]
-        if (u === null) {
-          if (items.length > 1 || items[0].join) error('DELETE without a target list takes a single table. Use DELETE ... USING for joins')
-          if (items[0].index_hints) error('Index hints are not allowed in a single-table DELETE')
-          if (items[0].parentheses) error('DELETE FROM takes a table name without parentheses')
-        } else if (items.some(item => item.as || item.partition || item.index_hints || item.join || item.parentheses)) {
-          error('DELETE ... USING target tables take plain names without alias, partition, index hints, joins or parentheses')
+      // USING tables are read from. A name that is also a delete target stays delete only.
+      if (u) collectFromTables(Array.isArray(u) ? u : [u], tableList, 'select')
+      Array.from(tableList).forEach(entry => {
+        if (entry.startsWith('select::')) {
+          const key = entry.slice('select::'.length)
+          if (tableList.has(`delete::${key}`)) tableList.delete(entry)
         }
-      }
+      })
+      flattenFromItems(tables).forEach(tableInfo => {
+        const { table, join } = tableInfo
+        if (table && !join) columnList.add(`delete::${table}::(.*)`);
+      })
+      // One implicit target, with or without USING, is marked with addition: true.
       if (t === null && f.length === 1) {
         const tableInfo = f[0]
         t = [{
