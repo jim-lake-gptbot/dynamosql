@@ -1,44 +1,38 @@
-# DELETE acceptance checklist
+# MySQL DELETE acceptance
 
-**Ready.** All DELETE tests and prior checks pass on the final build. Work order: [BENCH_TODO.md](BENCH_TODO.md). Commands: [FAST_PARSER.md](FAST_PARSER.md).
+**Open. Tests intentionally fail on 4a97f05.** [Work order](BENCH_TODO.md) · [Commands](FAST_PARSER.md) · [Frozen SQL](test/types/mysql/delete-cases.ts)
 
-## Reproduced failures
+## Reproduction
 
-[delete-forms.spec.ts](test/types/mysql/delete-forms.spec.ts) runs SQL checks through astify and parse on the release and standalone Peggy bundles. Each SQL failure below reproduces four times.
+Node 24.24.0 and MySQL 8.4.13. PREPARE accepted 531 inputs and returned error 1064 for 436. All 967 expectations matched. No DELETE was executed. The three valid SQL controls used for guard mutations also prepared.
 
-| Failure on the starting parser | Count | Required behavior |
-| --- | ---: | --- |
-| Five wildcard target cases rejected | 20 | Keep names and order through printing and reparse, including aliases and a padded hint |
-| Two USING DUAL cases and a derived target accepted | 12 | SyntaxError, never an AST outside the public union |
-| Parenthesized target list crashes at t.forEach | 4 | SyntaxError |
-| Hybrid target list plus statement USING accepted | 4 | SyntaxError. Keep JOIN USING valid |
-| Five multi-table ORDER BY or LIMIT cases accepted | 20 | SyntaxError. Keep single-table ordering and limits valid |
-| Two real ASTs match overlapping variants | 2 | Exactly one matching DELETE guard per real AST |
-| Empty lists, mixed forms and false addition reach public guards | 5 | All three guards reject each mutation |
+The 184 pre-existing DELETE tests pass. The combined focused run has 205 passes and 32 failures across 237 tests. Each of 38 matrix tests runs a whole group against release and standalone Peggy through parse and astify. **284 distinct inputs fail** in 20 groups. A case counts once even when both APIs and both builds fail. Separately, 12 of 15 public guard mutations are accepted incorrectly. The strict compiler reports ten new TS2578 errors and no other diagnostic.
 
-All DELETE specs together start at **66 passing and 67 failing**. The five wildcard cases without their suffixes passed all 20 control checks. The [compile tests](test/types/mysql/strict-types.check.ts) separately report **six TS2578 errors** because the declarations permit the invalid combinations. Keep those negative assertions. The strict command must eventually pass with no unused directives.
+| Matrix groups with failures | Failing inputs |
+| --- | ---: |
+| name 25, alias 15, qualified 2, target order 7 | 49 |
+| modifier 54, combined 2, explain 2 | 58 |
+| source 44, bad partition 1, nested negative 10 | 55 |
+| offset 54, combined limit 15 | 69 |
+| boundary 8, operator boundary 21 | 29 |
+| comment or predicate loss 9, subtraction 3, parameter arithmetic 3, bad comment 3 | 18 |
+| source tree 2, predicate 4 | 6 |
 
-## Final evidence
+The release astify diagnostic also found 41 invalid inputs returning ASTs outside isAST. Among 364 distinct printed strings obtainable from valid inputs on that build, MySQL rejected 12 with error 1109 (unknown target). These overlap the counts above. In one example the parser printed QUICK plus target `1x` in place of `quick1x`. The final printed check must cover **all** positives, including those the old parser could not read.
 
-| Gate | Starting point | Candidate |
+## Completion record
+
+Replace the last column with measured results. Use this fixed list for the next review. No additional SQL forms are required.
+
+| Check | Starting evidence and required result | Candidate |
 | --- | --- | --- |
-| MySQL 8.4 syntax check | Manual consulted. No live server available in the test-authoring environment. | 8.4.11 via PREPARE in a scratch schema. Every valid case prepares. Every syntax negative gives 1064. `` DELETE `dual` FROM `dual` `` gives 1146 (missing table), so it is syntactically valid |
-| DELETE specs and strict compile | 67 runtime failures and 6 compile failures | 184 passing, 0 failing. Strict compile clean, no unused directives |
-| Release build and standalone Peggy bundle check | Passed | Passed. `build/mysql.js` sha256 `892b90cb…14c9`, Peggy `ed4280c9…b314b`, no fast-parser markers |
-| Mocha | 1,762 passing and 1 pending | 1,762 passing and 1 pending. One run hit a 100 ms timeout in the Trino deep-nest test, which passed on rerun |
-| MySQL suite with freshly generated guards | 1,875 passing before these regression tests | 2,010 passing, 0 failing |
-| Original corpus and printed SQL on both APIs | 3,751 valid per API, zero guard failures or mutations | 3,758 valid per API (7 new fixtures), 0 type failures, 0 crashes. Round trip 3,758 of 3,758 on both APIs |
-| Rejected inputs and edge cases | No unexpected results | 0 unexpected rejects, 0 crashes. Guard self-test OK |
-| Placement, owner and negative checks | 4,877 pairs per API, four deliberate corruptions caught | 4,893 pairs per API, 0 failures. 4 of 4 corruptions caught |
-| Routes and restarts | 4,879 pairs per API including two additional joins | 4,895 pairs per API, 0 failures. 0 new plain restarts, 0 hint-induced restarts |
+| SQL matrix | All 967 pass both APIs on both builds, including semantic assertions, SyntaxError negatives and stable printing | Pending |
+| Guard mutations and strict types | Reject all 15 mutations through all three guards. Zero compiler errors, all ten added negatives enforced | Pending |
+| MySQL 8.4 | Record version. Zero mismatches on input and on SQL printed from all 531 positives | Pending |
+| Package build and tests | Build, standalone Peggy and package tests pass. Starting suite had 1,762 passing and one pending. Preserve all 2,010 prior MySQL type tests and pass the 53 additions | Pending |
+| Corpus and round trips | 3,758 per API each, zero unexpected rejects, guard failures or crashes. Guard self-test passes | Pending |
+| Hint placement | 4,893 pairs per API, zero failures, all four deliberate corruptions caught | Pending |
+| Routing | 4,895 pairs per API, zero native regressions, new plain restarts or hint-induced restarts | Pending |
+| Speed | Record warmed same-route measurements for changed native code, or identify why unaffected | Pending |
 
-Node v24.22.1, MySQL 8.4.11. Fixture count went up by 7 (new `delete.sql` statements). The native DELETE path in `src/mysql-fast/delete.ts` is unchanged. It accepts only plain `DELETE FROM tbl` and declines every other form, so its output already matches `DeleteSingleTable`. No timing comparison was needed.
-
-### Resolutions
-
-- **Grammar.** `delete_stmt` now dispatches to three disjoint forms in `delete_body`. Multi-table targets use a dedicated `delete_target_list` of names with an optional `.*`, and the suffix is not kept. That change rejects parenthesized lists, aliases, unquoted DUAL and `@var` before iteration. The single-table path is the only one that takes ORDER BY or LIMIT, and it now also rejects a derived table. DELETE modifiers are limited to LOW_PRIORITY and QUICK, because MySQL rejects HIGH_PRIORITY and DELAYED with 1064 and the old shared rule accepted them.
-- **Types.** The types were edited to match the output. `DeleteTargets` has `using`, `orderby` and `limit` set to `null`, and its targets are `DeleteTargetName` (`as: null`, no `addition`). `DeleteFromTargets` needs two or more targets, since one target with USING produces `DeleteSingleTable`. `DeleteSingleTable` has exactly one target and one `from` entry. `priority` is `DeletePriority[]`.
-- **Guard generator limits.** In the installed ts-auto-guard, a rest tuple `[T, ...T[]]` checks index 1 as well, which rejects one-element lists. A tuple `[T]` checks no length, and generic aliases produce broken guards. Non-empty and exact-length lists are therefore written as concrete `T[] & { 0: T }` and `T[] & { 0: T; length: 1 }` aliases. Those generate `every`, index and length checks. The mutation tests cover a second, a third and an extra entry.
-- **Printer.** No change needed. `deleteToSQL` reprints every form, and the reparse tests pass without mutating the AST.
-
-Mark **ready** only after all new tests and prior checks pass, including zero invalid public outputs, crashes, new native declines or hint-induced restarts. Otherwise report **blocked** with the command, input, API, build, expected and observed result. Keep missing checks visible. No tests outside this package.
+Mark ready when all checks pass. For any blocker give the command, SQL or mutation, build, API, expected and actual result. Review the same cases without introducing another round of syntax requirements.

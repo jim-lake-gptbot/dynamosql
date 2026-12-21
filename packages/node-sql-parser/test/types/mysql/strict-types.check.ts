@@ -75,6 +75,37 @@ export const falseAddition: Delete = { ...single, table: [{ ...a, addition: fals
 // @ts-expect-error target-before-FROM syntax cannot also have a DELETE-level USING clause
 export const mixedForms: DeleteTargets = { ...explicit, using: [a] };
 
+// One target with USING retains addition: true, but follows the multi-table restrictions.
+const rowCount = { type: 'number', value: 1 } as const;
+const bareLimit = { seperator: '', value: [rowCount] } satisfies NonNullable<DeleteSingleTable['limit']>;
+export const countedDelete: DeleteSingleTable = { ...single, using: null, limit: bareLimit };
+export const oneUsing = { ...single, using: [a], orderby: null, limit: null } satisfies DeleteSingleTable;
+
+// @ts-expect-error no LIMIT with USING, even when only one target is named
+export const usingLimit: Delete = { ...oneUsing, limit: bareLimit };
+// @ts-expect-error no ORDER BY with USING
+export const usingOrder: Delete = { ...oneUsing, orderby: [{ type: 'ASC', expr: rowCount }] };
+// @ts-expect-error USING names cannot declare aliases
+export const usingAlias: Delete = { ...oneUsing, from: [{ ...a, as: 'x' }] };
+// @ts-expect-error PARTITION belongs on the source side of USING
+export const usingPartition: Delete = { ...oneUsing, from: [{ ...a, partition: ['p0'] }] };
+// @ts-expect-error DELETE LIMIT requires one row count
+export const noDeleteCount: Delete = { ...countedDelete, limit: { seperator: '', value: [] } };
+// @ts-expect-error DELETE LIMIT never takes a second count
+export const twoDeleteCounts: Delete = { ...countedDelete, limit: { seperator: '', value: [rowCount, rowCount] } };
+// @ts-expect-error comma is a SELECT-only LIMIT separator
+export const commaDeleteCount: Delete = { ...countedDelete, limit: { seperator: ',', value: [rowCount, rowCount] } };
+// @ts-expect-error OFFSET is a SELECT-only LIMIT separator
+export const offsetDeleteCount: Delete = { ...countedDelete, limit: { seperator: 'offset', value: [rowCount, rowCount] } };
+
+// Structural assignment must also reject invalid targets that pass excess-property checks.
+const joinedName = { ...a, join: 'INNER JOIN' } as const;
+const partitionedName = { ...a, partition: ['p0'] };
+// @ts-expect-error a join is never an explicit target
+export const joinedTarget: DeleteTargets = { ...explicit, table: [joinedName] };
+// @ts-expect-error a partition is never part of an explicit target
+export const partitionedTarget: DeleteTargets = { ...explicit, table: [partitionedName] };
+
 // Optimizer hints: narrowing on the literal `name` exposes that hint's fields without casts.
 import type { OptimizerHint } from './mysql';
 

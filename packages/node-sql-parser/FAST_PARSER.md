@@ -1,10 +1,10 @@
-# MySQL DELETE verification
+# Verify the frozen DELETE work order
 
-Run from `packages/node-sql-parser/` with Node 24. Implement [BENCH_TODO.md](BENCH_TODO.md) and update [BENCH_TODO_STATUS.md](BENCH_TODO_STATUS.md). Keep scratch files and logs under ignored `bench-results/`.
+Use Node 24 in `packages/node-sql-parser/` only. Follow [BENCH_TODO.md](BENCH_TODO.md) and record results in [BENCH_TODO_STATUS.md](BENCH_TODO_STATUS.md). Keep all logs and temporary artifacts under ignored `bench-results/`.
 
-## Save the starting control
+## Save the control once
 
-Before changing implementation files, save the current production MySQL bundle and its matching source. Keep these environment variables in the same shell for placement and route checks. Do not reuse an older hint control.
+Before implementation edits, save matching production code and sources. Keep the exports in the same shell.
 
 ```sh
 node -v
@@ -13,40 +13,58 @@ unset MYSQL_FAST_ONLY_TRAP NODE_SQL_PARSER_BUILD HINT_CAND PEGGY_BUILD
 npm run build:mysql
 npm run build:mysql:peggy
 mkdir -p bench-results
-control=$(mktemp -d "$PWD/bench-results/control-9838647.XXXXXX")
+control=$(mktemp -d "$PWD/bench-results/control-4a97f05.XXXXXX")
 cp build/mysql.js "$control/mysql.js"
 cp -R src "$control/src"
 export HINT_BASE="$control/mysql.js" HINT_BASE_SRC="$control/src"
 npm run generate:guards:mysql
 ```
 
-Run the two failing commands **separately**. The full type suite stops at the compiler while the negative assertions are red. The focused runtime command loads both bundles.
+## Short loop
+
+Run these separately while red. The full type command stops at the compiler. Runtime tests require both bundles. Each failed group reports the number of distinct failing inputs and up to five examples.
 
 ```sh
 node --import tsx --test test/types/mysql/delete*.spec.ts
 npm run test:types:mysql:strict
 ```
 
+Rebuild MySQL for parser or printer changes. Rebuild standalone Peggy too after grammar or shared edits. Regenerate guards only after declaration changes. To inspect one failure family, change the pattern below to the group name. Verbose mode lists every failing API and build.
+
+```sh
+DELETE_MATRIX_VERBOSE=1 node --import tsx --test \
+  --test-name-pattern='DELETE matrix / (subtraction|parameter arithmetic)$' \
+  test/types/mysql/delete-matrix.spec.ts
+```
+
 ## MySQL 8.4
 
-Confirm the version with `SELECT VERSION()`. Create a uniquely named disposable schema and empty tables a, b and c with an integer id column. Use only this schema. Drop it after verification.
+Run the input check once and the printed check after the matrix passes. Use a local MySQL 8.4 instance with its default SQL mode and permission to create a disposable database and procedure. [delete-prepare.mts](bench/delete-prepare.mts) emits a fresh random schema, empty tables, PREPARE and DEALLOCATE checks, a mismatch query and DROP DATABASE for that schema only. It never executes the DELETEs. Use the normal batch client without force. A failed generation must stop before the client runs.
 
-- Check each new SQL string from [delete-forms.spec.ts](test/types/mysql/delete-forms.spec.ts) using PREPARE in that schema without EXECUTE. Deallocate successful preparations. Use the same names and aliases as the tests. Validate printed SQL too.
-- Require syntax error 1064 for syntax negatives. A missing table, privilege error or unresolved alias does not prove syntax rejection. Check warnings immediately when testing hints. Record discrepancies and resolve them against actual MySQL behavior.
-- The rejected hybrid has a DELETE-level USING after explicit targets. The valid control has a join-level USING with a column list. Preserve that distinction. A generic `assert.throws(..., Error)` would let a TypeError pass.
+```sh
+mysql -N -B -e 'SELECT VERSION(), @@sql_mode'
+check_delete_sql() {
+  node --import tsx bench/delete-prepare.mts "$1" > bench-results/delete-prepare.sql || return 1
+  mysql -N -B < bench-results/delete-prepare.sql > bench-results/delete-mismatches.tsv || return 1
+  if test -s bench-results/delete-mismatches.tsv; then
+    head -20 bench-results/delete-mismatches.tsv
+    return 1
+  fi
+}
+check_delete_sql --input
+```
 
-## Short loop
-
-Rebuild MySQL after parser or printer edits, and standalone Peggy after grammar or shared code edits. After declaration changes regenerate the guards, then run the two focused commands above. Use `node --import tsx --test test/types/mysql/delete-forms.spec.ts` for the narrowest check. Inspect generated guard behavior without editing generated files.
+Expect empty output. Mismatch rows contain the check number, expected and actual errno, and SQL. Only 1064 counts for syntax rejection. Missing tables or unknown targets fail the check. PREPARE alone cannot detect lost predicates, hint placement or wrong AST types. Keep the focused assertions.
 
 ## Final checks
 
-Once the focused tests pass, run the following in order. The full MySQL type command regenerates guards, runs strict TypeScript and executes every spec. The Peggy build must already exist.
+After both focused commands pass, run once in the same shell. The printed check collects SQL from both APIs on both builds and prepares each distinct result. Generation fails if any positive cannot parse or print. The full MySQL command regenerates guards, compiles and runs all specs.
 
 ```sh
 set -e
 npm run build
 npm run build:mysql:peggy
+check_delete_sql --printed
 npm run test:only
 npm run test:types:mysql
 node --import tsx bench/corpus-types.mts
@@ -57,4 +75,4 @@ node --import tsx bench/hint-placements.mts
 node --import tsx bench/hint-overhead.mts routes
 ```
 
-Use the reports to check both public APIs, fast and fallback ownership, and AST-only restarts. No global timing sweep is needed for isolated DELETE grammar or type changes. If native parsing changes, compare affected plain and hinted DELETEs on the saved and final production builds in five warmed alternating pairs with tracing off. Separate changed routes from same-route timings. Report median time per statement and variation. Repeat only checks affected by subsequent edits.
+If native code changes, compare affected plain and hinted inputs on the saved and final production bundles in five warmed alternating pairs, tracing off. Use the same inputs, Node and iteration count. Report median time per statement and spread, separating changed routes. Skip broad profiling. Rerun only checks affected by later edits.
