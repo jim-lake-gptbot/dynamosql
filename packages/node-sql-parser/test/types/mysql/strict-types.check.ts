@@ -1,4 +1,4 @@
-import type { Select, ValueExpr, LikeEscape, NestedQueryAst, Binary, Delete, DeleteSingleTable, DeleteTargets, DeleteFromTargets, From } from './mysql';
+import type { Select, ValueExpr, LikeEscape, NestedQueryAst, Binary, Delete, DeleteSingleTable, DeleteTargets, DeleteFromTargets } from './mysql';
 
 // Positive: a HAVING bool is an ExpressionValue, so Select.having accepts it.
 export const havingBool: Select['having'] = { type: 'bool', value: true };
@@ -42,24 +42,38 @@ export const singleTableName: string | undefined = isSingleTableDelete(del) ? de
 export function fromTargetsUsing(d: Delete): boolean {
   return Array.isArray(d.using) ? d.using.length > 0 : d.using !== null;
 }
-// Negative: a DeleteFromTargets `from` entry is never Dual-free in the table field.
-// @ts-expect-error DeleteTargets.table is BaseFrom[], not Dual
-export const dualInTargets: DeleteTargets = { with: null, type: 'delete', table: [{ type: 'dual' }], from: [], using: null, where: null, orderby: null, limit: null };
-// Negative: DeleteSingleTable.table requires addition: true.
-// @ts-expect-error DeleteSingleTable.table entries need addition: true
-export const singleWithoutAddition: DeleteSingleTable = { with: null, type: 'delete', table: [{ db: null, table: 'a', as: null }], from: [], using: null, where: null, orderby: null, limit: null };
+// Start with valid statements so each negative check changes just one field.
+const a = { db: null, table: 'a', as: null };
+const b = { db: null, table: 'b', as: null };
+const explicit: DeleteTargets = {
+  with: null, type: 'delete', table: [a], from: [a], using: null,
+  where: null, orderby: null, limit: null,
+};
+const single: DeleteSingleTable = { ...explicit, table: [{ ...a, addition: true }], from: [a] };
+const viaUsing: DeleteFromTargets = { ...explicit, table: null, from: [a, b], using: [a, b] };
 
-// Negative: Delete requires table, even when the value is null.
-// @ts-expect-error Delete requires table
-export const noDeleteTable: Delete = { with: null, type: 'delete', from: [], using: null, where: null, orderby: null, limit: null };
-
-// Negative: table must be a target list or null, not a number.
+// @ts-expect-error Dual cannot be a delete target
+export const dualInTargets: DeleteTargets = { ...explicit, table: [{ type: 'dual' }] };
+// @ts-expect-error an implicit target needs addition: true
+export const singleWithoutAddition: DeleteSingleTable = { ...single, table: [a] };
+// @ts-expect-error Delete requires table even when the value is null
+export const noDeleteTable: Delete = { with: null, type: 'delete', from: [a], using: null, where: null, orderby: null, limit: null };
 // @ts-expect-error table must be an array or null
-export const numericDeleteTable: Delete = { with: null, type: 'delete', table: 42, from: [], using: null, where: null, orderby: null, limit: null };
-
-// Negative: a target's addition flag must be boolean.
-// @ts-expect-error addition must be boolean
-export const stringAddition: Delete = { with: null, type: 'delete', table: [{ db: null, table: 'a', as: null, addition: 'x' }], from: [], using: null, where: null, orderby: null, limit: null };
+export const numericDeleteTable: Delete = { ...single, table: 42 };
+// @ts-expect-error addition cannot be a string
+export const stringAddition: Delete = { ...single, table: [{ ...a, addition: 'x' }] };
+// @ts-expect-error explicit targets and implicit targets are distinct
+export const implicitAsExplicit: DeleteTargets = single;
+// @ts-expect-error an explicit target list cannot be empty
+export const emptyTargets: Delete = { ...explicit, table: [] };
+// @ts-expect-error a single-table DELETE requires a source
+export const emptyFrom: Delete = { ...single, from: [] };
+// @ts-expect-error USING requires a source
+export const emptyUsing: Delete = { ...viaUsing, using: [] };
+// @ts-expect-error the parser only emits addition: true or omits the flag
+export const falseAddition: Delete = { ...single, table: [{ ...a, addition: false }] };
+// @ts-expect-error target-before-FROM syntax cannot also have a DELETE-level USING clause
+export const mixedForms: DeleteTargets = { ...explicit, using: [a] };
 
 // Optimizer hints: narrowing on the literal `name` exposes that hint's fields without casts.
 import type { OptimizerHint } from './mysql';
