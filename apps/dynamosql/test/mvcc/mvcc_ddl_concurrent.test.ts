@@ -4,7 +4,7 @@ import { setTimeout } from 'node:timers/promises';
 
 import * as DynamoSQL from '../../src/callbacks';
 import { createDynamoDB } from '../../src/lib/dynamodb';
-import { readAttr } from '../../src/lib/engine/mvcc/storage';
+import { MVCC_TABLES, readAttr } from '../../src/lib/engine/mvcc/storage';
 import { testNamespace } from '../test_namespace';
 
 import type { Session } from '../../src/session';
@@ -40,12 +40,11 @@ function num(item: ItemRecord | undefined, name: string): number {
   return readAttr(item, name, name, 'N');
 }
 
-function requireRow(rows: ItemRecord[], what: string): ItemRecord {
-  const [row] = rows;
-  if (row === undefined) {
+function requireItem(item: ItemRecord | undefined, what: string): ItemRecord {
+  if (item === undefined) {
     throw new Error(`no row for ${what}`);
   }
-  return row;
+  return item;
 }
 
 function decodeZstdJson(bytes: Uint8Array): unknown {
@@ -95,13 +94,15 @@ describe('mvcc concurrent DDL', function () {
   async function readCatalog(): Promise<SchemaCatalog> {
     const state = await stateRow();
     const schemaId = num(state, 'schema_id');
-    const schema = requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "__mvcc_schema" WHERE tx_domain = '${DOMAIN}' AND schema_id = ${schemaId}`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+    const schema = requireItem(
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.schema,
+          key: { tx_domain: { S: DOMAIN }, schema_id: { N: String(schemaId) } },
+          consistent: true,
+        },
+        signal
+      ),
       `schema ${schemaId}`
     );
     return decodeZstdJson(
@@ -110,13 +111,15 @@ describe('mvcc concurrent DDL', function () {
   }
 
   async function stateRow(): Promise<ItemRecord> {
-    return requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "__mvcc_state" WHERE tx_domain = '${DOMAIN}'`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+    return requireItem(
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.state,
+          key: { tx_domain: { S: DOMAIN } },
+          consistent: true,
+        },
+        signal
+      ),
       'state'
     );
   }
@@ -126,13 +129,15 @@ describe('mvcc concurrent DDL', function () {
   }
 
   async function txRecord(tx: number): Promise<ItemRecord> {
-    return requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "__mvcc_transaction" WHERE tx_domain = '${DOMAIN}' AND tx_id = ${tx}`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+    return requireItem(
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.transaction,
+          key: { tx_domain: { S: DOMAIN }, tx_id: { N: String(tx) } },
+          consistent: true,
+        },
+        signal
+      ),
       `transaction ${tx}`
     );
   }

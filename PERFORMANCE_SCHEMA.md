@@ -198,7 +198,7 @@ Process-local. Rows touched per table, split by operation. Covers raw, memory, a
 
 ### dynamodb_requests_summary_by_operation
 
-Process-local. Raw engine reads that go through PartiQL appear as `ExecuteStatement`; MVCC engine reads appear as `Query` and `Scan`, and MVCC writes as `TransactWriteItems` and `UpdateItem`.
+Process-local. MVCC engine reads appear as `Query` and `Scan`, and MVCC writes as `TransactWriteItems` and `UpdateItem`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |

@@ -1,31 +1,36 @@
 import { MVCC_TABLES, isConditionFailed } from '../src/lib/engine/mvcc/storage';
-import { escapeIdentifier, escapeValue } from '../src/tools/dynamodb_helper';
 
 import type { DynamoDBWithCache } from '../src/lib/dynamodb';
+import type { ItemRecord } from '../src/tools/dynamodb_helper';
 
 export async function invalidateStrayTransactions(
   dynamo: DynamoDBWithCache,
   domain: string
 ): Promise<void> {
   const signal = new AbortController().signal;
-  const dom = escapeValue(domain);
-  const txTable = escapeIdentifier(MVCC_TABLES.transaction);
-  const [state] = await dynamo.queryQL({
-    sql: `SELECT head_tx_id, highest_committed_tx_id, compacted_below_tx_id FROM ${escapeIdentifier(MVCC_TABLES.state)} WHERE tx_domain = ${dom}`,
-    consistent: true,
-    limit: 1,
-    signal,
-  });
+  const state = await dynamo.getItem(
+    {
+      table: MVCC_TABLES.state,
+      key: { tx_domain: { S: domain } },
+      consistent: true,
+    },
+    signal
+  );
   if (state === undefined) {
     return;
   }
   const floor = Number(state.compacted_below_tx_id?.N);
   const highest = Number(state.highest_committed_tx_id?.N);
-  const rows = await dynamo.queryQL({
-    sql: `SELECT tx_id, parent_tx_id, invalidated FROM ${txTable} WHERE tx_domain = ${dom} AND tx_id >= ${floor}`,
+  const rows: ItemRecord[] = [];
+  for await (const page of dynamo.queryIter({
+    table: MVCC_TABLES.transaction,
+    keyCondition: 'tx_domain = :domain AND tx_id >= :floor',
+    values: { ':domain': { S: domain }, ':floor': { N: String(floor) } },
     consistent: true,
     signal,
-  });
+  })) {
+    rows.push(...page);
+  }
   const parents = new Map<number, number>();
   for (const row of rows) {
     parents.set(Number(row.tx_id?.N), Number(row.parent_tx_id?.N));
@@ -45,10 +50,14 @@ export async function invalidateStrayTransactions(
   await Promise.all(
     strays.map(async ({ tx }) => {
       try {
-        await dynamo.transactionQL(
-          [
-            `UPDATE ${txTable} SET invalidated = true WHERE tx_domain = ${dom} AND tx_id = ${tx} AND invalidated IS MISSING`,
-          ],
+        await dynamo.updateItem(
+          {
+            table: MVCC_TABLES.transaction,
+            key: { tx_domain: { S: domain }, tx_id: { N: String(tx) } },
+            expression: 'SET invalidated = :invalidated',
+            condition: 'attribute_not_exists(invalidated)',
+            values: { ':invalidated': { BOOL: true } },
+          },
           signal
         );
       } catch (err) {

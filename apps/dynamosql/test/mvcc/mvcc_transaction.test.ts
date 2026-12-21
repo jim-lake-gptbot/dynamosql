@@ -5,7 +5,7 @@ import { zstdDecompressSync } from 'node:zlib';
 
 import * as DynamoSQL from '../../src/callbacks';
 import { createDynamoDB } from '../../src/lib/dynamodb';
-import { readAttr } from '../../src/lib/engine/mvcc/storage';
+import { MVCC_TABLES, readAttr } from '../../src/lib/engine/mvcc/storage';
 import { testNamespace } from '../test_namespace';
 
 import type { Session } from '../../src/session';
@@ -43,8 +43,7 @@ function num(item: ItemRecord | undefined, name: string): number {
   return readAttr(item, name, name, 'N');
 }
 
-function requireRow(rows: ItemRecord[], what: string): ItemRecord {
-  const [row] = rows;
+function requireRow(row: ItemRecord | undefined, what: string): ItemRecord {
   if (row === undefined) {
     throw new Error(`no row for ${what}`);
   }
@@ -84,32 +83,39 @@ describe('mvcc transaction', function () {
 
   async function stateRow(): Promise<ItemRecord> {
     return requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "__mvcc_state" WHERE tx_domain = '${DOMAIN}'`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.state,
+          key: { tx_domain: { S: DOMAIN } },
+          consistent: true,
+        },
+        signal
+      ),
       'state'
     );
   }
 
   async function txRecord(tx: number): Promise<ItemRecord> {
     return requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "__mvcc_transaction" WHERE tx_domain = '${DOMAIN}' AND tx_id = ${tx}`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.transaction,
+          key: { tx_domain: { S: DOMAIN }, tx_id: { N: String(tx) } },
+          consistent: true,
+        },
+        signal
+      ),
       `transaction ${tx}`
     );
   }
 
   async function allTxIds(): Promise<number[]> {
     const ids: number[] = [];
-    const pages = dynamo.queryQLIter({
-      sql: `SELECT tx_id FROM "__mvcc_transaction" WHERE tx_domain = '${DOMAIN}'`,
+    const pages = dynamo.queryIter({
+      table: MVCC_TABLES.transaction,
+      keyCondition: 'tx_domain = :domain',
+      projection: 'tx_id',
+      values: { ':domain': { S: DOMAIN } },
       consistent: true,
       signal,
     });
@@ -130,12 +136,18 @@ describe('mvcc transaction', function () {
   }
 
   async function spillItemCount(tx: number): Promise<number> {
-    const rows = await dynamo.queryQL({
-      sql: `SELECT spill_id FROM "__mvcc_tx_transaction_spill_D" WHERE tx_id = ${tx}`,
+    let count = 0;
+    for await (const page of dynamo.queryIter({
+      table: MVCC_TABLES.spill,
+      keyCondition: 'tx_id = :tx_id',
+      projection: 'spill_id',
+      values: { ':tx_id': { N: String(tx) } },
       consistent: true,
       signal,
-    });
-    return rows.length;
+    })) {
+      count += page.length;
+    }
+    return count;
   }
 
   async function watermark(): Promise<number> {

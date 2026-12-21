@@ -33,7 +33,6 @@ shards=${TEST_FREE_SHARDS:-3}
 env_spec=test/environment.test.js
 
 free_unit_specs=(
-  test/unit_misc/dynamodb_helper.test.ts
   test/unit_misc/hash_index.test.ts
   test/unit_misc/utils.test.ts
   test/unit_misc/mvcc_remove_table.test.ts
@@ -97,7 +96,6 @@ slow_mvcc_specs=(
   test/mvcc/mvcc_vacuum.test.ts
 )
 slow_mvcc_misc_specs=(
-  test/mvcc/mvcc_partiql.test.ts
   test/mvcc/mvcc_ddl.test.js
   test/mvcc/mvcc_select.test.js
   test/mvcc/mvcc_pushdown.test.ts

@@ -47,8 +47,7 @@ function num(item: ItemRecord | undefined, name: string): number {
   return readAttr(item, name, name, 'N');
 }
 
-function requireRow(rows: ItemRecord[], what: string): ItemRecord {
-  const [row] = rows;
+function requireRow(row: ItemRecord | undefined, what: string): ItemRecord {
   if (row === undefined) {
     throw new Error(`no row for ${what}`);
   }
@@ -111,12 +110,14 @@ describe('mvcc spec storage', function () {
 
   async function stateRow(): Promise<ItemRecord> {
     return requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "${MVCC_TABLES.state}" WHERE tx_domain = '${DOMAIN}'`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.state,
+          key: { tx_domain: { S: DOMAIN } },
+          consistent: true,
+        },
+        signal
+      ),
       'state'
     );
   }
@@ -127,12 +128,14 @@ describe('mvcc spec storage', function () {
 
   async function schemaRow(schemaId: number): Promise<ItemRecord> {
     return requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "${MVCC_TABLES.schema}" WHERE tx_domain = '${DOMAIN}' AND schema_id = ${schemaId}`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.schema,
+          key: { tx_domain: { S: DOMAIN }, schema_id: { N: String(schemaId) } },
+          consistent: true,
+        },
+        signal
+      ),
       `schema ${schemaId}`
     );
   }
@@ -164,12 +167,14 @@ describe('mvcc spec storage', function () {
 
   async function txRecord(tx: number): Promise<ItemRecord> {
     return requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "${MVCC_TABLES.transaction}" WHERE tx_domain = '${DOMAIN}' AND tx_id = ${tx}`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.transaction,
+          key: { tx_domain: { S: DOMAIN }, tx_id: { N: String(tx) } },
+          consistent: true,
+        },
+        signal
+      ),
       `transaction ${tx}`
     );
   }
@@ -181,11 +186,15 @@ describe('mvcc spec storage', function () {
   }
 
   async function physicalRows(physical: string): Promise<ItemRecord[]> {
-    return dynamo.queryQL({
-      sql: `SELECT * FROM "${physical}"`,
+    const rows: ItemRecord[] = [];
+    for await (const page of dynamo.scanIter({
+      table: physical,
       consistent: true,
       signal,
-    });
+    })) {
+      rows.push(...page);
+    }
+    return rows;
   }
 
   async function physicalKeyTypes(
@@ -614,12 +623,14 @@ describe('mvcc spec storage', function () {
       num(r, 'DB_ROW_ID')
     );
     const counter = requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "${MVCC_TABLES.autoIncrement}" WHERE table_uuid = '${table.table_uuid}'`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.autoIncrement,
+          key: { table_uuid: { S: table.table_uuid } },
+          consistent: true,
+        },
+        signal
+      ),
       'auto increment counter'
     );
     assert.lengthOf(rowIds, 2);

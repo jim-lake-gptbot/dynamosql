@@ -1,3 +1,4 @@
+import { ExpressionNames } from '@/lib/engine/mvcc/helpers/expression';
 import {
   MVCC_TABLES,
   readAttr,
@@ -6,7 +7,6 @@ import {
 } from '@/lib/engine/mvcc/storage';
 import type { MvccContext } from '@/lib/engine/mvcc/storage';
 import { SQLDateTime } from '@/lib/types/sql_datetime';
-import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 
 import type { Row } from '../index';
@@ -16,14 +16,23 @@ const PAGE_SIZE = 500;
 async function* scanTable(
   ctx: MvccContext,
   table: string,
-  where: string
+  byDomain: boolean,
+  columns: string[]
 ): AsyncGenerator<ItemRecord[]> {
-  const sql = `SELECT * FROM ${escapeIdentifier(table)}${where}`;
+  const names = new ExpressionNames();
+  const projection = names.projection(columns);
+  const filter = byDomain
+    ? `${names.name('tx_domain')} = ${names.str(ctx.session.transactionDomain)}`
+    : undefined;
   try {
-    for await (const page of ctx.dynamodb.queryQLIter({
-      sql,
+    for await (const page of ctx.dynamodb.scanIter({
+      table,
+      filter,
+      projection,
+      names: names.names,
+      values: byDomain ? names.values : undefined,
       consistent: true,
-      pageSize: PAGE_SIZE,
+      limit: PAGE_SIZE,
       signal: ctx.signal,
     })) {
       ctx.signal.throwIfAborted();
@@ -34,10 +43,6 @@ async function* scanTable(
       throw err;
     }
   }
-}
-
-function domainWhere(ctx: MvccContext): string {
-  return ` WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)}`;
 }
 
 export async function mvccStateRows(ctx: MvccContext): Promise<Row[]> {
@@ -66,7 +71,13 @@ export async function mvccTransactionRows(ctx: MvccContext): Promise<Row[]> {
   const now = Math.floor(Date.now() / 1000);
   const rows: Row[] = [];
   const txTable = MVCC_TABLES.transaction;
-  for await (const page of scanTable(ctx, txTable, domainWhere(ctx))) {
+  for await (const page of scanTable(ctx, txTable, true, [
+    'tx_id',
+    'parent_tx_id',
+    'schema_id',
+    'last_alive',
+    'invalidated',
+  ])) {
     for (const item of page) {
       const txId = readAttr(item, txTable, 'tx_id', 'N');
       const lastAlive = Number(item.last_alive?.N ?? 0);
@@ -97,7 +108,11 @@ export async function mvccTransactionRows(ctx: MvccContext): Promise<Row[]> {
 export async function mvccReaderLeaseRows(ctx: MvccContext): Promise<Row[]> {
   const rows: Row[] = [];
   const leaseTable = MVCC_TABLES.readerLease;
-  for await (const page of scanTable(ctx, leaseTable, domainWhere(ctx))) {
+  for await (const page of scanTable(ctx, leaseTable, true, [
+    'lease_key',
+    'head_tx_id',
+    'expires_at',
+  ])) {
     for (const item of page) {
       const expires = readAttr(item, leaseTable, 'expires_at', 'N');
       rows.push({
@@ -118,7 +133,10 @@ export async function mvccTableRows(ctx: MvccContext): Promise<Row[]> {
   }
   const counters = new Map<string, number>();
   const counterTable = MVCC_TABLES.autoIncrement;
-  for await (const page of scanTable(ctx, counterTable, '')) {
+  for await (const page of scanTable(ctx, counterTable, false, [
+    'table_uuid',
+    'next_id',
+  ])) {
     for (const item of page) {
       counters.set(
         readAttr(item, counterTable, 'table_uuid', 'S'),

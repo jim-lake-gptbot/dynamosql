@@ -4,6 +4,7 @@ import { setTimeout } from 'node:timers/promises';
 
 import * as DynamoSQL from '../../src/callbacks';
 import { createDynamoDB } from '../../src/lib/dynamodb';
+import { MVCC_TABLES } from '../../src/lib/engine/mvcc/storage';
 import { testNamespace } from '../test_namespace';
 
 const DB = 'mvcc_lifecycle_db';
@@ -116,19 +117,26 @@ describe('mvcc CREATE TABLE and DROP TABLE', function () {
   });
 
   async function readCatalog(): Promise<Catalog> {
-    const [state] = await dynamo.queryQL({
-      sql: `SELECT * FROM "__mvcc_state" WHERE tx_domain = '__dynamosql_default'`,
-      consistent: true,
-      limit: 1,
-      signal,
-    });
+    const state = await dynamo.getItem(
+      {
+        table: MVCC_TABLES.state,
+        key: { tx_domain: { S: '__dynamosql_default' } },
+        consistent: true,
+      },
+      signal
+    );
     const schemaId = attr(state, 'schema_id');
-    const [schema] = await dynamo.queryQL({
-      sql: `SELECT * FROM "__mvcc_schema" WHERE tx_domain = '__dynamosql_default' AND schema_id = ${schemaId}`,
-      consistent: true,
-      limit: 1,
-      signal,
-    });
+    const schema = await dynamo.getItem(
+      {
+        table: MVCC_TABLES.schema,
+        key: {
+          tx_domain: { S: '__dynamosql_default' },
+          schema_id: { N: schemaId },
+        },
+        consistent: true,
+      },
+      signal
+    );
     const bytes = schema?.payload_zstd?.B;
     if (bytes === undefined) {
       throw new Error(`schema ${schemaId} is missing`);
@@ -137,12 +145,14 @@ describe('mvcc CREATE TABLE and DROP TABLE', function () {
   }
 
   async function headTxId(): Promise<number> {
-    const [state] = await dynamo.queryQL({
-      sql: `SELECT * FROM "__mvcc_state" WHERE tx_domain = '__dynamosql_default'`,
-      consistent: true,
-      limit: 1,
-      signal,
-    });
+    const state = await dynamo.getItem(
+      {
+        table: MVCC_TABLES.state,
+        key: { tx_domain: { S: '__dynamosql_default' } },
+        consistent: true,
+      },
+      signal
+    );
     return Number(attr(state, 'head_tx_id'));
   }
 
@@ -574,12 +584,19 @@ describe('mvcc CREATE TABLE and DROP TABLE', function () {
       let cursor = headAfter;
       while (cursor !== 0 && cursor !== headBefore && chain.length < 10) {
         chain.push(cursor);
-        const [row] = await dynamo.queryQL({
-          sql: `SELECT parent_tx_id FROM "__mvcc_transaction" WHERE tx_domain = '__dynamosql_default' AND tx_id = ${cursor}`,
-          consistent: true,
-          limit: 1,
-          signal,
-        });
+        const row = await dynamo.getItem(
+          {
+            table: MVCC_TABLES.transaction,
+            key: {
+              tx_domain: { S: '__dynamosql_default' },
+              tx_id: { N: String(cursor) },
+            },
+            projection: '#parent',
+            names: { '#parent': 'parent_tx_id' },
+            consistent: true,
+          },
+          signal
+        );
         cursor = Number(attr(row, 'parent_tx_id'));
       }
       assert.equal(

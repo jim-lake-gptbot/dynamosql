@@ -19,7 +19,6 @@ import {
   declaredDataKey,
   secondaryWrites,
 } from '../../src/lib/engine/mvcc/write';
-import { escapeIdentifier, escapeValue } from '../../src/tools/dynamodb_helper';
 import { invalidateStrayTransactions } from '../mvcc_stray_transactions';
 import { testNamespace } from '../test_namespace';
 
@@ -82,12 +81,11 @@ function num(item: ItemRecord | undefined, name: string): number {
   return readAttr(item, name, name, 'N');
 }
 
-function requireRow(rows: ItemRecord[], what: string): ItemRecord {
-  const [row] = rows;
-  if (row === undefined) {
+function requireItem(item: ItemRecord | undefined, what: string): ItemRecord {
+  if (item === undefined) {
     throw new Error(`no row for ${what}`);
   }
-  return row;
+  return item;
 }
 
 function ids(rows: Record<string, unknown>[]): number[] {
@@ -157,13 +155,15 @@ describe('mvcc vacuum', function () {
   });
 
   async function stateRow(): Promise<ItemRecord> {
-    return requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "__mvcc_state" WHERE tx_domain = '${DOMAIN}'`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+    return requireItem(
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.state,
+          key: { tx_domain: { S: DOMAIN } },
+          consistent: true,
+        },
+        signal
+      ),
       'state'
     );
   }
@@ -181,26 +181,30 @@ describe('mvcc vacuum', function () {
   }
 
   async function txRecord(tx: number): Promise<ItemRecord> {
-    return requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "__mvcc_transaction" WHERE tx_domain = '${DOMAIN}' AND tx_id = ${tx}`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+    return requireItem(
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.transaction,
+          key: { tx_domain: { S: DOMAIN }, tx_id: { N: String(tx) } },
+          consistent: true,
+        },
+        signal
+      ),
       `transaction ${tx}`
     );
   }
 
   async function tableDef(name: string, database = DB): Promise<CatalogTable> {
     const schemaId = num(await stateRow(), 'schema_id');
-    const schema = requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "__mvcc_schema" WHERE tx_domain = '${DOMAIN}' AND schema_id = ${schemaId}`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+    const schema = requireItem(
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.schema,
+          key: { tx_domain: { S: DOMAIN }, schema_id: { N: String(schemaId) } },
+          consistent: true,
+        },
+        signal
+      ),
       `schema ${schemaId}`
     );
     const catalog = JSON.parse(
@@ -217,20 +221,19 @@ describe('mvcc vacuum', function () {
     return table;
   }
 
-  async function scanTable(physicalName: string): Promise<ItemRecord[]> {
-    return dynamo.queryQL({
-      sql: `SELECT * FROM "_${physicalName}"`,
-      consistent: true,
-      signal,
-    });
-  }
-
   async function physicalState(table: CatalogTable): Promise<Physical[]> {
     return Promise.all(
-      identityFields(table).map(async (part) => ({
-        ...part,
-        items: await scanTable(part.table),
-      }))
+      identityFields(table).map(async (part) => {
+        const items: ItemRecord[] = [];
+        for await (const page of dynamo.scanIter({
+          table: `_${part.table}`,
+          consistent: true,
+          signal,
+        })) {
+          items.push(...page);
+        }
+        return { ...part, items };
+      })
     );
   }
 
@@ -238,24 +241,6 @@ describe('mvcc vacuum', function () {
     const names = identityFields(table).map((part) => part.table);
     const existing = new Set(await dynamo.getTableList(signal));
     return names.filter((name) => existing.has(`_${name}`));
-  }
-
-  async function putItem(table: string, item: ItemRecord): Promise<void> {
-    await dynamo.transactionQL(
-      {
-        list: [
-          {
-            sql: `INSERT INTO ${escapeIdentifier(table)} VALUE {${Object.keys(
-              item
-            )
-              .map((name) => `${escapeValue(name)}: ?`)
-              .join(', ')}}`,
-            bound: Object.values(item),
-          },
-        ],
-      },
-      signal
-    );
   }
 
   async function createTable(
@@ -296,45 +281,49 @@ describe('mvcc vacuum', function () {
   }
 
   async function putLease(key: string, head: number, expiresAt: number) {
-    await putItem('__mvcc_reader_lease', {
-      tx_domain: { S: DOMAIN },
-      lease_key: { S: key },
-      head_tx_id: { N: String(head) },
-      expires_at: { N: String(expiresAt) },
-    });
+    await dynamo.putItem(
+      {
+        table: MVCC_TABLES.readerLease,
+        item: {
+          tx_domain: { S: DOMAIN },
+          lease_key: { S: key },
+          head_tx_id: { N: String(head) },
+          expires_at: { N: String(expiresAt) },
+        },
+      },
+      signal
+    );
   }
 
   async function deleteLease(key: string): Promise<void> {
-    await dynamo.transactionQL(
+    await dynamo.deleteItem(
       {
-        list: [
-          {
-            sql: `DELETE FROM "__mvcc_reader_lease" WHERE tx_domain = ${escapeValue(DOMAIN)} AND lease_key = ${escapeValue(key)}`,
-          },
-        ],
+        table: MVCC_TABLES.readerLease,
+        key: { tx_domain: { S: DOMAIN }, lease_key: { S: key } },
       },
       signal
     );
   }
 
   async function leaseExists(key: string): Promise<boolean> {
-    const rows = await dynamo.queryQL({
-      sql: `SELECT * FROM "__mvcc_reader_lease" WHERE tx_domain = '${DOMAIN}' AND lease_key = '${key}'`,
-      consistent: true,
-      limit: 1,
-      signal,
-    });
-    return rows.length > 0;
+    const item = await dynamo.getItem(
+      {
+        table: MVCC_TABLES.readerLease,
+        key: { tx_domain: { S: DOMAIN }, lease_key: { S: key } },
+        consistent: true,
+      },
+      signal
+    );
+    return item !== undefined;
   }
 
   async function setLastAlive(tx: number, lastAlive: number): Promise<void> {
-    await dynamo.transactionQL(
+    await dynamo.updateItem(
       {
-        list: [
-          {
-            sql: `UPDATE "__mvcc_transaction" SET last_alive = ${lastAlive} WHERE tx_domain = ${escapeValue(DOMAIN)} AND tx_id = ${tx}`,
-          },
-        ],
+        table: MVCC_TABLES.transaction,
+        key: { tx_domain: { S: DOMAIN }, tx_id: { N: String(tx) } },
+        expression: 'SET last_alive = :last_alive',
+        values: { ':last_alive': { N: String(lastAlive) } },
       },
       signal
     );
@@ -435,7 +424,7 @@ describe('mvcc vacuum', function () {
       };
     });
     for (const write of writes) {
-      await putItem(write.table, write.item);
+      await dynamo.putItem({ table: write.table, item: write.item }, signal);
     }
     return tx;
   }

@@ -227,18 +227,11 @@ async function openRowList(
       params.nullableFroms?.has(from) !== true
     ) {
       collectEqualities(params, from, params.where, equalities);
-      const requestedSet = params.requestSets.get(from);
       const transaction = params.transaction;
       pushdown = {
         from,
         where: params.where,
         columnRefMap: params.columnRefMap,
-        requested:
-          params.requestAll.get(from) !== true &&
-          requestedSet !== undefined &&
-          requestedSet.size > 0
-            ? requestedSet
-            : undefined,
         clean: (current: Snapshot): boolean =>
           (current.dirty.get(def.dynamodb_table) ?? -1) < current.floor &&
           (transaction === null ||
@@ -260,7 +253,10 @@ async function openRowList(
           equalities,
           pinned !== undefined,
           params.rowKeyFroms?.has(from) === true,
-          pushdown
+          pushdown,
+          params.requestAll.get(from) === true
+            ? undefined
+            : params.requestSets.get(from)
         ),
         tableIoFor(
           from.db ?? params.session.getCurrentDatabase(),
@@ -341,7 +337,6 @@ interface Pushdown {
   from: FromJoin;
   where: RowListParams['where'];
   columnRefMap: RowListParams['columnRefMap'];
-  requested: Set<string> | undefined;
   clean: (snapshot: Snapshot) => boolean;
 }
 
@@ -352,7 +347,8 @@ async function planRead(
   snapshot: Snapshot,
   equalities: Map<string, KeyLiteral>,
   keyed: boolean,
-  pushdown: Pushdown | undefined
+  pushdown: Pushdown | undefined,
+  requested: Set<string> | undefined
 ): Promise<{
   def: TableDef;
   plan: ReadPlan;
@@ -369,6 +365,21 @@ async function planRead(
   const dataTable = `_${def.dynamodb_table}`;
   const keyName = encoders.primary.key.name;
   const timeZone = ctx.session.timeZone;
+  const wanted =
+    requested === undefined
+      ? undefined
+      : new Set([...requested].map((name) => name.toLowerCase()));
+  const requestedAttrs =
+    wanted === undefined
+      ? undefined
+      : def.columns
+          .filter((column) => wanted.has(column.column_name.toLowerCase()))
+          .map((column) => column.dynamodb_name);
+  function projectionFor(names: ExpressionNames): string | undefined {
+    return requestedAttrs === undefined
+      ? undefined
+      : names.projection(['TX_ID', 'DELETED', keyName, ...requestedAttrs]);
+  }
   const primaryColumns = primaryColumnsOf(def);
   const primaryItem =
     primaryColumns.length > 0
@@ -383,6 +394,7 @@ async function planRead(
     const version = await firstVisibleVersion(ctx, snapshot, {
       table: dataTable,
       keyCondition: `${names.name(lookup.name)} = ${names.value(lookup.attr)} AND ${names.name('TX_ID')} <= ${names.num(snapshot.ownTx ?? snapshot.highest)}`,
+      projection: projectionFor(names),
       names: names.names,
       values: names.values,
     });
@@ -475,6 +487,7 @@ async function planRead(
         return firstVisibleVersion(ctx, snapshot, {
           table: dataTable,
           keyCondition: `${names.name(keyName)} = ${names.value(target)} AND ${names.name('TX_ID')} <= ${names.num(snapshot.ownTx ?? snapshot.highest)}`,
+          projection: projectionFor(names),
           names: names.names,
           values: names.values,
         });
@@ -494,7 +507,6 @@ async function planRead(
   const scanNames = new ExpressionNames();
   const snapshotCond = `${scanNames.name('TX_ID')} <= ${scanNames.num(snapshot.ownTx ?? snapshot.highest)}`;
   let filter = snapshotCond;
-  let projection: string | undefined;
   if (pushdown?.clean(snapshot) === true) {
     const pushed = pushdownFilter({
       def,
@@ -507,25 +519,11 @@ async function planRead(
     if (pushed.filter !== undefined) {
       filter = `${snapshotCond} AND ${pushed.filter}`;
     }
-    if (pushdown.requested !== undefined && !keyed) {
-      const wanted = new Set(
-        [...pushdown.requested].map((name) => name.toLowerCase())
-      );
-      const attrs = def.columns
-        .filter((column) => wanted.has(column.column_name.toLowerCase()))
-        .map((column) => column.dynamodb_name);
-      projection = scanNames.projection([
-        'TX_ID',
-        'DELETED',
-        keyName,
-        ...attrs,
-      ]);
-    }
   }
   const pages = ctx.dynamodb.scanIter({
     table: dataTable,
     filter,
-    projection,
+    projection: projectionFor(scanNames),
     names: scanNames.names,
     values: scanNames.values,
     consistent: true,
@@ -544,7 +542,8 @@ async function* rowBatches(
   equalities: Map<string, KeyLiteral>,
   pinned: boolean,
   keyed: boolean,
-  pushdown: Pushdown | undefined
+  pushdown: Pushdown | undefined,
+  requested: Set<string> | undefined
 ): AsyncIterable<CellRow[]> {
   const speculative = planRead(
     ctx,
@@ -553,7 +552,8 @@ async function* rowBatches(
     launch,
     equalities,
     keyed,
-    pushdown
+    pushdown,
+    requested
   );
   speculative.catch(() => undefined);
   let current = await fresh;
@@ -566,7 +566,8 @@ async function* rowBatches(
         current,
         equalities,
         keyed,
-        pushdown
+        pushdown,
+        requested
       );
   for (let attempt = 1; !pinned && read.plan.kind === 'rows'; attempt++) {
     const after = await readSnapshot(ctx, true);
@@ -588,7 +589,8 @@ async function* rowBatches(
       current,
       equalities,
       keyed,
-      pushdown
+      pushdown,
+      requested
     );
   }
   const { def, plan } = read;

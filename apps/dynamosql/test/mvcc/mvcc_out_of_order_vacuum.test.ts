@@ -5,7 +5,11 @@ import { setTimeout } from 'node:timers/promises';
 import * as DynamoSQL from '../../src/callbacks';
 import { createDynamoDB } from '../../src/lib/dynamodb';
 import { findTable } from '../../src/lib/engine/mvcc/catalog';
-import { readAttr, readSnapshot } from '../../src/lib/engine/mvcc/storage';
+import {
+  MVCC_TABLES,
+  readAttr,
+  readSnapshot,
+} from '../../src/lib/engine/mvcc/storage';
 import { invalidateStrayTransactions } from '../mvcc_stray_transactions';
 import { testNamespace } from '../test_namespace';
 
@@ -32,12 +36,11 @@ function num(item: ItemRecord | undefined, name: string): number {
   return readAttr(item, name, name, 'N');
 }
 
-function requireRow(rows: ItemRecord[], what: string): ItemRecord {
-  const [row] = rows;
-  if (row === undefined) {
+function requireItem(item: ItemRecord | undefined, what: string): ItemRecord {
+  if (item === undefined) {
     throw new Error(`no row for ${what}`);
   }
-  return row;
+  return item;
 }
 
 function decodeZstdJson(bytes: Uint8Array): unknown {
@@ -73,25 +76,29 @@ describe('mvcc out-of-order chain vacuum', function () {
   });
 
   async function stateRow(): Promise<ItemRecord> {
-    return requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "__mvcc_state" WHERE tx_domain = '${DOMAIN}'`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+    return requireItem(
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.state,
+          key: { tx_domain: { S: DOMAIN } },
+          consistent: true,
+        },
+        signal
+      ),
       'state'
     );
   }
 
   async function txRecord(tx: number): Promise<ItemRecord> {
-    return requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "__mvcc_transaction" WHERE tx_domain = '${DOMAIN}' AND tx_id = ${tx}`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+    return requireItem(
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.transaction,
+          key: { tx_domain: { S: DOMAIN }, tx_id: { N: String(tx) } },
+          consistent: true,
+        },
+        signal
+      ),
       `transaction ${tx}`
     );
   }
@@ -267,11 +274,14 @@ describe('mvcc out-of-order chain vacuum', function () {
   }
 
   async function rowsWithId(table: string, id: number): Promise<ItemRecord[]> {
-    const rows = await dynamo.queryQL({
-      sql: `SELECT * FROM "_${table}"`,
+    const rows: ItemRecord[] = [];
+    for await (const page of dynamo.scanIter({
+      table: `_${table}`,
       consistent: true,
       signal,
-    });
+    })) {
+      rows.push(...page);
+    }
     return rows.filter((row) => num(row, 'id') === id);
   }
 });

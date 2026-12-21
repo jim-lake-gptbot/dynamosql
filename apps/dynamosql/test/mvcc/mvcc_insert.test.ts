@@ -7,12 +7,13 @@ import {
   indexColumnsFor,
   primaryColumnsOf,
 } from '../../src/lib/engine/mvcc/catalog';
-import { readAttr } from '../../src/lib/engine/mvcc/storage';
+import { MVCC_TABLES, readAttr } from '../../src/lib/engine/mvcc/storage';
 import { decodeDecimalCoefficient } from '../../src/lib/engine/mvcc/values';
 import { createIndexEncoder } from '@dynamosql/mvcc-index-encode';
 import { testNamespace } from '../test_namespace';
 
 import type { Session } from '../../src/session';
+import type { NativeReadOptions } from '../../src/tools/dynamodb';
 import type { ItemRecord } from '../../src/tools/dynamodb_helper';
 import type { SchemaCatalog } from '@dynamodb/mvcc-types';
 
@@ -50,6 +51,13 @@ function requireKey(keys: Map<number, Buffer>, id: number): Buffer {
     throw new Error(`no index key for id ${id}`);
   }
   return key;
+}
+
+function requireItem(item: ItemRecord | undefined, what: string): ItemRecord {
+  if (item === undefined) {
+    throw new Error(`no row for ${what}`);
+  }
+  return item;
 }
 
 function requireRow(rows: ItemRecord[], what: string): ItemRecord {
@@ -94,13 +102,15 @@ describe('mvcc INSERT', function () {
   async function readCatalog(): Promise<SchemaCatalog> {
     const state = await stateRow();
     const schemaId = num(state, 'schema_id');
-    const schema = requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "__mvcc_schema" WHERE tx_domain = '${DOMAIN}' AND schema_id = ${schemaId}`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+    const schema = requireItem(
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.schema,
+          key: { tx_domain: { S: DOMAIN }, schema_id: { N: String(schemaId) } },
+          consistent: true,
+        },
+        signal
+      ),
       `schema ${schemaId}`
     );
     return decodeZstdJson(
@@ -120,13 +130,15 @@ describe('mvcc INSERT', function () {
   }
 
   async function stateRow(): Promise<ItemRecord> {
-    return requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "__mvcc_state" WHERE tx_domain = '${DOMAIN}'`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+    return requireItem(
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.state,
+          key: { tx_domain: { S: DOMAIN } },
+          consistent: true,
+        },
+        signal
+      ),
       'state'
     );
   }
@@ -136,23 +148,29 @@ describe('mvcc INSERT', function () {
   }
 
   async function txRecord(tx: number): Promise<ItemRecord> {
-    return requireRow(
-      await dynamo.queryQL({
-        sql: `SELECT * FROM "__mvcc_transaction" WHERE tx_domain = '${DOMAIN}' AND tx_id = ${tx}`,
-        consistent: true,
-        limit: 1,
-        signal,
-      }),
+    return requireItem(
+      await dynamo.getItem(
+        {
+          table: MVCC_TABLES.transaction,
+          key: { tx_domain: { S: DOMAIN }, tx_id: { N: String(tx) } },
+          consistent: true,
+        },
+        signal
+      ),
       `transaction ${tx}`
     );
   }
 
   async function physicalRows(physical: string): Promise<ItemRecord[]> {
-    return dynamo.queryQL({
-      sql: `SELECT * FROM "${physical}"`,
-      consistent: true,
-      signal,
-    });
+    return scanAll({ table: physical, consistent: true, signal });
+  }
+
+  async function scanAll(params: NativeReadOptions): Promise<ItemRecord[]> {
+    const rows: ItemRecord[] = [];
+    for await (const page of dynamo.scanIter(params)) {
+      rows.push(...page);
+    }
+    return rows;
   }
 
   async function chainFrom(head: number, stopAt: number): Promise<number[]> {
@@ -442,9 +460,11 @@ describe('mvcc INSERT', function () {
     assert.deepEqual(row.id, { N: '7' });
     assert.equal(num(row, 'TX_ID'), await headTxId());
     assert.deepEqual(row.v, { S: 'seven' });
-    const found = await dynamo.queryQL({
-      sql: `SELECT * FROM "_${table.dynamodb_table}" WHERE id = ?`,
-      bound: [{ N: '7' }],
+    const found = await scanAll({
+      table: `_${table.dynamodb_table}`,
+      filter: '#id = :id',
+      names: { '#id': 'id' },
+      values: { ':id': { N: '7' } },
       consistent: true,
       signal,
     });
