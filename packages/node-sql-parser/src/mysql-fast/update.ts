@@ -8,7 +8,8 @@ import { parseExpression } from './expressions'
 import { identAt, isDualPrefix, parseTableName } from './insert'
 import { parseAlias, parseDmlSubquery, parseLimitClause, parseOrderByClause, parseWhere } from './select'
 import type { DeclineInfo } from './scanner'
-import { isHintVerbToken, withHintsAfterType } from './hints'
+import { isHintVerbToken } from './hints'
+import type { OptimizerHintItem } from './hints'
 
 // UPDATE for the subset:
 //   UPDATE tbl SET col = expr [, col = expr]* [WHERE expr] [ORDER BY ...] [LIMIT ...]
@@ -63,6 +64,8 @@ export interface UpdateAst {
   where: Expr | null
   orderby: OrderByItem[] | null
   limit: LimitNode | null
+  // Set only when the statement has optimizer hints. Absent otherwise.
+  optimizer_hints?: OptimizerHintItem[]
 }
 
 export interface UpdateParse {
@@ -351,8 +354,8 @@ function parseUpdateStatement(p: ParseContext): UpdateParse | NoMatch {
   // The hint comment right after the verb. It is read before any modifier, as in Peggy.
   const hints = isHintVerbToken(p.current()) ? p.stream.readHints(p.index) : null
   const result = parseUpdateStatementBody(p)
-  if (hints === null || result === NO_MATCH) return result
-  return { ...result, ast: withHintsAfterType(result.ast, hints) }
+  if (hints !== null && result !== NO_MATCH) result.ast.optimizer_hints = hints
+  return result
 }
 
 function parseUpdateStatementBody(p: ParseContext): UpdateParse | NoMatch {

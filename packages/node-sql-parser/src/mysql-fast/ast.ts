@@ -320,8 +320,7 @@ function soleLeadingGroup(from: FromItem[] | null): FromItem[] | GroupNode | nul
 }
 
 export function selectAst(parsed: SelectBody & { with?: CteNode[] }): SelectAst {
-  if (parsed.optimizer_hints !== undefined) return selectAstWithHints(parsed, parsed.optimizer_hints)
-  return {
+  const ast: SelectAst = {
     with         : parsed.with ?? null,
     type         : 'select',
     options      : parsed.options && parsed.options.length > 0 ? parsed.options : null,
@@ -338,18 +337,12 @@ export function selectAst(parsed: SelectBody & { with?: CteNode[] }): SelectAst 
     locking_read : parsed.locking_read ?? null,
     window       : parsed.window ?? null,
     collate      : null,
-    ...(parsed.next ? { _next: selectAst(parsed.next.body), set_op: parsed.next.op } : {}),
   }
-}
-
-// selectAst for a block with hints, with optimizer_hints placed after collate as Peggy places it.
-function selectAstWithHints(parsed: SelectBody & { with?: CteNode[] }, hints: OptimizerHintItem[]): SelectAst {
-  const { optimizer_hints: _hints, next, ...rest } = parsed
-  const base = selectAst(rest)
-  const ast: SelectAst = { ...base, optimizer_hints: hints }
-  if (next) {
-    ast._next = selectAst(next.body)
-    ast.set_op = next.op
+  // Added only when the block has hints. The key is absent otherwise.
+  if (parsed.optimizer_hints !== undefined) ast.optimizer_hints = parsed.optimizer_hints
+  if (parsed.next) {
+    ast._next = selectAst(parsed.next.body)
+    ast.set_op = parsed.next.op
   }
   return ast
 }

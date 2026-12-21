@@ -19,3 +19,4 @@ for (const f of readdirSync(dir).filter(f => f.endsWith('.sql')).sort()) {
 }
 console.log(n, 'statements;', fails.length, 'round-trip failures')
 for (const x of fails) console.log(x.id, x.kind, '|', x.sql.replace(/\s+/g, ' ').slice(0, 90), '=>', (x.out || '').slice(0, 90))
+process.exitCode = fails.length ? 1 : 0

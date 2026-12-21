@@ -622,49 +622,8 @@
     return col === '*' ? { quoted_star: true } : {}
   }
 
-  // Splits the body of an optimizer hint comment (the text between `/*+` and the first `*/`)
-  // into { name, args } items. Each item is NAME(args). NAME is an identifier, uppercased by
-  // the caller. args is the raw text between the balanced outer parentheses. Parentheses inside
-  // '...', "...", and `...` quotes do not count, and a backslash escapes the next character
-  // inside '...' and "...". Whitespace may separate items or be absent between them.
-  // A body that is not a valid item list, or has no items, returns null. The comment is then an
-  // ordinary comment: no optimizer_hints field and no error.
-  function parseOptimizerHints(body) {
-    const isWs = c => c === ' ' || c === '\t' || c === '\n' || c === '\r'
-    const hints = []
-    const n = body.length
-    let i = 0
-    for (;;) {
-      while (i < n && isWs(body[i])) i++
-      if (i >= n) break
-      if (!/[A-Za-z_]/.test(body[i])) return null
-      const nameStart = i
-      while (i < n && /[A-Za-z0-9_$]/.test(body[i])) i++
-      const name = body.slice(nameStart, i)
-      while (i < n && isWs(body[i])) i++
-      if (body[i] !== '(') return null
-      i++
-      const argsStart = i
-      let depth = 1
-      let quote = null
-      for (; i < n && depth > 0; i++) {
-        const c = body[i]
-        if (quote) {
-          if (c === '\\' && quote !== '`') i++
-          else if (c === quote) quote = null
-        } else if (c === "'" || c === '"' || c === '`') {
-          quote = c
-        } else if (c === '(') {
-          depth++
-        } else if (c === ')') {
-          depth--
-        }
-      }
-      if (depth !== 0 || quote !== null) return null
-      hints.push({ name: name.toUpperCase(), args: body.slice(argsStart, i - 1) })
-    }
-    return hints.length > 0 ? hints : null
-  }
+  // Shared optimizer hint reader, inlined from src/optimizer-hints.js by scripts/grammar.js.
+  @inline 'src/optimizer-hints.js';
 
 }
 
@@ -3584,9 +3543,13 @@ locking_read
 hint_window_start
   = '' { return offset() }
 
+// The offset right after `/*+`, where the hint body starts.
+hint_body_start
+  = '' { return offset() }
+
 optimizer_hint_slot
-  = start:hint_window_start [ \t\n\r]* &{ return !versionMarkBetween(start, offset()) } "/*+" body:$(!"*/" char)* "*/" {
-    return parseOptimizerHints(body)
+  = start:hint_window_start [ \t\n\r]* &{ return !versionMarkBetween(start, offset()) } "/*+" bodyStart:hint_body_start body:$(!"*/" char)* "*/" {
+    return readHintBody(input, bodyStart, bodyStart + body.length)
   }
 
 select_stmt_nake

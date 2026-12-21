@@ -1861,8 +1861,10 @@ function parseCte(p: FastSelectParser, recursive: boolean): CteParse | NoMatch {
     result = single
     closeIndex = body.index
   } else {
+    // The body parser already read the first branch, so the chain continues from it. Parsing that
+    // branch again would read its hint from buffered tokens, where readHints returns nothing.
     const end = { index: bodyStart }
-    const chain = parseUnionChainAt(p.stream, bodyStart, null, true, end)
+    const chain = parseUnionChainAt(p.stream, bodyStart, null, true, end, { parser: body, result: single })
     if ('decline' in chain) {
       p.decline = chain.decline
       return NO_MATCH
@@ -1911,14 +1913,21 @@ function parseUnionChain(stream: TokenStream, start: number, seed: CteSeed | nul
   return parseUnionChainAt(stream, start, seed, false, null)
 }
 
+// True for a branch that ran to the end of its select, which carries the column and table lists.
+function isFullParse(result: SelectBody | SelectParse): result is SelectParse {
+  return 'columnList' in result
+}
+
 // `parenClose` makes the last branch end at a `)`, as a CTE body does. `end` receives the token
-// index where the last branch stopped.
+// index where the last branch stopped. `first` is a first branch the caller already parsed, with
+// the parser that parsed it. It stops at a UNION, so the chain continues from it without a re-parse.
 function parseUnionChainAt(
   stream: TokenStream,
   start: number,
   seed: CteSeed | null,
   parenClose: boolean,
   end: { index: number } | null,
+  first: { parser: FastSelectParser, result: SelectBody | SelectParse } | null = null,
 ): SelectParse | SelectDecline {
   const branches: SelectBody[] = []
   const ops: SetOp[] = []
@@ -1926,13 +1935,16 @@ function parseUnionChainAt(
   let fromSoFar: FromItem[] = []
   let index = start
   for (;;) {
-    const parser = new FastSelectParser(stream)
-    parser.index = index
-    parser.unionMember = true
-    parser.unionIndex = branches.length
-    parser.chainFrom = fromSoFar
-    for (const entry of carried) parser.addColumnEntry(entry)
-    const result = parser.parseSelect(false, parenClose)
+    const reuse = first !== null && branches.length === 0
+    const parser: FastSelectParser = reuse ? first.parser : new FastSelectParser(stream)
+    if (!reuse) {
+      parser.index = index
+      parser.unionMember = true
+      parser.unionIndex = branches.length
+      parser.chainFrom = fromSoFar
+      for (const entry of carried) parser.addColumnEntry(entry)
+    }
+    const result = reuse ? first.result : parser.parseSelect(false, parenClose)
     if (result === NO_MATCH) return { decline: parser.decline ?? stream.failed }
     if (end !== null) end.index = parser.index
     // Subqueries and derived tables inside a chain are not modeled. Their lists would need the
@@ -1954,7 +1966,7 @@ function parseUnionChainAt(
         return { decline: { reason: 'union-odbc', pos: null, token: null } }
       }
     }
-    if (stopsAtUnion) {
+    if (!isFullParse(result)) {
       // A branch that stopped at its UNION token. The quantifier follows the UNION.
       branches.push(result)
       fromSoFar = [...fromSoFar, ...(result.from ?? [])]
@@ -1974,7 +1986,9 @@ function parseUnionChainAt(
       index = next
       continue
     }
-    if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) {
+    // Only the top-level chain checks for trailing input. A CTE body stops at its `)`, and the scan
+    // would read into the outer query and decline the outer hint before its owner consumes it.
+    if (!parenClose && stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) {
       return { decline: stream.failed }
     }
     if (branches.length === 0) return result

@@ -2,7 +2,7 @@
  * Generated type guards for "mysql.d.ts".
  * WARNING: Do not manually change this file.
  */
-import { With, Location, LocationRange, ParseOptions, Option, TableColumnAst, NestedQueryAst, IndexHint, BaseFrom, Join, Values, TableExpr, JoinGroup, LeftmostJoinGroup, OdbcOuterJoinGroup, Dual, From, LimitValue, Limit, OrderBy, LikeEscape, ValueExprCommon, StringValueExpr, NumberValueExpr, BoolValueExpr, NullValueExpr, ValueExpr, StringValue, OriginValue, DefaultValue, QuotedName, NamePart, NumberValue, IntervalExprValue, SeparatorValue, SortDirection, ColumnRefItem, ColumnRef, IndexKeyPart, SetList, InsertReplaceValue, Star, Case, CastTarget, CastCharsetSuffix, Cast, AggrFunc, FunctionNameValue, FunctionName, Function, JsonOnClause, JsonTable, JsonTableColumn, FulltextSearch, Column, Interval, Var, Assign, Binary, Unary, Expr, ExtractFunc, ParamMarker, ExpressionValue, PredicateExpr, ExprList, DateIntervalArgs, PartitionBy, WindowSpec, WindowFrameBound, WindowFrameBetween, WindowFrameClause, AsWindowSpec, NamedWindowExpr, WindowExpr, OptimizerHint, Select, Insert_Replace, Update, Delete, Alter, AlterIndexVisibility, AlterExpr, AlterSetDefault, AlterDropDefault, AlterOrderBy, AlterForce, AlterKeysSwitch, AlterTablespace, AlterColumnPosition, AlterAddColumn, AlterDropColumn, AlterModifyColumn, AlterChangeColumn, AlterRenameTable, AlterRenameIndex, AlterColumnVisibility, AlterRenameColumn, AlterAddIndex, AlterDropIndex, AlterDropKey, AlterAddConstraint, AlterDropConstraint, AlterEnforcedConstraint, AlterAddPartition, AlterDropPartition, AlterOperatePartition, TablePartitionBy, TablePartitionByHash, TablePartitionByRange, PartitionDefinition, AlterPartitionBy, AlterRemovePartitioning, AlterReorganizePartition, AlterExchangePartition, AlterAddPartitionCount, AlterAlgorithm, AlterLock, AlterCharsetValue, AlterConvertCharset, AlterTableOption, Use, KeywordComment, CollateExpr, MysqlType, ConvertDataType, DataType, OnUpdateCurrentTimestamp, LiteralNotNull, LiteralNull, ColumnConstraint, ColumnDefinitionOptList, ReferenceDefinition, OnReference, ReferenceOptionValue, CreateColumnDefinition, IndexType, IndexOption, CreateIndexDefinition, FulltextSpatialIndexOption, CreateFulltextSpatialIndexDefinition, ConstraintName, CreateConstraintPrimary, CreateConstraintUnique, CreateConstraintForeign, CreateConstraintCheck, CreateConstraintDefinition, CreateDefinition, CreateTable, DatabaseOption, CreateDatabase, CreateSchema, CreateIndex, CreateView, CreateTrigger, AlterUser, AlterUserAuthOption, AlterUserAuth, CreateUser, Create, TriggerEvent, UserAuthOption, RequireTlsString, RequireTlsList, RequireTlsOrigin, RequireOption, ResourceOption, PasswordOption, TableOption, TableCharsetValue, DropTable, DropDatabase, DropView, DropIndex, DropTrigger, Drop, ShowLogs, ShowStatus, ShowTables, ShowVariables, ShowSimple, ShowProfile, ShowWarningsErrors, ShowProcedureFunctionStatus, ShowBinlogEvents, ShowCharacterSet, ShowCollationDatabases, ShowColumnsIndexes, ShowCreateTable, ShowCreateView, ShowCreateEvent, ShowCreateTrigger, ShowCreateProcedure, ShowCreateDatabase, ShowGrants, Show, Desc, Explain, Call, SetAssign, SetStatement, SetNames, SetCharset, SetTransaction, SetPassword, SetPasswordValue, Lock, LockTable, Unlock, GrantUser, Grant, LoadData, LoadDataField, LoadDataLine, Truncate, Optimize, Rename, Transaction, AST } from "./mysql";
+import { With, Location, LocationRange, ParseOptions, Option, TableColumnAst, NestedQueryAst, IndexHint, BaseFrom, Join, Values, TableExpr, JoinGroup, LeftmostJoinGroup, OdbcOuterJoinGroup, Dual, From, LimitValue, Limit, OrderBy, LikeEscape, ValueExprCommon, StringValueExpr, NumberValueExpr, BoolValueExpr, NullValueExpr, ValueExpr, StringValue, OriginValue, DefaultValue, QuotedName, NamePart, NumberValue, IntervalExprValue, SeparatorValue, SortDirection, ColumnRefItem, ColumnRef, IndexKeyPart, SetList, InsertReplaceValue, Star, Case, CastTarget, CastCharsetSuffix, Cast, AggrFunc, FunctionNameValue, FunctionName, Function, JsonOnClause, JsonTable, JsonTableColumn, FulltextSearch, Column, Interval, Var, Assign, Binary, Unary, Expr, ExtractFunc, ParamMarker, ExpressionValue, PredicateExpr, ExprList, DateIntervalArgs, PartitionBy, WindowSpec, WindowFrameBound, WindowFrameBetween, WindowFrameClause, AsWindowSpec, NamedWindowExpr, WindowExpr, OptimizerHintTable, OptimizerHintValue, OptimizerHint, Select, Insert_Replace, Update, Delete, Alter, AlterIndexVisibility, AlterExpr, AlterSetDefault, AlterDropDefault, AlterOrderBy, AlterForce, AlterKeysSwitch, AlterTablespace, AlterColumnPosition, AlterAddColumn, AlterDropColumn, AlterModifyColumn, AlterChangeColumn, AlterRenameTable, AlterRenameIndex, AlterColumnVisibility, AlterRenameColumn, AlterAddIndex, AlterDropIndex, AlterDropKey, AlterAddConstraint, AlterDropConstraint, AlterEnforcedConstraint, AlterAddPartition, AlterDropPartition, AlterOperatePartition, TablePartitionBy, TablePartitionByHash, TablePartitionByRange, PartitionDefinition, AlterPartitionBy, AlterRemovePartitioning, AlterReorganizePartition, AlterExchangePartition, AlterAddPartitionCount, AlterAlgorithm, AlterLock, AlterCharsetValue, AlterConvertCharset, AlterTableOption, Use, KeywordComment, CollateExpr, MysqlType, ConvertDataType, DataType, OnUpdateCurrentTimestamp, LiteralNotNull, LiteralNull, ColumnConstraint, ColumnDefinitionOptList, ReferenceDefinition, OnReference, ReferenceOptionValue, CreateColumnDefinition, IndexType, IndexOption, CreateIndexDefinition, FulltextSpatialIndexOption, CreateFulltextSpatialIndexDefinition, ConstraintName, CreateConstraintPrimary, CreateConstraintUnique, CreateConstraintForeign, CreateConstraintCheck, CreateConstraintDefinition, CreateDefinition, CreateTable, DatabaseOption, CreateDatabase, CreateSchema, CreateIndex, CreateView, CreateTrigger, AlterUser, AlterUserAuthOption, AlterUserAuth, CreateUser, Create, TriggerEvent, UserAuthOption, RequireTlsString, RequireTlsList, RequireTlsOrigin, RequireOption, ResourceOption, PasswordOption, TableOption, TableCharsetValue, DropTable, DropDatabase, DropView, DropIndex, DropTrigger, Drop, ShowLogs, ShowStatus, ShowTables, ShowVariables, ShowSimple, ShowProfile, ShowWarningsErrors, ShowProcedureFunctionStatus, ShowBinlogEvents, ShowCharacterSet, ShowCollationDatabases, ShowColumnsIndexes, ShowCreateTable, ShowCreateView, ShowCreateEvent, ShowCreateTrigger, ShowCreateProcedure, ShowCreateDatabase, ShowGrants, Show, Desc, Explain, Call, SetAssign, SetStatement, SetNames, SetCharset, SetTransaction, SetPassword, SetPasswordValue, Lock, LockTable, Unlock, GrantUser, Grant, LoadData, LoadDataField, LoadDataLine, Truncate, Optimize, Rename, Transaction, AST } from "./mysql";
 
 export function isWith(obj: unknown): obj is With {
     const typedObj = obj as With
@@ -1984,14 +1984,157 @@ export function isWindowExpr(obj: unknown): obj is WindowExpr {
     )
 }
 
-export function isOptimizerHint(obj: unknown): obj is OptimizerHint {
-    const typedObj = obj as OptimizerHint
+export function isOptimizerHintTable(obj: unknown): obj is OptimizerHintTable {
+    const typedObj = obj as OptimizerHintTable
     return (
         (typedObj !== null &&
             typeof typedObj === "object" ||
             typeof typedObj === "function") &&
-        typeof typedObj["name"] === "string" &&
-        typeof typedObj["args"] === "string"
+        typeof typedObj["table"] === "string" &&
+        (typeof typedObj["queryBlock"] === "undefined" ||
+            typeof typedObj["queryBlock"] === "string")
+    )
+}
+
+export function isOptimizerHintValue(obj: unknown): obj is OptimizerHintValue {
+    const typedObj = obj as OptimizerHintValue
+    return (
+        ((typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+            typedObj["type"] === "number" &&
+            typeof typedObj["value"] === "number" &&
+            (typeof typedObj["scale"] === "undefined" ||
+                typedObj["scale"] === "K" ||
+                typedObj["scale"] === "M" ||
+                typedObj["scale"] === "G") ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["type"] === "large_number" &&
+            typeof typedObj["value"] === "string" &&
+            (typeof typedObj["scale"] === "undefined" ||
+                typedObj["scale"] === "K" ||
+                typedObj["scale"] === "M" ||
+                typedObj["scale"] === "G") ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["type"] === "decimal" &&
+            typeof typedObj["value"] === "string" ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["type"] === "string" &&
+            typeof typedObj["value"] === "string" ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["type"] === "identifier" &&
+            typeof typedObj["value"] === "string")
+    )
+}
+
+export function isOptimizerHint(obj: unknown): obj is OptimizerHint {
+    const typedObj = obj as OptimizerHint
+    return (
+        ((typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+            (typedObj["name"] === "JOIN_PREFIX" ||
+                typedObj["name"] === "JOIN_ORDER" ||
+                typedObj["name"] === "JOIN_SUFFIX" ||
+                typedObj["name"] === "BKA" ||
+                typedObj["name"] === "NO_BKA" ||
+                typedObj["name"] === "BNL" ||
+                typedObj["name"] === "NO_BNL" ||
+                typedObj["name"] === "HASH_JOIN" ||
+                typedObj["name"] === "NO_HASH_JOIN" ||
+                typedObj["name"] === "MERGE" ||
+                typedObj["name"] === "NO_MERGE" ||
+                typedObj["name"] === "DERIVED_CONDITION_PUSHDOWN" ||
+                typedObj["name"] === "NO_DERIVED_CONDITION_PUSHDOWN") &&
+            (typeof typedObj["queryBlock"] === "undefined" ||
+                typeof typedObj["queryBlock"] === "string") &&
+            Array.isArray(typedObj["tables"]) &&
+            typedObj["tables"].every((e: any) =>
+                isOptimizerHintTable(e) as boolean
+            ) ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            (typedObj["name"] === "INDEX" ||
+                typedObj["name"] === "NO_INDEX" ||
+                typedObj["name"] === "INDEX_MERGE" ||
+                typedObj["name"] === "NO_INDEX_MERGE" ||
+                typedObj["name"] === "MRR" ||
+                typedObj["name"] === "NO_MRR" ||
+                typedObj["name"] === "SKIP_SCAN" ||
+                typedObj["name"] === "NO_SKIP_SCAN" ||
+                typedObj["name"] === "JOIN_INDEX" ||
+                typedObj["name"] === "NO_JOIN_INDEX" ||
+                typedObj["name"] === "GROUP_INDEX" ||
+                typedObj["name"] === "NO_GROUP_INDEX" ||
+                typedObj["name"] === "ORDER_INDEX" ||
+                typedObj["name"] === "NO_ORDER_INDEX" ||
+                typedObj["name"] === "NO_ICP" ||
+                typedObj["name"] === "NO_RANGE_OPTIMIZATION") &&
+            (typeof typedObj["queryBlock"] === "undefined" ||
+                typeof typedObj["queryBlock"] === "string") &&
+            isOptimizerHintTable(typedObj["table"]) as boolean &&
+            Array.isArray(typedObj["indexes"]) &&
+            typedObj["indexes"].every((e: any) =>
+                typeof e === "string"
+            ) ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["name"] === "JOIN_FIXED_ORDER" &&
+            (typeof typedObj["queryBlock"] === "undefined" ||
+                typeof typedObj["queryBlock"] === "string") ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            (typedObj["name"] === "SEMIJOIN" ||
+                typedObj["name"] === "NO_SEMIJOIN") &&
+            (typeof typedObj["queryBlock"] === "undefined" ||
+                typeof typedObj["queryBlock"] === "string") &&
+            Array.isArray(typedObj["strategies"]) &&
+            typedObj["strategies"].every((e: any) =>
+            (e === "FIRSTMATCH" ||
+                e === "LOOSESCAN" ||
+                e === "MATERIALIZATION" ||
+                e === "DUPSWEEDOUT")
+            ) ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["name"] === "SUBQUERY" &&
+            (typeof typedObj["queryBlock"] === "undefined" ||
+                typeof typedObj["queryBlock"] === "string") &&
+            (typedObj["strategy"] === "MATERIALIZATION" ||
+                typedObj["strategy"] === "INTOEXISTS") ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["name"] === "QB_NAME" &&
+            typeof typedObj["queryBlock"] === "string" ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["name"] === "RESOURCE_GROUP" &&
+            typeof typedObj["group"] === "string" ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["name"] === "MAX_EXECUTION_TIME" &&
+            typeof typedObj["value"] === "number" ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["name"] === "SET_VAR" &&
+            typeof typedObj["variable"] === "string" &&
+            isOptimizerHintValue(typedObj["value"]) as boolean)
     )
 }
 
@@ -2323,6 +2466,52 @@ export function isDelete(obj: unknown): obj is Delete {
             Array.isArray(typedObj["optimizer_hints"]) &&
             typedObj["optimizer_hints"].every((e: any) =>
                 isOptimizerHint(e) as boolean
+            )) &&
+        (typedObj["table"] === null ||
+            Array.isArray(typedObj["table"]) &&
+            typedObj["table"].every((e: any) =>
+            (isBaseFrom(e) as boolean &&
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (typeof e["addition"] === "undefined" ||
+                    e["addition"] === false ||
+                    e["addition"] === true) ||
+                isJoin(e) as boolean &&
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (typeof e["addition"] === "undefined" ||
+                    e["addition"] === false ||
+                    e["addition"] === true) ||
+                isTableExpr(e) as boolean &&
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (typeof e["addition"] === "undefined" ||
+                    e["addition"] === false ||
+                    e["addition"] === true) ||
+                isJoinGroup(e) as boolean &&
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (typeof e["addition"] === "undefined" ||
+                    e["addition"] === false ||
+                    e["addition"] === true) ||
+                isOdbcOuterJoinGroup(e) as boolean &&
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (typeof e["addition"] === "undefined" ||
+                    e["addition"] === false ||
+                    e["addition"] === true) ||
+                isDual(e) as boolean &&
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (typeof e["addition"] === "undefined" ||
+                    e["addition"] === false ||
+                    e["addition"] === true))
             )) &&
         Array.isArray(typedObj["from"]) &&
         typedObj["from"].every((e: any) =>
@@ -4808,8 +4997,8 @@ export function isCreateView(obj: unknown): obj is CreateView {
         (typedObj["replace"] === null ||
             typedObj["replace"] === "or replace") &&
         (typedObj["algorithm"] === null ||
-            typedObj["algorithm"] === "UNDEFINED" ||
             typedObj["algorithm"] === "MERGE" ||
+            typedObj["algorithm"] === "UNDEFINED" ||
             typedObj["algorithm"] === "TEMPTABLE") &&
         (typedObj["definer"] === null ||
             isBinary(typedObj["definer"]) as boolean) &&

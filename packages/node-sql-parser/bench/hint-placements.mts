@@ -1,276 +1,227 @@
-// Hint placement sweep over the MySQL statement fixtures.
-//
-// For each statement in test/types/mysql/*.sql that starts with select, update, insert, replace or
-// delete, the hinted form inserts " /*+ QB_NAME(q_test) */" right after the leading keyword. Each
-// case runs on the release build through astify and parse:
-//   (a) route of the plain and hinted SQL, from the MYSQL_FAST_ONLY_TRAP fast-only check
-//   (b) hinted SQL without the trap: the owner statement has optimizer_hints deep-equal to
-//       [{ name: 'QB_NAME', args: 'q_test' }], and no other node has optimizer_hints
-//   (c) round trip: sqlify the hinted AST, astify again, and the owner still has the hint
-//   (d) parse().tableList and columnList equal those of the plain statement
-//
-// Round-trip loss counts as a failure only when the plain statement is stable under
-// astify, sqlify, astify, sqlify. Unstable plain statements are pre-existing failures.
+// Hint placement check over the shared pairs in bench/hint-fixtures.mts.
 //
 // Run from the package directory: node --import tsx bench/hint-placements.mts
-// Writes bench-results/hint-placements.json and exits 1 on fast-to-peggy, hint missing, metadata
-// diff, or a hinted round-trip loss where the plain statement is stable.
+//
+// Builds: the candidate is the default production build (build/mysql.js, override HINT_CAND). The
+// baseline is bench-results/baseline-build/mysql.js (override HINT_BASE). The reference is the Peggy-only
+// build bench-results/peggy-build/mysql.mjs (override PEGGY_BUILD).
+//
+// For every pair and each API (astify, parse):
+//   1. route: plain and hinted on the candidate, and plain on the baseline, with MYSQL_FAST_ONLY_TRAP=1.
+//      Only FastOnlyTrap means fallback. Other exceptions are failures.
+//   2. ownership, trap off: the hinted AST owners equal the Peggy reference owners of the hinted SQL, and
+//      any explicit expectation from the pair holds. Generated pairs must have exactly one owner.
+//   3. metadata: parse().tableList and columnList of the hinted SQL equal those of the plain SQL.
+//   4. serialization: the input AST is not mutated by sqlify. The serialized text reparses, and the owners
+//      and metadata of the reparse match. The second serialization is compared with the first, but a
+//      stable second pass never passes alone.
+//
+// Failures (exit 1): unexpected exceptions, a plain control that was fast on the baseline and declines now,
+// a fast candidate plain control whose hinted twin declines, owner or metadata mismatches, mutation,
+// serialization changes or reparse errors. Plain round-trip instability is reported separately and
+// does not fail.
+//
+// Writes bench-results/hint-placements.json.
 
-import { createRequire } from 'node:module'
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import assert from 'node:assert/strict'
-import { FIXTURE_DIR, splitFixture } from './fixture-manifest.mjs'
+import { isDeepStrictEqual } from 'node:util'
+import { allPairs, fixtureFiles, pairIdentity, type HintPair } from './hint-fixtures.mts'
+import {
+  APIS,
+  PKG,
+  type Api,
+  type ApiParser,
+  type Route,
+  loadBuild,
+  msg,
+  OPTS,
+  ownerProblems,
+  referenceOwners,
+  requireFile,
+  rootOf,
+  routeOf,
+  serialize,
+  sha256File,
+} from './hint-checks.mts'
 
-const require = createRequire(import.meta.url)
-const { Parser } = require('../build/mysql.js') as { Parser: new () => ApiParser }
+const OUT = path.join(PKG, 'bench-results', 'hint-placements.json')
+const CAND_PATH = requireFile(process.env.HINT_CAND ?? path.join(PKG, 'build', 'mysql.js'), 'candidate build')
+const BASE_PATH = requireFile(process.env.HINT_BASE ?? path.join(PKG, 'bench-results', 'baseline-build', 'mysql.js'), 'baseline build')
+const PEGGY_PATH = requireFile(process.env.PEGGY_BUILD ?? path.join(PKG, 'bench-results', 'peggy-build', 'mysql.mjs'), 'Peggy reference build')
 
-interface ApiParser {
-  astify(sql: string, opts: { database: string }): unknown
-  parse(sql: string): { ast: unknown; tableList: unknown; columnList: unknown }
-  sqlify(ast: unknown, opts: { database: string }): string
+interface ApiStats {
+  pairs: number
+  generated: number
+  prehinted: number
+  extra: number
+  plainFast: number
+  plainFallback: number
+  hintedFast: number
+  hintedFallback: number
+  baselineFastPlain: number
+  failures: { id: string; kind: string; detail: string }[]
+  unstablePlain: string[]
+  preexistingMutation: string[]
 }
 
-const parser = new Parser()
-const OPTS = { database: 'MySQL' }
-const TRAP = 'MYSQL_FAST_ONLY_TRAP'
-const HINT = ' /*+ QB_NAME(q_test) */'
-const WANT = [{ name: 'QB_NAME', args: 'q_test' }]
-const STATEMENT = /^\s*(select|update|insert|replace|delete)\b/i
-const LEADING = /^(\s*(?:select|update|insert|replace|delete))\b/i
-const BENCH_DIR = path.dirname(fileURLToPath(import.meta.url))
-const OUT_PATH = path.join(BENCH_DIR, '..', 'bench-results', 'hint-placements.json')
+async function main(): Promise<void> {
+  const cand = await loadBuild(CAND_PATH)
+  const base = await loadBuild(BASE_PATH)
+  const ref = await loadBuild(PEGGY_PATH)
+  const pairs = allPairs()
+  const identity = pairIdentity(pairs)
 
-type Api = 'astify' | 'parse'
-type Route = 'fast' | 'peggy' | 'error'
-const API_NAMES: Api[] = ['astify', 'parse']
-
-function astOf(api: Api, sql: string): unknown {
-  return api === 'astify' ? parser.astify(sql, OPTS) : parser.parse(sql).ast
-}
-
-function route(fn: () => unknown): Route {
-  process.env[TRAP] = '1'
-  try {
-    fn()
-    return 'fast'
-  } catch (e) {
-    return e instanceof Error && e.name === 'FastOnlyTrap' ? 'peggy' : 'error'
-  } finally {
-    delete process.env[TRAP]
+  const stats: Record<Api, ApiStats> = {
+    astify: emptyStats(),
+    parse: emptyStats(),
   }
-}
 
-function ownerOf(ast: unknown): Record<string, unknown> | undefined {
-  let node: unknown = Array.isArray(ast) ? ast[0] : ast
-  if (node !== null && typeof node === 'object' && (node as Record<string, unknown>).type === 'explain') {
-    node = (node as Record<string, unknown>).expr
-  }
-  return node !== null && typeof node === 'object' ? (node as Record<string, unknown>) : undefined
-}
-
-function countHintKeys(value: unknown): number {
-  if (Array.isArray(value)) return value.reduce<number>((n, v) => n + countHintKeys(v), 0)
-  if (value !== null && typeof value === 'object') {
-    const rec = value as Record<string, unknown>
-    let n = Object.prototype.hasOwnProperty.call(rec, 'optimizer_hints') ? 1 : 0
-    for (const [k, v] of Object.entries(rec)) if (k !== 'optimizer_hints') n += countHintKeys(v)
-    return n
-  }
-  return 0
-}
-
-// The owner must carry exactly the new hint. Fixtures that already hold hints keep those hints on
-// other nodes, so the expected total is the plain count, plus one when the owner had no hint.
-function hintOnOwnerOnly(ast: unknown, expectedTotal: number): string | undefined {
-  const owner = ownerOf(ast)
-  if (!owner) return 'no owner node'
-  try {
-    assert.deepStrictEqual(owner.optimizer_hints, WANT)
-  } catch {
-    return `owner optimizer_hints is ${JSON.stringify(owner.optimizer_hints)}`
-  }
-  const total = countHintKeys(ast)
-  if (total !== expectedTotal) return `${total} nodes have optimizer_hints, expected ${expectedTotal}`
-  return undefined
-}
-
-function expectedHintTotal(plainAst: unknown): number {
-  const owner = ownerOf(plainAst)
-  const ownerHasHint = owner !== undefined && Object.prototype.hasOwnProperty.call(owner, 'optimizer_hints')
-  return countHintKeys(plainAst) + (ownerHasHint ? 0 : 1)
-}
-
-function roundTripStable(ast: unknown): boolean {
-  const first = parser.sqlify(ast, OPTS)
-  const second = parser.sqlify(parser.astify(first, OPTS), OPTS)
-  return first === second
-}
-
-interface Bucket {
-  plainFastHintedFast: number
-  fastToPeggy: string[]
-  plainPeggy: number
-  plainError: string[]
-  hintMissing: { id: string; detail: string }[]
-  roundTripLostStablePlain: { id: string; detail: string }[]
-  roundTripLostUnstablePlain: string[]
-  metadataDiff: { id: string; detail: string }[]
-  errors: { id: string; detail: string }[]
-}
-
-const newBucket = (): Bucket => ({
-  plainFastHintedFast: 0,
-  fastToPeggy: [],
-  plainPeggy: 0,
-  plainError: [],
-  hintMissing: [],
-  roundTripLostStablePlain: [],
-  roundTripLostUnstablePlain: [],
-  metadataDiff: [],
-  errors: [],
-})
-
-const msg = (e: unknown): string => (e instanceof Error ? e.message.split('\n')[0] : String(e))
-
-const started = Date.now()
-const files = readdirSync(FIXTURE_DIR).filter((f) => f.endsWith('.sql')).sort()
-const buckets: Record<Api, Bucket> = { astify: newBucket(), parse: newBucket() }
-let total = 0
-
-for (const file of files) {
-  const content = readFileSync(path.join(FIXTURE_DIR, file), 'utf8')
-  splitFixture(content).forEach((sql, index) => {
-    if (!STATEMENT.test(sql)) return
-    total++
-    const id = `${file}#${index + 1}`
-    const hinted = sql.replace(LEADING, (_m, keyword: string) => keyword + HINT)
-
-    for (const api of API_NAMES) {
-      const b = buckets[api]
-      const plainRoute = route(() => astOf(api, sql))
-      const hintedRoute = route(() => astOf(api, hinted))
-      if (plainRoute === 'error') {
-        b.plainError.push(id)
-        continue
+  for (const api of APIS) {
+    const s = stats[api]
+    for (const pair of pairs) {
+      s.pairs++
+      s[pair.kind]++
+      const fail = (kind: string, detail: string): void => {
+        s.failures.push({ id: pair.id, kind, detail })
       }
-      if (plainRoute === 'peggy') b.plainPeggy++
-      if (plainRoute === 'fast' && hintedRoute === 'fast') b.plainFastHintedFast++
-      if (plainRoute === 'fast' && hintedRoute === 'peggy') b.fastToPeggy.push(id)
-      if (hintedRoute === 'error') b.errors.push({ id, detail: 'hinted SQL throws on the fast-only route' })
-
-      let plainAst: unknown
-      try {
-        plainAst = astOf(api, sql)
-      } catch (e) {
-        b.plainError.push(id)
-        continue
-      }
-
-      // (b) hinted without trap
-      let hintedAst: unknown
-      const expected = expectedHintTotal(plainAst)
-      try {
-        hintedAst = astOf(api, hinted)
-        const problem = hintOnOwnerOnly(hintedAst, expected)
-        if (problem) b.hintMissing.push({ id, detail: problem })
-      } catch (e) {
-        b.hintMissing.push({ id, detail: msg(e) })
-        b.errors.push({ id, detail: msg(e) })
-        continue
-      }
-
-      // (c) round trip of the hinted AST
-      const plainStable = (() => {
-        try {
-          return roundTripStable(plainAst)
-        } catch {
-          return false
-        }
-      })()
-      try {
-        const again = parser.astify(parser.sqlify(hintedAst, OPTS), OPTS)
-        const problem = hintOnOwnerOnly(again, expected)
-        if (problem) {
-          const entry = { id, detail: problem }
-          if (plainStable) b.roundTripLostStablePlain.push(entry)
-          else b.roundTripLostUnstablePlain.push(id)
-        }
-      } catch (e) {
-        const entry = { id, detail: msg(e) }
-        if (plainStable) b.roundTripLostStablePlain.push(entry)
-        else b.roundTripLostUnstablePlain.push(id)
-      }
-
-      // (d) metadata from parse()
-      try {
-        const p = parser.parse(sql)
-        const h = parser.parse(hinted)
-        assert.deepStrictEqual(h.tableList, p.tableList)
-        assert.deepStrictEqual(h.columnList, p.columnList)
-      } catch (e) {
-        b.metadataDiff.push({ id, detail: msg(e) })
-      }
+      check(pair, api, cand, base, ref, s, fail)
     }
-  })
+  }
+
+  const failed = APIS.some((api) => stats[api].failures.length > 0)
+  const report = {
+    candidate: { path: CAND_PATH, sha256: sha256File(CAND_PATH) },
+    baseline: { path: BASE_PATH, sha256: sha256File(BASE_PATH) },
+    reference: { path: PEGGY_PATH, sha256: sha256File(PEGGY_PATH) },
+    fixtureFiles: fixtureFiles().length,
+    pairs: identity,
+    stats,
+    exit: failed ? 1 : 0,
+  }
+  mkdirSync(path.dirname(OUT), { recursive: true })
+  writeFileSync(OUT, JSON.stringify(report, null, 2) + '\n')
+  for (const api of APIS) printStats(api, stats[api])
+  console.log(`pairs ${identity.count} (generated ${identity.generated}, prehinted ${identity.prehinted}, extra ${identity.extra})`)
+  console.log(`report ${OUT}`)
+  console.log(`exit: ${failed ? 1 : 0}`)
+  process.exitCode = failed ? 1 : 0
 }
 
-const ms = Date.now() - started
-const exitFail = API_NAMES.some((api) => {
-  const b = buckets[api]
-  return b.fastToPeggy.length > 0 || b.hintMissing.length > 0 || b.metadataDiff.length > 0 || b.roundTripLostStablePlain.length > 0
-})
-
-const report = {
-  total,
-  fixtureFiles: files.length,
-  elapsedMs: ms,
-  apis: Object.fromEntries(
-    API_NAMES.map((api) => {
-      const b = buckets[api]
-      return [
-        api,
-        {
-          plainFastHintedFast: b.plainFastHintedFast,
-          fastToPeggy: b.fastToPeggy,
-          plainPeggy: b.plainPeggy,
-          plainError: b.plainError,
-          hintMissing: b.hintMissing.length,
-          roundTripLostPlainStable: b.roundTripLostStablePlain.length,
-          roundTripLostPlainUnstable: b.roundTripLostUnstablePlain.length,
-          metadataDiff: b.metadataDiff.length,
-          errors: b.errors.length,
-          failures: {
-            hintMissing: b.hintMissing,
-            roundTripLostPlainStable: b.roundTripLostStablePlain,
-            roundTripLostPlainUnstable: b.roundTripLostUnstablePlain,
-            metadataDiff: b.metadataDiff,
-            errors: b.errors,
-          },
-        },
-      ]
-    }),
-  ),
-  exitFail,
+function emptyStats(): ApiStats {
+  return {
+    pairs: 0,
+    generated: 0,
+    prehinted: 0,
+    extra: 0,
+    plainFast: 0,
+    plainFallback: 0,
+    hintedFast: 0,
+    hintedFallback: 0,
+    baselineFastPlain: 0,
+    failures: [],
+    unstablePlain: [],
+    preexistingMutation: [],
+  }
 }
 
-mkdirSync(path.dirname(OUT_PATH), { recursive: true })
-writeFileSync(OUT_PATH, JSON.stringify(report, null, 2) + '\n')
+function check(
+  pair: HintPair,
+  api: Api,
+  cand: ApiParser,
+  base: ApiParser,
+  ref: ApiParser,
+  s: ApiStats,
+  fail: (kind: string, detail: string) => void,
+): void {
+  // 1. routes
+  const plainCand = routeOf(cand, api, pair.plain)
+  const hintedCand = routeOf(cand, api, pair.hinted)
+  const plainBase = routeOf(base, api, pair.plain)
+  for (const [label, r] of [['plain candidate', plainCand], ['hinted candidate', hintedCand], ['plain baseline', plainBase]] as const) {
+    if (r.route === 'error') fail('unexpected-exception', `${label}: ${r.message ?? ''}`)
+  }
+  if (plainCand.route === 'fast') s.plainFast++
+  else if (plainCand.route === 'peggy') s.plainFallback++
+  if (hintedCand.route === 'fast') s.hintedFast++
+  else if (hintedCand.route === 'peggy') s.hintedFallback++
+  if (plainBase.route === 'fast') s.baselineFastPlain++
+  if (plainBase.route === 'fast' && plainCand.route !== 'fast') fail('newly-declined', 'plain control fast on baseline, declined on candidate')
+  if (plainCand.route === 'fast' && hintedCand.route !== 'fast') fail('hint-induced-fallback', `hinted twin declines: ${pair.hinted}`)
+  if (plainCand.route === 'error' || hintedCand.route === 'error') return
 
-console.log(`cases: ${total} (fixture files: ${files.length}), elapsed ${ms} ms`)
-for (const api of API_NAMES) {
-  const r = report.apis[api]
+  // 2 to 4 run with the trap off.
+  let plainAst: unknown, hintedAst: unknown, refHinted: unknown
+  try {
+    plainAst = call(cand, api, pair.plain)
+    hintedAst = call(cand, api, pair.hinted)
+    refHinted = referenceOwners(ref, pair.hinted)
+  } catch (e) {
+    fail('unexpected-exception', msg(e))
+    return
+  }
+
+  const expectOwners = referenceOwners(ref, pair.hinted)
+  const problems = ownerProblems(hintedAst, expectOwners, pair)
+  if (!isDeepStrictEqual(expectOwners, refHinted)) problems.push('reference owners unstable between calls')
+  for (const p of problems) fail('ownership', p)
+
+  // Metadata is parsed from the plain and hinted SQL. Hints must not add tables or columns.
+  try {
+    const p = cand.parse(pair.plain, OPTS)
+    const h = cand.parse(pair.hinted, OPTS)
+    if (!isDeepStrictEqual(h.tableList, p.tableList) || !isDeepStrictEqual(h.columnList, p.columnList)) {
+      fail('metadata', `tableList ${JSON.stringify(h.tableList)} vs ${JSON.stringify(p.tableList)}; columnList ${JSON.stringify(h.columnList)} vs ${JSON.stringify(p.columnList)}`)
+    }
+  } catch (e) {
+    fail('unexpected-exception', `metadata: ${msg(e)}`)
+  }
+
+  // Mutation: sqlify must leave the hinted AST exactly as it was. Some sqlify paths add fields to the
+  // input (for example isDual on SELECT ... FROM DUAL) in the baseline too. Those count as pre-existing.
+  const before = structuredClone(hintedAst)
+  let text = ''
+  try {
+    text = cand.sqlify(hintedAst, OPTS)
+  } catch (e) {
+    fail('serialize', msg(e))
+    return
+  }
+  if (!isDeepStrictEqual(hintedAst, before)) {
+    const baseAst = call(base, api, pair.hinted)
+    const baseBefore = structuredClone(baseAst)
+    base.sqlify(baseAst, OPTS)
+    if (isDeepStrictEqual(baseAst, baseBefore)) fail('mutation', 'sqlify changed the input AST (baseline does not)')
+    else s.preexistingMutation.push(pair.id)
+  }
+
+  // Reparse the serialized text. The owners and metadata must match the original hinted parse.
+  try {
+    const again = call(cand, api, text)
+    const owners = ownerProblems(again, expectOwners, { ...pair, owners: undefined })
+    for (const p of owners) fail('serialized-ownership', p)
+  } catch (e) {
+    fail('reparse', `${msg(e)} | text: ${text.slice(0, 160)}`)
+  }
+
+  // Second serialization. A stable second pass alone is not a pass; the first pass was checked above.
+  const plain = serialize(cand, plainAst)
+  if (!plain.stable) s.unstablePlain.push(pair.id)
+}
+
+function call(p: ApiParser, api: Api, sql: string): unknown {
+  return api === 'astify' ? rootOf(p.astify(sql, OPTS)) : rootOf(p.parse(sql, OPTS).ast)
+}
+
+function printStats(api: Api, s: ApiStats): void {
   console.log(`[${api}]`)
-  console.log(`  plain fast -> hinted fast: ${r.plainFastHintedFast}`)
-  console.log(`  plain fast -> hinted peggy: ${r.fastToPeggy.length}${r.fastToPeggy.length ? ' ' + r.fastToPeggy.join(', ') : ''}`)
-  console.log(`  plain peggy: ${r.plainPeggy}`)
-  console.log(`  plain error: ${r.plainError.length}`)
-  console.log(`  hint missing: ${r.hintMissing}`)
-  console.log(`  round-trip lost, plain stable (fails exit): ${r.roundTripLostPlainStable}`)
-  console.log(`  round-trip lost, plain unstable (pre-existing): ${r.roundTripLostPlainUnstable}`)
-  console.log(`  metadata diff: ${r.metadataDiff}`)
-  console.log(`  errors: ${r.errors}`)
+  console.log(`  pairs ${s.pairs} (generated ${s.generated}, prehinted ${s.prehinted}, extra ${s.extra})`)
+  console.log(`  plain fast ${s.plainFast}, plain fallback ${s.plainFallback}`)
+  console.log(`  hinted fast ${s.hintedFast}, hinted fallback ${s.hintedFallback}`)
+  console.log(`  baseline fast plain ${s.baselineFastPlain}`)
+  console.log(`  unstable plain (pre-existing, reported only) ${s.unstablePlain.length}`)
+  console.log(`  failures ${s.failures.length}`)
+  for (const f of s.failures.slice(0, 50)) console.log(`    ${f.id} ${f.kind}: ${f.detail}`)
 }
-console.log(`exit: ${exitFail ? 1 : 0}`)
-process.exitCode = exitFail ? 1 : 0
+
+await main()

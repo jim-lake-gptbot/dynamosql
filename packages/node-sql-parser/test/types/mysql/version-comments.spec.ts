@@ -134,7 +134,7 @@ test('a version comment between the verb and /*+ closes the hint window', () => 
   ]
   for (const sql of applied) {
     for (const P of [Parser, PeggyParser]) {
-      assert.deepEqual((new P().astify(sql, opts) as Ast).optimizer_hints, [{ name: 'SET_VAR', args: 'sort_buffer_size=99999' }], sql)
+      assert.deepEqual((new P().astify(sql, opts) as Ast).optimizer_hints, [{ name: 'SET_VAR', variable: 'sort_buffer_size', value: { type: 'number', value: 99999 } }], sql)
     }
   }
 })

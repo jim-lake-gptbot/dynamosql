@@ -592,12 +592,62 @@ export type WindowExpr = {
   expr: NamedWindowExpr[];
 };
 
-export interface OptimizerHint {
-  /** Hint name, uppercased. */
-  name: string;
-  /** Raw text between the hint's outer parentheses. Empty for `NAME()`. */
-  args: string;
+/** A table in a hint argument, with the query block it is scoped to when written as `t@qb`. */
+export interface OptimizerHintTable {
+  table: string;
+  /** Query block name from a `t@qb` suffix. Absent when not written. */
+  queryBlock?: string;
 }
+
+/**
+ * A value in SET_VAR. Numbers that fit in a safe JavaScript integer are `number`. Larger integers
+ * stay exact in `large_number`. A decimal literal such as `0.5` is `decimal`. Quoted text is
+ * `string`, and a bare or backtick-quoted word is `identifier`.
+ */
+export type OptimizerHintValue =
+  | { type: "number"; value: number; scale?: "K" | "M" | "G" }
+  | { type: "large_number"; value: string; scale?: "K" | "M" | "G" }
+  | { type: "decimal"; value: string }
+  | { type: "string"; value: string }
+  | { type: "identifier"; value: string };
+
+/**
+ * One optimizer hint, keyed on the uppercase `name`. Narrowing on `name` gives the fields for that
+ * hint. Hints in a `/*+ ... *\/` comment keep their source order. A hint that is not in this union is
+ * not produced by the parser.
+ */
+export type OptimizerHint =
+  /** JOIN_PREFIX, JOIN_ORDER, JOIN_SUFFIX and the table-level hints (BKA, MERGE, etc.). */
+  | {
+      name: "JOIN_PREFIX" | "JOIN_ORDER" | "JOIN_SUFFIX" | "BKA" | "NO_BKA" | "BNL" | "NO_BNL" | "HASH_JOIN" | "NO_HASH_JOIN" | "MERGE" | "NO_MERGE" | "DERIVED_CONDITION_PUSHDOWN" | "NO_DERIVED_CONDITION_PUSHDOWN";
+      queryBlock?: string;
+      tables: OptimizerHintTable[];
+    }
+  /** Index hints: one table and its ordered index names. The list may be empty. */
+  | {
+      name: "INDEX" | "NO_INDEX" | "INDEX_MERGE" | "NO_INDEX_MERGE" | "MRR" | "NO_MRR" | "SKIP_SCAN" | "NO_SKIP_SCAN" | "JOIN_INDEX" | "NO_JOIN_INDEX" | "GROUP_INDEX" | "NO_GROUP_INDEX" | "ORDER_INDEX" | "NO_ORDER_INDEX" | "NO_ICP" | "NO_RANGE_OPTIMIZATION";
+      queryBlock?: string;
+      table: OptimizerHintTable;
+      indexes: string[];
+    }
+  /** JOIN_FIXED_ORDER. The parentheses may be empty. */
+  | { name: "JOIN_FIXED_ORDER"; queryBlock?: string }
+  /** SEMIJOIN or NO_SEMIJOIN. The list may be empty and each strategy is one keyword. */
+  | {
+      name: "SEMIJOIN" | "NO_SEMIJOIN";
+      queryBlock?: string;
+      strategies: ("FIRSTMATCH" | "LOOSESCAN" | "MATERIALIZATION" | "DUPSWEEDOUT")[];
+    }
+  /** SUBQUERY with one strategy keyword. */
+  | { name: "SUBQUERY"; queryBlock?: string; strategy: "INTOEXISTS" | "MATERIALIZATION" }
+  /** QB_NAME. The query block name is required. */
+  | { name: "QB_NAME"; queryBlock: string }
+  /** RESOURCE_GROUP. The group name is required. */
+  | { name: "RESOURCE_GROUP"; group: string }
+  /** MAX_EXECUTION_TIME in milliseconds. An integer no larger than 4294967295. */
+  | { name: "MAX_EXECUTION_TIME"; value: number }
+  /** SET_VAR. `variable` is the system variable name and `value` is its typed value. */
+  | { name: "SET_VAR"; variable: string; value: OptimizerHintValue };
 export interface Select {
   with: With[] | null;
   type: "select";
@@ -605,7 +655,7 @@ export interface Select {
   options: ("SQL_CALC_FOUND_ROWS" | "SQL_NO_CACHE" | "SQL_SMALL_RESULT" | "SQL_BIG_RESULT" | "SQL_BUFFER_RESULT" | "HIGH_PRIORITY" | "STRAIGHT_JOIN")[] | null;
   /** Set quantifier as written in uppercase. `ALL` and `DISTINCTROW` are emitted as their own values. */
   distinct: "DISTINCT" | "DISTINCTROW" | "ALL" | null;
-  /** Hints from the `/*+ ... *\/` comment right after this SELECT. Absent when there is none. */
+  /** Structured hints from the `/*+ ... *\/` comment right after this SELECT. Each entry has a literal uppercase `name` and typed fields, not the raw comment text. Absent when there is none. */
   optimizer_hints?: OptimizerHint[];
   columns: Column[];
   into: {
@@ -691,6 +741,12 @@ export interface Delete {
   ignore?: "ignore" | null;
   /** Hints from the `/*+ ... *\/` comment right after DELETE. Absent when there is none. */
   optimizer_hints?: OptimizerHint[];
+  /**
+   * Tables deleted from. Set for `DELETE FROM t` (one entry with `addition: true`) and for a target
+   * list before FROM (`DELETE a, b FROM ...`). Null for `DELETE FROM a, b USING ...`, where the
+   * FROM list holds the targets.
+   */
+  table: (From & { addition?: boolean })[] | null;
   from: Array<From | Dual>;
   /** Tables listed after USING in a multi-table DELETE. */
   using?: Array<From | Dual> | null;

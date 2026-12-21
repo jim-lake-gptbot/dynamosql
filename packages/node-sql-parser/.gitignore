@@ -7,6 +7,5 @@ bower_components/
 umd/
 output/
 .DS_Store
-AGENTS.md
 .kiro/
 bench-results/

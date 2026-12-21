@@ -2,6 +2,7 @@ import { QSEP } from './ast'
 import { NO_MATCH, isDerived, isDual, isGroup, isJsonTable, escData, unescData } from './ast'
 import type { ColumnListEntry, Expr, ExprResult, FromItem, FromNode, NoMatch, SelectAst } from './ast'
 import { selectAst } from './ast'
+import type { OptimizerHintItem } from './hints'
 import { ParseContext } from './context'
 import { parseDmlSubquery, parseSelectBeforeOnDuplicate } from './select'
 import { TokenStream, isOp, isWord } from './tokens'
@@ -9,7 +10,7 @@ import RESERVED_WORDS from './reserved-words'
 import { OBJECT_PROTOTYPE_NAMES } from './constants'
 import { parseExpression } from './expressions'
 import type { DeclineInfo, Token } from './scanner'
-import { isHintVerbToken, withHintsAfterType } from './hints'
+import { isHintVerbToken } from './hints'
 
 // INSERT and REPLACE for the subset:
 //   INSERT [LOW_PRIORITY | HIGH_PRIORITY | DELAYED]* [IGNORE] [INTO] tbl
@@ -71,6 +72,8 @@ export interface InsertValuesAst {
   partition: null
   prefix: string
   on_duplicate_update: OnDuplicateUpdate | null
+  // Set only when the statement has optimizer hints. Absent otherwise.
+  optimizer_hints?: OptimizerHintItem[]
 }
 
 export interface InsertSetAst {
@@ -81,6 +84,8 @@ export interface InsertSetAst {
   prefix: string
   set: InsertSetItem[]
   on_duplicate_update: OnDuplicateUpdate | null
+  // Set only when the statement has optimizer hints. Absent otherwise.
+  optimizer_hints?: OptimizerHintItem[]
 }
 
 export interface ReplaceValuesAst {
@@ -91,6 +96,8 @@ export interface ReplaceValuesAst {
   prefix: string
   on_duplicate_update: null
   values: { type: 'values', values: ExprListNode[] }
+  // Set only when the statement has optimizer hints. Absent otherwise.
+  optimizer_hints?: OptimizerHintItem[]
 }
 
 export interface ReplaceSetAst {
@@ -101,6 +108,8 @@ export interface ReplaceSetAst {
   prefix: string
   on_duplicate_update: null
   set: InsertSetItem[]
+  // Set only when the statement has optimizer hints. Absent otherwise.
+  optimizer_hints?: OptimizerHintItem[]
 }
 
 // INSERT ... SELECT. `values` holds the select node as the SELECT parser builds it.
@@ -112,6 +121,8 @@ export interface InsertSelectAst {
   partition: null
   prefix: string
   on_duplicate_update: OnDuplicateUpdate | null
+  // Set only when the statement has optimizer hints. Absent otherwise.
+  optimizer_hints?: OptimizerHintItem[]
 }
 
 export interface ReplaceSelectAst {
@@ -122,6 +133,8 @@ export interface ReplaceSelectAst {
   prefix: string
   on_duplicate_update: null
   values: SelectAst
+  // Set only when the statement has optimizer hints. Absent otherwise.
+  optimizer_hints?: OptimizerHintItem[]
 }
 
 export type InsertAst =
@@ -323,8 +336,8 @@ function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
   // The hint comment right after the verb. It is read before any modifier, as in Peggy.
   const hints = isHintVerbToken(p.current()) ? p.stream.readHints(p.index) : null
   const result = parseInsertStatementBody(p)
-  if (hints === null || result === NO_MATCH) return result
-  return { ...result, ast: withHintsAfterType(result.ast, hints) }
+  if (hints !== null && result !== NO_MATCH) result.ast.optimizer_hints = hints
+  return result
 }
 
 function parseInsertStatementBody(p: ParseContext): InsertParse | NoMatch {

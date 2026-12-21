@@ -190,20 +190,83 @@ function hasVal(val) {
 }
 
 /**
- * Formats the MySQL optimizer hints of a statement or query block as an optimizer hint comment
- * (slash, asterisk, plus sign, hints, asterisk, slash), or '' when there are none. The caller
- * places the result right after the keyword.
- * @param {{name: string, args: string}[]|undefined} hints
+ * Formats optimizer hints as one comment placed right after the owning verb. Each hint is written
+ * from its structured fields only, so editing a parsed table, index or value changes the output.
+ * Identifiers are backtick-quoted with embedded backticks doubled. Strings are single-quoted with
+ * quotes and backslashes escaped. Returns an empty string when there are no hints.
+ * @param {object[]|undefined} hints
  * @return {string}
  */
+function hintIdent(value) {
+  return `\`${String(value).split('`').join('``')}\``
+}
+
+function hintString(value) {
+  return `'${String(value).replace(/[\\']/g, '\\$&')}'`
+}
+
+function hintQueryBlock(hint) {
+  return hint.queryBlock ? `@${hintIdent(hint.queryBlock)}` : ''
+}
+
+function hintTable(table) {
+  return table.queryBlock ? `${hintIdent(table.table)}@${hintIdent(table.queryBlock)}` : hintIdent(table.table)
+}
+
+function hintValueToSQL(value) {
+  switch (value.type) {
+    case 'number':
+    case 'large_number':
+      return value.scale ? `${value.value}${value.scale}` : String(value.value)
+    case 'decimal':
+      return value.value
+    case 'string':
+      return hintString(value.value)
+    case 'identifier':
+      return hintIdent(value.value)
+    default:
+      throw new Error(`Unknown optimizer hint value type "${value.type}"`)
+  }
+}
+
+function hintArgs(hint) {
+  const block = hintQueryBlock(hint)
+  switch (hint.name) {
+    case 'JOIN_FIXED_ORDER':
+      return block
+    case 'QB_NAME':
+      return hintIdent(hint.queryBlock)
+    case 'RESOURCE_GROUP':
+      return hintIdent(hint.group)
+    case 'MAX_EXECUTION_TIME':
+      return String(hint.value)
+    case 'SET_VAR':
+      return `${hintIdent(hint.variable)} = ${hintValueToSQL(hint.value)}`
+    case 'SUBQUERY':
+      return [block, hint.strategy].filter(Boolean).join(' ')
+    case 'SEMIJOIN':
+    case 'NO_SEMIJOIN':
+      return [block, hint.strategies.join(',')].filter(Boolean).join(' ')
+    default:
+      if (Array.isArray(hint.tables)) {
+        return [block, hint.tables.map(hintTable).join(',')].filter(Boolean).join(' ')
+      }
+      return [block, [hintTable(hint.table), hint.indexes.map(hintIdent).join(',')].filter(Boolean).join(' ')].filter(Boolean).join(' ')
+  }
+}
+
+// Writes one hint as NAME(args). Throws if the text would close the optimizer hint comment early.
+function hintToSQL(hint) {
+  const text = `${hint.name}(${hintArgs(hint)})`
+  if (text.includes('*/')) {
+    throw new Error(`Optimizer hint "${text}" cannot contain a comment terminator`)
+  }
+  return text
+}
+
 function optimizerHintsToSQL(hints) {
   if (!Array.isArray(hints) || hints.length === 0) return ''
-  const parts = hints.map(({ name, args }) => {
-    const text = `${name}(${args})`
-    if (text.includes('*/')) throw new Error(`Optimizer hint "${text}" cannot contain a comment terminator`)
-    return text
-  })
-  return `/*+ ${parts.join(' ')} */`
+  return `/*+ ${hints.map(hintToSQL).join(' ')} */`
 }
 
 function literalToSQL(literal) {

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Parser } from './parser-loader.mjs'
+import type { OptimizerHint } from './mysql'
 import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
 
 // The release build runs the fast parser and falls back to Peggy. The Peggy-only build is the
@@ -11,8 +12,6 @@ const TRAP = 'MYSQL_FAST_ONLY_TRAP'
 const opts = { database: 'MySQL' }
 const parser = new Parser()
 const peggy = new PeggyParser()
-
-type Hint = { name: string; args: string }
 
 function underTrap<T>(fn: () => T): T {
   process.env[TRAP] = '1'
@@ -72,15 +71,15 @@ function hintOwners(value: unknown, path = ''): string[] {
   return out
 }
 
-const POSITIVE: { sql: string; owners: { path: string; hints: Hint[] }[] }[] = [
+const POSITIVE: { sql: string; owners: { path: string; hints: OptimizerHint[] }[] }[] = [
   {
     sql: 'SELECT /*+ JOIN_PREFIX(a,b) MAX_EXECUTION_TIME(500) */ DISTINCT a.id FROM a JOIN b ON a.id=b.id',
     owners: [
       {
         path: '',
         hints: [
-          { name: 'JOIN_PREFIX', args: 'a,b' },
-          { name: 'MAX_EXECUTION_TIME', args: '500' },
+          { name: 'JOIN_PREFIX', tables: [{ table: 'a' }, { table: 'b' }] },
+          { name: 'MAX_EXECUTION_TIME', value: 500 },
         ],
       },
     ],
@@ -88,42 +87,44 @@ const POSITIVE: { sql: string; owners: { path: string; hints: Hint[] }[] }[] = [
   {
     sql: 'EXPLAIN FORMAT=JSON SELECT /*+ QB_NAME(outer_q) */ * FROM (SELECT /*+ QB_NAME(inner_q) */ id FROM t) AS d',
     owners: [
-      { path: 'expr', hints: [{ name: 'QB_NAME', args: 'outer_q' }] },
-      { path: 'expr.from.0.expr.ast', hints: [{ name: 'QB_NAME', args: 'inner_q' }] },
+      { path: 'expr', hints: [{ name: 'QB_NAME', queryBlock: 'outer_q' }] },
+      { path: 'expr.from.0.expr.ast', hints: [{ name: 'QB_NAME', queryBlock: 'inner_q' }] },
     ],
   },
   {
     sql: 'WITH c AS (SELECT /*+ QB_NAME(cq) */ id FROM t) SELECT /*+ NO_MERGE(c) */ * FROM c',
     owners: [
-      { path: '', hints: [{ name: 'NO_MERGE', args: 'c' }] },
-      { path: 'with.0.stmt.ast', hints: [{ name: 'QB_NAME', args: 'cq' }] },
+      { path: '', hints: [{ name: 'NO_MERGE', tables: [{ table: 'c' }] }] },
+      { path: 'with.0.stmt.ast', hints: [{ name: 'QB_NAME', queryBlock: 'cq' }] },
     ],
   },
   {
     sql: 'SELECT /*+ QB_NAME(lhs) */ 1 UNION ALL SELECT /*+ QB_NAME(rhs) */ 2',
     owners: [
-      { path: '', hints: [{ name: 'QB_NAME', args: 'lhs' }] },
-      { path: '_next', hints: [{ name: 'QB_NAME', args: 'rhs' }] },
+      { path: '', hints: [{ name: 'QB_NAME', queryBlock: 'lhs' }] },
+      { path: '_next', hints: [{ name: 'QB_NAME', queryBlock: 'rhs' }] },
     ],
   },
   {
     sql: 'INSERT /*+ SET_VAR(sort_buffer_size=16384) */ INTO t (id) SELECT /*+ QB_NAME(src) */ id FROM u',
     owners: [
-      { path: '', hints: [{ name: 'SET_VAR', args: 'sort_buffer_size=16384' }] },
-      { path: 'values', hints: [{ name: 'QB_NAME', args: 'src' }] },
+      { path: '', hints: [{ name: 'SET_VAR', variable: 'sort_buffer_size', value: { type: 'number', value: 16384 } }] },
+      { path: 'values', hints: [{ name: 'QB_NAME', queryBlock: 'src' }] },
     ],
   },
   {
     sql: 'REPLACE /*+ SET_VAR(sort_buffer_size=16384) */ INTO t VALUES (?)',
-    owners: [{ path: '', hints: [{ name: 'SET_VAR', args: 'sort_buffer_size=16384' }] }],
+    owners: [
+      { path: '', hints: [{ name: 'SET_VAR', variable: 'sort_buffer_size', value: { type: 'number', value: 16384 } }] },
+    ],
   },
   {
     sql: 'UPDATE /*+ NO_RANGE_OPTIMIZATION(t PRIMARY) */ t SET a=? WHERE id=?',
-    owners: [{ path: '', hints: [{ name: 'NO_RANGE_OPTIMIZATION', args: 't PRIMARY' }] }],
+    owners: [{ path: '', hints: [{ name: 'NO_RANGE_OPTIMIZATION', table: { table: 't' }, indexes: ['PRIMARY'] }] }],
   },
   {
     sql: 'DELETE /*+ MAX_EXECUTION_TIME(1000) */ FROM t WHERE id=?',
-    owners: [{ path: '', hints: [{ name: 'MAX_EXECUTION_TIME', args: '1000' }] }],
+    owners: [{ path: '', hints: [{ name: 'MAX_EXECUTION_TIME', value: 1000 }] }],
   },
 ]
 
@@ -152,23 +153,25 @@ for (const c of POSITIVE) {
   })
 }
 
-const SPACING: { sql: string; hints: Hint[] }[] = [
-  { sql: 'SELECT/*+ QB_NAME(a) */ 1', hints: [{ name: 'QB_NAME', args: 'a' }] },
-  { sql: 'UPDATE/*+ QB_NAME(u) */ t SET a=1', hints: [{ name: 'QB_NAME', args: 'u' }] },
-  { sql: 'DELETE/*+ QB_NAME(d) */ FROM t WHERE id=1', hints: [{ name: 'QB_NAME', args: 'd' }] },
-  { sql: 'INSERT/*+ QB_NAME(i) */ INTO t VALUES (1, 1)', hints: [{ name: 'QB_NAME', args: 'i' }] },
-  { sql: 'REPLACE/*+ QB_NAME(r) */ INTO t VALUES (1, 1)', hints: [{ name: 'QB_NAME', args: 'r' }] },
-  { sql: 'SELECT\n\t /*+ qb_name(x) */ 1', hints: [{ name: 'QB_NAME', args: 'x' }] },
-  { sql: 'SELECT /*+ JOIN_ORDER(@qb a,b) */ 1', hints: [{ name: 'JOIN_ORDER', args: '@qb a,b' }] },
+const SPACING: { sql: string; hints: OptimizerHint[] | undefined }[] = [
+  { sql: 'SELECT/*+ QB_NAME(a) */ 1', hints: [{ name: 'QB_NAME', queryBlock: 'a' }] },
+  { sql: 'UPDATE/*+ QB_NAME(u) */ t SET a=1', hints: [{ name: 'QB_NAME', queryBlock: 'u' }] },
+  { sql: 'DELETE/*+ QB_NAME(d) */ FROM t WHERE id=1', hints: [{ name: 'QB_NAME', queryBlock: 'd' }] },
+  { sql: 'INSERT/*+ QB_NAME(i) */ INTO t VALUES (1, 1)', hints: [{ name: 'QB_NAME', queryBlock: 'i' }] },
+  { sql: 'REPLACE/*+ QB_NAME(r) */ INTO t VALUES (1, 1)', hints: [{ name: 'QB_NAME', queryBlock: 'r' }] },
+  { sql: 'SELECT\n\t /*+ qb_name(x) */ 1', hints: [{ name: 'QB_NAME', queryBlock: 'x' }] },
+  {
+    sql: 'SELECT /*+ JOIN_ORDER(@qb a,b) */ 1',
+    hints: [{ name: 'JOIN_ORDER', queryBlock: 'qb', tables: [{ table: 'a' }, { table: 'b' }] }],
+  },
   {
     sql: "SELECT /*+ SET_VAR(sql_mode='A,B (C)') BKA(`t 1`) */ 1",
     hints: [
-      { name: 'SET_VAR', args: "sql_mode='A,B (C)'" },
-      { name: 'BKA', args: '`t 1`' },
+      { name: 'SET_VAR', variable: 'sql_mode', value: { type: 'string', value: 'A,B (C)' } },
+      { name: 'BKA', tables: [{ table: 't 1' }] },
     ],
   },
-  { sql: 'SeLeCt /*+ No_Merge(c) */ 1', hints: [{ name: 'NO_MERGE', args: 'c' }] },
-  { sql: 'SELECT /*+ NO_ICP() */ 1', hints: [{ name: 'NO_ICP', args: '' }] },
+  { sql: 'SeLeCt /*+ No_Merge(c) */ 1', hints: [{ name: 'NO_MERGE', tables: [{ table: 'c' }] }] },
 ]
 
 for (const c of SPACING) {
@@ -176,7 +179,7 @@ for (const c of SPACING) {
     assert.equal(routeOf(() => parser.astify(c.sql, opts)), 'fast')
     const fastAst = underTrap(() => parser.astify(c.sql, opts))
     assert.deepStrictEqual(fastAst, peggy.astify(c.sql, opts))
-    assert.deepStrictEqual(firstNode(fastAst) && (firstNode(fastAst) as Record<string, unknown>).optimizer_hints, c.hints)
+    assert.deepStrictEqual((firstNode(fastAst) as Record<string, unknown>).optimizer_hints, c.hints)
   })
 }
 
@@ -191,11 +194,18 @@ test('hints add no table or column metadata to parse()', () => {
   assert.deepStrictEqual(h.ast, peggy.parse(hinted).ast)
 })
 
-test('an unusual hint name or args are preserved exactly where Peggy agrees', () => {
+// NO_ICP needs a table in MySQL, so NO_ICP() is a syntax error. Both builds reject it and give no hints.
+test('NO_ICP() with no table gives no hints and matches Peggy', () => {
+  const sql = 'SELECT /*+ NO_ICP() */ 1'
+  assert.deepStrictEqual(parser.astify(sql, opts), peggy.astify(sql, opts))
+  assert.equal(hasOptimizerHintsKey(parser.astify(sql, opts)), false)
+})
+
+test('a hint with a query block and table is preserved exactly where Peggy agrees', () => {
   assert.deepStrictEqual(
     (firstNode(underTrap(() => parser.astify('SELECT /*+ NO_MERGE(c) */ 1', opts))) as Record<string, unknown>)
       .optimizer_hints,
-    [{ name: 'NO_MERGE', args: 'c' }],
+    [{ name: 'NO_MERGE', tables: [{ table: 'c' }] }],
   )
 })
 
@@ -241,7 +251,7 @@ test('only the first hint after the verb is kept', () => {
   assert.strictEqual(routeOf(() => parser.parse(sql, opts)), 'fast')
   const fastAst = parser.astify(sql, opts)
   assert.deepStrictEqual(fastAst, peggy.astify(sql, opts))
-  assert.deepStrictEqual((fastAst as Record<string, unknown>).optimizer_hints, [{ name: 'QB_NAME', args: 'a' }])
+  assert.deepStrictEqual((fastAst as Record<string, unknown>).optimizer_hints, [{ name: 'QB_NAME', queryBlock: 'a' }])
   const back = parser.sqlify(fastAst as never, opts)
   assert.deepStrictEqual(parser.astify(back, opts), fastAst)
   assert.deepStrictEqual(hintOwners(parser.astify(back, opts)), [''])
@@ -252,7 +262,7 @@ test('EXPLAIN with a hint before the child SELECT hints only the child', () => {
   const sql = 'EXPLAIN /*+ QB_NAME(x) */ SELECT /*+ QB_NAME(y) */ 1'
   const fastAst = parser.astify(sql, opts)
   assert.deepStrictEqual(fastAst, peggy.astify(sql, opts))
-  assert.deepStrictEqual(nodeAt(fastAst, 'expr').optimizer_hints, [{ name: 'QB_NAME', args: 'y' }])
+  assert.deepStrictEqual(nodeAt(fastAst, 'expr').optimizer_hints, [{ name: 'QB_NAME', queryBlock: 'y' }])
   assert.deepStrictEqual(hintOwners(fastAst), ['expr'])
 })
 
@@ -273,7 +283,7 @@ test('an unterminated hint throws the same message on both builds and the parser
 
   const good = 'SELECT /*+ QB_NAME(ok) */ 1'
   const ast = parser.astify(good, opts) as Record<string, unknown>
-  assert.deepStrictEqual(ast.optimizer_hints, [{ name: 'QB_NAME', args: 'ok' }])
+  assert.deepStrictEqual(ast.optimizer_hints, [{ name: 'QB_NAME', queryBlock: 'ok' }])
 })
 
 // The plain query does not round trip exactly either (table names come back as backtick-quote
@@ -302,3 +312,87 @@ test('locations with includeLocations keep the hints and loc on the select', () 
   assert.deepStrictEqual(releaseLoc.optimizer_hints, POSITIVE[0].owners[0].hints)
   assert.ok(releaseLoc.loc !== undefined && releaseLoc.loc !== null)
 })
+
+// Placement regressions: each statement must stay on the native route (trap on, both APIs) and match
+// Peggy, with each hint on the exact owner path listed. Paths are from the statement node.
+const PLACEMENT_REGRESSIONS: { name: string; sql: string; owners: { path: string; hints: OptimizerHint[] }[] }[] = [
+  {
+    name: 'DELETE verb',
+    sql: 'DELETE /*+ QB_NAME(d) */ FROM t WHERE id=1',
+    owners: [{ path: '', hints: [{ name: 'QB_NAME', queryBlock: 'd' }] }],
+  },
+  {
+    name: 'REPLACE verb',
+    sql: 'REPLACE /*+ QB_NAME(r) */ INTO t VALUES (1, 1)',
+    owners: [{ path: '', hints: [{ name: 'QB_NAME', queryBlock: 'r' }] }],
+  },
+  {
+    name: 'nested SELECT in derived table',
+    sql: 'SELECT /*+ QB_NAME(outer_q) */ * FROM (SELECT /*+ QB_NAME(inner_q) */ id FROM t) AS d',
+    owners: [
+      { path: '', hints: [{ name: 'QB_NAME', queryBlock: 'outer_q' }] },
+      { path: 'from.0.expr.ast', hints: [{ name: 'QB_NAME', queryBlock: 'inner_q' }] },
+    ],
+  },
+  {
+    name: 'UNION branch',
+    sql: 'SELECT /*+ QB_NAME(lhs) */ 1 UNION ALL SELECT /*+ QB_NAME(rhs) */ 2',
+    owners: [
+      { path: '', hints: [{ name: 'QB_NAME', queryBlock: 'lhs' }] },
+      { path: '_next', hints: [{ name: 'QB_NAME', queryBlock: 'rhs' }] },
+    ],
+  },
+  {
+    name: 'INSERT ... SELECT',
+    sql: 'INSERT /*+ QB_NAME(w) */ INTO t (id) SELECT /*+ QB_NAME(src) */ id FROM u',
+    owners: [
+      { path: '', hints: [{ name: 'QB_NAME', queryBlock: 'w' }] },
+      { path: 'values', hints: [{ name: 'QB_NAME', queryBlock: 'src' }] },
+    ],
+  },
+  {
+    name: 'CTE body and main SELECT',
+    sql: 'WITH c AS (SELECT /*+ QB_NAME(seed) */ 1 UNION ALL SELECT 2) SELECT /*+ QB_NAME(main) */ * FROM c',
+    owners: [
+      { path: '', hints: [{ name: 'QB_NAME', queryBlock: 'main' }] },
+      { path: 'with.0.stmt.ast', hints: [{ name: 'QB_NAME', queryBlock: 'seed' }] },
+    ],
+  },
+  {
+    name: 'DELETE subquery',
+    sql: 'DELETE FROM t WHERE id IN (SELECT /*+ QB_NAME(sub) */ id FROM u)',
+    owners: [{ path: 'where.right.value.0.ast', hints: [{ name: 'QB_NAME', queryBlock: 'sub' }] }],
+  },
+  {
+    name: 'EXPLAIN child',
+    sql: 'EXPLAIN SELECT /*+ QB_NAME(y) */ 1',
+    owners: [{ path: 'expr', hints: [{ name: 'QB_NAME', queryBlock: 'y' }] }],
+  },
+  {
+    name: 'two hints in one comment, second rejected, valid prefix kept',
+    sql: 'SELECT /*+ QB_NAME(a) BROKEN( QB_NAME(b) */ 1',
+    owners: [{ path: '', hints: [{ name: 'QB_NAME', queryBlock: 'a' }] }],
+  },
+  {
+    name: 'comma between hints, first kept only',
+    sql: 'SELECT /*+ QB_NAME(a), QB_NAME(b) */ 1',
+    owners: [{ path: '', hints: [{ name: 'QB_NAME', queryBlock: 'a' }] }],
+  },
+]
+
+for (const c of PLACEMENT_REGRESSIONS) {
+  test(`${c.name}: native route, Peggy equality and exact owners: ${c.sql}`, () => {
+    assert.equal(routeOf(() => parser.astify(c.sql, opts)), 'fast')
+    assert.equal(routeOf(() => parser.parse(c.sql)), 'fast')
+
+    const fastAst = underTrap(() => parser.astify(c.sql, opts))
+    assert.deepStrictEqual(fastAst, peggy.astify(c.sql, opts))
+    const fastParse = underTrap(() => parser.parse(c.sql))
+    assert.deepStrictEqual(fastParse.ast, peggy.parse(c.sql).ast)
+
+    for (const owner of c.owners) {
+      assert.deepStrictEqual(nodeAt(firstNode(fastAst), owner.path).optimizer_hints, owner.hints, owner.path)
+    }
+    assert.deepStrictEqual(hintOwners(firstNode(fastAst)).sort(), c.owners.map((o) => o.path).sort())
+  })
+}

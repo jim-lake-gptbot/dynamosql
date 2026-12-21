@@ -85,7 +85,7 @@ test('INSERT ... SET row alias accepts a quoted name', () => {
 test('hinted INSERT row alias round trips', () => {
   assertRoundTripQuotedQualifier(
     'INSERT /*+ QB_NAME(q) */ INTO t (a, b) VALUES (1, \'x\') AS new ON DUPLICATE KEY UPDATE a = new.a',
-    'INSERT /*+ QB_NAME(q) */ INTO `t` (a, b) VALUES (1,\'x\') AS `new` ON DUPLICATE KEY UPDATE `a` = `new`.`a`'
+    'INSERT /*+ QB_NAME(`q`) */ INTO `t` (a, b) VALUES (1,\'x\') AS `new` ON DUPLICATE KEY UPDATE `a` = `new`.`a`'
   );
 });
 
