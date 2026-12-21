@@ -6,7 +6,7 @@ import {
 import { writeIndexTxId } from './index_tx_id';
 import { selectWeightString } from './weight_string';
 
-type Writer = (buf: Buffer, at: number, value: unknown) => number;
+export type Writer = (buf: Buffer, at: number, value: unknown) => number;
 
 const DAY_MICROS = 86400000000n;
 const MARKER = 1;
@@ -32,9 +32,7 @@ export function createBtreeEncoder(
   }
   const arity = plan.columns.length;
   const maxBytes = plan.maxBytes;
-  const writers = plan.columns.map((column, position) =>
-    makeWriter(column, position)
-  );
+  const writers = createBtreeWriters(plan);
 
   if (plan.columns.every(isDirect)) {
     if (arity === 1) {
@@ -67,6 +65,10 @@ export function createBtreeEncoder(
     workspace.copy(out, 0, 0, at);
     return ['ALL', out];
   };
+}
+
+export function createBtreeWriters(plan: IndexPlan): readonly Writer[] {
+  return plan.columns.map((column, position) => makeWriter(column, position));
 }
 
 function isDirect(column: ColumnPlan): boolean {

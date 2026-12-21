@@ -42,6 +42,13 @@ For UCA collations, the encoder reads the input scalars in order and concatenate
 
 The first nonempty UCA call decodes and caches the table for its strength. When a scalar maps to one symbol and that symbol occurs nowhere else in the table, the mapping works in both directions. Consecutive scalar and symbol IDs are stored as a range. Other nonempty mappings use explicit rows for forward lookup and a trie for finding output spellings. [Table generator](scripts/dump-oracle.mjs)
 
+## LIKE prefix range
+
+`createBtreeScanner(spec).like(leading, prefixText)` returns an inclusive `[low, high]` key range for the rows whose leading columns equal `leading` and whose next column, a character column, starts with the literal `prefixText`. The caller strips wildcards and escapes. After the encoded leading columns, the range uses these column-frame bytes, and `high` is then padded with `FF` to the index's maximum key length.
+
+- `ascii_bin`, `ascii_general_ci` and `utf8mb4_0900_bin`: the frame without its final `01`. The range is exact. An empty prefix gives `low` as `01` and `high` as the empty body, so the range covers every non-NULL value.
+- `utf8mb4_0900_ai_ci`, `utf8mb4_0900_as_ci` and `utf8mb4_0900_as_cs`: the leading `1` bit and the primary codes for every unit of the prefix, with no end code and no secondary or tertiary levels. `low` pads the final partial byte with zeros and `high` pads it with ones. The range is a superset. It covers every frame whose primary stream begins with the prefix's primary codes, which includes every string MySQL matches with `LIKE 'prefix%'`, so callers re-apply the predicate to the rows it returns.
+
 ## Worst-case frame size
 
 `M(n)` is the largest non-NULL `weightString` result in bytes for a value of at most `n` Unicode scalars. The formulas include all framing bits and final byte padding, and apply at `n = 0`.

@@ -289,6 +289,7 @@ const out = {
   mysql_version: mysql('SELECT VERSION()').trim(),
   utf8: [],
   ascii: [],
+  like: [],
   storage: {},
 };
 const hex = (text) => Buffer.from(text).toString('hex');
@@ -365,6 +366,147 @@ for (const collation of COLLATIONS) {
 for (const collation of ASCII_COLLATIONS) {
   out.ascii.push(
     ...fetchSamples('ascii', collation, [...ASCII_SAMPLES].map(hex))
+  );
+}
+
+const LIKE_ALPHABET = [
+  'a',
+  'A',
+  'b',
+  's',
+  'S',
+  'e',
+  'E',
+  ' ',
+  '\u0000',
+  '\u0009',
+  '-',
+  "'",
+  '%',
+  '_',
+  '\\',
+  '\u00e1',
+  'a\u0301',
+  '\u0301',
+  '\u0323',
+  '\u00e6',
+  'ae',
+  '\u00df',
+  'ss',
+  '\u1e9e',
+  '\u00ad',
+  '\u200b',
+  '\ufeff',
+  '\ufb01',
+  'fi',
+  '\u01c6',
+  'd\u017e',
+  '\u00c5',
+  '\u212b',
+  '\u4e00',
+  '\u3400',
+  '\u{20000}',
+  '\uac00',
+  '\u1100\u1161',
+  '\u0e40',
+  '\u0e01',
+  '\u0419',
+  '\u0418\u0306',
+  '\u00f8',
+  '\u0153',
+  '\u2163',
+  'IV',
+  '\u{1f600}',
+  '\u02bc',
+  'l\u00b7',
+  '\u0140',
+  'ch',
+  'll',
+  '\u00f1',
+  'n\u0303',
+  '\u3131',
+  '\u32ac',
+  '\u2057',
+];
+const LIKE_COLLATIONS = [
+  'ascii_bin',
+  'ascii_general_ci',
+  'utf8mb4_0900_bin',
+  'utf8mb4_0900_ai_ci',
+  'utf8mb4_0900_as_ci',
+  'utf8mb4_0900_as_cs',
+];
+let likeSeed = 0x1234567;
+function likeRand(n) {
+  likeSeed = (Math.imul(likeSeed, 1664525) + 1013904223) >>> 0;
+  return likeSeed % n;
+}
+function likeWord(max) {
+  let s = '';
+  const len = likeRand(max + 1);
+  for (let i = 0; i < len; i++)
+    s += LIKE_ALPHABET[likeRand(LIKE_ALPHABET.length)];
+  return s;
+}
+const likeEscape = (s) => s.replace(/[\\%_]/g, (c) => '\\' + c);
+function likeLiteral(s, charset, collation) {
+  return s.length === 0
+    ? `CONVERT('' USING ${charset}) COLLATE ${collation}`
+    : `CONVERT(X'${hex(s)}' USING ${charset}) COLLATE ${collation}`;
+}
+function likeMatches(values, prefixes, collation) {
+  const charset = collation.startsWith('ascii') ? 'ascii' : 'utf8mb4';
+  const vRows = values
+    .map(
+      (v, i) =>
+        `SELECT ${String(i)} AS i, ${likeLiteral(v, charset, collation)} AS v`
+    )
+    .join(' UNION ALL ');
+  const pRows = prefixes
+    .map(
+      (p, j) =>
+        `SELECT ${String(j)} AS j, ${likeLiteral(likeEscape(p) + '%', charset, collation)} AS p`
+    )
+    .join(' UNION ALL ');
+  const sql = `SELECT s.i, t.j FROM (${vRows}) s JOIN (${pRows}) t ON s.v LIKE t.p;`;
+  const matches = prefixes.map(() => []);
+  for (const line of mysql(sql).split('\n')) {
+    if (line.length === 0) continue;
+    const [i, j] = line.split('\t');
+    matches[Number(j)].push(Number(i));
+  }
+  for (const m of matches) m.sort((a, b) => a - b);
+  return matches;
+}
+out.like = LIKE_COLLATIONS.map((collation) => {
+  const ascii = collation.startsWith('ascii');
+  const keep = (s) => !ascii || /^[\x00-\x7f]*$/.test(s);
+  const values = [];
+  const prefixes = [''];
+  while (values.length < 200) {
+    const v = likeWord(6);
+    if (keep(v)) values.push(v);
+  }
+  while (prefixes.length < 80) {
+    const p =
+      likeRand(2) === 0
+        ? likeWord(3)
+        : [...(values[likeRand(values.length)] ?? '')]
+            .slice(0, 1 + likeRand(3))
+            .join('');
+    if (keep(p)) prefixes.push(p);
+  }
+  const matches = likeMatches(values, prefixes, collation);
+  return {
+    collation,
+    values: values.map(hex),
+    prefixes: prefixes.map(hex),
+    matches,
+  };
+});
+for (const { collation, matches } of out.like) {
+  console.log(
+    `like ${collation}: matches=${String(matches.reduce((n, m) => n + m.length, 0))}`
   );
 }
 

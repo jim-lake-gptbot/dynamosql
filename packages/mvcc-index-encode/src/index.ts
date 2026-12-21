@@ -1,13 +1,19 @@
 import type { MysqlType } from 'node-sql-parser/build/mysql';
 import type { CollationName } from './collations';
 import { createBtreeEncoder } from './btree_encoder';
+import {
+  createBtreeScanner as createBtreeScannerImpl,
+  type KeyRange,
+} from './btree_scanner';
 import { createHashEncoder } from './hash_encoder';
-import { planIndex } from './index_plan';
+import { planIndex, type BtreePlan } from './index_plan';
 
 export { COLLATION_NAMES, type CollationName } from './collations';
 export { canonicalString } from './canonical_string';
 export { getCanonicalBytes, getWeightStringBytes } from './max_bytes';
+export { INDEX_TX_ID_BYTES } from './index_tx_id';
 export { weightString } from './weight_string';
+export type { KeyRange } from './btree_scanner';
 
 export const STORAGE_VERSION = 2;
 
@@ -223,6 +229,36 @@ type IndexEncoder<S extends IndexSpec> = S extends BtreeIndexSpec
 
 export function getMaxIndexBytes(spec: IndexSpec): number {
   return planIndex(spec).maxBytes;
+}
+
+type Leading<T extends readonly unknown[]> = T extends readonly [
+  ...infer Init,
+  unknown,
+]
+  ? T | Leading<Init>
+  : T;
+
+export type IndexPrefix<C extends Columns> = Leading<ColumnValues<C>>;
+
+export interface ScanBound<C extends Columns> {
+  readonly values: IndexPrefix<C>;
+  readonly inclusive: boolean;
+}
+
+export interface BtreeScanner<C extends Columns> {
+  range: (
+    lower: ScanBound<C>,
+    upper: ScanBound<C>,
+    snapshotTxId?: number | bigint
+  ) => KeyRange | null;
+  like: (leading: IndexPrefix<C>, prefixText: string) => KeyRange;
+}
+
+export function createBtreeScanner<const S extends BtreeIndexSpec>(
+  spec: S
+): BtreeScanner<S['columns']> {
+  const plan = planIndex(spec);
+  return createBtreeScannerImpl(plan as BtreePlan);
 }
 
 export function createIndexEncoder<const S extends IndexSpec>(

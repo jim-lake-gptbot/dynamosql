@@ -101,6 +101,16 @@ class BitWriter {
     if (this.count > 0) this.append(0, 8 - this.count);
     return this.at;
   }
+
+  public padded(fill: 0 | 1): number {
+    if (this.count === 0) return this.at;
+    const low = 8 - this.count;
+    ensure(this.at + 1);
+    scratch[this.at] =
+      ((this.pending & ((1 << this.count) - 1)) << low) |
+      (fill ? (1 << low) - 1 : 0);
+    return this.at + 1;
+  }
 }
 const unitScratch = new Uint8Array(256);
 const secondaryScratch = new Uint8Array(256);
@@ -174,6 +184,46 @@ function fillCompact(value: string, info: MultiLevelCollation): number {
   }
   if (info.levels === 3) writeTertiary(count, info, writer);
   return writer.finish();
+}
+
+function likeBounds(
+  value: string,
+  info: MultiLevelCollation
+): readonly [Uint8Array, Uint8Array] {
+  const count = decodeString(value);
+  const writer = new BitWriter();
+  writer.append(1, 1);
+  writeUnits(count, info, 1, writer);
+  const low = scratch.slice(0, writer.padded(0));
+  const high = scratch.slice(0, writer.padded(1));
+  return [low, high];
+}
+
+export function selectLikePrefix(
+  collation: CollationName
+): (prefixText: string) => readonly [Uint8Array, Uint8Array] {
+  switch (collation) {
+    case 'ascii_bin':
+    case 'ascii_general_ci':
+    case 'utf8mb4_0900_bin': {
+      const select = selectWeightString(collation);
+      return (prefixText) => {
+        const body = select(prefixText).slice(0, -1);
+        return [body.length > 0 ? body : Uint8Array.of(STRING_END), body];
+      };
+    }
+    case 'utf8mb4_0900_ai_ci':
+    case 'utf8mb4_0900_as_ci':
+    case 'utf8mb4_0900_as_cs': {
+      const info = getCollation(collation);
+      if (info.kind !== 'multi-level') {
+        throw new Error('scalar-code collations do not use weight tables');
+      }
+      return (prefixText) => likeBounds(prefixText, info);
+    }
+    default:
+      throw new Error('unsupported');
+  }
 }
 
 const STRING_END = 0x01;

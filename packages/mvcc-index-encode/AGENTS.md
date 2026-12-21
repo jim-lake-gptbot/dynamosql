@@ -19,9 +19,10 @@ and the oracle fixtures are the source of truth for this package.
 
 ## Status
 
-`weightString`, `canonicalString`, `getMaxIndexBytes` and `createIndexEncoder`
-are implemented for BTREE and HASH indexes. `src/index_plan.ts` holds the shared
-validation and sizing. `STRING_ENCODING.md` is the only description of the string
+`weightString`, `canonicalString`, `getMaxIndexBytes`, `createIndexEncoder` and
+`createBtreeScanner` are implemented for BTREE and HASH indexes. `createBtreeScanner`
+provides range bounds and LIKE prefixes for BTREE indexes, in `src/btree_scanner.ts`.
+`src/index_plan.ts` holds the shared validation and sizing. `STRING_ENCODING.md` is the only description of the string
 key and framing formats; do not restate them here.
 
 ## Rules
