@@ -3,7 +3,7 @@ import { columnsToSQL } from './column'
 import { limitToSQL } from './limit'
 import { withToSQL } from './with'
 import { tablesToSQL } from './tables'
-import { hasVal, commonOptionConnector, connector, identifierToSql, topToSQL, toUpper, literalToSQL, getParserOpt } from './util'
+import { hasVal, commonOptionConnector, connector, identifierToSql, topToSQL, toUpper, literalToSQL, getParserOpt, optimizerHintsToSQL } from './util'
 import { collateToSQL } from './collate'
 
 function distinctToSQL(distinct) {
@@ -98,6 +98,7 @@ function selectToSQL(stmt) {
     isolation,
     limit,
     options,
+    optimizer_hints: optimizerHints,
     orderby,
     parentheses_symbol: parentheses,
     qualify,
@@ -107,7 +108,7 @@ function selectToSQL(stmt) {
     with: withInfo,
     where,
   } = stmt
-  const clauses = [withToSQL(withInfo), 'SELECT', toUpper(asStructVal)]
+  const clauses = [withToSQL(withInfo), 'SELECT', optimizerHintsToSQL(optimizerHints), toUpper(asStructVal)]
   if (Array.isArray(options)) clauses.push(options.join(' '))
   clauses.push(distinctToSQL(distinct), topToSQL(top), columnsToSQL(columns, from))
   const { position } = into

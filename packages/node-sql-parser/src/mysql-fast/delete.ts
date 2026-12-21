@@ -8,6 +8,7 @@ import { parseExpression } from './expressions'
 import { isDualPrefix, parseTableName } from './insert'
 import { parseAlias, parseDmlSubquery, parseLimitClause, parseOrderByClause, parseWhere } from './select'
 import type { DeclineInfo } from './scanner'
+import { isHintVerbToken, withHintsAfterType } from './hints'
 
 // DELETE for the subset:
 //   DELETE FROM tbl [WHERE expr] [ORDER BY ...] [LIMIT ...]
@@ -66,6 +67,14 @@ function rewriteAliasQualifiers(p: ParseContext, table: string, alias: string): 
 
 // Reads the whole DELETE statement. Returns NO_MATCH with the first decline recorded on p.
 function parseDeleteStatement(p: ParseContext): DeleteParse | NoMatch {
+  // The hint comment right after the verb. It is read before any modifier, as in Peggy.
+  const hints = isHintVerbToken(p.current()) ? p.stream.readHints(p.index) : null
+  const result = parseDeleteStatementBody(p)
+  if (hints === null || result === NO_MATCH) return result
+  return { ...result, ast: withHintsAfterType(result.ast, hints) }
+}
+
+function parseDeleteStatementBody(p: ParseContext): DeleteParse | NoMatch {
   if (!isWord(p.current(), 'DELETE')) return p.fail('not-delete', p.current())
   p.index += 1
   // Modifiers are not modelled. QUICK is checked here because Peggy's grammar reads it as a

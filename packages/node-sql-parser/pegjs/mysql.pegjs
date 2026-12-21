@@ -1,4 +1,110 @@
 {
+  // MySQL executable comments `/*!NNNNN ... */` are expanded before parsing. The parser models
+  // MySQL 8.4.11, so a comment with no version, or a version <= 80411, runs its contents, and a
+  // larger version is skipped as an ordinary comment. The expanded text is the same length as the
+  // input and every replaced character becomes a space (newlines are kept), so offsets and line
+  // numbers still point into the original SQL. Strings, backtick identifiers, line comments and
+  // ordinary comments inside the contents are honoured. An unterminated version comment stops the
+  // expansion and is left as-is, so the usual syntax error still applies.
+  // Start offsets of the blanked version-comment delimiters and skipped comments. Each one is a token
+  // to MySQL, so it closes an optimizer hint window even though the parser now sees spaces there.
+  const versionCommentMarks = [];
+  input = expandVersionComments(input);
+
+  // True when a blanked version-comment delimiter starts in [from, to): the hint window was closed there.
+  function versionMarkBetween(from, to) {
+    for (const mark of versionCommentMarks) if (mark >= from && mark < to) return true
+    return false
+  }
+
+  function expandVersionComments(sql) {
+    if (sql.indexOf('/*!') < 0) return sql;
+    const n = sql.length;
+    const isDigit = (c) => c >= '0' && c <= '9';
+    const isSpace = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\v';
+    // Returns the index just past a quoted string, backtick identifier, line comment or ordinary
+    // block comment that starts at i, or -1 when none starts there.
+    const skipLiteralOrComment = (i) => {
+      const c = sql[i];
+      if (c === "'" || c === '"' || c === '`') {
+        let j = i + 1;
+        while (j < n) {
+          const d = sql[j];
+          if (d === '\\' && c !== '`') {
+            j += 2;
+          } else if (d === c) {
+            if (sql[j + 1] === c) j += 2;
+            else return j + 1;
+          } else {
+            j++;
+          }
+        }
+        return n;
+      }
+      if (c === '#' || (c === '-' && sql[i + 1] === '-' && (i + 2 >= n || isSpace(sql[i + 2])))) {
+        let j = i;
+        while (j < n && sql[j] !== '\n' && sql[j] !== '\r') j++;
+        return j;
+      }
+      if (c === '/' && sql[i + 1] === '*') {
+        const close = sql.indexOf('*/', i + 2);
+        return close < 0 ? n : close + 2;
+      }
+      return -1;
+    };
+    // Finds the first `*/` at the top level of a comment body that starts at `from`, or -1.
+    const findClose = (from) => {
+      let j = from;
+      while (j < n) {
+        if (sql[j] === '*' && sql[j + 1] === '/') return j;
+        const k = skipLiteralOrComment(j);
+        j = k > j ? k : j + 1;
+      }
+      return -1;
+    };
+    const out = sql.split('');
+    const blank = (a, b) => {
+      for (let k = a; k < b; k++) {
+        if (sql[k] !== '\n' && sql[k] !== '\r') out[k] = ' ';
+      }
+    };
+    let i = 0;
+    while (i < n) {
+      if (sql[i] === '/' && sql[i + 1] === '*' && sql[i + 2] === '!') {
+        const p = i + 3;
+        let digits = 0;
+        while (isDigit(sql[p + digits])) digits++;
+        // Six digits followed by whitespace form the version. Otherwise five digits do. Fewer than
+        // five digits mean there is no version.
+        let start = p;
+        let version = null;
+        if (digits >= 6 && isSpace(sql[p + 6])) {
+          version = Number(sql.slice(p, p + 6));
+          start = p + 6;
+        } else if (digits >= 5) {
+          version = Number(sql.slice(p, p + 5));
+          start = p + 5;
+        }
+        const executed = version === null || version <= 80411;
+        const close = findClose(start);
+        if (close < 0) break;
+        if (executed) {
+          blank(i, start);
+          blank(close, close + 2);
+          versionCommentMarks.push(i, close);
+        } else {
+          blank(i, close + 2);
+          versionCommentMarks.push(i);
+        }
+        i = close + 2;
+        continue;
+      }
+      const k = skipLiteralOrComment(i);
+      i = k > i ? k : i + 1;
+    }
+    return out.join('');
+  }
+
   const reservedMap = {
     'ALTER': true,
     'ALL': true,
@@ -345,6 +451,25 @@
     'XOR': true, 'YEAR_MONTH': true, 'ZEROFILL': true,
   };
 
+  // ALL, ANY and SOME after a comparison operator. The generic function rule parses them as a
+  // function named with the keyword. MySQL takes one subquery as the argument, rejects <=> with
+  // them, and rejects any of them after LIKE.
+  function isBadQuantifiedOperand(node, op) {
+    if (!node || node.type !== 'function' || !node.name || !Array.isArray(node.name.name) || node.name.name.length !== 1) return false
+    const quantifier = String(node.name.name[0].value).toUpperCase()
+    if (quantifier !== 'ALL' && quantifier !== 'ANY' && quantifier !== 'SOME') return false
+    const args = node.args && node.args.value
+    const singleSubquery = Array.isArray(args) && args.length === 1 && args[0] && args[0].ast !== undefined
+    return op === '<=>' || op === 'LIKE' || !singleSubquery
+  }
+
+  // ANALYZE, CHECK, COALESCE, DISCARD, DROP, IMPORT and TRUNCATE PARTITION take no comma-joined
+  // partner in MySQL 8.4, so a list that holds one of them must have a single item.
+  function hasPartitionOperation(alters) {
+    const operations = ['analyze', 'check', 'coalesce', 'discard', 'drop', 'import', 'truncate']
+    return alters.some(a => a && a.resource === 'partition' && operations.includes(a.action))
+  }
+
   const reservedFunctionName = {
     avg: true,
     sum: true,
@@ -495,6 +620,50 @@
   // it back with backticks. The wildcard column_ref nodes from column_list_item do not set it.
   function quotedStarFlag(col) {
     return col === '*' ? { quoted_star: true } : {}
+  }
+
+  // Splits the body of an optimizer hint comment (the text between `/*+` and the first `*/`)
+  // into { name, args } items. Each item is NAME(args). NAME is an identifier, uppercased by
+  // the caller. args is the raw text between the balanced outer parentheses. Parentheses inside
+  // '...', "...", and `...` quotes do not count, and a backslash escapes the next character
+  // inside '...' and "...". Whitespace may separate items or be absent between them.
+  // A body that is not a valid item list, or has no items, returns null. The comment is then an
+  // ordinary comment: no optimizer_hints field and no error.
+  function parseOptimizerHints(body) {
+    const isWs = c => c === ' ' || c === '\t' || c === '\n' || c === '\r'
+    const hints = []
+    const n = body.length
+    let i = 0
+    for (;;) {
+      while (i < n && isWs(body[i])) i++
+      if (i >= n) break
+      if (!/[A-Za-z_]/.test(body[i])) return null
+      const nameStart = i
+      while (i < n && /[A-Za-z0-9_$]/.test(body[i])) i++
+      const name = body.slice(nameStart, i)
+      while (i < n && isWs(body[i])) i++
+      if (body[i] !== '(') return null
+      i++
+      const argsStart = i
+      let depth = 1
+      let quote = null
+      for (; i < n && depth > 0; i++) {
+        const c = body[i]
+        if (quote) {
+          if (c === '\\' && quote !== '`') i++
+          else if (c === quote) quote = null
+        } else if (c === "'" || c === '"' || c === '`') {
+          quote = c
+        } else if (c === '(') {
+          depth++
+        } else if (c === ')') {
+          depth--
+        }
+      }
+      if (depth !== 0 || quote !== null) return null
+      hints.push({ name: name.toUpperCase(), args: body.slice(argsStart, i - 1) })
+    }
+    return hints.length > 0 ? hints : null
   }
 
 }
@@ -787,7 +956,7 @@ auth_option
     v.prefix = 'as'
     return {
       keyword: 'identified with',
-      auth_plugin: ap && ap[2],
+      auth_plugin: ap,
       value: v
     }
   }
@@ -1288,13 +1457,13 @@ create_trigger_stmt
     }
 
 collate_expr
-  = KW_COLLATE __ s:KW_ASSIGIN_EQUAL? __ ca:ident {
+  = KW_COLLATE __ ca:ident {
     return {
       type: 'collate',
       keyword: 'collate',
       collate: {
         name: ca,
-        symbol: s,
+        symbol: null,
       }
     }
   }
@@ -1418,7 +1587,7 @@ drop_stmt
   / a:KW_DROP __
     r:(KW_DATABASE / KW_SCHEMA) __
     ife:if_exists? __
-    t:ident_name {
+    t:(ident_name / quoted_ident) {
       return {
         tableList: Array.from(tableList),
         columnList: columnListTableAlias(columnList),
@@ -1528,12 +1697,18 @@ alter_column_suffix
 // table option, and only when a table option is already the previous item. For example,
 // ENGINE = InnoDB AUTO_INCREMENT = 10 is valid, but CONVERT TO CHARSET x ENGINE = InnoDB is not.
 alter_action_list
-  = head:alter_table_option tail:(___ o:alter_table_option { return [null, null, null, o] })* rest:(__ COMMA __ a:alter_action { return [null, null, null, a] })* {
-      return createList(head, [...tail, ...rest]);
+  = head:alter_table_option tail:(___ o:alter_table_option { return [null, null, null, o] })* rest:(__ COMMA __ g:alter_action_group { return g })* &{ return rest.length === 0 || !hasPartitionOperation(rest.flat().map(i => i[3])) } {
+      return createList(head, [...tail, ...rest.flat()]);
     }
-  / head:alter_action tail:(__ COMMA __ a:alter_action { return [null, null, null, a] })* {
-      return createList(head, tail);
+  / head:alter_action tail:(__ COMMA __ g:alter_action_group { return g })* &{ return tail.length === 0 || !hasPartitionOperation([head, ...tail.flat().map(i => i[3])]) } {
+      return createList(head, tail.flat());
     }
+
+// One comma-joined item. A table option may be followed by more table options with spaces only,
+// as in ENGINE=InnoDB CHARSET=utf8mb4 COLLATE utf8mb4_bin. Other actions take no such suffix.
+alter_action_group
+  = t:alter_table_option tail:(___ o:alter_table_option { return [null, null, null, o] })* { return [[null, null, null, t], ...tail] }
+  / a:alter_action { return [[null, null, null, a]] }
 
 alter_table_option
   = t:table_option {
@@ -2076,7 +2251,7 @@ ALTER_DROP_KEY_INDEX
   }
 
 ALTER_DROP_CONSTRAINT
-  = KW_DROP __ kc:'CHECK'i __ c:ident_name {
+  = KW_DROP __ kc:'CHECK'i __ c:(ident_name / quoted_ident) {
       return {
         action: 'drop',
         constraint: c,
@@ -2085,7 +2260,7 @@ ALTER_DROP_CONSTRAINT
         type: 'alter',
       }
     }
-  / KW_DROP __ kc:'CONSTRAINT'i __ c:ident_name {
+  / KW_DROP __ kc:'CONSTRAINT'i __ c:(ident_name / quoted_ident) {
     return {
       action: 'drop',
       constraint: c,
@@ -2313,7 +2488,7 @@ table_option
       value: v.value
     }
   }
-  / kw:('CHECKSUM' / 'DELAY_KEY_WRITE') __  s:(KW_ASSIGIN_EQUAL) __ v:[01] {
+  / kw:('CHECKSUM'i / 'DELAY_KEY_WRITE'i) __ s:(KW_ASSIGIN_EQUAL)? __ v:boolean_table_option_value {
     return {
       keyword: kw.toLowerCase(),
       symbol: s,
@@ -2657,7 +2832,7 @@ show_stmt
         }
       };
   }
-  / KW_SHOW __ full:(KW_FULL __)? k:('TABLES'i / 'TABLE'i __ 'STATUS'i) __ from:((KW_FROM / KW_IN) __ ident_name)? __ e:(like_op_right / where_clause)? {
+  / KW_SHOW __ full:(KW_FULL __)? k:('TABLES'i / 'TABLE'i __ 'STATUS'i) __ from:((KW_FROM / KW_IN) __ (ident_name / quoted_ident))? __ e:(like_op_right / where_clause)? {
     if (!Array.isArray(k)) tableList.add(`show::null::null`)
     return {
       tableList: Array.from(tableList),
@@ -2725,7 +2900,7 @@ show_stmt
 
 // Optional second clause of SHOW COLUMNS/INDEX: `FROM db` or `IN db`. Returns the db name.
 show_from_db
-  = (KW_FROM / KW_IN) __ d:ident_name {
+  = (KW_FROM / KW_IN) __ d:(ident_name / quoted_ident) {
     return d
   }
 
@@ -3094,14 +3269,14 @@ load_data_stmt
     }
   }
 priv_type_table
-  =  p:(KW_ALL / KW_ALTER / KW_CREATE __ 'VIEW'i / KW_CREATE / KW_DELETE / KW_DROP / 'GRANT'i __ 'OPTION'i / KW_INDEX / KW_INSERT / KW_REFERENCES / KW_SELECT / KW_SHOW __ KW_VIEW / KW_TRIGGER / KW_UPDATE) {
+  =  p:(KW_ALL / KW_ALTER / KW_CREATE __ 'VIEW'i { return 'CREATE VIEW' } / KW_CREATE / KW_DELETE / KW_DROP / 'GRANT'i __ 'OPTION'i { return 'GRANT OPTION' } / KW_INDEX / KW_INSERT / KW_REFERENCES / KW_SELECT / KW_SHOW __ KW_VIEW { return 'SHOW VIEW' } / KW_TRIGGER / KW_UPDATE) {
     return {
       type: 'origin',
       value: Array.isArray(p) ? p[0] : p
     }
   }
 priv_type_routine
-  = p:(KW_ALTER __ 'ROUTINE'i / 'EXECUTE'i / 'GRANT'i __ 'OPTION'i / KW_CREATE __ 'ROUTINE'i) {
+  = p:(KW_ALTER __ 'ROUTINE'i { return 'ALTER ROUTINE' } / 'EXECUTE'i / 'GRANT'i __ 'OPTION'i { return 'GRANT OPTION' } / KW_CREATE __ 'ROUTINE'i { return 'CREATE ROUTINE' }) {
     return {
       type: 'origin',
       value: Array.isArray(p) ? p[0] : p
@@ -3401,8 +3576,21 @@ locking_read
     return [head, ...tail.map(t => t[1])].join(' ')
   }
 
+// Optimizer hint comment right after the opening keyword of a statement or query block.
+// Only [ \t\n\r] may come before `/*+`. Any other token or comment closes this window, and the
+// comment then goes through the ordinary `__` rule, where it is ignored. The body ends at the
+// first `*/`. A body that is not a valid hint list returns null, so the comment is ignored too.
+// The offset right after the opening verb, where the hint window starts.
+hint_window_start
+  = '' { return offset() }
+
+optimizer_hint_slot
+  = start:hint_window_start [ \t\n\r]* &{ return !versionMarkBetween(start, offset()) } "/*+" body:$(!"*/" char)* "*/" {
+    return parseOptimizerHints(body)
+  }
+
 select_stmt_nake
-  = __ cte:with_clause? __ KW_SELECT __
+  = __ cte:with_clause? __ KW_SELECT oh:optimizer_hint_slot? __
     opts:option_clause? __
     sm:select_modifier_list __
     d:(KW_DISTINCT / KW_DISTINCTROW / KW_ALL)?      __
@@ -3448,6 +3636,7 @@ select_stmt_nake
           locking_read: lr && lr,
           window: win,
           collate: ce,
+          ...(oh ? { optimizer_hints: oh } : {}),
           ...getLocationObject(),
       };
   }
@@ -4082,7 +4271,7 @@ limit_clause
     }
 
 update_stmt
-  = __ cte:with_clause? __ KW_UPDATE    __
+  = __ cte:with_clause? __ KW_UPDATE    oh:optimizer_hint_slot? __
     pr:dml_priority_list __
     ig:KW_IGNORE? __
     t:table_ref_list __
@@ -4116,6 +4305,7 @@ update_stmt
         ast: {
           with: cte,
           type: 'update',
+          ...(oh ? { optimizer_hints: oh } : {}),
           priority: pr,
           ignore: ig && ig[0].toLowerCase(),
           table: t,
@@ -4161,7 +4351,7 @@ delete_single_from
     }
 
 delete_stmt
-  = __ cte:with_clause? __ KW_DELETE    __
+  = __ cte:with_clause? __ KW_DELETE    oh:optimizer_hint_slot? __
     pr:dml_priority_list __
     qk:KW_QUICK? __
     ig:KW_IGNORE? __
@@ -4221,6 +4411,7 @@ delete_stmt
         ast: {
           with: cte,
           type: 'delete',
+          ...(oh ? { optimizer_hints: oh } : {}),
           priority: pr,
           quick: qk && qk[0].toLowerCase(),
           ignore: ig && ig[0].toLowerCase(),
@@ -4286,7 +4477,7 @@ insert_partition
   }
 
 replace_stmt
-  = KW_REPLACE __ pr:replace_priority? __ it:KW_INTO? __
+  = KW_REPLACE oh:optimizer_hint_slot? __ pr:replace_priority? __ it:KW_INTO? __
     t:table_name __
     p:insert_partition? __
     body:(LPAREN __ c:(column_list / '' { return [] }) __ RPAREN __ v:insert_value_clause { return { c, v } }
@@ -4315,6 +4506,7 @@ replace_stmt
       const prefix = [pr, it && 'into'].filter(x => x).join(' ')
       const ast = {
         type: 'replace',
+        ...(oh ? { optimizer_hints: oh } : {}),
         table: [t],
         columns: c,
         partition: p,
@@ -4337,7 +4529,7 @@ replace_priority
   = k:(KW_LOW_PRIORITY / KW_DELAYED) __ { return k[0].toLowerCase() }
 
 replace_insert_stmt
-  = ri:replace_insert &{ return ri === "insert" } __
+  = ri:replace_insert &{ return ri === "insert" } oh:optimizer_hint_slot? __
     pr:insert_priority_list __
     ig:KW_IGNORE?  __
     it:KW_INTO? __
@@ -4367,6 +4559,7 @@ replace_insert_stmt
         columnList: columnListTableAlias(columnList),
         ast: {
           type: ri,
+          ...(oh ? { optimizer_hints: oh } : {}),
           table: [t],
           columns: c,
           values: v,
@@ -4378,7 +4571,7 @@ replace_insert_stmt
     }
 
 insert_no_columns_stmt
-  = ri:replace_insert &{ return ri === "insert" } __
+  = ri:replace_insert &{ return ri === "insert" } oh:optimizer_hint_slot? __
     pr:insert_priority_list __
     ig:KW_IGNORE?  __
     it:KW_INTO?   __
@@ -4397,6 +4590,7 @@ insert_no_columns_stmt
         columnList: columnListTableAlias(columnList),
         ast: {
           type: ri,
+          ...(oh ? { optimizer_hints: oh } : {}),
           table: [t],
           columns: null,
           values: v,
@@ -4408,7 +4602,7 @@ insert_no_columns_stmt
     }
 
 insert_into_set
-  = ri:replace_insert &{ return ri === "insert" } __
+  = ri:replace_insert &{ return ri === "insert" } oh:optimizer_hint_slot? __
     pr:insert_priority_list __
     ig:KW_IGNORE?  __
     it:KW_INTO? __
@@ -4428,6 +4622,7 @@ insert_into_set
         columnList: columnListTableAlias(columnList),
         ast: {
           type: ri,
+          ...(oh ? { optimizer_hints: oh } : {}),
           table: [t],
           columns: null,
           partition: p,
@@ -4448,7 +4643,7 @@ on_duplicate_update_stmt
   }
 
 insert_row_alias
-  = KW_AS __ n:ident_name __ c:(LPAREN __ column_list __ RPAREN)? {
+  = KW_AS __ n:(ident_name / quoted_ident) __ c:(LPAREN __ column_list __ RPAREN)? {
     return { name: n, columns: c && c[2] }
   }
 
@@ -4671,7 +4866,7 @@ member_of_op_right
   }
 
 arithmetic_op_right
-  = l:(__ arithmetic_comparison_operator __ bit_or_expr)+ __ i:in_op_right? {
+  = l:(__ arithmetic_comparison_operator __ bit_or_expr)+ &{ return !l.some(x => isBadQuantifiedOperand(x[3], x[1])) } __ i:in_op_right? {
       return { type: 'arithmetic', tail: l, in: i };
     }
 
@@ -4742,7 +4937,7 @@ regexp_op_right
 // arithmetic or IN tail fails the parse, as MySQL 8.4 does. Without this branch, `literal` reads `-0x01`
 // as the number `-0` and leaves `x01` to become the column alias.
 like_op_right
-  = op:like_op __ right:(signed_hex_bit_operand / literal / comparison_expr) __ es:escape_op? {
+  = op:like_op __ right:(signed_hex_bit_operand / literal / comparison_expr) &{ return !isBadQuantifiedOperand(right, 'LIKE') } __ es:escape_op? {
       if (es) right.escape = es
       return { op: op, right: right };
     }
@@ -5282,7 +5477,7 @@ window_frame_value
   / literal_numeric
 
 aggr_fun_count
-  = name:(KW_COUNT / KW_GROUP_CONCAT) __ LPAREN __ arg:count_arg __ RPAREN __ bc:over_partition? {
+  = name:KW_COUNT __ LPAREN __ arg:count_only_arg __ RPAREN __ bc:over_partition? {
       return {
         type: 'aggr_func',
         name: name,
@@ -5291,6 +5486,48 @@ aggr_fun_count
         ...getLocationObject(),
       };
     }
+  / name:KW_GROUP_CONCAT __ LPAREN __ arg:count_arg __ RPAREN __ bc:over_partition? {
+      return {
+        type: 'aggr_func',
+        name: name,
+        args: arg,
+        over: bc,
+        ...getLocationObject(),
+      };
+    }
+
+// COUNT takes *, [ALL] one expression, or DISTINCT with a comma list. A bare comma list without
+// DISTINCT is a syntax error in MySQL 8.4, so the count_arg rule that GROUP_CONCAT still uses is
+// not shared here.
+count_only_arg
+  = e:star_expr { return { expr: e, ...getLocationObject() }; }
+  / d:KW_DISTINCT? __ c:or_and_where_expr &{ return d !== null || !(c.type === 'expr_list' && !c.parentheses) } __ or:order_by_clause? __ s:concat_separator? {
+    return {
+      distinct: d,
+      expr: c,
+      orderby: or,
+      separator: s,
+      ...getLocationObject()
+    };
+  }
+  / KW_ALL __ e:star_expr { return { expr: e, ...getLocationObject() }; }
+  / KW_ALL __ c:or_and_where_expr &{ return !(c.type === 'expr_list' && !c.parentheses) } __ or:order_by_clause? __ s:concat_separator? {
+    return {
+      distinct: null,
+      expr: c,
+      orderby: or,
+      separator: s,
+      ...getLocationObject()
+    };
+  }
+
+// The value of CHECKSUM and DELAY_KEY_WRITE, kept as the text the statement used. MySQL 8.4 takes
+// any unsigned number here (ulong_num): integer, decimal, float with exponent, 0x hex or X'..' hex.
+// Binary 0b and b'..' literals, signs and strings are syntax errors.
+boolean_table_option_value
+  = n:$('0x'i [0-9A-Fa-f]+) !ident_part { return n }
+  / n:$('X'i "'" [0-9A-Fa-f]* "'") { return n }
+  / n:$(([0-9]+ ('.' [0-9]*)? / '.' [0-9]+) ('e'i [+-]? [0-9]+)?) !ident_part { return n }
 
 concat_separator
   = kw:'SEPARATOR'i? __ s:literal_string {

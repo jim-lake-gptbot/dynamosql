@@ -72,14 +72,9 @@ exprToSQLConvertFn.var = varToSQL
 
 function exprToSQL(exprOrigin) {
   if (!exprOrigin) return
-  const expr = exprOrigin
-  if (exprOrigin.ast) {
-    const { ast } = expr
-    Reflect.deleteProperty(expr, ast)
-    for (const key of Object.keys(ast)) {
-      expr[key] = ast[key]
-    }
-  }
+  // A subquery wrapper `{ ast }` is read through a shallow copy, so sqlify never writes the select's
+  // fields onto the caller's AST.
+  const expr = exprOrigin.ast ? { ...exprOrigin, ...exprOrigin.ast } : exprOrigin
   const { type } = expr
   if (type === 'expr') return exprToSQL(expr.expr)
   return exprToSQLConvertFn[type] ? exprToSQLConvertFn[type](expr) : literalToSQL(expr)
@@ -87,8 +82,10 @@ function exprToSQL(exprOrigin) {
 
 function unaryToSQL(unarExpr) {
   const { operator, parentheses, expr } = unarExpr
-  const space = (operator === '-' || operator === '+' || operator === '~' || operator === '!') ? '' : ' '
-  const str = `${operator}${space}${exprToSQL(expr)}`
+  const operand = exprToSQL(expr)
+  // `--` starts a comment in MySQL, so a minus before an operand that starts with minus needs a space.
+  const space = (operator === '-' || operator === '+' || operator === '~' || operator === '!') && !(operator === '-' && operand.startsWith('-')) ? '' : ' '
+  const str = `${operator}${space}${operand}`
   return parentheses ? `(${str})` : str
 }
 

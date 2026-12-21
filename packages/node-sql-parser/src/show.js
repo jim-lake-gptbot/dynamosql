@@ -75,7 +75,9 @@ function showToSQL(showExpr) {
     default:
       break
   }
-  return ['SHOW', toUpper(showExpr.full), toUpper(showExpr.scope), toUpper(keyword), toUpper(suffix), str].filter(hasVal).join(' ')
+  // SHOW BINARY LOG STATUS is the only form that stores BINARY with suffix status.
+  const logWord = toUpper(keyword) === 'BINARY' && toUpper(suffix) === 'STATUS' ? 'LOG' : ''
+  return ['SHOW', toUpper(showExpr.full), toUpper(showExpr.scope), toUpper(keyword), logWord, toUpper(suffix), str].filter(hasVal).join(' ')
 }
 
 export {

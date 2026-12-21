@@ -1,5 +1,7 @@
 import { lexToken, lexError, LEX_END, LEX_FAIL } from './scanner'
 import type { DeclineInfo, SplitSlot, Token, WordToken, OperatorToken } from './scanner'
+import { readOptimizerHints } from './hints'
+import type { OptimizerHintItem } from './hints'
 
 export function isWord(token: Token | undefined, upper: string): token is WordToken {
   if (!token) return false
@@ -73,4 +75,44 @@ export class TokenStream {
     }
     return this.buffer[index]
   }
+
+  // Optimizer hints of the verb token at `index` (SELECT, INSERT, REPLACE, UPDATE or DELETE), or null.
+  // The hint window is the first non-whitespace position after the verb. When the token after the verb
+  // is already buffered, it is not a comment (the lexer fails on every comment), so there is no hint.
+  // Otherwise the lexer either has not reached that position or stopped there on the comment. A valid
+  // hint comment is then consumed and scanning resumes after it. Unhinted SQL allocates nothing here.
+  readHints(index: number): OptimizerHintItem[] | null {
+    if (index !== this.buffer.length - 1) return null
+    if (this.done && this.failed === null) return null
+    const verb = this.buffer[index]
+    const hinted = readOptimizerHints(this.input, verb.end)
+    if (hinted === null) return null
+    if (this.failed !== null) {
+      if (this.failed.pos !== hinted.start) return null
+      this.failed = null
+      this.done = false
+    }
+    this.scanPos = skipCommentsAfterHint(this.input, hinted.end)
+    return hinted.hints
+  }
+}
+
+// Peggy's `__` after the hint slot skips any further block comments, including a second `/*+`, which
+// is then an ordinary comment. They are skipped here too, so the hinted statement stays on the fast
+// path. A version comment `/*!` or an unterminated comment stays in place, and the lexer declines it
+// as before. This runs only after a consumed hint, so unhinted SQL never reaches it.
+function skipCommentsAfterHint(input: string, from: number): number {
+  let pos = from
+  for (;;) {
+    let i = pos
+    while (i < input.length && isSpaceCode(input.charCodeAt(i))) i += 1
+    if (input.charCodeAt(i) !== 0x2f || input.charCodeAt(i + 1) !== 0x2a || input.charCodeAt(i + 2) === 0x21) return pos
+    const close = input.indexOf('*/', i + 2)
+    if (close < 0) return pos
+    pos = close + 2
+  }
+}
+
+function isSpaceCode(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13
 }

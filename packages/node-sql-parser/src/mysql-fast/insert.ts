@@ -9,6 +9,7 @@ import RESERVED_WORDS from './reserved-words'
 import { OBJECT_PROTOTYPE_NAMES } from './constants'
 import { parseExpression } from './expressions'
 import type { DeclineInfo, Token } from './scanner'
+import { isHintVerbToken, withHintsAfterType } from './hints'
 
 // INSERT and REPLACE for the subset:
 //   INSERT [LOW_PRIORITY | HIGH_PRIORITY | DELAYED]* [IGNORE] [INTO] tbl
@@ -319,6 +320,14 @@ function parseOnDuplicate(p: ParseContext, isReplace: boolean, rowAlias: RowAlia
 
 // Reads the whole INSERT or REPLACE statement. Returns NO_MATCH with the first decline recorded on p.
 function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
+  // The hint comment right after the verb. It is read before any modifier, as in Peggy.
+  const hints = isHintVerbToken(p.current()) ? p.stream.readHints(p.index) : null
+  const result = parseInsertStatementBody(p)
+  if (hints === null || result === NO_MATCH) return result
+  return { ...result, ast: withHintsAfterType(result.ast, hints) }
+}
+
+function parseInsertStatementBody(p: ParseContext): InsertParse | NoMatch {
   const verb = p.current()
   const isReplace = isWord(verb, 'REPLACE')
   if (!isReplace && !isWord(verb, 'INSERT')) return p.fail('not-insert', verb)

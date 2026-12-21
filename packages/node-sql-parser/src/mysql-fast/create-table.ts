@@ -781,7 +781,8 @@ const STRING_TABLE_OPTIONS: ReadonlyMap<string, string> = new Map([
 // COMPRESSION values MySQL 8.4 accepts, which Peggy keeps with their quotes.
 const COMPRESSION_VALUES: ReadonlySet<string> = new Set(["'ZLIB'", "'LZ4'", "'NONE'"])
 
-// CHECKSUM and DELAY_KEY_WRITE take 0 or 1. Peggy emits the digit as a string.
+// CHECKSUM and DELAY_KEY_WRITE take any unsigned number. Peggy emits the number text as a string.
+// The fast path reads plain integers only; decimals, exponents and hex decline to Peggy.
 const BOOLEAN_TABLE_OPTIONS: ReadonlyMap<string, string> = new Map([
   ['CHECKSUM', 'checksum'],
   ['DELAY_KEY_WRITE', 'delay_key_write'],
@@ -805,8 +806,6 @@ export function parseTableOption(p: ParseContext): CreateNode | NoMatch {
   if (upper !== 'COMMENT' && upper !== 'COMPRESSION' && numericName === undefined && stringName === undefined && booleanName === undefined) {
     return p.fail('table-option', keyword)
   }
-  // Peggy accepts CHECKSUM and DELAY_KEY_WRITE only in uppercase, so the fast path matches that.
-  if (booleanName !== undefined && keyword?.kind === 'word' && keyword.text !== upper) return p.fail('table-option', keyword)
   p.index += 1
   const symbol = optionalEquals(p)
   // COMMENT takes a single-quoted string with no quote or backslash inside, as the column option does.
@@ -823,7 +822,7 @@ export function parseTableOption(p: ParseContext): CreateNode | NoMatch {
   if (digits?.kind !== 'number' || digits.parts.dot || digits.parts.exp) return p.fail('table-option', digits)
   const text = digits.parts.intDigits
   if (booleanName !== undefined) {
-    if (text !== '0' && text !== '1') return p.fail('table-option', digits)
+    if (digits.text !== text) return p.fail('table-option', digits)
     p.index += 1
     return { keyword: booleanName, symbol, value: text }
   }

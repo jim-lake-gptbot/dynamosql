@@ -2,7 +2,7 @@ import { columnsToSQL } from './column'
 import { exprToSQL, orderOrPartitionByToSQL } from './expr'
 import { limitToSQL } from './limit'
 import { tablesToSQL } from './tables'
-import { commonOptionConnector, hasVal, identifierToSql, returningToSQL, toUpper } from './util'
+import { commonOptionConnector, hasVal, identifierToSql, optimizerHintsToSQL, returningToSQL, toUpper } from './util'
 import { withToSQL } from './with'
 
 // Single-table DELETE without a target list keeps alias-before-PARTITION order
@@ -22,8 +22,8 @@ function singleTableFromToSQL(tableInfo) {
 }
 
 function deleteToSQL(stmt) {
-  const { columns, from, table, where, orderby, with: withInfo, limit, returning, priority, quick, ignore, using } = stmt
-  const clauses = [withToSQL(withInfo), 'DELETE', ...(priority || []).map(toUpper), toUpper(quick), toUpper(ignore)]
+  const { columns, from, table, where, orderby, with: withInfo, limit, returning, priority, quick, ignore, using, optimizer_hints: optimizerHints } = stmt
+  const clauses = [withToSQL(withInfo), 'DELETE', optimizerHintsToSQL(optimizerHints), ...(priority || []).map(toUpper), toUpper(quick), toUpper(ignore)]
   const columnInfo = columnsToSQL(columns, from)
   clauses.push(columnInfo)
   if (Array.isArray(table)) {

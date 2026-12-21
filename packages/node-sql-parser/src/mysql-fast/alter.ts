@@ -81,6 +81,10 @@ function parseAlterStatement(p: ParseContext): AlterTableParse | NoMatch {
     p.index += 1
   }
   if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  // MySQL 8.4 accepts a partition action only as the sole action of the statement.
+  if (expr.length > 1 && expr.some(item => item.resource === 'partition')) {
+    return p.fail('alter-partition-with-other-action', p.current())
+  }
   return {
     tableList: [`alter::${name.db}::${name.table}`],
     columnList: [...p.columnList],

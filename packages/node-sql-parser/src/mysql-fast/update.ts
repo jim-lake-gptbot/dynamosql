@@ -8,6 +8,7 @@ import { parseExpression } from './expressions'
 import { identAt, isDualPrefix, parseTableName } from './insert'
 import { parseAlias, parseDmlSubquery, parseLimitClause, parseOrderByClause, parseWhere } from './select'
 import type { DeclineInfo } from './scanner'
+import { isHintVerbToken, withHintsAfterType } from './hints'
 
 // UPDATE for the subset:
 //   UPDATE tbl SET col = expr [, col = expr]* [WHERE expr] [ORDER BY ...] [LIMIT ...]
@@ -347,6 +348,14 @@ function parseJoinUpdate(p: ParseContext, first: { db: string | null, table: str
 
 // Reads the whole UPDATE statement. Returns NO_MATCH with the first decline recorded on p.
 function parseUpdateStatement(p: ParseContext): UpdateParse | NoMatch {
+  // The hint comment right after the verb. It is read before any modifier, as in Peggy.
+  const hints = isHintVerbToken(p.current()) ? p.stream.readHints(p.index) : null
+  const result = parseUpdateStatementBody(p)
+  if (hints === null || result === NO_MATCH) return result
+  return { ...result, ast: withHintsAfterType(result.ast, hints) }
+}
+
+function parseUpdateStatementBody(p: ParseContext): UpdateParse | NoMatch {
   if (!isWord(p.current(), 'UPDATE')) return p.fail('not-update', p.current())
   p.index += 1
   // Modifiers before the table name, in Peggy's order: any number of LOW_PRIORITY, then at most one

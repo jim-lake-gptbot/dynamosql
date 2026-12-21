@@ -126,7 +126,7 @@ function isDefaultOptions(parseOptions: unknown): boolean {
 
 // O(1) statement-kind check. Reads at most the leading whitespace and the first keyword, with
 // no allocation and no whole-input work. Returns the leading keyword (SELECT, DROP, INSERT, UPDATE, DELETE, CREATE, SHOW, USE, SET, START, BEGIN, COMMIT or ROLLBACK) when the input
-// starts with that keyword followed by whitespace, '(' (SELECT only), or the end of input.
+// starts with that keyword followed by whitespace, '(' (SELECT only), a hint comment `/*+` (hintable verbs only), or the end of input.
 // Otherwise null.
 type LeadKeyword = 'SELECT' | 'WITH' | 'EXPLAIN' | 'DROP' | 'ALTER' | 'OPTIMIZE' | 'DESC' | 'DESCRIBE' | 'INSERT' | 'REPLACE' | 'UPDATE' | 'DELETE' | 'CREATE' | 'SHOW' | 'USE' | 'SET' | 'START' | 'BEGIN' | 'COMMIT' | 'ROLLBACK'
 
@@ -159,7 +159,14 @@ function leadingKeyword(input: string): LeadKeyword | null {
   if (after === input.length) return kind
   const next = input.charCodeAt(after)
   if (SPACE_CODES.has(next)) return kind
-  return kind === 'SELECT' && next === 0x28 ? kind : null // '('
+  if (kind === 'SELECT' && next === 0x28) return kind // '('
+  // `SELECT/*+ ... */` and the same for a write verb: the statement reader reads the hint comment.
+  if (next === 0x2f && input.charCodeAt(after + 1) === 0x2a && input.charCodeAt(after + 2) === 0x2b && isHintLead(kind)) return kind
+  return null
+}
+
+function isHintLead(kind: LeadKeyword): boolean {
+  return kind === 'SELECT' || kind === 'INSERT' || kind === 'REPLACE' || kind === 'UPDATE' || kind === 'DELETE'
 }
 
 // Case-insensitive match of an uppercase ASCII word at pos, without building a substring.
@@ -212,7 +219,8 @@ interface Stripped {
 }
 
 // Removes leading `/* ... */` comments and one `;` that is the last non-whitespace character.
-// A leading `/*!` (version comment) or `/*+` (hint) is left in place, so it still declines.
+// A leading `/*!` (version comment) is left in place, so it still declines. A leading `/*+` comes
+// before the verb, outside any hint window, so it is an ordinary comment and is removed like one.
 // A comment with no closing `*/` returns null. Nothing else is removed. A `;` that ends the text
 // inside a string or comment is not the last character of a complete statement, so the statement
 // parser declines the stripped text. Peggy ends a comment at the first `*/`, as this does.
@@ -224,7 +232,7 @@ function stripClientWrapping(input: string): Stripped | null {
     while (pos < len && SPACE_CODES.has(input.charCodeAt(pos))) pos += 1
     if (input.charCodeAt(pos) !== 47 || input.charCodeAt(pos + 1) !== 42) break // '/*'
     const next = input.charCodeAt(pos + 2)
-    if (next === 33 || next === 43) break // '/*!' or '/*+' stay in the text and decline
+    if (next === 33) break // '/*!' stays in the text and declines
     const close = input.indexOf('*/', pos + 2)
     if (close < 0) return null
     start = close + 2

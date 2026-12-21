@@ -47,6 +47,9 @@ function alterExprPartition(action, expr) {
 function charsetValueText(value) {
   return value && typeof value === 'object' ? value.value : value
 }
+function alterColumnVisibilityToSQL(expr) {
+  return ['ALTER COLUMN', columnRefToSQL(expr.column), 'SET', expr.visibility].join(' ')
+}
 function alterExprBodyToSQL(expr) {
   const {
     action,
@@ -63,6 +66,7 @@ function alterExprBodyToSQL(expr) {
   let dataType = []
   switch (resource) {
     case 'column':
+      if (action === 'set visibility') return alterColumnVisibilityToSQL(expr)
       if (expr.columns) {
         dataType = [`(${expr.columns.map(columnDefinitionToSQL).join(', ')})`]
       } else if (action === 'set default' || action === 'drop default') {
@@ -149,6 +153,8 @@ function alterExprToSQL(expr) {
     const partitionSQL = alterPartitionSpecialToSQL(expr)
     if (partitionSQL) return partitionSQL
   }
+  if (expr.action === 'set visibility') return alterColumnVisibilityToSQL(expr)
+  if (expr.action === 'rename' && expr.resource === 'index') return ['RENAME', toUpper(expr.keyword), identifierToSql(expr.old_index), 'TO', identifierToSql(expr.index)].join(' ')
   return alterExprBodyToSQL(expr)
 }
 

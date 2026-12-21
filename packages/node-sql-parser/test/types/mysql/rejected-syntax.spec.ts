@@ -95,3 +95,30 @@ test('backticked table qualifier is kept as a quoted value, not a string', () =>
   assert.ok(!Array.isArray(ast));
   assert.deepStrictEqual(ast.columns[0].expr.table, { type: 'backticks_quote_string', value: 'mod' });
 });
+
+test('COUNT with a comma list and no DISTINCT is rejected', () => {
+  assertRejected('SELECT COUNT(a,b) FROM t');
+});
+
+test('quantified comparison with an empty list or a non-comparison operator is rejected', () => {
+  assertRejected('SELECT 1 FROM t WHERE a > ALL ()');
+  assertRejected('SELECT 1 FROM t WHERE a LIKE ANY (SELECT 1)');
+  assertRejected('SELECT 1 FROM t WHERE a <=> ALL (SELECT 1)');
+});
+
+test('ALTER TABLE rejects ENABLE KEYS combined with ANALYZE PARTITION', () => {
+  assertRejected('ALTER TABLE t ENABLE KEYS, ANALYZE PARTITION p0');
+});
+
+test('COLLATE with no collation name after an equals sign is rejected', () => {
+  assertRejected('SELECT CASE WHEN a THEN b ELSE c END COLLATE = x FROM t');
+});
+
+test('CREATE TABLE table option values must be valid literals', () => {
+  assertRejected('CREATE TABLE t (a INT) checksum=yes');
+  assertRejected('CREATE TABLE t (a INT) checksum=-1');
+  assertRejected("CREATE TABLE t (a INT) checksum='1'");
+  assertRejected('CREATE TABLE t (a INT) delay_key_write=default');
+  assertRejected('CREATE TABLE t (a INT) checksum=0b1');
+  assertRejected('CREATE TABLE t (a INT) checksum=1e');
+});

@@ -189,6 +189,23 @@ function hasVal(val) {
   return val
 }
 
+/**
+ * Formats the MySQL optimizer hints of a statement or query block as an optimizer hint comment
+ * (slash, asterisk, plus sign, hints, asterisk, slash), or '' when there are none. The caller
+ * places the result right after the keyword.
+ * @param {{name: string, args: string}[]|undefined} hints
+ * @return {string}
+ */
+function optimizerHintsToSQL(hints) {
+  if (!Array.isArray(hints) || hints.length === 0) return ''
+  const parts = hints.map(({ name, args }) => {
+    const text = `${name}(${args})`
+    if (text.includes('*/')) throw new Error(`Optimizer hint "${text}" cannot contain a comment terminator`)
+    return text
+  })
+  return `/*+ ${parts.join(' ')} */`
+}
+
 function literalToSQL(literal) {
   if (!literal) return
   let { prefix } = literal
@@ -384,6 +401,6 @@ export {
   columnOrderListToSQL, commonKeywordArgsToSQL, commonOptionConnector,
   connector, commonTypeValue,commentToSQL, createBinaryExpr,
   createValueExpr, dataTypeToSQL, DEFAULT_OPT, escape, literalToSQL, columnIdentifierToSql,
-  getParserOpt, identifierToSql, onPartitionsToSQL, replaceParams, returningToSQL,
+  getParserOpt, identifierToSql, onPartitionsToSQL, optimizerHintsToSQL, replaceParams, returningToSQL,
   hasVal, setParserOpt, toUpper, topToSQL, triggerEventToSQL,
 }

@@ -592,6 +592,12 @@ export type WindowExpr = {
   expr: NamedWindowExpr[];
 };
 
+export interface OptimizerHint {
+  /** Hint name, uppercased. */
+  name: string;
+  /** Raw text between the hint's outer parentheses. Empty for `NAME()`. */
+  args: string;
+}
 export interface Select {
   with: With[] | null;
   type: "select";
@@ -599,6 +605,8 @@ export interface Select {
   options: ("SQL_CALC_FOUND_ROWS" | "SQL_NO_CACHE" | "SQL_SMALL_RESULT" | "SQL_BIG_RESULT" | "SQL_BUFFER_RESULT" | "HIGH_PRIORITY" | "STRAIGHT_JOIN")[] | null;
   /** Set quantifier as written in uppercase. `ALL` and `DISTINCTROW` are emitted as their own values. */
   distinct: "DISTINCT" | "DISTINCTROW" | "ALL" | null;
+  /** Hints from the `/*+ ... *\/` comment right after this SELECT. Absent when there is none. */
+  optimizer_hints?: OptimizerHint[];
   columns: Column[];
   into: {
     keyword?: string;
@@ -627,6 +635,8 @@ export interface Select {
 }
 export interface Insert_Replace {
   type: "replace" | "insert";
+  /** Hints from the `/*+ ... *\/` comment right after INSERT or REPLACE. Absent when there is none. */
+  optimizer_hints?: OptimizerHint[];
   table: From[] | From;
   columns: string[] | null;
   values?: {
@@ -662,6 +672,8 @@ export interface Update {
   priority?: "low_priority"[];
   /** Set when the statement is `UPDATE IGNORE`. */
   ignore?: "ignore" | null;
+  /** Hints from the `/*+ ... *\/` comment right after UPDATE. Absent when there is none. */
+  optimizer_hints?: OptimizerHint[];
   table: Array<From | Dual> | null;
   set: SetList[];
   where: PredicateExpr | FulltextSearch | null;
@@ -677,7 +689,8 @@ export interface Delete {
   /** Always null. The parser reads QUICK as a priority modifier, so it lands in `priority`. */
   quick?: null;
   ignore?: "ignore" | null;
-  table: (From & { addition?: boolean })[] | null;
+  /** Hints from the `/*+ ... *\/` comment right after DELETE. Absent when there is none. */
+  optimizer_hints?: OptimizerHint[];
   from: Array<From | Dual>;
   /** Tables listed after USING in a multi-table DELETE. */
   using?: Array<From | Dual> | null;

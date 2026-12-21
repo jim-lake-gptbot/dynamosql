@@ -239,6 +239,21 @@ test('natural-join.sql statements', () => {
   }
 });
 
+test('optimizer-hints.sql statements', () => {
+  const statements = readSqlFile('optimizer-hints.sql');
+  for (const sql of statements) {
+    const ast = astify(sql);
+    // Skip a leading comment (a hint placed before the verb is ignored), then read the verb.
+    const verb = sql.replace(/^\s*\/\*[\s\S]*?\*\/\s*/, '').split(/\s/)[0].toUpperCase();
+    if (verb === 'SELECT') assertType(isSelect, ast, `isSelect: ${sql}`);
+    else if (verb === 'UPDATE') assertType(isUpdate, ast, `isUpdate: ${sql}`);
+    else if (verb === 'DELETE') assertType(isDelete, ast, `isDelete: ${sql}`);
+    else if (verb === 'EXPLAIN') assertType(isExplain, ast, `isExplain: ${sql}`);
+    else if (verb === 'WITH') assertType(isSelect, ast, `isSelect: ${sql}`);
+    else assertType(isInsert_Replace, ast, `isInsert_Replace: ${sql}`);
+  }
+});
+
 test('quoted-names-and-numeric-vars.sql statements', () => {
   const statements = readSqlFile('quoted-names-and-numeric-vars.sql');
   for (const sql of statements) {
@@ -382,5 +397,16 @@ test('use.sql statements', () => {
   for (const sql of statements) {
     const ast = astify(sql);
     assertType(isUse, ast, `isUse: ${sql}`);
+  }
+});
+
+test('version-comments.sql statements', () => {
+  const statements = readSqlFile('version-comments.sql');
+  for (const sql of statements) {
+    const ast = astify(sql);
+    const verb = sql.trim().split(/\s/)[0].toUpperCase();
+    if (verb === 'SELECT') assertType(isSelect, ast, `isSelect: ${sql}`);
+    else if (verb === 'CREATE') assertType(isCreate, ast, `isCreate: ${sql}`);
+    else assert.fail(`unexpected verb in ${sql}`);
   }
 });

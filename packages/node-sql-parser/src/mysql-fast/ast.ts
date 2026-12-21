@@ -3,6 +3,7 @@ import type { NumericLiteral } from './number'
 import type { DeclineInfo } from './scanner'
 import type { CreateNode } from './create-table'
 import type { SelectOptionWord } from './constants'
+import type { OptimizerHintItem } from './hints'
 
 // Returned by every method that declines. Null is a valid AST value (NULL
 // literal), so a separate sentinel keeps "declined" distinct from "null".
@@ -233,6 +234,8 @@ export interface SelectBody {
   into?: SelectInto
   // Leading query options (SQL_NO_CACHE, HIGH_PRIORITY, ...) in source order. Absent or empty means none.
   options?: SelectOptionWord[]
+  // The `/*+ ... */` items after this block's SELECT. Absent when there are none.
+  optimizer_hints?: OptimizerHintItem[]
   next?: SelectLink
 }
 
@@ -298,6 +301,8 @@ export interface SelectAst {
   locking_read: string | null
   window: WindowClause | null
   collate: null
+  // Set only when the block has optimizer hints. Peggy adds it after collate.
+  optimizer_hints?: OptimizerHintItem[]
   // Set only on a select inside CREATE TABLE t (SELECT ...). Peggy adds it as the last key.
   parentheses_symbol?: true
   // Set on each branch of a UNION chain, after collate. `_next` is the following branch and
@@ -315,6 +320,7 @@ function soleLeadingGroup(from: FromItem[] | null): FromItem[] | GroupNode | nul
 }
 
 export function selectAst(parsed: SelectBody & { with?: CteNode[] }): SelectAst {
+  if (parsed.optimizer_hints !== undefined) return selectAstWithHints(parsed, parsed.optimizer_hints)
   return {
     with         : parsed.with ?? null,
     type         : 'select',
@@ -334,6 +340,18 @@ export function selectAst(parsed: SelectBody & { with?: CteNode[] }): SelectAst 
     collate      : null,
     ...(parsed.next ? { _next: selectAst(parsed.next.body), set_op: parsed.next.op } : {}),
   }
+}
+
+// selectAst for a block with hints, with optimizer_hints placed after collate as Peggy places it.
+function selectAstWithHints(parsed: SelectBody & { with?: CteNode[] }, hints: OptimizerHintItem[]): SelectAst {
+  const { optimizer_hints: _hints, next, ...rest } = parsed
+  const base = selectAst(rest)
+  const ast: SelectAst = { ...base, optimizer_hints: hints }
+  if (next) {
+    ast._next = selectAst(next.body)
+    ast.set_op = next.op
+  }
+  return ast
 }
 
 // Derived table `(SELECT ...) alias`. It is the sole FROM item, or a JOIN operand with `join`

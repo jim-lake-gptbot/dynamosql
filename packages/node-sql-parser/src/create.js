@@ -190,9 +190,13 @@ function createIndexToSQL(stmt) {
   if (index) {
     indexName = typeof index === 'string' ? identifierToSql(index) : [identifierToSql(index.schema), identifierToSql(index.name)].filter(hasVal).join('.')
   }
+  // MySQL puts USING before ON (`CREATE INDEX i USING BTREE ON t (c)`) and rejects it after the table name.
+  const { database } = getParserOpt()
+  const usingBeforeOn = database && database.toLowerCase() === 'mysql'
+  const usingSQL = indexTypeToSQL(indexUsing)
   const sql = [
     toUpper(type), toUpper(indexType), toUpper(keyword), toUpper(ifNotExists), toUpper(concurrently),
-    indexName, toUpper(onKw), tableToSQL(table), ...indexTypeToSQL(indexUsing),
+    indexName, ...(usingBeforeOn ? usingSQL : []), toUpper(onKw), tableToSQL(table), ...(usingBeforeOn ? [] : usingSQL),
     `(${columnOrderListToSQL(indexColumns)})`, includeColumns, indexOptionListToSQL(indexOpt).join(' '), alterExprToSQL(algorithmOpt), alterExprToSQL(lockOpt),
     commonOptionConnector('TABLESPACE', literalToSQL, tablespace),
   ]

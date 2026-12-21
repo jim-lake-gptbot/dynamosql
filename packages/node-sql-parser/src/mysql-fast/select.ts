@@ -1472,6 +1472,14 @@ function parseSelectInto(p: FastSelectParser, position: SelectInto['position']):
 
 function parseSelectStatement(p: FastSelectParser, inDerived = false, parenClose = false): SelectBody | SelectParse | NoMatch {
   if (!isWord(p.current(), 'SELECT')) return p.fail('not-select', p.current())
+  // The hint comment belongs to this query block. It is read before any modifier, as in Peggy.
+  const hints = p.stream.readHints(p.index)
+  const body = parseSelectBlock(p, inDerived, parenClose)
+  if (hints !== null && body !== NO_MATCH) body.optimizer_hints = hints
+  return body
+}
+
+function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: boolean): SelectBody | SelectParse | NoMatch {
   const selectStart = p.index
   p.index += 1
   // The set quantifier (DISTINCT, DISTINCTROW, ALL) is recorded as the uppercase keyword, the
