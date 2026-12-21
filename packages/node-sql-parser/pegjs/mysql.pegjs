@@ -3206,7 +3206,7 @@ load_data_stmt
   fields:load_data_field? __
   lines:load_data_line? __
   ig:(KW_IGNORE __ literal_numeric __ ('LINES'i / 'ROWS'i))? __
-  co:column_clause? __
+  co:(!KW_PARTITION c:column_clause { return c })? __
   set:(KW_SET __ set_list)? {
     return {
       type: 'load_data',
@@ -4326,6 +4326,8 @@ delete_stmt
     l:limit_clause? {
       if(f) {
         const tables = Array.isArray(f) ? f : [f]
+        // MySQL 8.4 has no DUAL in a DELETE (error 1064).
+        if (flattenFromItems(tables).some(item => item.type === 'dual')) error('DELETE does not accept DUAL')
         collectFromTables(tables, tableList, 'delete')
         // With a target list, every name in it is deleted from, even when it is joined
         if (t !== null) {
@@ -4334,7 +4336,7 @@ delete_stmt
           })
         }
         // USING tables are read from. A name that is also a delete target stays delete only.
-        if (u) collectFromTables(u, tableList, 'select')
+        if (u) collectFromTables(Array.isArray(u) ? u : [u], tableList, 'select')
         Array.from(tableList).forEach(entry => {
           if (entry.startsWith('select::')) {
             const key = entry.slice('select::'.length)
@@ -4432,12 +4434,7 @@ insert_value_item
     }
 
 insert_partition
-  = KW_PARTITION __ LPAREN __ head:ident_name tail:(__ COMMA __ ident_name)* __ RPAREN {
-      return createList(head, tail)
-    }
-  / KW_PARTITION __ v:value_item {
-    return v
-  }
+  = table_partition
 
 replace_stmt
   = KW_REPLACE oh:optimizer_hint_slot? __ pr:replace_priority? __ it:KW_INTO? __

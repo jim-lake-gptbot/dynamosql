@@ -199,8 +199,7 @@ function fullTextSearchToSQL(expr) {
 function columnToSQL(column, isDual) {
   const { expr, type } = column
   if (type === 'cast') return castToSQL(column)
-  if (isDual) expr.isDual = isDual
-  let str = exprToSQL(expr)
+  let str = exprToSQL(isDual ? { ...expr, isDual } : expr)
   const { expr_list: exprList } = column
   if (exprList) {
     const result = [str]

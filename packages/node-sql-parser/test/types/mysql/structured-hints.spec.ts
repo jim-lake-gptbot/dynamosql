@@ -225,3 +225,243 @@ test('guard rejects a SET_VAR whose value has no type discriminator', () => {
   hints[0].value = { value: 16, scale: 'M' }
   assert.equal(isSelect(ast), false)
 })
+
+// ---- Hint regressions (BENCH_TODO_STATUS.md). Expected values are literals, not reader output. ----
+
+const HEADLINE_SQL = 'SELECT /*+ QB_NAME( outer_q ) RESOURCE_GROUP( grp )\n           MAX_EXECUTION_TIME( 500 ) SET_VAR( sort_buffer_size = 16M ) */ 1'
+const HEADLINE_HINTS = [
+  { name: 'QB_NAME', queryBlock: 'outer_q' },
+  { name: 'RESOURCE_GROUP', group: 'grp' },
+  { name: 'MAX_EXECUTION_TIME', value: 500 },
+  { name: 'SET_VAR', variable: 'sort_buffer_size', value: { type: 'number', value: 16, scale: 'M' } },
+]
+
+function parseHints(sql: string, o: object, api: 'astify' | 'parse', which: 'release' | 'peggy'): unknown {
+  const p = which === 'release' ? parser : peggy
+  const ast = api === 'astify' ? p.astify(sql, o) : (p.parse(sql, o) as { ast: unknown }).ast
+  return (ast as Node).optimizer_hints
+}
+
+test('headline comment gives the four hints in order on both APIs, both builds and with locations', () => {
+  for (const which of ['release', 'peggy'] as const) {
+    for (const api of ['astify', 'parse'] as const) {
+      for (const o of [opts, withLocations]) {
+        assert.deepStrictEqual(parseHints(HEADLINE_SQL, o, api, which), HEADLINE_HINTS, `${which} ${api}`)
+      }
+    }
+  }
+  const ast = parser.astify(HEADLINE_SQL, opts)
+  assert.equal(isSelect(ast), true)
+  const printed = parser.sqlify(ast, opts)
+  assert.deepStrictEqual(hintsOf(printed), HEADLINE_HINTS, printed)
+})
+
+const HEADLINE_HINT_ALONE: Array<[string, string, Node]> = [
+  ['QB_NAME', 'QB_NAME( outer_q )', { name: 'QB_NAME', queryBlock: 'outer_q' }],
+  ['RESOURCE_GROUP', 'RESOURCE_GROUP( grp )', { name: 'RESOURCE_GROUP', group: 'grp' }],
+  ['MAX_EXECUTION_TIME', 'MAX_EXECUTION_TIME( 500 )', { name: 'MAX_EXECUTION_TIME', value: 500 }],
+  ['SET_VAR', 'SET_VAR( sort_buffer_size = 16M )', { name: 'SET_VAR', variable: 'sort_buffer_size', value: { type: 'number', value: 16, scale: 'M' } }],
+]
+
+for (const [label, text, expected] of HEADLINE_HINT_ALONE) {
+  test(`headline hint alone: ${label}`, () => {
+    const alone = `SELECT /*+ ${text} */ 1`
+    assert.deepStrictEqual(hintsOf(alone), [expected], alone)
+    bothBuilds(alone)
+  })
+
+  test(`headline hint between BKA(a) and INDEX(a i1): ${label}`, () => {
+    const sql = `SELECT /*+ BKA(a) ${text} INDEX(a i1) */ 1 FROM a`
+    assert.deepStrictEqual(hintsOf(sql), [
+      { name: 'BKA', tables: [{ table: 'a' }] },
+      expected,
+      { name: 'INDEX', table: { table: 'a' }, indexes: ['i1'] },
+    ], sql)
+    bothBuilds(sql)
+  })
+}
+
+// ---- All 37 supported hint names, table-driven across padding forms. ----
+
+const PADDINGS: Array<[string, string, string]> = [
+  ['compact', '(', ')'],
+  ['one space after (', '( ', ')'],
+  ['tab', '(\t', ')'],
+  ['LF', '(\n', ')'],
+  ['CRLF', '(\r\n', ')'],
+  ['mixed padding', '( \t\r\n', ' \t\n)'],
+  ['space before )', '(', ' )'],
+]
+
+const HINT_ROWS: Array<[string, string, Node]> = [
+  ['JOIN_PREFIX', 'a,b', { name: 'JOIN_PREFIX', tables: [{ table: 'a' }, { table: 'b' }] }],
+  ['JOIN_ORDER', 'a,b', { name: 'JOIN_ORDER', tables: [{ table: 'a' }, { table: 'b' }] }],
+  ['JOIN_SUFFIX', 'a', { name: 'JOIN_SUFFIX', tables: [{ table: 'a' }] }],
+  ['BKA', 'a', { name: 'BKA', tables: [{ table: 'a' }] }],
+  ['NO_BKA', 'a', { name: 'NO_BKA', tables: [{ table: 'a' }] }],
+  ['BNL', 'a', { name: 'BNL', tables: [{ table: 'a' }] }],
+  ['NO_BNL', 'a', { name: 'NO_BNL', tables: [{ table: 'a' }] }],
+  ['HASH_JOIN', 'a', { name: 'HASH_JOIN', tables: [{ table: 'a' }] }],
+  ['NO_HASH_JOIN', 'a', { name: 'NO_HASH_JOIN', tables: [{ table: 'a' }] }],
+  ['MERGE', 'a', { name: 'MERGE', tables: [{ table: 'a' }] }],
+  ['NO_MERGE', 'a', { name: 'NO_MERGE', tables: [{ table: 'a' }] }],
+  ['DERIVED_CONDITION_PUSHDOWN', 'a', { name: 'DERIVED_CONDITION_PUSHDOWN', tables: [{ table: 'a' }] }],
+  ['NO_DERIVED_CONDITION_PUSHDOWN', 'a', { name: 'NO_DERIVED_CONDITION_PUSHDOWN', tables: [{ table: 'a' }] }],
+  ['INDEX', 'a i1,i2', { name: 'INDEX', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['NO_INDEX', 'a i1,i2', { name: 'NO_INDEX', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['INDEX_MERGE', 'a i1,i2', { name: 'INDEX_MERGE', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['NO_INDEX_MERGE', 'a i1,i2', { name: 'NO_INDEX_MERGE', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['MRR', 'a i1,i2', { name: 'MRR', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['NO_MRR', 'a i1,i2', { name: 'NO_MRR', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['SKIP_SCAN', 'a i1,i2', { name: 'SKIP_SCAN', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['NO_SKIP_SCAN', 'a i1,i2', { name: 'NO_SKIP_SCAN', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['JOIN_INDEX', 'a i1,i2', { name: 'JOIN_INDEX', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['NO_JOIN_INDEX', 'a i1,i2', { name: 'NO_JOIN_INDEX', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['GROUP_INDEX', 'a i1,i2', { name: 'GROUP_INDEX', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['NO_GROUP_INDEX', 'a i1,i2', { name: 'NO_GROUP_INDEX', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['ORDER_INDEX', 'a i1,i2', { name: 'ORDER_INDEX', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['NO_ORDER_INDEX', 'a i1,i2', { name: 'NO_ORDER_INDEX', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['NO_ICP', 'a i1,i2', { name: 'NO_ICP', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['NO_RANGE_OPTIMIZATION', 'a i1,i2', { name: 'NO_RANGE_OPTIMIZATION', table: { table: 'a' }, indexes: ['i1', 'i2'] }],
+  ['JOIN_FIXED_ORDER', '', { name: 'JOIN_FIXED_ORDER' }],
+  ['SEMIJOIN', 'FIRSTMATCH,LOOSESCAN', { name: 'SEMIJOIN', strategies: ['FIRSTMATCH', 'LOOSESCAN'] }],
+  ['NO_SEMIJOIN', 'DUPSWEEDOUT', { name: 'NO_SEMIJOIN', strategies: ['DUPSWEEDOUT'] }],
+  ['SUBQUERY', 'MATERIALIZATION', { name: 'SUBQUERY', strategy: 'MATERIALIZATION' }],
+  ['QB_NAME', 'q', { name: 'QB_NAME', queryBlock: 'q' }],
+  ['RESOURCE_GROUP', 'grp', { name: 'RESOURCE_GROUP', group: 'grp' }],
+  ['MAX_EXECUTION_TIME', '500', { name: 'MAX_EXECUTION_TIME', value: 500 }],
+  ['SET_VAR', 'sort_buffer_size=16M', { name: 'SET_VAR', variable: 'sort_buffer_size', value: { type: 'number', value: 16, scale: 'M' } }],
+]
+
+// Quoted identifiers, scoped tables, index lists, strategies and quoted SET_VAR values.
+const ARG_ROWS: Array<[string, string, Node]> = [
+  ['BKA', '`a`', { name: 'BKA', tables: [{ table: 'a' }] }],
+  ['JOIN_ORDER', '`a`@`q`,b@r', { name: 'JOIN_ORDER', tables: [{ table: 'a', queryBlock: 'q' }, { table: 'b', queryBlock: 'r' }] }],
+  ['NO_INDEX', 't@q i1,i2', { name: 'NO_INDEX', table: { table: 't', queryBlock: 'q' }, indexes: ['i1', 'i2'] }],
+  ['NO_INDEX', '`t`@`q` `i1`', { name: 'NO_INDEX', table: { table: 't', queryBlock: 'q' }, indexes: ['i1'] }],
+  ['INDEX', '`a` `i 1`', { name: 'INDEX', table: { table: 'a' }, indexes: ['i 1'] }],
+  ['QB_NAME', '`a)b`', { name: 'QB_NAME', queryBlock: 'a)b' }],
+  ['SET_VAR', "sql_mode='a, (b) c'", { name: 'SET_VAR', variable: 'sql_mode', value: { type: 'string', value: 'a, (b) c' } }],
+  ['SET_VAR', 'sql_mode="a, (b) c"', { name: 'SET_VAR', variable: 'sql_mode', value: { type: 'string', value: 'a, (b) c' } }],
+]
+
+function paddedSql(name: string, args: string, open: string, close: string): string {
+  return `SELECT /*+ ${name}${open}${args}${close} */ 1 FROM a JOIN b ON a.id = b.id`
+}
+
+for (const [name, args, expected] of HINT_ROWS) {
+  test(`${name} parses with every padding form on both builds`, () => {
+    assert.equal(HINT_ROWS.length, 37)
+    for (const [, open, close] of PADDINGS) {
+      const sql = paddedSql(name, args, open, close)
+      assert.deepStrictEqual(hintsOf(sql), [expected], sql)
+      bothBuilds(sql)
+    }
+  })
+}
+
+for (const [name, args, expected] of ARG_ROWS) {
+  test(`${name}(${args}) parses with every padding form on both builds`, () => {
+    for (const [, open, close] of PADDINGS) {
+      const sql = paddedSql(name, args, open, close)
+      assert.deepStrictEqual(hintsOf(sql), [expected], sql)
+      bothBuilds(sql)
+    }
+  })
+}
+
+// ---- Required separators: INDEX(ti) is a table with no index list, INDEX(t i) names index i. ----
+
+test('required separators: INDEX(ti) is one table, INDEX(t i) adds an index', () => {
+  assert.deepStrictEqual(hintsOf('SELECT /*+ INDEX(ti) */ 1 FROM ti'), [
+    { name: 'INDEX', table: { table: 'ti' }, indexes: [] },
+  ])
+  assert.deepStrictEqual(hintsOf('SELECT /*+ INDEX(t i) */ 1 FROM t'), [
+    { name: 'INDEX', table: { table: 't' }, indexes: ['i'] },
+  ])
+})
+
+test('required separators: a missing space or comma between names stops the hint', () => {
+  for (const sql of [
+    'SELECT /*+ INDEX(t,i) */ 1 FROM t',
+    'SELECT /*+ BKA(a b) */ 1 FROM a JOIN b ON a.id=b.id',
+    'SELECT /*+ NO_MERGE(a b) */ 1 FROM a',
+  ]) {
+    assert.equal(hintsOf(sql), undefined, sql)
+    bothBuilds(sql)
+  }
+})
+
+// ---- Negative placement and recovery cases. ----
+
+test('an unknown hint stops the list and keeps the valid prefix', () => {
+  const sql = 'SELECT /*+ QB_NAME( q ) UNKNOWN(x) INDEX(t i) */ 1 FROM t'
+  assert.deepStrictEqual(hintsOf(sql), [{ name: 'QB_NAME', queryBlock: 'q' }], sql)
+  bothBuilds(sql)
+})
+
+test('a bad first hint leaves no own optimizer_hints property', () => {
+  for (const sql of ['SELECT /*+ UNKNOWN(x) QB_NAME(q) */ 1', 'SELECT /*+ QB_NAME */ 1']) {
+    for (const p of [parser, peggy]) {
+      const ast = p.astify(sql, opts) as Node
+      assert.equal(Object.prototype.hasOwnProperty.call(ast, 'optimizer_hints'), false, sql)
+    }
+  }
+})
+
+test('a comma between hint calls stops the list', () => {
+  const sql = 'SELECT /*+ QB_NAME(a), BKA(a) */ 1 FROM a'
+  assert.deepStrictEqual(hintsOf(sql), [{ name: 'QB_NAME', queryBlock: 'a' }], sql)
+  bothBuilds(sql)
+})
+
+test('a second hint comment after the first is ignored', () => {
+  const sql = 'SELECT /*+ QB_NAME(a) */ /*+ BKA(a) */ 1 FROM a'
+  assert.deepStrictEqual(hintsOf(sql), [{ name: 'QB_NAME', queryBlock: 'a' }], sql)
+  bothBuilds(sql)
+})
+
+test('an ordinary comment before the hint comment means no hint', () => {
+  const sql = 'SELECT /* ordinary */ /*+ QB_NAME( x ) */ 1'
+  assert.equal(hintsOf(sql), undefined, sql)
+  bothBuilds(sql)
+})
+
+test('EXPLAIN keeps only the hint on the inner SELECT', () => {
+  const sql = 'EXPLAIN /*+ QB_NAME( x ) */ SELECT /*+ QB_NAME( y ) */ 1'
+  const ast = parser.astify(sql, opts) as Node
+  assert.equal(Object.prototype.hasOwnProperty.call(ast, 'optimizer_hints'), false, sql)
+  assert.deepStrictEqual((ast.expr as Node).optimizer_hints, [{ name: 'QB_NAME', queryBlock: 'y' }], sql)
+  assert.deepStrictEqual((peggy.astify(sql, opts) as Node & { expr: Node }).expr.optimizer_hints, [{ name: 'QB_NAME', queryBlock: 'y' }], sql)
+})
+
+test('FOR UPDATE and ON DUPLICATE KEY UPDATE open no hint window', () => {
+  for (const sql of [
+    'SELECT * FROM b FOR UPDATE /*+ QB_NAME(x) */',
+    'INSERT INTO b VALUES (1) ON DUPLICATE KEY UPDATE /*+ QB_NAME(x) */ id = 2',
+  ]) {
+    const ast = parser.astify(sql, opts) as Node
+    assert.equal(Object.prototype.hasOwnProperty.call(ast, 'optimizer_hints'), false, sql)
+    bothBuilds(sql)
+  }
+})
+
+test('CTE seed, step and main each keep only their own QB_NAME', () => {
+  const sql = 'WITH c AS (SELECT /*+ QB_NAME( seed ) */ 1 UNION ALL SELECT /*+ QB_NAME( step ) */ 2) SELECT /*+ QB_NAME( main ) */ * FROM c'
+  const owners = (api: Node): unknown => {
+    const withEntry = (api.with as Array<{ stmt: { ast: Node } }>)[0]
+    return {
+      seed: withEntry.stmt.ast.optimizer_hints,
+      step: (withEntry.stmt.ast._next as Node).optimizer_hints,
+      main: api.optimizer_hints,
+    }
+  }
+  const expected = {
+    seed: [{ name: 'QB_NAME', queryBlock: 'seed' }],
+    step: [{ name: 'QB_NAME', queryBlock: 'step' }],
+    main: [{ name: 'QB_NAME', queryBlock: 'main' }],
+  }
+  assert.deepStrictEqual(owners(parser.astify(sql, opts) as Node), expected)
+  assert.deepStrictEqual(owners(peggy.astify(sql, opts) as Node), expected)
+  assert.equal(isSelect(parser.astify(sql, opts)), true)
+})

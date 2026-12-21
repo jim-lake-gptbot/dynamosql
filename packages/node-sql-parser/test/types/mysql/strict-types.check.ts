@@ -1,4 +1,4 @@
-import type { Select, ValueExpr, LikeEscape, NestedQueryAst, Binary, Delete, From } from './mysql';
+import type { Select, ValueExpr, LikeEscape, NestedQueryAst, Binary, Delete, DeleteSingleTable, DeleteTargets, DeleteFromTargets, From } from './mysql';
 
 // Positive: a HAVING bool is an ExpressionValue, so Select.having accepts it.
 export const havingBool: Select['having'] = { type: 'bool', value: true };
@@ -21,10 +21,33 @@ export const wrapped: NestedQueryAst = { ast: sel, tableList: undefined, columnL
 // @ts-expect-error Binary requires operator
 export const noOp: Binary = { type: 'binary_expr', left: { type: 'number', value: 1 }, right: { type: 'number', value: 2 } };
 
-// Delete.table: positive narrowed access. The field is typed as the target list or null.
+// Delete is a union. Narrowing on `table === null` selects DeleteFromTargets, where the targets are
+// in `from`. Otherwise `table` is the target list, and `addition: true` selects DeleteSingleTable.
 declare const del: Delete;
-export const deleteTargets: (From & { addition?: boolean })[] | null = del.table;
-export const deleteTargetAddition: boolean | undefined = del.table?.[0].addition;
+export function deleteTargetNames(d: Delete): string[] {
+  if (d.table === null) {
+    const names: string[] = [];
+    // DELETE cannot produce Dual, so every target entry has a table name.
+    for (const entry of d.from) names.push(entry.table);
+    return names;
+  }
+  return d.table.map(target => target.table);
+}
+export function isSingleTableDelete(d: Delete): d is DeleteSingleTable {
+  return d.table !== null && d.table.length === 1 && d.table[0].addition === true;
+}
+export const singleTableName: string | undefined = isSingleTableDelete(del) ? del.table[0].table : undefined;
+// Narrow-only access without `'table' in` checks: DeleteFromTargets keeps `from` as the target list.
+// `using` is an array or a LeftmostJoinGroup object, so Array.isArray separates the two.
+export function fromTargetsUsing(d: Delete): boolean {
+  return Array.isArray(d.using) ? d.using.length > 0 : d.using !== null;
+}
+// Negative: a DeleteFromTargets `from` entry is never Dual-free in the table field.
+// @ts-expect-error DeleteTargets.table is BaseFrom[], not Dual
+export const dualInTargets: DeleteTargets = { with: null, type: 'delete', table: [{ type: 'dual' }], from: [], using: null, where: null, orderby: null, limit: null };
+// Negative: DeleteSingleTable.table requires addition: true.
+// @ts-expect-error DeleteSingleTable.table entries need addition: true
+export const singleWithoutAddition: DeleteSingleTable = { with: null, type: 'delete', table: [{ db: null, table: 'a', as: null }], from: [], using: null, where: null, orderby: null, limit: null };
 
 // Negative: Delete requires table, even when the value is null.
 // @ts-expect-error Delete requires table
@@ -94,3 +117,52 @@ export const lowerName: OptimizerHint = { name: 'qb_name', queryBlock: 'a' };
 // Negative: SUBQUERY takes one of the two strategy keywords.
 // @ts-expect-error SUBQUERY strategy must be INTOEXISTS or MATERIALIZATION
 export const badSubquery: OptimizerHint = { name: 'SUBQUERY', strategy: 'LOOSESCAN' };
+
+// Reader element type and public hint must be mutually assignable.
+import type { readHintBody } from '../../../src/optimizer-hints';
+
+type ReaderHint = NonNullable<ReturnType<typeof readHintBody>>[number];
+
+export function readerToPublic(item: ReaderHint): OptimizerHint {
+  return item;
+}
+
+export function publicToReader(hint: OptimizerHint): ReaderHint {
+  return hint;
+}
+
+// Narrowing: QB_NAME exposes a required string queryBlock.
+export function qbNameBlock(hint: OptimizerHint): string | undefined {
+  if (hint.name !== 'QB_NAME') return undefined;
+  const block: string = hint.queryBlock;
+  return block;
+}
+
+// Narrowing: SET_VAR exposes variable and a typed OptimizerHintValue.
+export function setVarFields(hint: OptimizerHint): { variable: string; type: string } | undefined {
+  if (hint.name !== 'SET_VAR') return undefined;
+  const variable: string = hint.variable;
+  return { variable, type: hint.value.type };
+}
+
+// Narrowing: INDEX exposes one table and an indexes string list.
+export function indexFields(hint: OptimizerHint): { table: string; indexes: string[] } | undefined {
+  if (hint.name !== 'INDEX') return undefined;
+  return { table: hint.table.table, indexes: hint.indexes };
+}
+
+// Negative: SEMIJOIN strategies are the four keywords only.
+// @ts-expect-error BOGUS is not a SEMIJOIN strategy
+export const bogusSemijoin: OptimizerHint = { name: 'SEMIJOIN', strategies: ['BOGUS'] };
+
+// Negative: SUBQUERY takes INTOEXISTS or MATERIALIZATION, not an arbitrary string.
+// @ts-expect-error X is not a SUBQUERY strategy
+export const xSubquery: OptimizerHint = { name: 'SUBQUERY', strategy: 'X' };
+
+// Negative: QB_NAME without queryBlock is missing a required field.
+// @ts-expect-error QB_NAME requires queryBlock
+export const qbNoBlock: OptimizerHint = { name: 'QB_NAME' };
+
+// Negative: legacy raw args are not an OptimizerHint.
+// @ts-expect-error legacy raw args are not allowed
+export const legacyBka: OptimizerHint = { name: 'BKA', args: '...' };

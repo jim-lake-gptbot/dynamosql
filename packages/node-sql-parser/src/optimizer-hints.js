@@ -79,8 +79,11 @@ function consumeCode(scan, code) {
   return true
 }
 
+// Consumes `(` and the whitespace after it, so every reader starts at its first token.
 function openParen(scan) {
-  return consumeCode(scan, CODE.LPAREN)
+  if (!consumeCode(scan, CODE.LPAREN)) return false
+  skipSpace(scan)
+  return true
 }
 
 function closeParen(scan) {
@@ -167,7 +170,6 @@ function readBlock(scan) {
 // Reads an optional leading `@qb` scope, then the whitespace before the first argument. Returns ''
 // when there is no leading scope, and null on a syntax error.
 function readLeadingBlock(scan) {
-  skipSpace(scan)
   if (peekCode(scan) !== CODE.AT) return ''
   const queryBlock = readBlock(scan)
   if (queryBlock === null || !skipRequiredSpace(scan)) return null
@@ -194,7 +196,6 @@ function readTableList(scan, name) {
   const queryBlock = readLeadingBlock(scan)
   if (queryBlock === null) return null
   const tables = []
-  skipSpace(scan)
   if (peekCode(scan) !== CODE.RPAREN) {
     for (;;) {
       const ref = readTableRef(scan)
@@ -242,7 +243,6 @@ function readSemijoin(scan, name) {
   const queryBlock = readLeadingBlock(scan)
   if (queryBlock === null) return null
   const strategies = []
-  skipSpace(scan)
   if (peekCode(scan) !== CODE.RPAREN) {
     for (;;) {
       const word = readName(scan)

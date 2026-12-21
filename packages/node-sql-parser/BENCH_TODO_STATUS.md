@@ -57,3 +57,52 @@ Record Node and ESLint versions, starting and candidate bundle hashes, commands,
 | Installed tarball, six runtime entry points and strict consumer | Repeat with corrected cases | Pending |
 
 Mark **ready** only with all required commands passing, zero unexpected rejects, crashes, guard failures, mutations, missing or misplaced valid hints, new fallbacks or restarts, and no reproducible plain-query slowdown. Otherwise mark **blocked** and give the exact failing command, SQL or fixture ID, API, route, expected and actual field. Distinguish unrun checks from passes.
+
+## Progress log (candidate work, in progress)
+
+Node v24.22.1, ESLint 8.57.0. Control saved in `bench-results/control-0093094.*` (mysql.js sha256 2876d6f6...bb33).
+
+Done and verified:
+- Hint reader: `openParen` skips whitespace after `(`; redundant skips removed. 91 structured-hints tests pass (release and Peggy).
+- Partition: `insert_partition` now reuses `table_partition`. LOAD DATA column list no longer swallows `PARTITION (...)` (found by tests, MySQL 8.4 rejects `PARTITION ()` and `PARTITION (1+1)`). 32 partition tests pass.
+- sqlify no longer mutates inputs (`column.js`, `assign.js`). 9 no-mutation tests pass.
+- `.eslintrc` has `es2020` env. Isolated ESLint on `src/optimizer-hints.js`, `column.js`, `assign.js` is clean.
+- `optimizer-hints.d.ts` aliases the public types. `test:types:mysql:strict` passes.
+- `test/insert.spec.js`: the old "insert partition expr" case (`partition(date = 20191218, id = 2)`) is now asserted as a rejection. MySQL 8.4 returns error 1064 for it. Mocha: 1,762 passing, 1 pending.
+- `bench/roundtrip.mjs`: 3,748/3,748 per API with guards before and after printing and strict mutation check. `corpus-types.mts` passes.
+- `bench/hint-placements.mts`: 4,871 pairs per API (2,413 compact, 2,413 padded, 22 prehinted, 23 extra), 0 failures. Open note: 2 cases per API have a plain control that falls back while the hinted twin stays fast (not a failure by the rules, not investigated).
+
+Pending: hint-overhead routes and timing, final commands, installed-package check.
+
+## Final candidate results (second pass, after the types-follow-output rule)
+
+Node v24.22.1, ESLint 8.57.0. Control `mysql.js` sha256 `2876d6f6ac91d4e8e07453f6af9ec10a8779593f688d7722547bacb3761fbb33` (unchanged). Candidate `build/mysql.js` sha256 `e0f446c26b7fd098d632a76011d78d382b2f050470db35d052b46b7ab3000edd`.
+
+Rule applied: `AGENTS.md` now says the types are not locked and parser output must match them, fixed by editing `types/mysql.d.ts`. Delete types follow the real output.
+
+| Check | Candidate |
+| --- | --- |
+| Package-only lint and unmodified release build | Isolated ESLint on `src/optimizer-hints.js` clean. `npm run build` exit 0. |
+| Mocha and MySQL tests including strict checks | Mocha 1,762 passing, 1 pending, 0 failing. `test:types:mysql` 1,875 of 1,875 pass. `test:types:mysql:strict` exit 0. No `any` or `unknown` in `types/mysql.d.ts`. |
+| Original positive corpus and rejections | `corpus-types.mts` exit 0, 3,748 valid per API, 0 reject, type or crash failures. |
+| Guards on serialized corpus | `roundtrip.mjs` 3,748 of 3,748 per API, 0 failures. Failures now name the field. `guard-selftest.mts` proves it. |
+| Input mutation by sqlify | 0 (strict deep equality, no exemption). |
+| Hint names with inner padding | 0 of 37 lose data. 91 structured-hints tests pass. |
+| Existing placements | `hint-placements.mts` 4,877 pairs per API (2,416 compact, 2,416 padded, 22 prehinted, 23 extra), 0 failures. `hint-placements-negative.mts` catches 4 of 4 deliberate corruptions. |
+| Native routes and AST-only restarts | `hint-overhead.mts routes` 0 failures, 0 new fallbacks, 0 new plain restarts, 0 hint-induced restarts. |
+| Paired production timings | Plain candidate/baseline medians 0.944 to 1.008 by category. Baseline-vs-baseline noise 0.95 to 1.05. No plain slowdown. Compact hinted over plain on the candidate 1.05 to 1.12, reproduced in the rerun (`bench-results/hint-overhead-timing.final.out`), so it is stable. The hinted text is longer and the reader decodes it, which plain SQL does not pay. |
+| Installed tarball, six runtime entry points and strict consumer | 68 checks pass on each of the six entry points. The strict consumer compiles with exit 0 and now narrows DELETE tables without `'table' in` checks. |
+
+### Resolved in this pass
+- `DELETE FROM dual` and `DELETE a FROM dual` were accepted. MySQL 8.4 rejects them (1064), so the grammar now rejects them.
+- `DELETE FROM a, b USING (a JOIN b ...)`, `DELETE FROM a USING (a)` and `DELETE FROM a USING ((a JOIN b ...))` crashed with `items.forEach is not a function`. MySQL 8.4 accepts all three. They now parse and print, and are in `test/types/mysql/delete.sql`.
+- `Delete` is a union of three forms. Its `from` and `using` allow the array or the parenthesized group object the parser emits, and `Dual` is removed. `BaseFrom` has `type?: never`. The guard accepts all real forms and rejects mutated `table`, `from` and `using`.
+- The two cases per API where the plain form falls back and its hinted twin stays native (`optimizer-hints.sql#13@root:6`, compact and padded) are benign. The fast lexer declines ordinary `/* */` comments, and after a valid hint it skips them like Peggy. The hinted AST equals the Peggy reference.
+- `test/insert.spec.js` insert-partition-expr case now asserts rejection (MySQL 8.4 error 1064).
+- LOAD DATA `PARTITION (...)` was read as a function column. Fixed with a lookahead.
+
+### Still open
+- The 5 to 11% cost of hinted over plain is measured and stable, but I did not try to reduce it.
+- The root and MySQL `AST` unions are not interchangeable (the root `Alter` lacks `keyword`). That is the root entry's type, outside the MySQL scope.
+
+Status: **ready**.

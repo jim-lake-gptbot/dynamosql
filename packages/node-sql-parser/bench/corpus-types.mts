@@ -4,6 +4,7 @@ import { Parser } from '../build/mysql.mjs'
 import { splitFixture } from '../bench/fixture-manifest.mjs'
 import { isAST, isTableColumnAst } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from '../difftest/guard-util.mts'
+import { checkGuards, describeGuardFailure } from './corpus-guards.mts'
 import { readFileSync, readdirSync } from 'node:fs'
 const dir = new URL('../test/types/mysql/', import.meta.url).pathname
 const p = new Parser(), options = { database: 'MySQL' }
@@ -23,13 +24,10 @@ for (const file of readdirSync(dir).filter(f => f.endsWith('.sql')).sort()) {
       let result
       try { result = p[api](sql, options) } catch (e) { const k = isRejection(e) ? 'reject' : 'crash'; stats[api][k]++; fails.push({ id, api, kind: k, msg: String((e as Error).message).slice(0, 100) }); continue }
       if (result == null) { stats[api].type++; fails.push({ id, api, kind: 'undefined' }); continue }
-      let good = true
-      if (api === 'parse' && !isTableColumnAst(result)) { good = false; fails.push({ id, api, kind: 'wrapper' }) }
-      const list = [...eachAst(api === 'parse' ? (result as { ast: unknown }).ast : result)]
-      if (list.length === 0) { good = false; fails.push({ id, api, kind: 'empty' }) }
-      for (const s of list) if (!isAST(s)) { good = false; fails.push({ id, api, kind: 'statement-guard' }) }
-      if (api === 'parse') statements += list.length
-      if (good) stats[api].ok++; else stats[api].type++
+      const { count, failures } = checkGuards(api, result)
+      for (const f of failures) fails.push({ id, api, kind: describeGuardFailure(f) })
+      if (api === 'parse') statements += count
+      if (failures.length === 0) stats[api].ok++; else stats[api].type++
     }
   }
 }

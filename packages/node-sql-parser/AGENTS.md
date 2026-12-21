@@ -94,6 +94,8 @@ If you cannot run one of these, say so in your report. Do not claim the change i
 
 `types/mysql.d.ts` describes the exact shape the parser produces. Keep it that way.
 
+**The types are not a locked interface.** The parser output must match the types for every parse, and that match is the whole purpose of the MySQL type tests. When they disagree, you normally fix it by editing `types/mysql.d.ts` (adding a field, splitting a union, tightening a literal) so it describes the meaningful output the parser really gives. Change the parser only when its output is wrong or meaningless. Never bend the parser to fit an inaccurate type, and never relax a guard to hide a mismatch. Renaming or restructuring interfaces is allowed when the accurate shape needs it.
+
 - Never use `any` or `unknown`, in any form, including `as any`, `any[]`, `Record<string, any>`, and `[key: string]: any`. If a shape is hard to write, model the actual shape. Do not widen it.
 - Do not use `{}`, `object`, or an index signature to stand in for an AST node.
 - Use a literal `type` discriminator on every node that has one, for example `type: "binary_expr"`.
@@ -108,4 +110,4 @@ Known loose spots that predate these rules: `Binary.operator` and `Unary.operato
 
 - Match the surrounding grammar and type declarations. Do not reformat unrelated code.
 - Keep fixture statements realistic MySQL. Use the same forms MySQL 8 accepts.
-- Keep type changes minimal. Do not rename or restructure existing AST interfaces unless the task requires it, since downstream code depends on these names.
+- Make the types as accurate as the output requires. Do not make unrelated type edits, but never keep an inaccurate type for compatibility.

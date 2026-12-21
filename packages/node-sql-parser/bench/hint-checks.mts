@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { createHash } from 'node:crypto'
 import type { HintPair } from './hint-fixtures.mts'
+import { checkGuards } from './corpus-guards.mts'
 
 export const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const OPTS = { database: 'MySQL' }
@@ -102,6 +103,32 @@ export function nodeAt(root: unknown, p: string): unknown {
 // parser, so a mismatch means the fast parser placed the hint differently.
 export function referenceOwners(ref: ApiParser, sql: string): Owner[] {
   return hintOwners(rootOf(ref.astify(sql, OPTS)))
+}
+
+export interface Meta {
+  tableList: string[]
+  columnList: string[]
+}
+
+export const metaOf = (r: Meta): Meta => ({ tableList: r.tableList, columnList: r.columnList })
+
+// One Peggy parse per case: owners, metadata and the AST come from the same call.
+export interface RefParse extends Meta {
+  owners: Owner[]
+  ast: unknown
+}
+
+export function referenceParse(ref: ApiParser, sql: string): RefParse {
+  const r = ref.parse(sql, OPTS)
+  return { owners: hintOwners(rootOf(r.ast)), tableList: r.tableList, columnList: r.columnList, ast: r.ast }
+}
+
+// Public guard check through the shared helper (bench/corpus-guards.mts). `full` is the whole result of
+// astify() or parse(). parse() must pass the table/column wrapper guard as well as each statement.
+export function guardProblems(api: Api, full: unknown, label: string): string[] {
+  const { count, failures } = checkGuards(api, full)
+  if (failures.length === 0) return []
+  return failures.map((f) => `${label}: ${f.kind}${f.index !== undefined ? ` at statement ${f.index}` : ''} of ${count}`)
 }
 
 // Compares the owners in an AST against the reference and against the explicit expectations of the pair.

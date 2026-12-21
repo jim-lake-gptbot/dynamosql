@@ -79,6 +79,8 @@ export interface BaseFrom {
   addition?: boolean;
   /** Never present on a plain table. A joined table is a `Join`, which has a `join` keyword, so this keeps a malformed join from matching BaseFrom. */
   join?: never;
+  /** Never present on a plain table. A `Dual` has `type: "dual"`, so this keeps the two apart when narrowing a `From` by `type`. */
+  type?: never;
   /** `true` when the table name is wrapped in parentheses, such as `FROM (a)`. Absent otherwise. */
   parentheses?: true;
   /** Index hints after the table reference. Absent when there are none. */
@@ -731,7 +733,18 @@ export interface Update {
   limit: Limit | null;
   loc?: LocationRange;
 }
-export interface Delete {
+/**
+ * A table reference in a DELETE `from` or `using` list. `dual` is left out because the parser
+ * rejects `DELETE ... FROM dual` (MySQL 8.4 also rejects it).
+ */
+export type DeleteTableRef = BaseFrom | Join | TableExpr | JoinGroup | OdbcOuterJoinGroup;
+
+/**
+ * DELETE with a single table and no target list: `DELETE FROM t [PARTITION (...)] [WHERE ...]`,
+ * or `DELETE FROM t USING ...` with one target. `table` holds that target with `addition: true`
+ * and `from` holds the same table. `using` is null when there is no USING clause.
+ */
+export interface DeleteSingleTable {
   with: With[] | null;
   type: "delete";
   /** Lowercased DML modifiers such as "low_priority", "quick" (MySQL 8.4 DELETE). */
@@ -741,20 +754,65 @@ export interface Delete {
   ignore?: "ignore" | null;
   /** Hints from the `/*+ ... *\/` comment right after DELETE. Absent when there is none. */
   optimizer_hints?: OptimizerHint[];
-  /**
-   * Tables deleted from. Set for `DELETE FROM t` (one entry with `addition: true`) and for a target
-   * list before FROM (`DELETE a, b FROM ...`). Null for `DELETE FROM a, b USING ...`, where the
-   * FROM list holds the targets.
-   */
-  table: (From & { addition?: boolean })[] | null;
-  from: Array<From | Dual>;
-  /** Tables listed after USING in a multi-table DELETE. */
-  using?: Array<From | Dual> | null;
+  table: Array<BaseFrom & { addition: true }>;
+  from: BaseFrom[];
+  /** Tables listed after USING, or null when there is no USING clause. A parenthesized join after USING is a LeftmostJoinGroup. */
+  using: DeleteTableRef[] | LeftmostJoinGroup | null;
   where: PredicateExpr | FulltextSearch | null;
   orderby: OrderBy[] | null;
   limit: Limit | null;
   loc?: LocationRange;
 }
+
+/**
+ * DELETE with a target list before FROM: `DELETE a FROM ...` or `DELETE a, b FROM ...`. `table`
+ * lists the deleted names. `from` is the join or table list, and `using` is set only when a
+ * USING clause follows it.
+ */
+export interface DeleteTargets {
+  with: With[] | null;
+  type: "delete";
+  priority?: string[];
+  quick?: null;
+  ignore?: "ignore" | null;
+  optimizer_hints?: OptimizerHint[];
+  table: BaseFrom[];
+  /** The table or join list. A parenthesized leftmost group, such as `FROM (a JOIN b ON ...)`, is a LeftmostJoinGroup. */
+  from: DeleteTableRef[] | LeftmostJoinGroup;
+  using: DeleteTableRef[] | LeftmostJoinGroup | null;
+  where: PredicateExpr | FulltextSearch | null;
+  orderby: OrderBy[] | null;
+  limit: Limit | null;
+  loc?: LocationRange;
+}
+
+/**
+ * Multi-table DELETE with a USING clause and no target list: `DELETE FROM a, b USING ...`. The
+ * names before USING are the targets, so they are in `from`. `table` is null.
+ */
+export interface DeleteFromTargets {
+  with: With[] | null;
+  type: "delete";
+  priority?: string[];
+  quick?: null;
+  ignore?: "ignore" | null;
+  optimizer_hints?: OptimizerHint[];
+  table: null;
+  from: BaseFrom[];
+  /** Tables listed after USING. Always non-empty for this form. A parenthesized join is a LeftmostJoinGroup. */
+  using: DeleteTableRef[] | LeftmostJoinGroup;
+  where: PredicateExpr | FulltextSearch | null;
+  orderby: OrderBy[] | null;
+  limit: Limit | null;
+  loc?: LocationRange;
+}
+
+/**
+ * Any DELETE statement. Narrow on `table`: `table === null` is DeleteFromTargets, where the
+ * targets are in `from`. Otherwise `table` holds the targets, and `from` holds the tables read
+ * from, which is the same table for DeleteSingleTable.
+ */
+export type Delete = DeleteSingleTable | DeleteTargets | DeleteFromTargets;
 
 export interface Alter {
   type: "alter";

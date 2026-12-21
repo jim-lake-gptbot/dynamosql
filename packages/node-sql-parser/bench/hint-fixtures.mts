@@ -39,12 +39,23 @@ export interface HintPair {
   file: string
   stmtIndex: number
   kind: PairKind
+  // Set on generated pairs only. `compact` inserts ` /*+ QB_NAME(q_N) */`, `padded` inserts
+  // ` /*+ QB_NAME( q_N) */` at the same offset with the same expected owner.
+  variant?: 'compact' | 'padded'
   ownerPath: string
   offset: number
   plain: string
   hinted: string
   // Undefined for prehinted pairs: their expected owners come from the Peggy reference build.
   owners?: ExpectedOwner[]
+}
+
+export type PairVariant = 'compact' | 'padded' | 'prehinted' | 'extra'
+
+// Reporting class of a pair. Generated pairs split into compact and padded variants.
+export function pairVariant(p: HintPair): PairVariant {
+  if (p.kind === 'generated') return p.variant === 'padded' ? 'padded' : 'compact'
+  return p.kind
 }
 
 export type Token = {
@@ -205,6 +216,11 @@ export function qbHint(n: number): string {
   return ` /*+ QB_NAME(q_${n}) */`
 }
 
+// Padded form: one inner space after the open paren. Same verb offset and ordinal as qbHint.
+export function paddedQbHint(n: number): string {
+  return ` /*+ QB_NAME( q_${n}) */`
+}
+
 export const EXPECT_QB = (n: number): ExpectedOwner => ({ hints: [{ name: 'QB_NAME', queryBlock: `q_${n}` }] })
 
 export function fixtureFiles(): string[] {
@@ -238,15 +254,29 @@ export function fixturePairs(): HintPair[] {
             hinted: orig,
           })
         } else {
+          const compactId = `${file}#${stmtIndex}@${bv.ownerPath}:${bv.pos}`
           out.push({
-            id: `${file}#${stmtIndex}@${bv.ownerPath}:${bv.pos}`,
+            id: compactId,
             file,
             stmtIndex,
             kind: 'generated',
+            variant: 'compact',
             ownerPath: bv.ownerPath,
             offset: bv.pos,
             plain: base,
             hinted: insertAt(base, bv.pos, qbHint(bv.ordinal)),
+            owners: [EXPECT_QB(bv.ordinal)],
+          })
+          out.push({
+            id: `${compactId}:padded`,
+            file,
+            stmtIndex,
+            kind: 'generated',
+            variant: 'padded',
+            ownerPath: bv.ownerPath,
+            offset: bv.pos,
+            plain: base,
+            hinted: insertAt(base, bv.pos, paddedQbHint(bv.ordinal)),
             owners: [EXPECT_QB(bv.ordinal)],
           })
         }
@@ -308,9 +338,9 @@ export function sha256(text: string): string {
 
 // Identity of the pair set. The route report stores it, and timing refuses a report whose identity
 // differs from the current fixtures.
-export function pairIdentity(pairs: HintPair[]): { count: number; generated: number; prehinted: number; extra: number; sha256: string } {
-  const counts = { generated: 0, prehinted: 0, extra: 0 }
-  for (const p of pairs) counts[p.kind]++
+export function pairIdentity(pairs: HintPair[]): { count: number; compact: number; padded: number; prehinted: number; extra: number; sha256: string } {
+  const counts = { compact: 0, padded: 0, prehinted: 0, extra: 0 }
+  for (const p of pairs) counts[pairVariant(p)]++
   const digest = sha256(JSON.stringify(pairs.map((p) => [p.id, p.plain, p.hinted])))
   return { count: pairs.length, ...counts, sha256: digest }
 }
