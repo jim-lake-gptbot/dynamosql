@@ -1,34 +1,32 @@
-# Finish MySQL hint parsing and typed round trips
+# Finish MySQL DELETE parsing and guards
 
-Start from `0093094` on `fast-parser`. Implement the fixes below in `packages/node-sql-parser/` only. Use the [runbook](FAST_PARSER.md) and fill in the [acceptance checklist](BENCH_TODO_STATUS.md). Keep this round small. Leave merging to the maintainer.
+Work only in `packages/node-sql-parser/` on `fast-parser`. The tests in this branch intentionally fail against the `9838647` parser. Fix the implementation, run [FAST_PARSER.md](FAST_PARSER.md) and fill in [BENCH_TODO_STATUS.md](BENCH_TODO_STATUS.md). Keep this round focused on DELETE.
 
-**Types are the corpus gate.** Every valid input and the SQL the package prints for it must parse on both APIs. Validate each statement, every array member and the full `parse()` result with the generated MySQL guards. No historical AST equality, baseline refresh, downstream checks or unrelated rewrites. Use explicit value assertions for the bugs below.
+**The corpus requirement is type correctness.** Every valid input and its printed SQL must parse through both APIs. Check every statement, including arrays, and the complete parse wrapper against the public MySQL guards. Use focused assertions for SQL meaning. No historical AST equality, baseline rewrites or downstream checks.
 
-## 1. Keep valid spaced hints on the fast path
+## 1. Separate target names from table references
 
-In [the shared reader](src/optimizer-hints.js), `openParen` consumes space before `(` only. Four readers immediately expect a token. A valid first hint disappears and triggers fallback. The same hint in the middle silently truncates the list. Peggy inlines this code and loses the same data.
+Start with [delete-forms.spec.ts](test/types/mysql/delete-forms.spec.ts). Confirm new cases with a local MySQL 8.4 instance using the [runbook](FAST_PARSER.md#mysql-84). Follow the [MySQL 8.4 DELETE syntax](https://dev.mysql.com/doc/refman/8.4/en/delete.html). Fix [delete_stmt](pegjs/mysql.pegjs) and check [native DELETE](src/mysql-fast/delete.ts) for the same behavior.
 
-- Make `openParen` skip space, tab, LF and CR after successfully consuming `(`, once, within the bounded comment. Remove only redundant skips. Preserve required separators, literal whitespace, quoting, numeric checks, valid-prefix recovery and the first closing delimiter. Keep one decoder. No whole-query search, per-token check, copying or new work on plain SQL.
-- Add the [explicit cases](BENCH_TODO_STATUS.md#hint-regressions) to [structured-hints.spec.ts](test/types/mysql/structured-hints.spec.ts) before fixing the reader. Check MySQL 8.4 and immediate warnings in a scratch database. Distinguish syntax from name resolution and whether the optimizer applies a hint. Record the evidence for ambiguous cases.
-- Only the first `/*+ ... */` immediately following a statement or query-block SELECT, INSERT, REPLACE, UPDATE or DELETE, separated by whitespace alone, is eligible. Each nested SELECT has its own window. An intervening token or ordinary, line or version comment closes it. Ignore extra and misplaced terminated hints completely, including malformed bodies. EXPLAIN itself, FOR UPDATE and ON DUPLICATE KEY UPDATE open no window. Preserve unterminated-comment errors.
-- Every valid hinted twin of a native query must stay native, including AST-only SELECTs. Keep hint order and owners through genuine fallbacks and sqlify. No second parse or hint-induced restart. Keep the existing CTE, UNION, DML, location, parameter and DELETE regressions.
+| Form | Allowed after DELETE and its modifiers | Key restriction |
+| --- | --- | --- |
+| Single | FROM table, optional alias, partition, WHERE, ORDER BY, LIMIT | One named table. No derived table as target. |
+| Explicit targets | target list FROM table references, optional WHERE | No statement-level USING, ORDER BY or LIMIT. |
+| USING | FROM target list USING table references, optional WHERE | No ORDER BY or LIMIT even with one target. |
 
-## 2. Fix quoted partitions without widening the AST
+- Use a dedicated nonempty target-name list in each multi-table form. Accept an optional `.*` on each name independently, including aliases. Preserve names, order and qualifiers. Never turn the suffix into a column or confuse a target with a source. Canonical printing may omit the suffix.
+- Keep full table references on the source side, including parenthesized joins, derived tables and join-level `USING (id)`. Preserve the valid single-table alias and PARTITION order. Do not change the generic join grammar to forbid invalid DELETE targets.
+- Reject the hybrid `DELETE a FROM a USING b`, unquoted DUAL as a DELETE source in either list, and parenthesized target lists. Keep quoted identifiers and DUAL inside a SELECT subquery valid. A malformed target must raise a syntax error before iteration. The current `t.forEach` can receive a group object.
+- Preserve existing hint ownership directly after DELETE, parameters, locations, CTEs and the native route for existing fast statements. No broad lexer or optimizer-hint changes. Check [deleteToSQL](src/delete.js) and make the smallest necessary printer changes. Preserve the source form, target identity and joins through reparse without mutating the AST.
 
-```sql
-INSERT INTO t PARTITION (p0) VALUES (1);
-INSERT INTO `t` PARTITION(`p0`) VALUES (1);
-```
+## 2. Make the three DELETE shapes disjoint
 
-The second form is the formatter's output. It produces an `expr_list` of column references where the first gives `partition: ["p0"]`. This breaks both public guards and adds a spurious column. Stable printed SQL concealed 14 failures per API.
+Update [mysql.d.ts](types/mysql.d.ts), regenerate guards and run [strict-types.check.ts](test/types/mysql/strict-types.check.ts). Model meaningful output. Fix invalid SQL acceptance in the parser before changing the types.
 
-- In [mysql.pegjs](pegjs/mysql.pegjs) fix `insert_partition` for INSERT, REPLACE and LOAD DATA. Reuse the identifier-list logic in `table_partition` or its equivalent. Decode quoted and unquoted names to strings in source order. Remove the permissive `value_item` escape for this production. Preserve the absent-clause result. Keep identifier quoting in sqlify.
-- Test the [partition cases](BENCH_TODO_STATUS.md#partition-regressions) on both APIs and builds. Keep the public string-array contract. Reject a mutated expression-list partition through both guards. Do not relax the guards to fit a bad parse.
-- In [roundtrip.mjs](bench/roundtrip.mjs) check both APIs before and after printing. Reuse the guard logic in [corpus-types.mts](bench/corpus-types.mts). Keep stable second printing as an additional check. Exit nonzero with fixture ID, API, pass, failing field and SQL. Run with the tsx loader for TypeScript guards.
+- Preserve the existing representation. One implicit target has `addition: true`, also used for one target with USING. Explicit pre-FROM targets omit that flag and have `using: null`. Multiple targets before USING have `table: null`, target names in `from` and a required source in `using`. Syntax restrictions depend on the SQL form, even when two forms share a target shape.
+- Require nonempty lists where present. Preserve source group objects. Explicit targets must exclude `addition`, including false. Keep this refinement local to DELETE. Verify each real output matches exactly one variant. Reject invalid mutations through `isDelete`, `isAST` and `isTableColumnAst`.
+- Verify generated behavior for both the first and later elements. The installed ts-auto-guard tuple generator checks positions individually. Test two and three targets as well as a corrupt second one before relying on a rest tuple. No hand-edited guards, casts, broad catch-all types, skipped tests or changes to installed dependencies.
 
-## 3. Close the remaining verification gaps
+## 3. Verify and report
 
-- Keep sqlify read-only. [columnToSQL](src/column.js) writes `expr.isDual` and [assignToSQL](src/assign.js) writes `left.keyword` even when undefined. Pass formatting context or use a local shallow copy only where necessary. Preserve output across dialects. Test frozen inputs and repeated printing. In the round-trip and placement checks, compare each input AST with a structured clone using strict deep equality after each print. JSON hides new undefined keys. Remove the `preexistingMutation` exemption.
-- In [optimizer-hints.d.ts](src/optimizer-hints.d.ts), alias the public `OptimizerHint`, `OptimizerHintTable` and `OptimizerHintValue` types via type-only imports where needed. Eliminate the duplicate broad `name: string` union. In [strict-types.check.ts](test/types/mysql/strict-types.check.ts) prove the non-null reader element and public hint are mutually assignable and narrow correctly. Reject a wrong strategy, a missing required field and legacy raw args. Keep the shared JS reader self-contained.
-- Give the package-local ESLint config the ES2020 globals matching its parser version. Confirm the isolated check in the runbook first. Keep `no-undef` enabled. No build bypasses or dependency changes.
-- Finish the [placement and timing checks](FAST_PARSER.md#placement-and-speed) and [installed-package checks](FAST_PARSER.md#installed-package). Report only measured results. Fix failures and rerun the affected checks before marking ready.
+Keep the failing examples and existing positive coverage. Add focused cases for qualified names, a three-target list, valid nested DUAL, quoted identifiers and any further fixes. Confirm the regular and standalone builds, strict checks, corpus, round trips, placements and routes. Record the actual counts and any unresolved failure. Leave merging to the maintainer.
