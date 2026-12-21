@@ -1610,6 +1610,13 @@ class BitWriter {
     if (this.count > 0) this.append(0, 8 - this.count);
     return this.at;
   }
+  padded(fill) {
+    if (this.count === 0) return this.at;
+    const low = 8 - this.count;
+    ensure(this.at + 1);
+    scratch$1[this.at] = (this.pending & (1 << this.count) - 1) << low | (fill ? (1 << low) - 1 : 0);
+    return this.at + 1;
+  }
 }
 const unitScratch = new Uint8Array(256);
 const secondaryScratch = new Uint8Array(256);
@@ -1669,6 +1676,39 @@ function fillCompact(value, info) {
   }
   if (info.levels === 3) writeTertiary(count, info, writer);
   return writer.finish();
+}
+function likeBounds(value, info) {
+  const count = decodeString(value);
+  const writer = new BitWriter();
+  writer.append(1, 1);
+  writeUnits(count, info, 1, writer);
+  const low = scratch$1.slice(0, writer.padded(0));
+  const high = scratch$1.slice(0, writer.padded(1));
+  return [low, high];
+}
+function selectLikePrefix(collation) {
+  switch (collation) {
+    case "ascii_bin":
+    case "ascii_general_ci":
+    case "utf8mb4_0900_bin": {
+      const select = selectWeightString(collation);
+      return (prefixText) => {
+        const body = select(prefixText).slice(0, -1);
+        return [body.length > 0 ? body : Uint8Array.of(STRING_END), body];
+      };
+    }
+    case "utf8mb4_0900_ai_ci":
+    case "utf8mb4_0900_as_ci":
+    case "utf8mb4_0900_as_cs": {
+      const info = getCollation(collation);
+      if (info.kind !== "multi-level") {
+        throw new Error("scalar-code collations do not use weight tables");
+      }
+      return (prefixText) => likeBounds(prefixText, info);
+    }
+    default:
+      throw new Error("unsupported");
+  }
 }
 const STRING_END = 1;
 const SCALAR_BASE = 2;
@@ -1735,9 +1775,7 @@ function createBtreeEncoder(plan) {
   }
   const arity = plan.columns.length;
   const maxBytes = plan.maxBytes;
-  const writers = plan.columns.map(
-    (column, position) => makeWriter(column, position)
-  );
+  const writers = createBtreeWriters(plan);
   if (plan.columns.every(isDirect)) {
     if (arity === 1) {
       const write = writers[0];
@@ -1768,6 +1806,9 @@ function createBtreeEncoder(plan) {
     workspace.copy(out, 0, 0, at);
     return ["ALL", out];
   };
+}
+function createBtreeWriters(plan) {
+  return plan.columns.map((column, position) => makeWriter(column, position));
 }
 function isDirect(column) {
   return !column.nullable && column.kind !== "char" && column.kind !== "binary";
@@ -1978,6 +2019,80 @@ function writeOrderedDouble(buf, at, value) {
     buf.writeUInt32BE((hi | SIGN_BIT) >>> 0, at);
     buf.writeUInt32BE(lo, at + 4);
   }
+}
+
+const MAX_ORDINAL = 4294967295;
+function createBtreeScanner$1(plan) {
+  if (plan.tupleBytes > MAX_BTREE_TUPLE_BYTES) {
+    throw new RangeError(
+      `BTREE tuple exceeds ${String(MAX_BTREE_TUPLE_BYTES)} bytes`
+    );
+  }
+  const writers = createBtreeWriters(plan);
+  const arity = plan.columns.length;
+  const maxBytes = plan.maxBytes;
+  const workspace = Buffer.allocUnsafe(maxBytes);
+  const likeSelectors = plan.columns.map(
+    (column) => column.collation === void 0 ? void 0 : selectLikePrefix(column.collation)
+  );
+  function encode(values) {
+    let at = 0;
+    for (let i = 0; i < values.length; i++) {
+      at = writers[i](workspace, at, values[i]);
+    }
+    return at;
+  }
+  function lowerBound(bound) {
+    const n = encode(bound.values);
+    if (bound.inclusive) {
+      if (n === 0) return Buffer.from([0]);
+      return Buffer.from(workspace.subarray(0, n));
+    }
+    let j = n - 1;
+    while (j >= 0 && workspace[j] === 255) j--;
+    if (j < 0) return null;
+    const out = Buffer.from(workspace.subarray(0, j + 1));
+    out[j] = out[j] + 1;
+    return out;
+  }
+  function upperBound(bound, snapshotTxId) {
+    const n = encode(bound.values);
+    if (bound.inclusive) {
+      if (snapshotTxId !== void 0 && bound.values.length === arity) {
+        const end = writeIndexTxId(workspace, n, snapshotTxId, MAX_ORDINAL);
+        return Buffer.from(workspace.subarray(0, end));
+      }
+      workspace.fill(255, n, maxBytes);
+      return Buffer.from(workspace);
+    }
+    if (n === 0) return null;
+    if (workspace[n - 1] === 0) {
+      if (n === 1) return null;
+      return Buffer.from(workspace.subarray(0, n - 1));
+    }
+    workspace[n - 1] = workspace[n - 1] - 1;
+    workspace.fill(255, n, maxBytes);
+    return Buffer.from(workspace);
+  }
+  return {
+    range(lower, upper, snapshotTxId) {
+      const low = lowerBound(lower);
+      if (low === null) return null;
+      const high = upperBound(upper, snapshotTxId);
+      if (high === null) return null;
+      return Buffer.compare(low, high) > 0 ? null : { low, high };
+    },
+    like(leading, prefixText) {
+      const select = likeSelectors[leading.length];
+      const n = encode(leading);
+      const prefix = Buffer.from(workspace.subarray(0, n));
+      const [lo, hi] = select(prefixText);
+      const high = Buffer.alloc(maxBytes, 255);
+      prefix.copy(high, 0);
+      Buffer.from(hi).copy(high, n);
+      return { low: Buffer.concat([prefix, lo]), high };
+    }
+  };
 }
 
 const CANONICAL_0900_DEPTH_1_BASE64 = [
@@ -2543,10 +2658,14 @@ const STORAGE_VERSION = 2;
 function getMaxIndexBytes(spec) {
   return planIndex(spec).maxBytes;
 }
+function createBtreeScanner(spec) {
+  const plan = planIndex(spec);
+  return createBtreeScanner$1(plan);
+}
 function createIndexEncoder(spec) {
   const plan = planIndex(spec);
   const encoder = plan.indexType === "BTREE" ? createBtreeEncoder(plan) : createHashEncoder(plan);
   return encoder;
 }
 
-export { COLLATION_NAMES, STORAGE_VERSION, canonicalString, createIndexEncoder, getCanonicalBytes, getMaxIndexBytes, getWeightStringBytes, weightString };
+export { COLLATION_NAMES, INDEX_TX_ID_BYTES, STORAGE_VERSION, canonicalString, createBtreeScanner, createIndexEncoder, getCanonicalBytes, getMaxIndexBytes, getWeightStringBytes, weightString };

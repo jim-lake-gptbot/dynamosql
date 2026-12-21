@@ -3,10 +3,17 @@ import { MysqlType } from 'node-sql-parser/build/mysql';
 declare const COLLATION_NAMES: readonly ["ascii_bin", "ascii_general_ci", "utf8mb4_0900_bin", "utf8mb4_0900_ai_ci", "utf8mb4_0900_as_ci", "utf8mb4_0900_as_cs"];
 type CollationName = (typeof COLLATION_NAMES)[number];
 
+interface KeyRange {
+    readonly low: Buffer;
+    readonly high: Buffer;
+}
+
 declare function canonicalString(value: string, collation: CollationName): string;
 
 declare function getWeightStringBytes(collation: CollationName, length: number): number;
 declare function getCanonicalBytes(collation: CollationName, length: number): number;
+
+declare const INDEX_TX_ID_BYTES = 12;
 
 declare function weightString(value: string, collation: CollationName): Uint8Array;
 
@@ -94,7 +101,21 @@ type IndexEncoder<S extends IndexSpec> = S extends BtreeIndexSpec ? BtreeEncoder
     readonly unique: false;
 } ? NonUniqueHashEncoder<S['columns']> : UniqueHashEncoder<S['columns']> | NonUniqueHashEncoder<S['columns']>;
 declare function getMaxIndexBytes(spec: IndexSpec): number;
+type Leading<T extends readonly unknown[]> = T extends readonly [
+    ...infer Init,
+    unknown
+] ? T | Leading<Init> : T;
+type IndexPrefix<C extends Columns> = Leading<ColumnValues<C>>;
+interface ScanBound<C extends Columns> {
+    readonly values: IndexPrefix<C>;
+    readonly inclusive: boolean;
+}
+interface BtreeScanner<C extends Columns> {
+    range: (lower: ScanBound<C>, upper: ScanBound<C>, snapshotTxId?: number | bigint) => KeyRange | null;
+    like: (leading: IndexPrefix<C>, prefixText: string) => KeyRange;
+}
+declare function createBtreeScanner<const S extends BtreeIndexSpec>(spec: S): BtreeScanner<S['columns']>;
 declare function createIndexEncoder<const S extends IndexSpec>(spec: S): IndexEncoder<S>;
 
-export { COLLATION_NAMES, STORAGE_VERSION, canonicalString, createIndexEncoder, getCanonicalBytes, getMaxIndexBytes, getWeightStringBytes, weightString };
-export type { BtreeIndexSpec, CollationName, EncodedPrimaryKey, HashIndexSpec, IndexColumn, IndexSpec };
+export { COLLATION_NAMES, INDEX_TX_ID_BYTES, STORAGE_VERSION, canonicalString, createBtreeScanner, createIndexEncoder, getCanonicalBytes, getMaxIndexBytes, getWeightStringBytes, weightString };
+export type { BtreeIndexSpec, BtreeScanner, CollationName, EncodedPrimaryKey, HashIndexSpec, IndexColumn, IndexPrefix, IndexSpec, KeyRange, ScanBound };
