@@ -1,5 +1,7 @@
 import { zstdDecompressSync } from 'node:zlib';
 
+import { INDEX_TX_ID_BYTES } from '@dynamosql/mvcc-index-encode';
+
 import { SQLError } from '@/error';
 import { isColumnRef } from '@/lib/helpers/ast_helper';
 import { countReads, tableIoFor } from '@/lib/perf';
@@ -14,6 +16,7 @@ import { ROW_KEY } from '../index';
 import { findTable, primaryColumnsOf, toTableInfo } from './catalog';
 import { ExpressionNames } from './helpers/expression';
 import { pushdownFilter } from './helpers/pushdown';
+import { fullBtreeRange, planBtreeRange } from './helpers/range_plan';
 import { leaseLive, startLease } from './reader_lease';
 import {
   cachedSnapshot,
@@ -44,10 +47,16 @@ import type {
   CellRow,
   CellValue,
   FromJoin,
+  OrderBySpec,
   RowListParams,
   RowListResult,
 } from '../index';
-import type { MvccContext, Snapshot } from './storage';
+import type {
+  MvccContext,
+  SecondaryEncoder,
+  Snapshot,
+  TableEncoders,
+} from './storage';
 import type { KeyLiteral } from './write';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import type { ColumnDef, TableDef } from '@dynamodb/mvcc-types';
@@ -75,7 +84,7 @@ export async function getRowList(
     !transaction.readOnly &&
     params.list.some((from) => params.rowKeyFroms?.has(from) === true);
   if (transaction === null || (transaction.autoCommit && !pinsAutocommit)) {
-    return openRowList(params, undefined);
+    return openRowList(params, undefined, undefined);
   }
   const ctx: MvccContext = {
     dynamodb: params.dynamodb,
@@ -110,7 +119,7 @@ export async function getRowList(
     launch = state.tx?.view ?? (await state.ready);
   }
   const lease = state.lease;
-  const result = await openRowList(params, launch);
+  const result = await openRowList(params, launch, undefined);
   if (leased === undefined) {
     return result;
   }
@@ -138,9 +147,9 @@ export async function getRowList(
           if (pinned) {
             throw new SQLError('ER_LOCK_DEADLOCK');
           }
-          const next = (await openRowList(params, snapshot)).sourceMap.get(
-            from
-          );
+          const next = (
+            await openRowList(params, snapshot, result.promises)
+          ).sourceMap.get(from);
           if (next === undefined) {
             throw new Error(SCHEMA_CHANGED_MESSAGE);
           }
@@ -170,8 +179,9 @@ export async function getRowList(
 
 async function openRowList(
   params: RowListParams,
-  pinned: Snapshot | undefined
-): Promise<RowListResult> {
+  pinned: Snapshot | undefined,
+  promised: Map<FromJoin, OrderPromise> | undefined
+): Promise<RowListResult & { promises: Map<FromJoin, OrderPromise> }> {
   const ctx: MvccContext = {
     dynamodb: params.dynamodb,
     session: params.session,
@@ -210,6 +220,8 @@ async function openRowList(
   snapshot.catch(() => undefined);
   const sourceMap: RowListResult['sourceMap'] = new Map();
   const tableInfoMap: RowListResult['tableInfoMap'] = new Map();
+  const orderMap: RowListResult['orderMap'] = new Map();
+  const promises = new Map<FromJoin, OrderPromise>();
   for (const from of params.list) {
     const def = findTable(launch.catalog, from.db ?? '', from.table);
     if (def === undefined) {
@@ -241,6 +253,44 @@ async function openRowList(
             )),
       };
     }
+    const requested =
+      params.requestAll.get(from) === true
+        ? undefined
+        : params.requestSets.get(from);
+    const orderSpec = params.orderBy?.get(from);
+    const encoders = tableEncoders.get(def);
+    if (encoders === undefined) {
+      throw new Error(`mvcc table ${def.name} has no loaded index encoders`);
+    }
+    const choice = chooseReadPlan({
+      def,
+      encoders,
+      equalities,
+      pushdown,
+      timeZone: params.session.timeZone,
+      snapshotTx: launch.ownTx ?? launch.highest,
+      requested,
+      orderSpec,
+    });
+    const promise: OrderPromise | undefined =
+      promised !== undefined
+        ? promised.get(from)
+        : choice.kind === 'stream' && choice.ordered !== undefined
+          ? {
+              indexUuid: choice.encoder.index.index_uuid,
+              forward: choice.forward,
+            }
+          : undefined;
+    if (promise !== undefined) {
+      promises.set(from, promise);
+    }
+    if (
+      promised === undefined &&
+      promise !== undefined &&
+      orderSpec !== undefined
+    ) {
+      orderMap.set(from, orderSpec);
+    }
     sourceMap.set(
       from,
       countReads(
@@ -254,9 +304,9 @@ async function openRowList(
           pinned !== undefined,
           params.rowKeyFroms?.has(from) === true,
           pushdown,
-          params.requestAll.get(from) === true
-            ? undefined
-            : params.requestSets.get(from)
+          requested,
+          orderSpec,
+          promise
         ),
         tableIoFor(
           from.db ?? params.session.getCurrentDatabase(),
@@ -266,7 +316,7 @@ async function openRowList(
       )
     );
   }
-  return { sourceMap, tableInfoMap, orderMap: new Map() };
+  return { sourceMap, tableInfoMap, orderMap, promises };
 }
 
 function collectEqualities(
@@ -331,13 +381,282 @@ async function collectItems(
 
 type ReadPlan =
   | { kind: 'rows'; rows: CellRow[] }
-  | { kind: 'scan'; pages: AsyncIterator<ItemRecord[]> };
+  | { kind: 'scan'; pages: AsyncIterator<ItemRecord[]> }
+  | { kind: 'stream'; batches: AsyncIterable<CellRow[]> };
 
 interface Pushdown {
   from: FromJoin;
   where: RowListParams['where'];
   columnRefMap: RowListParams['columnRefMap'];
   clean: (snapshot: Snapshot) => boolean;
+}
+
+interface OrderPromise {
+  indexUuid: string;
+  forward: boolean;
+}
+
+type BtreeEncoder = SecondaryEncoder & { indexType: 'BTREE' };
+type OrderDirection = 'ASC' | 'DESC';
+
+interface StreamChoice {
+  kind: 'stream';
+  encoder: BtreeEncoder;
+  range: { low: Buffer; high: Buffer };
+  covering: boolean;
+  ordered: OrderDirection | undefined;
+  forward: boolean;
+}
+
+type ReadChoice =
+  | { kind: 'empty' }
+  | { kind: 'primary'; lookup: ReturnType<typeof declaredDataKey> }
+  | {
+      kind: 'equality';
+      encoder: SecondaryEncoder;
+      values: ReturnType<typeof encoderValues>;
+    }
+  | StreamChoice
+  | { kind: 'scan' };
+
+interface RangeCandidate {
+  choice: StreamChoice;
+  equalityColumns: number;
+  rangeColumn: boolean;
+}
+
+interface ChooseInput {
+  def: TableDef;
+  encoders: TableEncoders;
+  equalities: Map<string, KeyLiteral>;
+  pushdown: Pushdown | undefined;
+  timeZone: string;
+  snapshotTx: number;
+  requested: Set<string> | undefined;
+  orderSpec: OrderBySpec | undefined;
+}
+
+function indexTxIdOf(entry: ItemRecord, table: string): Buffer {
+  const bytes = entry.INDEX_TX_ID?.B;
+  if (bytes === undefined) {
+    throw new Error(`mvcc ${table} entry is missing INDEX_TX_ID`);
+  }
+  return Buffer.from(bytes);
+}
+
+function targetOf(
+  entry: ItemRecord,
+  keyName: string,
+  table: string
+): AttributeValue {
+  const target = entry[keyName];
+  if (target === undefined) {
+    throw new Error(`mvcc ${table} entry is missing ${keyName}`);
+  }
+  return target;
+}
+
+function orderOf(
+  encoder: BtreeEncoder,
+  spec: OrderBySpec | undefined,
+  equalityColumns: number
+): OrderDirection | undefined {
+  const [first] = spec ?? [];
+  if (
+    spec === undefined ||
+    first === undefined ||
+    spec.some((item) => item.direction !== first.direction)
+  ) {
+    return undefined;
+  }
+  const rest = encoder.columns.slice(equalityColumns);
+  const matches =
+    spec.length <= rest.length &&
+    spec.every(
+      (item, i) =>
+        rest[i]?.column_name.toLowerCase() === item.column.toLowerCase()
+    );
+  return matches ? first.direction : undefined;
+}
+
+function rankRanges(a: RangeCandidate, b: RangeCandidate): number {
+  const scoreA = 2 * a.equalityColumns + Number(a.rangeColumn);
+  const scoreB = 2 * b.equalityColumns + Number(b.rangeColumn);
+  return (
+    scoreB - scoreA ||
+    Number(b.choice.covering) - Number(a.choice.covering) ||
+    Number(b.choice.ordered !== undefined) -
+      Number(a.choice.ordered !== undefined)
+  );
+}
+
+function chooseReadPlan(input: ChooseInput): ReadChoice {
+  const {
+    def,
+    encoders,
+    equalities,
+    pushdown,
+    timeZone,
+    snapshotTx,
+    requested,
+    orderSpec,
+  } = input;
+  const primaryColumns = primaryColumnsOf(def);
+  const primaryItem =
+    primaryColumns.length > 0
+      ? exactKeyItem(def, primaryColumns, equalities, timeZone)
+      : undefined;
+  if (primaryItem !== undefined) {
+    const lookup = declaredDataKey(encoders, primaryItem);
+    return isEmptyKey(lookup.attr)
+      ? { kind: 'empty' }
+      : { kind: 'primary', lookup };
+  }
+  const wanted =
+    requested === undefined
+      ? undefined
+      : new Set([...requested].map((name) => name.toLowerCase()));
+  const primaryNames = primaryColumns.map((column) =>
+    column.column_name.toLowerCase()
+  );
+  const btrees = encoders.secondary.filter(
+    (encoder): encoder is BtreeEncoder => encoder.indexType === 'BTREE'
+  );
+
+  function covers(encoder: BtreeEncoder): boolean {
+    if (wanted === undefined) {
+      return false;
+    }
+    const indexNames = encoder.columns.map((column) =>
+      column.column_name.toLowerCase()
+    );
+    return [...wanted].every(
+      (name) => indexNames.includes(name) || primaryNames.includes(name)
+    );
+  }
+
+  function equalityChoice(encoder: SecondaryEncoder): ReadChoice | undefined {
+    const item = exactKeyItem(def, encoder.columns, equalities, timeZone);
+    if (item === undefined) {
+      return undefined;
+    }
+    const values = encoderValues(encoder.columns, item);
+    if (encoder.indexType === 'BTREE') {
+      return { kind: 'equality', encoder, values };
+    }
+    const [hashKey] = encoder.encode(
+      values,
+      snapshotTx,
+      MAX_CHANGE_ORDINAL,
+      NO_NULL_PRIMARY_KEY
+    );
+    return isEmptyKey(keyAttr(encoder.key.type, hashKey))
+      ? undefined
+      : { kind: 'equality', encoder, values };
+  }
+
+  for (const encoder of encoders.secondary.filter(
+    (item) => item.index.unique
+  )) {
+    const choice = equalityChoice(encoder);
+    if (choice !== undefined) {
+      return choice;
+    }
+  }
+
+  const ranges: RangeCandidate[] = [];
+  if (pushdown !== undefined) {
+    for (const encoder of btrees) {
+      const plan = planBtreeRange({
+        def,
+        from: pushdown.from,
+        where: pushdown.where,
+        columnRefMap: pushdown.columnRefMap,
+        encoder,
+        timeZone,
+      });
+      if (plan === null) {
+        return { kind: 'empty' };
+      }
+      if (plan !== undefined) {
+        const range = { low: plan.low, high: plan.high };
+        ranges.push({
+          choice: streamChoice(
+            encoder,
+            range,
+            covers(encoder),
+            orderOf(encoder, orderSpec, plan.equalityColumns)
+          ),
+          equalityColumns: plan.equalityColumns,
+          rangeColumn: plan.rangeColumn,
+        });
+      }
+    }
+  }
+  const strong = ranges
+    .filter((candidate) => candidate.equalityColumns > 0)
+    .sort(rankRanges);
+  const weak = ranges
+    .filter((candidate) => candidate.equalityColumns === 0)
+    .sort(rankRanges);
+  const [strongBest] = strong;
+  if (strongBest !== undefined) {
+    return strongBest.choice;
+  }
+
+  for (const encoder of encoders.secondary.filter(
+    (item) => !item.index.unique
+  )) {
+    const choice = equalityChoice(encoder);
+    if (choice !== undefined) {
+      return choice;
+    }
+  }
+
+  const [weakBest] = weak;
+  if (weakBest !== undefined) {
+    return weakBest.choice;
+  }
+
+  const full = btrees
+    .filter((encoder) => covers(encoder))
+    .map((encoder) => ({
+      choice: streamChoice(
+        encoder,
+        fullBtreeRange(encoder),
+        true,
+        orderOf(encoder, orderSpec, 0)
+      ),
+      equalityColumns: 0,
+      rangeColumn: false,
+    }))
+    .sort(
+      (a, b) =>
+        Number(b.choice.ordered !== undefined) -
+          Number(a.choice.ordered !== undefined) ||
+        a.choice.encoder.columns.length - b.choice.encoder.columns.length
+    );
+  const [fullBest] = full;
+  if (fullBest !== undefined) {
+    return fullBest.choice;
+  }
+  return { kind: 'scan' };
+}
+
+function streamChoice(
+  encoder: BtreeEncoder,
+  range: { low: Buffer; high: Buffer },
+  covering: boolean,
+  ordered: OrderDirection | undefined
+): StreamChoice {
+  return {
+    kind: 'stream',
+    encoder,
+    range,
+    covering,
+    ordered,
+    forward: ordered !== 'DESC',
+  };
 }
 
 async function planRead(
@@ -348,7 +667,9 @@ async function planRead(
   equalities: Map<string, KeyLiteral>,
   keyed: boolean,
   pushdown: Pushdown | undefined,
-  requested: Set<string> | undefined
+  requested: Set<string> | undefined,
+  orderSpec: OrderBySpec | undefined,
+  promise: OrderPromise | undefined
 ): Promise<{
   def: TableDef;
   plan: ReadPlan;
@@ -365,6 +686,7 @@ async function planRead(
   const dataTable = `_${def.dynamodb_table}`;
   const keyName = encoders.primary.key.name;
   const timeZone = ctx.session.timeZone;
+  const snapshotTx = snapshot.ownTx ?? snapshot.highest;
   const wanted =
     requested === undefined
       ? undefined
@@ -380,20 +702,36 @@ async function planRead(
       ? undefined
       : names.projection(['TX_ID', 'DELETED', keyName, ...requestedAttrs]);
   }
-  const primaryColumns = primaryColumnsOf(def);
-  const primaryItem =
-    primaryColumns.length > 0
-      ? exactKeyItem(def, primaryColumns, equalities, timeZone)
-      : undefined;
-  if (primaryItem !== undefined) {
-    const lookup = declaredDataKey(encoders, primaryItem);
-    if (isEmptyKey(lookup.attr)) {
-      return { def, plan: { kind: 'rows', rows: [] } };
-    }
+
+  const choice = chooseReadPlan({
+    def,
+    encoders,
+    equalities,
+    pushdown,
+    timeZone,
+    snapshotTx,
+    requested,
+    orderSpec,
+  });
+  if (
+    promise !== undefined &&
+    (choice.kind !== 'stream' ||
+      choice.encoder.index.index_uuid !== promise.indexUuid ||
+      choice.forward !== promise.forward)
+  ) {
+    throw new Error(SCHEMA_CHANGED_MESSAGE);
+  }
+
+  if (choice.kind === 'empty') {
+    return { def, plan: { kind: 'rows', rows: [] } };
+  }
+
+  if (choice.kind === 'primary') {
+    const { lookup } = choice;
     const names = new ExpressionNames();
     const version = await firstVisibleVersion(ctx, snapshot, {
       table: dataTable,
-      keyCondition: `${names.name(lookup.name)} = ${names.value(lookup.attr)} AND ${names.name('TX_ID')} <= ${names.num(snapshot.ownTx ?? snapshot.highest)}`,
+      keyCondition: `${names.name(lookup.name)} = ${names.value(lookup.attr)} AND ${names.name('TX_ID')} <= ${names.num(snapshotTx)}`,
       projection: projectionFor(names),
       names: names.names,
       values: names.values,
@@ -404,15 +742,140 @@ async function planRead(
         : [decodeRow(def, version, keyed ? lookup.attr : undefined)];
     return { def, plan: { kind: 'rows', rows } };
   }
-  const ranked = [...encoders.secondary].sort(
-    (a, b) => Number(b.index.unique) - Number(a.index.unique)
-  );
-  for (const encoder of ranked) {
-    const item = exactKeyItem(def, encoder.columns, equalities, timeZone);
-    if (item === undefined) {
-      continue;
-    }
-    const values = encoderValues(encoder.columns, item);
+
+  if (choice.kind === 'stream') {
+    const { encoder, range, covering, forward } = choice;
+    const indexTable = `_${encoder.index.dynamodb_table}`;
+    const batches = (async function* (): AsyncGenerator<CellRow[]> {
+      const indexNames = new ExpressionNames();
+      const keyCondition = `${indexNames.name('INDEX_PARTITION')} = ${indexNames.str('ALL')} AND ${indexNames.name('INDEX_TX_ID')} BETWEEN ${indexNames.value({ B: range.low })} AND ${indexNames.value({ B: range.high })}`;
+      const projection = indexNames.projection([
+        'INDEX_TX_ID',
+        'TX_ID',
+        'DELETED',
+        keyName,
+        ...(covering ? (requestedAttrs ?? []) : []),
+      ]);
+      const pages = ctx.dynamodb.queryIter({
+        table: indexTable,
+        keyCondition,
+        projection,
+        names: indexNames.names,
+        values: indexNames.values,
+        forward,
+        consistent: true,
+        limit: SCAN_PAGE_SIZE,
+        signal: ctx.signal,
+      });
+
+      async function materialize(
+        table: TableDef,
+        list: ItemRecord[]
+      ): Promise<CellRow[]> {
+        if (covering) {
+          return list.map((entry) =>
+            decodeRow(table, entry, keyed ? entry[keyName] : undefined)
+          );
+        }
+        const versions = await parallelLimit(
+          list,
+          ROW_READ_CONCURRENCY,
+          async (entry) => {
+            const names = new ExpressionNames();
+            return firstVisibleVersion(ctx, snapshot, {
+              table: dataTable,
+              keyCondition: `${names.name(keyName)} = ${names.value(targetOf(entry, keyName, indexTable))} AND ${names.name('TX_ID')} <= ${names.num(snapshotTx)}`,
+              projection: projectionFor(names),
+              names: names.names,
+              values: names.values,
+            });
+          },
+          ctx.signal
+        );
+        return versions
+          .filter(
+            (version): version is ItemRecord =>
+              version !== undefined && version.DELETED?.BOOL !== true
+          )
+          .map((version) =>
+            decodeRow(table, version, keyed ? version[keyName] : undefined)
+          );
+      }
+
+      let tuple: string | undefined;
+      let group: ItemRecord[] = [];
+      let live: ItemRecord[] = [];
+      async function takeLive(): Promise<void> {
+        const sorted = group.sort((a, b) =>
+          Buffer.compare(
+            indexTxIdOf(b, indexTable).subarray(-INDEX_TX_ID_BYTES),
+            indexTxIdOf(a, indexTable).subarray(-INDEX_TX_ID_BYTES)
+          )
+        );
+        group = [];
+        const seen = new Set<string>();
+        for (const entry of sorted) {
+          const identity = keyText(targetOf(entry, keyName, indexTable));
+          if (seen.has(identity)) {
+            continue;
+          }
+          if (
+            !(await isVisible(
+              ctx,
+              snapshot,
+              readAttr(entry, indexTable, 'TX_ID', 'N')
+            ))
+          ) {
+            continue;
+          }
+          seen.add(identity);
+          if (entry.DELETED?.BOOL !== true) {
+            live.push(entry);
+          }
+        }
+      }
+
+      try {
+        for (
+          let page = await pages.next();
+          page.done !== true;
+          page = await pages.next()
+        ) {
+          ctx.signal.throwIfAborted();
+          for (const entry of page.value) {
+            const current = keyText({
+              B: indexTxIdOf(entry, indexTable).subarray(0, -INDEX_TX_ID_BYTES),
+            });
+            if (current !== tuple) {
+              await takeLive();
+              tuple = current;
+              if (live.length >= BATCH_SIZE) {
+                const rows = await materialize(def, live);
+                live = [];
+                if (rows.length > 0) {
+                  yield rows;
+                }
+              }
+            }
+            group.push(entry);
+          }
+        }
+        await takeLive();
+        if (live.length > 0) {
+          const rows = await materialize(def, live);
+          if (rows.length > 0) {
+            yield rows;
+          }
+        }
+      } finally {
+        await pages.return?.();
+      }
+    })();
+    return { def, plan: { kind: 'stream', batches } };
+  }
+
+  if (choice.kind === 'equality') {
+    const { encoder, values } = choice;
     const indexTable = `_${encoder.index.dynamodb_table}`;
     let entries: ItemRecord[];
     if (encoder.indexType === 'BTREE') {
@@ -420,7 +883,7 @@ async function planRead(
       entries = await collectItems(
         ctx.dynamodb.queryIter({
           table: indexTable,
-          keyCondition: `${names.name('INDEX_PARTITION')} = ${names.str('ALL')} AND ${names.name('INDEX_TX_ID')} BETWEEN ${names.value({ B: encoder.encode(values, 0, 0)[1] })} AND ${names.value({ B: encoder.encode(values, snapshot.ownTx ?? snapshot.highest, MAX_CHANGE_ORDINAL)[1] })}`,
+          keyCondition: `${names.name('INDEX_PARTITION')} = ${names.str('ALL')} AND ${names.name('INDEX_TX_ID')} BETWEEN ${names.value({ B: encoder.encode(values, 0, 0)[1] })} AND ${names.value({ B: encoder.encode(values, snapshotTx, MAX_CHANGE_ORDINAL)[1] })}`,
           names: names.names,
           values: names.values,
           forward: false,
@@ -431,14 +894,11 @@ async function planRead(
     } else {
       const [hashKey, upper] = encoder.encode(
         values,
-        snapshot.ownTx ?? snapshot.highest,
+        snapshotTx,
         MAX_CHANGE_ORDINAL,
         NO_NULL_PRIMARY_KEY
       );
       const partition = keyAttr(encoder.key.type, hashKey);
-      if (isEmptyKey(partition)) {
-        continue;
-      }
       const names = new ExpressionNames();
       const partitionName = names.name(encoder.key.name);
       const partitionValue = names.value(partition);
@@ -446,7 +906,7 @@ async function planRead(
         ctx.dynamodb.queryIter({
           table: indexTable,
           keyCondition: encoder.unique
-            ? `${partitionName} = ${partitionValue} AND ${names.name('TX_ID')} <= ${names.num(snapshot.ownTx ?? snapshot.highest)}`
+            ? `${partitionName} = ${partitionValue} AND ${names.name('TX_ID')} <= ${names.num(snapshotTx)}`
             : `${partitionName} = ${partitionValue} AND ${names.name('INDEX_TX_ID')} <= ${names.value(typeof upper === 'object' ? { B: upper } : { N: String(upper) })}`,
           names: names.names,
           values: names.values,
@@ -459,10 +919,7 @@ async function planRead(
     const resolved = new Set<string>();
     const targets: AttributeValue[] = [];
     for (const entry of entries) {
-      const target = entry[keyName];
-      if (target === undefined) {
-        throw new Error(`mvcc ${indexTable} entry is missing ${keyName}`);
-      }
+      const target = targetOf(entry, keyName, indexTable);
       const identity = keyText(target);
       if (
         resolved.has(identity) ||
@@ -486,7 +943,7 @@ async function planRead(
         const names = new ExpressionNames();
         return firstVisibleVersion(ctx, snapshot, {
           table: dataTable,
-          keyCondition: `${names.name(keyName)} = ${names.value(target)} AND ${names.name('TX_ID')} <= ${names.num(snapshot.ownTx ?? snapshot.highest)}`,
+          keyCondition: `${names.name(keyName)} = ${names.value(target)} AND ${names.name('TX_ID')} <= ${names.num(snapshotTx)}`,
           projection: projectionFor(names),
           names: names.names,
           values: names.values,
@@ -504,8 +961,9 @@ async function planRead(
       );
     return { def, plan: { kind: 'rows', rows } };
   }
+
   const scanNames = new ExpressionNames();
-  const snapshotCond = `${scanNames.name('TX_ID')} <= ${scanNames.num(snapshot.ownTx ?? snapshot.highest)}`;
+  const snapshotCond = `${scanNames.name('TX_ID')} <= ${scanNames.num(snapshotTx)}`;
   let filter = snapshotCond;
   if (pushdown?.clean(snapshot) === true) {
     const pushed = pushdownFilter({
@@ -543,32 +1001,30 @@ async function* rowBatches(
   pinned: boolean,
   keyed: boolean,
   pushdown: Pushdown | undefined,
-  requested: Set<string> | undefined
+  requested: Set<string> | undefined,
+  orderSpec: OrderBySpec | undefined,
+  promise: OrderPromise | undefined
 ): AsyncIterable<CellRow[]> {
-  const speculative = planRead(
-    ctx,
-    from,
-    launchDef.table_uuid,
-    launch,
-    equalities,
-    keyed,
-    pushdown,
-    requested
-  );
+  function readAt(snapshot: Snapshot): ReturnType<typeof planRead> {
+    return planRead(
+      ctx,
+      from,
+      launchDef.table_uuid,
+      snapshot,
+      equalities,
+      keyed,
+      pushdown,
+      requested,
+      orderSpec,
+      promise
+    );
+  }
+  const speculative = readAt(launch);
   speculative.catch(() => undefined);
   let current = await fresh;
   let read = sameSnapshot(current, launch)
     ? await speculative
-    : await planRead(
-        ctx,
-        from,
-        launchDef.table_uuid,
-        current,
-        equalities,
-        keyed,
-        pushdown,
-        requested
-      );
+    : await readAt(current);
   for (let attempt = 1; !pinned && read.plan.kind === 'rows'; attempt++) {
     const after = await readSnapshot(ctx, true);
     if (after === undefined) {
@@ -582,16 +1038,7 @@ async function* rowBatches(
     }
     ctx.signal.throwIfAborted();
     current = after;
-    read = await planRead(
-      ctx,
-      from,
-      launchDef.table_uuid,
-      current,
-      equalities,
-      keyed,
-      pushdown,
-      requested
-    );
+    read = await readAt(current);
   }
   const { def, plan } = read;
   if (
@@ -606,58 +1053,62 @@ async function* rowBatches(
     }
     return;
   }
-  const encoders = tableEncoders.get(def);
-  if (encoders === undefined) {
-    throw new Error(`mvcc table ${def.name} has no loaded index encoders`);
-  }
-  const keyName = encoders.primary.key.name;
-  let batch: CellRow[] = [];
-  let group: ItemRecord[] = [];
-  let groupKey: string | undefined;
-
-  async function closeGroup(): Promise<void> {
-    const versions = group.sort(
-      (a, b) =>
-        readAttr(b, def.dynamodb_table, 'TX_ID', 'N') -
-        readAttr(a, def.dynamodb_table, 'TX_ID', 'N')
-    );
-    group = [];
-    for (const version of versions) {
-      const txId = readAttr(version, def.dynamodb_table, 'TX_ID', 'N');
-      if (!(await isVisible(ctx, current, txId))) {
-        continue;
-      }
-      if (version.DELETED?.BOOL !== true) {
-        batch.push(
-          decodeRow(def, version, keyed ? version[keyName] : undefined)
-        );
-      }
-      return;
+  if (plan.kind === 'stream') {
+    yield* plan.batches;
+  } else {
+    const encoders = tableEncoders.get(def);
+    if (encoders === undefined) {
+      throw new Error(`mvcc table ${def.name} has no loaded index encoders`);
     }
-  }
+    const keyName = encoders.primary.key.name;
+    let batch: CellRow[] = [];
+    let group: ItemRecord[] = [];
+    let groupKey: string | undefined;
 
-  for (
-    let page = read.first;
-    page !== undefined && page.done !== true;
-    page = await plan.pages.next()
-  ) {
-    ctx.signal.throwIfAborted();
-    for (const item of page.value) {
-      const key = keyText(item[keyName]);
-      if (key !== groupKey) {
-        await closeGroup();
-        groupKey = key;
+    async function closeGroup(): Promise<void> {
+      const versions = group.sort(
+        (a, b) =>
+          readAttr(b, def.dynamodb_table, 'TX_ID', 'N') -
+          readAttr(a, def.dynamodb_table, 'TX_ID', 'N')
+      );
+      group = [];
+      for (const version of versions) {
+        const txId = readAttr(version, def.dynamodb_table, 'TX_ID', 'N');
+        if (!(await isVisible(ctx, current, txId))) {
+          continue;
+        }
+        if (version.DELETED?.BOOL !== true) {
+          batch.push(
+            decodeRow(def, version, keyed ? version[keyName] : undefined)
+          );
+        }
+        return;
       }
-      group.push(item);
     }
-    if (batch.length >= BATCH_SIZE) {
+
+    for (
+      let page = read.first;
+      page !== undefined && page.done !== true;
+      page = await plan.pages.next()
+    ) {
+      ctx.signal.throwIfAborted();
+      for (const item of page.value) {
+        const key = keyText(item[keyName]);
+        if (key !== groupKey) {
+          await closeGroup();
+          groupKey = key;
+        }
+        group.push(item);
+      }
+      if (batch.length >= BATCH_SIZE) {
+        yield batch;
+        batch = [];
+      }
+    }
+    await closeGroup();
+    if (batch.length > 0) {
       yield batch;
-      batch = [];
     }
-  }
-  await closeGroup();
-  if (batch.length > 0) {
-    yield batch;
   }
   if (pinned) {
     return;

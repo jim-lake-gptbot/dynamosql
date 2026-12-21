@@ -68,7 +68,7 @@ function canonicalNumber(text: string): string | undefined {
   return digits === '0' || match[1] !== '-' ? digits : `-${digits}`;
 }
 
-function listItems(expr: unknown): unknown[] | undefined {
+export function listItems(expr: unknown): unknown[] | undefined {
   if (
     typeof expr !== 'object' ||
     expr === null ||
@@ -81,6 +81,105 @@ function listItems(expr: unknown): unknown[] | undefined {
   }
   const items: unknown[] = expr.value;
   return items;
+}
+
+export function literalAttr(
+  def: TableDef,
+  column: ColumnDef,
+  expr: unknown,
+  timeZone: string
+): AttributeValue | undefined {
+  const value = keyLiteral(expr);
+  if (value === undefined) {
+    return undefined;
+  }
+  if (TEMPORAL_TYPES.has(column.mysql_type)) {
+    // TIMESTAMP is stored as UTC; a zone with DST makes some local times ambiguous or nonexistent.
+    const zone = column.mysql_type === 'DATETIME' ? 'UTC' : timeZone;
+    const engineColumn = toTableInfo(def).column_list.find(
+      (item) => item.name === column.column_name
+    );
+    if (
+      typeof value !== 'string' ||
+      engineColumn === undefined ||
+      (column.mysql_type === 'TIMESTAMP' && !FIXED_OFFSET.test(zone))
+    ) {
+      return undefined;
+    }
+    try {
+      const converted = cellConvert(value, engineColumn, {
+        strict: true,
+        singleRow: true,
+        ignore: false,
+        timeZone: zone,
+      });
+      const [stored, written] = [String(converted), value.trim()].map((text) =>
+        text.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')
+      );
+      if (converted === null || stored !== written) {
+        return undefined;
+      }
+      return encodeRow(def, { [column.column_name]: converted })[
+        column.dynamodb_name
+      ];
+    } catch (error) {
+      if (error instanceof SQLError) {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+  const isNumberLiteral =
+    typeof expr === 'object' &&
+    expr !== null &&
+    'type' in expr &&
+    (expr.type === 'number' || expr.type === 'bigint');
+  let numeric: boolean;
+  if (column.mysql_type === 'DECIMAL') {
+    if (
+      column.precision === null ||
+      column.precision > MAX_EXACT_DECIMAL_PRECISION
+    ) {
+      return undefined;
+    }
+    numeric = true;
+  } else if (NUMBER_TYPES.has(column.mysql_type)) {
+    numeric = true;
+  } else if (BINARY_TYPES.has(column.mysql_type)) {
+    numeric = false;
+  } else if (
+    TEXT_TYPES.has(column.mysql_type) &&
+    BIN_COLLATIONS.has(column.collation ?? '')
+  ) {
+    numeric = false;
+  } else {
+    return undefined;
+  }
+  if (numeric !== isNumberLiteral) {
+    return undefined;
+  }
+  let encoded: AttributeValue | undefined;
+  try {
+    encoded = encodeRow(def, { [column.column_name]: value })[
+      column.dynamodb_name
+    ];
+  } catch (error) {
+    if (error instanceof SQLError) {
+      return undefined;
+    }
+    throw error;
+  }
+  // The encoder converts like an insert (rounding, truncation, padding); only an unchanged literal is exact.
+  const unchanged = numeric
+    ? encoded?.N !== undefined &&
+      canonicalNumber(encoded.N) === canonicalNumber(String(value))
+    : encoded?.S === String(value) ||
+      (encoded?.B !== undefined &&
+        Buffer.compare(
+          Buffer.from(encoded.B),
+          Buffer.from(String(value), 'utf8')
+        ) === 0);
+  return unchanged ? encoded : undefined;
 }
 
 export function pushdownFilter(input: {
@@ -110,103 +209,6 @@ export function pushdownFilter(input: {
     return column === undefined
       ? undefined
       : { attr: column.dynamodb_name, column };
-  }
-
-  function attrOf(
-    column: ColumnDef,
-    expr: unknown
-  ): AttributeValue | undefined {
-    const value = keyLiteral(expr);
-    if (value === undefined) {
-      return undefined;
-    }
-    if (TEMPORAL_TYPES.has(column.mysql_type)) {
-      // TIMESTAMP is stored as UTC; a zone with DST makes some local times ambiguous or nonexistent.
-      const zone = column.mysql_type === 'DATETIME' ? 'UTC' : timeZone;
-      const engineColumn = toTableInfo(def).column_list.find(
-        (item) => item.name === column.column_name
-      );
-      if (
-        typeof value !== 'string' ||
-        engineColumn === undefined ||
-        (column.mysql_type === 'TIMESTAMP' && !FIXED_OFFSET.test(zone))
-      ) {
-        return undefined;
-      }
-      try {
-        const converted = cellConvert(value, engineColumn, {
-          strict: true,
-          singleRow: true,
-          ignore: false,
-          timeZone: zone,
-        });
-        const [stored, written] = [String(converted), value.trim()].map(
-          (text) => text.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')
-        );
-        if (converted === null || stored !== written) {
-          return undefined;
-        }
-        return encodeRow(def, { [column.column_name]: converted })[
-          column.dynamodb_name
-        ];
-      } catch (error) {
-        if (error instanceof SQLError) {
-          return undefined;
-        }
-        throw error;
-      }
-    }
-    const isNumberLiteral =
-      typeof expr === 'object' &&
-      expr !== null &&
-      'type' in expr &&
-      (expr.type === 'number' || expr.type === 'bigint');
-    let numeric: boolean;
-    if (column.mysql_type === 'DECIMAL') {
-      if (
-        column.precision === null ||
-        column.precision > MAX_EXACT_DECIMAL_PRECISION
-      ) {
-        return undefined;
-      }
-      numeric = true;
-    } else if (NUMBER_TYPES.has(column.mysql_type)) {
-      numeric = true;
-    } else if (BINARY_TYPES.has(column.mysql_type)) {
-      numeric = false;
-    } else if (
-      TEXT_TYPES.has(column.mysql_type) &&
-      BIN_COLLATIONS.has(column.collation ?? '')
-    ) {
-      numeric = false;
-    } else {
-      return undefined;
-    }
-    if (numeric !== isNumberLiteral) {
-      return undefined;
-    }
-    let encoded: AttributeValue | undefined;
-    try {
-      encoded = encodeRow(def, { [column.column_name]: value })[
-        column.dynamodb_name
-      ];
-    } catch (error) {
-      if (error instanceof SQLError) {
-        return undefined;
-      }
-      throw error;
-    }
-    // The encoder converts like an insert (rounding, truncation, padding); only an unchanged literal is exact.
-    const unchanged = numeric
-      ? encoded?.N !== undefined &&
-        canonicalNumber(encoded.N) === canonicalNumber(String(value))
-      : encoded?.S === String(value) ||
-        (encoded?.B !== undefined &&
-          Buffer.compare(
-            Buffer.from(encoded.B),
-            Buffer.from(String(value), 'utf8')
-          ) === 0);
-    return unchanged ? encoded : undefined;
   }
 
   function translate(expr: unknown): Part | undefined {
@@ -296,7 +298,7 @@ export function pushdownFilter(input: {
       }
       const attrs: AttributeValue[] = [];
       for (const item of items) {
-        const attr = attrOf(column.column, item);
+        const attr = literalAttr(def, column.column, item, timeZone);
         if (attr === undefined) {
           return undefined;
         }
@@ -314,8 +316,8 @@ export function pushdownFilter(input: {
       if (column === undefined || items?.length !== 2) {
         return undefined;
       }
-      const lower = attrOf(column.column, items[0]);
-      const upper = attrOf(column.column, items[1]);
+      const lower = literalAttr(def, column.column, items[0], timeZone);
+      const upper = literalAttr(def, column.column, items[1], timeZone);
       if (lower === undefined || upper === undefined) {
         return undefined;
       }
@@ -331,7 +333,12 @@ export function pushdownFilter(input: {
     if (ops === undefined || column === undefined) {
       return undefined;
     }
-    const attr = attrOf(column.column, leftColumn === undefined ? left : right);
+    const attr = literalAttr(
+      def,
+      column.column,
+      leftColumn === undefined ? left : right,
+      timeZone
+    );
     if (attr === undefined) {
       return undefined;
     }
