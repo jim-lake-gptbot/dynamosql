@@ -1,28 +1,58 @@
-# Final MySQL correctness round before master
+# Structured MySQL optimizer hints and fast parser fixes
 
-**The corpus merge criterion is type correctness.** Every successful `astify()` and `parse().ast` statement must satisfy the parser's declared MySQL AST types. The complete `parse()` result must satisfy its public result type. Once those checks pass, corpus review ends. Application behavior belongs to the application's own suite.
+Work only in `packages/node-sql-parser/` on `fast-parser`. Start at `03bdfd0`. Implement this work, follow the [runbook](FAST_PARSER.md) and fill in the [checklist](BENCH_TODO_STATUS.md). Leave merging to the maintainer.
 
-Work exclusively in `packages/node-sql-parser/` on `fast-parser`. Implement optimizer hints, verify the shipped build and run the [type checks](FAST_PARSER.md#corpus-type-check). Complete the [release checklist](BENCH_TODO_STATUS.md). Stop at a readiness report. Leave merging to the maintainer.
+**Type correctness is the permanent corpus requirement.** Expected-valid inputs must parse. Check every statement from `astify()` and `parse().ast` plus the complete `parse()` wrapper against the public MySQL guards. Stop corpus review there. Use focused tests for SQL meaning, hint ownership and serialization. Skip historical AST comparisons, baseline refreshes, application code and downstream tests.
 
-Use the existing public declarations and generated guards. Fix incorrectly shaped parser output. If a valid shape is missing from the declarations, isolate the type gap for the separate types effort and keep the failed check visible. Never weaken a guard, skip valid input or change correct SQL to force a pass. Protect current parser speed. Defer unrelated optimization until after the merge.
+## Fix the regressions first
 
-## 1. Support MySQL optimizer hints
+1. Restore `table: (From & { addition?: boolean })[] | null` on `Delete` in [mysql.d.ts](types/mysql.d.ts). The parser and serializer still use it. Regenerate and commit guards. Add strict compile checks for narrowed access and runtime mutation tests for missing and malformed targets. A green corpus alone missed the deleted field.
+2. Fix [parseCte and parseUnionChainAt](src/mysql-fast/select.ts). The CTE reader parses the first branch twice. On the second read, [readHints](src/mysql-fast/tokens.ts) sees buffered tokens and loses the first hint. Parse each branch once. Stop a nested chain at its closing parenthesis. The current end-of-input scan reads into the outer query and declines its hint before the owner can consume it. Keep full trailing-input checks at the top level. Cover [both reproductions](BENCH_TODO_STATUS.md#cte-regressions) on both APIs.
 
-- In **both the fast parser and [mysql.pegjs](pegjs/mysql.pegjs)** recognize **at most one** `/*+ … */` immediately after the opening `SELECT`, `INSERT`, `REPLACE`, `UPDATE` or `DELETE` of each statement or query block. Cover every statement alternative. Allow zero or more whitespace characters only, before modifiers and before generic comment handling. Check only the first non-whitespace position. Any token or comment there closes the window, even an ordinary block or line comment. One comment may contain multiple hints. See [MySQL 8.4 hint syntax](https://dev.mysql.com/doc/refman/8.4/en/optimizer-hints.html).
-- **Every properly terminated `/*+ … */` elsewhere is an ordinary comment.** Ignore it even if its body is malformed. Never validate, collect, relocate or serialize it. Its presence must never cause a syntax error. This includes a second comment, comments after `EXPLAIN`, `DISTINCT`, `FOR UPDATE` or `ON DUPLICATE KEY UPDATE`, and comments before a verb. A nested statement opens its own window. Keep version comments, table index hints and other dialects independent.
-- **Parse hints natively on the fast path.** If the original query runs fast, adding a valid hint must keep it fast on both APIs. Preserve AST-only SELECTs, full fast parses, nested blocks and existing restart behavior. A hint alone must never trigger a restart, a Peggy call (even for the hint body) or a second parse. Peggy must also preserve hints when other syntax or options already require it.
-- Handle adjacent `SELECT/*+…*/` and equivalent writes in [leadingKeyword](src/mysql-fast.ts). Reuse the existing whitespace scan and block-comment branch in [scanner.ts](src/mysql-fast/scanner.ts). Let the statement reader determine eligibility before modifiers, accounting for buffered lookahead. Only decode the body and allocate hint data for an eligible `/*+`. In Peggy check the same position before `__` consumes comments. No input pre-scan, regex search, stripping, extra whitespace pass, per-token hint checks or new allocations on unhinted SQL.
-- Attach an optional `optimizer_hints` array to the owning statement or SELECT block. Omit the field entirely on unhinted nodes. For example, `/*+ JOIN_PREFIX(a,b) MAX_EXECUTION_TIME(500) */` yields ordered entries `{ name: 'JOIN_PREFIX', args: 'a,b' }` and `{ name: 'MAX_EXECUTION_TIME', args: '500' }`. Normalize names to uppercase. Preserve argument spelling, internal whitespace, quote escapes, query-block references, empty argument lists and order. Handle quoted delimiters and balanced parentheses inside the comment. End at the first `*/`.
-- Support nested SELECTs, CTEs, derived tables, individual UNION branches, INSERT or REPLACE … SELECT and statements inside EXPLAIN. Hints belong to their own blocks. Hint contents must never add tables, columns, placeholders or statements. Preserve ordinary metadata and original source offsets.
-- Emit one `/*+ … */` after the owning keyword and before modifiers through [SELECT](src/select.js), [INSERT and REPLACE](src/insert.js), [UPDATE](src/update.js) and [DELETE](src/delete.js). Use one shared formatter. Reject AST payloads containing a comment terminator. Preserve the existing T-SQL `query_hints` output.
-- When a fallback is necessary for an independent reason, pass the original SQL intact. For the single eligible comment, check duplicate, conflicting, unknown and malformed hints against MySQL 8.4. Distinguish warnings from SQL errors. Preserve existing errors for unterminated comments. Leave optimizer decisions to MySQL.
+## Parse the hint once for consumers
 
-## 2. Test parser behavior independently
+Replace the raw `{ name, args: string }` API with a public `OptimizerHint` discriminated union. Use uppercase literal `name` values and an optional ordered `optimizer_hints` array on the owning statement or SELECT block. Omit the property when empty. Narrowing on `name` must expose usable fields with no casts, string parsing or catch-all string member. Keep unrelated AST shapes stable.
 
-- Recheck the [syntax cases](BENCH_TODO_STATUS.md#syntax-cases) with independent expectations. Correct shared grammar errors and any fast acceptance that bypasses them. Keep changes MySQL-specific. Check COUNT separately from GROUP_CONCAT because they share an argument rule.
-- Cover the [known serialization problems](BENCH_TODO_STATUS.md#existing-round-trip-failures) with focused regression tests per root cause. Keep these parser-specific tests separate from the corpus type check.
-- Test parser reuse and recovery, both public APIs, locations, nested scope, multi-statement boundaries and parse → sqlify → parse. Compare meaning and hint ownership after serialization. Diagnose cosmetic quoting or explicit default ordering separately from lost clauses.
+Implement one small shared reader outside `src/mysql-fast/` for the native parser and [MySQL grammar](pegjs/mysql.pegjs). Retire duplicate body decoders. Use the [MySQL 8.4 hint grammar](https://github.com/mysql/mysql-server/blob/mysql-8.4.0/sql/sql_hints.yy) for accepted argument forms and [the manual](https://dev.mysql.com/doc/refman/8.4/en/optimizer-hints.html) for examples. Map lexer names to SQL spellings such as `MERGE`. Leave optimizer decisions, name resolution and execution to consumers.
 
-## 3. Verify the package
+### Placement and recovery
 
-Run the [release build](FAST_PARSER.md#release-build), packed entry point smoke tests, corpus type check and [hint overhead check](FAST_PARSER.md#hint-overhead-check). Report build failures, test failures and type failures separately. No corpus output comparison, baseline refresh, historical count requirement, application checks or unrelated speed work.
+- Only the opening `SELECT`, `INSERT`, `REPLACE`, `UPDATE` or `DELETE` of a statement or query block opens a window. Check the first non-whitespace position once, before modifiers. Zero whitespace is legal. Only literal `/*+` opens a hint. The first `*/` ends it, even inside quotes.
+- At most one comment per window. Any intervening token, ordinary comment, line comment or version comment closes it. Treat every properly terminated misplaced or additional hint as an ordinary comment, even with a malformed body. Never parse its contents, reject SQL for it, move it or emit it. `EXPLAIN`, `FOR UPDATE` and `ON DUPLICATE KEY UPDATE` open no window. Each nested SELECT opens its own.
+- Parentheses are mandatory. Multiple hints may touch or have whitespace between them. No comma between hints. On a syntax error or unknown name, keep the complete valid prefix and stop reading hints at that error. Ignore the rest of that comment without rejecting the SQL. Preserve duplicate and conflicting valid hints in order. Keep unterminated-comment errors, offsets, parameter counts and metadata correct.
+
+### Argument forms and fields
+
+Use family-specific productions. This sketch covers shared syntax. Follow the server grammar for optional lists, allowed strategy names and numeric ranges.
+
+```ebnf
+comment   := '/*+' ws* hint (ws* hint)* ws* '*/'
+hint      := NAME ws* '(' family_args ')'
+block     := '@' ident
+table     := ident [block]
+tables    := table (',' table)* | block ident (',' ident)*
+indexArgs := (table | block ident) [ident (',' ident)*]
+assignment := ident '=' (number | scaled_number | ident | string)
+```
+
+Respect token boundaries and quoting. A leading `@qb` scopes the list. A suffix `t@qb` scopes one table. Do not mix both forms or accept schema-qualified `db.t`. Preserve identifier case and distinguish quoted strings, identifiers, numeric values and scale. Avoid precision loss for large integers.
+
+| Family | Public fields besides name |
+| --- | --- |
+| JOIN_PREFIX, JOIN_ORDER, JOIN_SUFFIX and table hints such as BKA, MERGE and their negative forms | `queryBlock?`, ordered `tables: { table: string, queryBlock?: string }[]` |
+| JOIN_FIXED_ORDER | `queryBlock?` |
+| Index hints such as INDEX, NO_INDEX, JOIN_INDEX, MRR, NO_ICP and NO_RANGE_OPTIMIZATION | `queryBlock?`, one structured `table`, ordered `indexes: string[]` |
+| SEMIJOIN and NO_SEMIJOIN | `queryBlock?`, typed `strategies` list |
+| SUBQUERY | `queryBlock?`, one typed `strategy` |
+| QB_NAME, RESOURCE_GROUP | `queryBlock` or `group` respectively |
+| MAX_EXECUTION_TIME | numeric `value` in milliseconds |
+| SET_VAR | `variable` and typed `value`, including `{ type: 'number', value: 16, scale: 'M' }` for `16M` |
+
+Use [one formatter](src/util.js) for all five verbs. Serialize from structured fields alone, escaping identifiers and values correctly. Emit one comment immediately after its owner. Reject embedded comment terminators. Test editing parsed values before printing. Preserve normal index hints, version comments, source locations and other dialects.
+
+## Improve speed without changing meaning
+
+- Hints must run natively wherever the plain query is fast. No hint-induced Peggy calls, second parses or restarts. Keep AST-only SELECTs on that route. Preserve hints on independently necessary fallbacks.
+- Reuse the existing whitespace scan and comment boundary. Avoid a second whitespace pass, global hint search, per-token hint checks and hint allocations on plain SQL. Decode directly from bounded input offsets. Keep ordinary comment handling independent.
+- Remove `selectAstWithHints` reconstruction and `withHintsAfterType` key copying. Build each AST once and attach hints only when present. Property order has no compatibility role. Avoid copying full ASTs to format them.
+- Measure the effect on short queries, joins, CTEs and writes. Retain simple measured improvements. Defer unrelated rewrites.
