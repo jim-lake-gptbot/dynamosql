@@ -17,4 +17,14 @@ describe('mvcc boot index range', function () {
     path.join(__dirname, 'mvcc_boot_index_range_tx.sql'),
     { verify_field_types: true }
   );
+  runTests(
+    'mvcc_boot_index_covering.sql',
+    path.join(__dirname, 'mvcc_boot_index_covering.sql'),
+    { verify_field_types: true }
+  );
+  runTests(
+    'mvcc_boot_index_unique_move.sql',
+    path.join(__dirname, 'mvcc_boot_index_unique_move.sql'),
+    { verify_field_types: true }
+  );
 });

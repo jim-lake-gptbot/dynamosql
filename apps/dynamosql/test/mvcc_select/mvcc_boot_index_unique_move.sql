@@ -1,0 +1,14 @@
+DELETE FROM mvcc_boot.indexed WHERE id BETWEEN 62000 AND 62009;
+INSERT INTO mvcc_boot.indexed (id, score, code, email) VALUES (62000, 1, 620000, 'um62000@x.io'), (62001, 1, 620001, 'um62001@x.io');
+BEGIN;
+UPDATE mvcc_boot.indexed SET code = 620002, email = 'um62002@x.io' WHERE id = 62000;
+UPDATE mvcc_boot.indexed SET code = 620000, email = 'um62000@x.io' WHERE id = 62001;
+SELECT id, code FROM mvcc_boot.indexed WHERE code = 620000 AND id < 62001;
+SELECT id, email FROM mvcc_boot.indexed WHERE email = 'um62000@x.io' AND id < 62001;
+COMMIT;
+SELECT id, code FROM mvcc_boot.indexed WHERE code = 620000 AND id < 62001;
+SELECT id, code FROM mvcc_boot.indexed WHERE code BETWEEN 620000 AND 620000 AND id < 62001;
+SELECT id, code FROM mvcc_boot.indexed WHERE code >= 620000 AND code <= 620002 AND id <> 62001 ORDER BY code;
+SELECT id, email FROM mvcc_boot.indexed WHERE email = 'um62000@x.io' AND id < 62001;
+SELECT id, code FROM mvcc_boot.indexed WHERE code = 620000;
+DELETE FROM mvcc_boot.indexed WHERE id BETWEEN 62000 AND 62009;

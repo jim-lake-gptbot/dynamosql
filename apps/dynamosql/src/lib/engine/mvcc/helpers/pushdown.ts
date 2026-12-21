@@ -189,8 +189,9 @@ export function pushdownFilter(input: {
   columnRefMap: RowListParams['columnRefMap'];
   names: ExpressionNames;
   timeZone: string;
+  attrs?: ReadonlySet<string>;
 }): { filter?: string } {
-  const { def, from, columnRefMap, names, timeZone } = input;
+  const { def, from, columnRefMap, names, timeZone, attrs } = input;
 
   function columnOf(
     expr: unknown
@@ -206,9 +207,13 @@ export function pushdownFilter(input: {
     const column = def.columns.find(
       (candidate) => candidate.column_name.toLowerCase() === wanted
     );
-    return column === undefined
-      ? undefined
-      : { attr: column.dynamodb_name, column };
+    if (
+      column === undefined ||
+      (attrs !== undefined && !attrs.has(column.dynamodb_name))
+    ) {
+      return undefined;
+    }
+    return { attr: column.dynamodb_name, column };
   }
 
   function translate(expr: unknown): Part | undefined {
@@ -296,18 +301,18 @@ export function pushdownFilter(input: {
       ) {
         return undefined;
       }
-      const attrs: AttributeValue[] = [];
+      const encoded: AttributeValue[] = [];
       for (const item of items) {
         const attr = literalAttr(def, column.column, item, timeZone);
         if (attr === undefined) {
           return undefined;
         }
-        attrs.push(attr);
+        encoded.push(attr);
       }
       return {
         exact: true,
         render: (n) =>
-          `${n.name(column.attr)} IN (${attrs.map((attr) => n.value(attr)).join(', ')})`,
+          `${n.name(column.attr)} IN (${encoded.map((attr) => n.value(attr)).join(', ')})`,
       };
     }
     if (operator === 'BETWEEN') {

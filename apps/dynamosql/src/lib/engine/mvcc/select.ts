@@ -369,16 +369,6 @@ function sameSnapshot(a: Snapshot, b: Snapshot): boolean {
   );
 }
 
-async function collectItems(
-  pages: AsyncIterable<ItemRecord[]>
-): Promise<ItemRecord[]> {
-  const items: ItemRecord[] = [];
-  for await (const page of pages) {
-    items.push(...page);
-  }
-  return items;
-}
-
 type ReadPlan =
   | { kind: 'rows'; rows: CellRow[] }
   | { kind: 'scan'; pages: AsyncIterator<ItemRecord[]> }
@@ -415,6 +405,7 @@ type ReadChoice =
       kind: 'equality';
       encoder: SecondaryEncoder;
       values: ReturnType<typeof encoderValues>;
+      covering: boolean;
     }
   | StreamChoice
   | { kind: 'scan' };
@@ -523,7 +514,7 @@ function chooseReadPlan(input: ChooseInput): ReadChoice {
     (encoder): encoder is BtreeEncoder => encoder.indexType === 'BTREE'
   );
 
-  function covers(encoder: BtreeEncoder): boolean {
+  function covers(encoder: SecondaryEncoder): boolean {
     if (wanted === undefined) {
       return false;
     }
@@ -541,8 +532,9 @@ function chooseReadPlan(input: ChooseInput): ReadChoice {
       return undefined;
     }
     const values = encoderValues(encoder.columns, item);
+    const covering = covers(encoder);
     if (encoder.indexType === 'BTREE') {
-      return { kind: 'equality', encoder, values };
+      return { kind: 'equality', encoder, values, covering };
     }
     const [hashKey] = encoder.encode(
       values,
@@ -552,7 +544,7 @@ function chooseReadPlan(input: ChooseInput): ReadChoice {
     );
     return isEmptyKey(keyAttr(encoder.key.type, hashKey))
       ? undefined
-      : { kind: 'equality', encoder, values };
+      : { kind: 'equality', encoder, values, covering };
   }
 
   for (const encoder of encoders.secondary.filter(
@@ -655,8 +647,39 @@ function streamChoice(
     range,
     covering,
     ordered,
-    forward: ordered !== 'DESC',
+    forward: ordered === 'ASC',
   };
+}
+
+function indexFilter(
+  def: TableDef,
+  encoder: SecondaryEncoder,
+  pushdown: Pushdown | undefined,
+  names: ExpressionNames,
+  timeZone: string
+): string | undefined {
+  if (pushdown === undefined) {
+    return undefined;
+  }
+  const keyName = encoder.indexType === 'HASH' ? encoder.key.name : undefined;
+  // A unique tuple resolves across rows, so only values shared by all its entries may filter it.
+  const columns = encoder.index.unique
+    ? encoder.columns
+    : [...encoder.columns, ...primaryColumnsOf(def)];
+  const attrs = new Set(
+    columns
+      .map((column) => column.dynamodb_name)
+      .filter((name) => name !== keyName)
+  );
+  return pushdownFilter({
+    def,
+    from: pushdown.from,
+    where: pushdown.where,
+    columnRefMap: pushdown.columnRefMap,
+    names,
+    timeZone,
+    attrs,
+  }).filter;
 }
 
 async function planRead(
@@ -743,9 +766,47 @@ async function planRead(
     return { def, plan: { kind: 'rows', rows } };
   }
 
+  async function materialize(
+    table: TableDef,
+    list: ItemRecord[],
+    covering: boolean,
+    indexTable: string
+  ): Promise<CellRow[]> {
+    if (covering) {
+      return list.map((entry) =>
+        decodeRow(table, entry, keyed ? entry[keyName] : undefined)
+      );
+    }
+    const versions = await parallelLimit(
+      list,
+      ROW_READ_CONCURRENCY,
+      async (entry) => {
+        const names = new ExpressionNames();
+        return firstVisibleVersion(ctx, snapshot, {
+          table: dataTable,
+          keyCondition: `${names.name(keyName)} = ${names.value(targetOf(entry, keyName, indexTable))} AND ${names.name('TX_ID')} <= ${names.num(snapshotTx)}`,
+          projection: projectionFor(names),
+          names: names.names,
+          values: names.values,
+        });
+      },
+      ctx.signal
+    );
+    return versions
+      .filter(
+        (version): version is ItemRecord =>
+          version !== undefined && version.DELETED?.BOOL !== true
+      )
+      .map((version) =>
+        decodeRow(table, version, keyed ? version[keyName] : undefined)
+      );
+  }
+
   if (choice.kind === 'stream') {
     const { encoder, range, covering, forward } = choice;
     const indexTable = `_${encoder.index.dynamodb_table}`;
+    const indexAttrs = encoder.columns.map((column) => column.dynamodb_name);
+    const table = def;
     const batches = (async function* (): AsyncGenerator<CellRow[]> {
       const indexNames = new ExpressionNames();
       const keyCondition = `${indexNames.name('INDEX_PARTITION')} = ${indexNames.str('ALL')} AND ${indexNames.name('INDEX_TX_ID')} BETWEEN ${indexNames.value({ B: range.low })} AND ${indexNames.value({ B: range.high })}`;
@@ -754,11 +815,20 @@ async function planRead(
         'TX_ID',
         'DELETED',
         keyName,
+        ...(encoder.index.unique ? indexAttrs : []),
         ...(covering ? (requestedAttrs ?? []) : []),
       ]);
+      const filter = indexFilter(
+        def,
+        encoder,
+        pushdown,
+        indexNames,
+        ctx.session.timeZone
+      );
       const pages = ctx.dynamodb.queryIter({
         table: indexTable,
         keyCondition,
+        filter,
         projection,
         names: indexNames.names,
         values: indexNames.values,
@@ -768,70 +838,48 @@ async function planRead(
         signal: ctx.signal,
       });
 
-      async function materialize(
-        table: TableDef,
-        list: ItemRecord[]
-      ): Promise<CellRow[]> {
-        if (covering) {
-          return list.map((entry) =>
-            decodeRow(table, entry, keyed ? entry[keyName] : undefined)
-          );
-        }
-        const versions = await parallelLimit(
-          list,
-          ROW_READ_CONCURRENCY,
-          async (entry) => {
-            const names = new ExpressionNames();
-            return firstVisibleVersion(ctx, snapshot, {
-              table: dataTable,
-              keyCondition: `${names.name(keyName)} = ${names.value(targetOf(entry, keyName, indexTable))} AND ${names.name('TX_ID')} <= ${names.num(snapshotTx)}`,
-              projection: projectionFor(names),
-              names: names.names,
-              values: names.values,
-            });
-          },
-          ctx.signal
-        );
-        return versions
-          .filter(
-            (version): version is ItemRecord =>
-              version !== undefined && version.DELETED?.BOOL !== true
-          )
-          .map((version) =>
-            decodeRow(table, version, keyed ? version[keyName] : undefined)
-          );
-      }
-
       let tuple: string | undefined;
+      let seen = new Set<string>();
       let group: ItemRecord[] = [];
       let live: ItemRecord[] = [];
-      async function takeLive(): Promise<void> {
-        const sorted = group.sort((a, b) =>
-          Buffer.compare(
-            indexTxIdOf(b, indexTable).subarray(-INDEX_TX_ID_BYTES),
-            indexTxIdOf(a, indexTable).subarray(-INDEX_TX_ID_BYTES)
-          )
-        );
+      async function decide(entry: ItemRecord): Promise<void> {
+        // A unique tuple with no NULL has one holder: its newest visible entry decides, whatever the row.
+        const identity =
+          encoder.index.unique &&
+          !indexAttrs.some((attr) => entry[attr]?.NULL === true)
+            ? ''
+            : keyText(targetOf(entry, keyName, indexTable));
+        if (
+          seen.has(identity) ||
+          !(await isVisible(
+            ctx,
+            snapshot,
+            readAttr(entry, indexTable, 'TX_ID', 'N')
+          ))
+        ) {
+          return;
+        }
+        seen.add(identity);
+        if (entry.DELETED?.BOOL !== true) {
+          live.push(entry);
+        }
+      }
+      async function closeTuple(): Promise<void> {
+        // A forward scan reads a tuple oldest first, so its versions are decided at the tuple's end.
+        for (const entry of group.reverse()) {
+          await decide(entry);
+        }
         group = [];
-        const seen = new Set<string>();
-        for (const entry of sorted) {
-          const identity = keyText(targetOf(entry, keyName, indexTable));
-          if (seen.has(identity)) {
-            continue;
-          }
-          if (
-            !(await isVisible(
-              ctx,
-              snapshot,
-              readAttr(entry, indexTable, 'TX_ID', 'N')
-            ))
-          ) {
-            continue;
-          }
-          seen.add(identity);
-          if (entry.DELETED?.BOOL !== true) {
-            live.push(entry);
-          }
+        seen = new Set();
+      }
+      async function* flush(): AsyncGenerator<CellRow[]> {
+        if (live.length === 0) {
+          return;
+        }
+        const rows = await materialize(table, live, covering, indexTable);
+        live = [];
+        if (rows.length > 0) {
+          yield rows;
         }
       }
 
@@ -847,26 +895,22 @@ async function planRead(
               B: indexTxIdOf(entry, indexTable).subarray(0, -INDEX_TX_ID_BYTES),
             });
             if (current !== tuple) {
-              await takeLive();
+              await closeTuple();
               tuple = current;
-              if (live.length >= BATCH_SIZE) {
-                const rows = await materialize(def, live);
-                live = [];
-                if (rows.length > 0) {
-                  yield rows;
-                }
-              }
             }
-            group.push(entry);
+            if (forward) {
+              group.push(entry);
+            } else {
+              await decide(entry);
+            }
+            if (live.length >= BATCH_SIZE) {
+              yield* flush();
+            }
           }
+          yield* flush();
         }
-        await takeLive();
-        if (live.length > 0) {
-          const rows = await materialize(def, live);
-          if (rows.length > 0) {
-            yield rows;
-          }
-        }
+        await closeTuple();
+        yield* flush();
       } finally {
         await pages.return?.();
       }
@@ -875,22 +919,13 @@ async function planRead(
   }
 
   if (choice.kind === 'equality') {
-    const { encoder, values } = choice;
+    const { encoder, values, covering } = choice;
     const indexTable = `_${encoder.index.dynamodb_table}`;
-    let entries: ItemRecord[];
+    const unique = encoder.index.unique;
+    const names = new ExpressionNames();
+    let keyCondition: string;
     if (encoder.indexType === 'BTREE') {
-      const names = new ExpressionNames();
-      entries = await collectItems(
-        ctx.dynamodb.queryIter({
-          table: indexTable,
-          keyCondition: `${names.name('INDEX_PARTITION')} = ${names.str('ALL')} AND ${names.name('INDEX_TX_ID')} BETWEEN ${names.value({ B: encoder.encode(values, 0, 0)[1] })} AND ${names.value({ B: encoder.encode(values, snapshotTx, MAX_CHANGE_ORDINAL)[1] })}`,
-          names: names.names,
-          values: names.values,
-          forward: false,
-          consistent: true,
-          signal: ctx.signal,
-        })
-      );
+      keyCondition = `${names.name('INDEX_PARTITION')} = ${names.str('ALL')} AND ${names.name('INDEX_TX_ID')} BETWEEN ${names.value({ B: encoder.encode(values, 0, 0)[1] })} AND ${names.value({ B: encoder.encode(values, snapshotTx, MAX_CHANGE_ORDINAL)[1] })}`;
     } else {
       const [hashKey, upper] = encoder.encode(
         values,
@@ -898,67 +933,93 @@ async function planRead(
         MAX_CHANGE_ORDINAL,
         NO_NULL_PRIMARY_KEY
       );
-      const partition = keyAttr(encoder.key.type, hashKey);
-      const names = new ExpressionNames();
-      const partitionName = names.name(encoder.key.name);
-      const partitionValue = names.value(partition);
-      entries = await collectItems(
-        ctx.dynamodb.queryIter({
-          table: indexTable,
-          keyCondition: encoder.unique
-            ? `${partitionName} = ${partitionValue} AND ${names.name('TX_ID')} <= ${names.num(snapshotTx)}`
-            : `${partitionName} = ${partitionValue} AND ${names.name('INDEX_TX_ID')} <= ${names.value(typeof upper === 'object' ? { B: upper } : { N: String(upper) })}`,
-          names: names.names,
-          values: names.values,
-          forward: false,
-          consistent: true,
-          signal: ctx.signal,
-        })
-      );
+      const partition = `${names.name(encoder.key.name)} = ${names.value(keyAttr(encoder.key.type, hashKey))}`;
+      keyCondition = unique
+        ? `${partition} AND ${names.name('TX_ID')} <= ${names.num(snapshotTx)}`
+        : `${partition} AND ${names.name('INDEX_TX_ID')} <= ${names.value(typeof upper === 'object' ? { B: upper } : { N: String(upper) })}`;
     }
-    const resolved = new Set<string>();
-    const targets: AttributeValue[] = [];
-    for (const entry of entries) {
-      const target = targetOf(entry, keyName, indexTable);
-      const identity = keyText(target);
-      if (
-        resolved.has(identity) ||
-        !(await isVisible(
-          ctx,
-          snapshot,
-          readAttr(entry, indexTable, 'TX_ID', 'N')
-        ))
-      ) {
-        continue;
-      }
-      resolved.add(identity);
-      if (entry.DELETED?.BOOL !== true) {
-        targets.push(target);
-      }
-    }
-    const versions = await parallelLimit(
-      targets,
-      ROW_READ_CONCURRENCY,
-      async (target) => {
-        const names = new ExpressionNames();
-        return firstVisibleVersion(ctx, snapshot, {
-          table: dataTable,
-          keyCondition: `${names.name(keyName)} = ${names.value(target)} AND ${names.name('TX_ID')} <= ${names.num(snapshotTx)}`,
-          projection: projectionFor(names),
-          names: names.names,
-          values: names.values,
-        });
-      },
-      ctx.signal
+    const filter = indexFilter(
+      def,
+      encoder,
+      pushdown,
+      names,
+      ctx.session.timeZone
     );
-    const rows = versions
-      .filter(
-        (version): version is ItemRecord =>
-          version !== undefined && version.DELETED?.BOOL !== true
-      )
-      .map((version) =>
-        decodeRow(def, version, keyed ? version[keyName] : undefined)
-      );
+    const pages = ctx.dynamodb.queryIter({
+      table: indexTable,
+      keyCondition,
+      filter,
+      projection: names.projection([
+        'TX_ID',
+        'DELETED',
+        keyName,
+        ...(covering ? (requestedAttrs ?? []) : []),
+      ]),
+      names: names.names,
+      values: names.values,
+      forward: false,
+      consistent: true,
+      limit: SCAN_PAGE_SIZE,
+      signal: ctx.signal,
+    });
+    const batches = (async function* (): AsyncGenerator<CellRow[]> {
+      const resolved = new Set<string>();
+      let picked: ItemRecord[] = [];
+      try {
+        for (
+          let page = await pages.next();
+          page.done !== true;
+          page = await pages.next()
+        ) {
+          ctx.signal.throwIfAborted();
+          for (const entry of page.value) {
+            const identity = keyText(targetOf(entry, keyName, indexTable));
+            if (
+              resolved.has(identity) ||
+              !(await isVisible(
+                ctx,
+                snapshot,
+                readAttr(entry, indexTable, 'TX_ID', 'N')
+              ))
+            ) {
+              continue;
+            }
+            if (unique) {
+              if (entry.DELETED?.BOOL !== true) {
+                yield await materialize(def, [entry], covering, indexTable);
+              }
+              return;
+            }
+            resolved.add(identity);
+            if (entry.DELETED?.BOOL !== true) {
+              picked.push(entry);
+            }
+          }
+          if (picked.length >= BATCH_SIZE) {
+            const rows = await materialize(def, picked, covering, indexTable);
+            picked = [];
+            if (rows.length > 0) {
+              yield rows;
+            }
+          }
+        }
+        if (picked.length > 0) {
+          const rows = await materialize(def, picked, covering, indexTable);
+          if (rows.length > 0) {
+            yield rows;
+          }
+        }
+      } finally {
+        await pages.return?.();
+      }
+    })();
+    if (!unique) {
+      return { def, plan: { kind: 'stream', batches } };
+    }
+    const rows: CellRow[] = [];
+    for await (const batch of batches) {
+      rows.push(...batch);
+    }
     return { def, plan: { kind: 'rows', rows } };
   }
 
