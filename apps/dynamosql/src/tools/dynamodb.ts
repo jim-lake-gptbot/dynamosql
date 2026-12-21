@@ -188,6 +188,7 @@ export type TransactWriteEntry =
         item: ItemRecord;
         condition?: string;
         names?: Record<string, string>;
+        values?: ItemRecord;
       };
     }
   | {
@@ -271,9 +272,24 @@ export class DynamoDB {
       ProjectionExpression: params.projection,
       ExpressionAttributeNames: params.names,
       ExpressionAttributeValues: params.values,
+      ConsistentRead: params.consistent,
+      Limit: params.limit,
+      ScanIndexForward: params.forward,
       ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
     });
     return this._itemPages(command, params.signal);
+  }
+  public async queryFirst(
+    params: NativeReadOptions & { keyCondition: string; limit: number }
+  ): Promise<ItemRecord[]> {
+    const results: ItemRecord[] = [];
+    for await (const page of this.queryIter(params)) {
+      results.push(...page);
+      if (results.length >= params.limit) {
+        break;
+      }
+    }
+    return results.slice(0, params.limit);
   }
   public scanIter(
     params: NativeReadOptions
@@ -284,6 +300,8 @@ export class DynamoDB {
       ProjectionExpression: params.projection,
       ExpressionAttributeNames: params.names,
       ExpressionAttributeValues: params.values,
+      ConsistentRead: params.consistent,
+      Limit: params.limit,
       ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
     });
     return this._itemPages(command, params.signal);
@@ -615,6 +633,7 @@ export class DynamoDB {
     signal: AbortSignal
   ): Promise<void> {
     const command = new TransactWriteItemsCommand({
+      ReturnConsumedCapacity: ReturnConsumedCapacity.TOTAL,
       TransactItems: items.map((entry) => {
         if ('put' in entry) {
           return {
@@ -623,6 +642,10 @@ export class DynamoDB {
               Item: entry.put.item,
               ConditionExpression: entry.put.condition,
               ExpressionAttributeNames: entry.put.names,
+              ExpressionAttributeValues:
+                entry.put.values && Object.keys(entry.put.values).length > 0
+                  ? entry.put.values
+                  : undefined,
               ReturnValuesOnConditionCheckFailure:
                 ReturnValuesOnConditionCheckFailure.NONE,
             },
@@ -979,6 +1002,19 @@ export class DynamoDB {
     if ('RequestItems' in command.input && command.input.RequestItems) {
       names.push(...Object.keys(command.input.RequestItems));
     }
+    if (command instanceof TransactWriteItemsCommand) {
+      for (const entry of command.input.TransactItems ?? []) {
+        const name = (
+          entry.Put ??
+          entry.Update ??
+          entry.Delete ??
+          entry.ConditionCheck
+        )?.TableName;
+        if (name !== undefined && !names.includes(name)) {
+          names.push(name);
+        }
+      }
+    }
     if (
       'Statement' in command.input &&
       typeof command.input.Statement === 'string'
@@ -1148,11 +1184,14 @@ interface IterSendParams {
   command: ExecuteStatementCommand;
   signal: AbortSignal;
 }
-interface NativeReadOptions {
+export interface NativeReadOptions {
   table: string;
   filter?: string;
   projection?: string;
   names?: Record<string, string>;
   values?: Record<string, AttributeValue>;
+  consistent?: boolean;
+  limit?: number;
+  forward?: boolean;
   signal: AbortSignal;
 }

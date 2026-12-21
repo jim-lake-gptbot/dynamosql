@@ -3,14 +3,14 @@ import { zstdCompressSync } from 'node:zlib';
 
 import { SQLError } from '@/error';
 import type { Transaction } from '@/lib/transaction_manager';
-import type { TransactionQLParams } from '@/tools/dynamodb';
-import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
+import type { TransactWriteEntry } from '@/tools/dynamodb';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { NEVER_ABORT } from '@/tools/never_abort';
 
 import { cellConvert } from '../helpers/cell_convert';
 
 import { findTable, toTableInfo } from './catalog';
+import { ExpressionNames } from './helpers/expression';
 import { identityTargets } from './identity';
 import { endLease, leaseLive } from './reader_lease';
 import {
@@ -18,6 +18,9 @@ import {
   MVCC_TABLES,
   cachedSnapshot,
   cancellationCodes,
+  dirtiedTables,
+  dirtyAfter,
+  dirtySetClauses,
   domainKey,
   isConditionFailed,
   observe,
@@ -48,6 +51,7 @@ import {
 } from './values';
 
 import type { CellRow, CellValue } from '../index';
+import type { VersionQuery } from './helpers/expression';
 import type { Change } from './identity';
 import type {
   EncodedKey,
@@ -124,8 +128,7 @@ export type CommitPlanner = (
 export interface UniqueCheck {
   keyName: string;
   keyValue: string;
-  sql: string;
-  bound: AttributeValue[];
+  query: VersionQuery;
   read: PlanRead;
 }
 
@@ -168,31 +171,86 @@ function commitItems(
   snapshot: Snapshot,
   entries: PlanEntry[],
   payload: Buffer,
-  trailing: string[]
-): TransactionQLParams['list'] {
-  const domain = escapeValue(ctx.session.transactionDomain);
+  trailing: TransactWriteEntry[]
+): TransactWriteEntry[] {
+  const domain = ctx.session.transactionDomain;
   const highest = Math.max(snapshot.highest, tx);
+  const state = new ExpressionNames();
+  const setClauses = [
+    `${state.name('head_tx_id')} = ${state.num(tx)}`,
+    `${state.name('parent_tx_id')} = ${state.num(snapshot.head)}`,
+    `${state.name('highest_committed_tx_id')} = ${state.num(highest)}`,
+    `${state.name('schema_id')} = ${state.num(snapshot.schemaId)}`,
+    ...dirtySetClauses(state, snapshot.dirty, dirtiedTables(entries), tx),
+  ];
+  const stateUpdate = `SET ${setClauses.join(', ')}`;
+  const stateCondition = `${state.name('head_tx_id')} = ${state.num(snapshot.head)} AND ${state.name('highest_committed_tx_id')} = ${state.num(snapshot.highest)} AND ${state.name('compacted_below_tx_id')} = ${state.num(snapshot.floor)} AND ${state.name('schema_id')} = ${state.num(snapshot.schemaId)} AND ${state.name('compacted_below_tx_id')} <= ${state.num(tx)}`;
   return [
     {
-      sql: `INSERT INTO ${escapeIdentifier(MVCC_TABLES.transaction)} VALUE {'tx_domain': ${domain}, 'tx_id': ${tx}, 'tx_uuid': ${escapeValue(txUuid)}, 'last_alive': ${Math.floor(Date.now() / 1000)}, 'parent_tx_id': ${snapshot.head}, 'schema_id': ${snapshot.schemaId}, 'payload_zstd': ?}`,
-      bound: [{ B: payload }],
+      put: {
+        table: MVCC_TABLES.transaction,
+        item: {
+          tx_domain: { S: domain },
+          tx_id: { N: String(tx) },
+          tx_uuid: { S: txUuid },
+          last_alive: { N: String(Math.floor(Date.now() / 1000)) },
+          parent_tx_id: { N: String(snapshot.head) },
+          schema_id: { N: String(snapshot.schemaId) },
+          payload_zstd: { B: payload },
+        },
+        condition: 'attribute_not_exists(#d)',
+        names: { '#d': 'tx_domain' },
+      },
     },
     ...entries.map(({ table, item }) => ({
-      sql: `INSERT INTO ${escapeIdentifier(table)} VALUE {${Object.keys(item)
-        .map((name) => `${escapeValue(name)}: ?`)
-        .join(', ')}}`,
-      bound: Object.values(item),
+      put: {
+        table,
+        item,
+        condition: 'attribute_not_exists(#k)',
+        names: { '#k': 'INDEX_TX_ID' in item ? 'INDEX_TX_ID' : 'TX_ID' },
+      },
     })),
     {
-      sql: `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${snapshot.head}, highest_committed_tx_id = ${highest}, schema_id = ${snapshot.schemaId} WHERE tx_domain = ${domain} AND head_tx_id = ${snapshot.head} AND highest_committed_tx_id = ${snapshot.highest} AND compacted_below_tx_id = ${snapshot.floor} AND schema_id = ${snapshot.schemaId} AND ${tx} >= compacted_below_tx_id`,
+      update: {
+        table: MVCC_TABLES.state,
+        key: { tx_domain: { S: domain } },
+        expression: stateUpdate,
+        condition: stateCondition,
+        names: state.names,
+        values: state.values,
+      },
     },
     ...trailing,
   ];
 }
 
+export function leaseCheck(
+  domain: string,
+  leaseKey: string
+): TransactWriteEntry {
+  const names = new ExpressionNames();
+  return {
+    check: {
+      table: MVCC_TABLES.readerLease,
+      key: { tx_domain: { S: domain }, lease_key: { S: leaseKey } },
+      condition: `${names.name('expires_at')} > ${names.num(Math.floor(Date.now() / 1000))}`,
+      names: names.names,
+      values: names.values,
+    },
+  };
+}
+
 async function latestTxId(ctx: MvccContext): Promise<number> {
-  const [latest] = await ctx.dynamodb.queryQL({
-    sql: `SELECT tx_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} ORDER BY tx_id DESC`,
+  const names = new ExpressionNames();
+  const keyCondition = `${names.name('tx_domain')} = ${names.str(ctx.session.transactionDomain)}`;
+  const projection = names.projection(['tx_id']);
+  const [latest] = await ctx.dynamodb.queryFirst({
+    table: MVCC_TABLES.transaction,
+    keyCondition,
+    projection,
+    names: names.names,
+    values: names.values,
+    forward: false,
     consistent: true,
     limit: 1,
     signal: ctx.signal,
@@ -224,23 +282,18 @@ export async function commitWithRetry(
     const highest = Math.max(snapshot.highest, tx);
 
     try {
-      await ctx.dynamodb.transactionQL(
-        {
-          list: commitItems(
-            ctx,
-            txUuid,
-            tx,
-            snapshot,
-            plan.entries,
-            payload,
-            []
-          ),
-        },
+      await ctx.dynamodb.transactWriteItems(
+        commitItems(ctx, txUuid, tx, snapshot, plan.entries, payload, []),
         ctx.signal
       );
       await observe(
         ctx,
-        { ...snapshot, head: tx, highest },
+        {
+          ...snapshot,
+          head: tx,
+          highest,
+          dirty: dirtyAfter(snapshot.dirty, dirtiedTables(plan.entries), tx),
+        },
         { tx_id: tx, parent_tx_id: snapshot.head, schema_id: snapshot.schemaId }
       ).catch(() => undefined);
       rememberTxGuess(ctx, tx);
@@ -251,9 +304,7 @@ export async function commitWithRetry(
       }
       const codes = cancellationCodes(err);
       const retryable =
-        isConditionFailed(err) ||
-        codes.includes('TransactionConflict') ||
-        codes.includes('DuplicateItem');
+        isConditionFailed(err) || codes.includes('TransactionConflict');
       if (!retryable) {
         const status = httpStatus(err);
         if (status !== undefined && status >= 400 && status < 500) {
@@ -339,12 +390,10 @@ export async function commitPinnedWrite(
       throw new SQLError('ER_LOCK_DEADLOCK');
     }
     const payload = zstdCompressSync(Buffer.from(changePayload(plan.entries)));
-    const trailing =
+    const trailing: TransactWriteEntry[] =
       lease === undefined
         ? []
-        : [
-            `EXISTS(SELECT * FROM ${escapeIdentifier(MVCC_TABLES.readerLease)} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND lease_key = ${escapeValue(lease.key)} AND expires_at > ${Math.floor(Date.now() / 1000)})`,
-          ];
+        : [leaseCheck(ctx.session.transactionDomain, lease.key)];
     const changes: Change[] = [
       ...plan.entries.map((entry): Change => ({
         txId: tx,
@@ -369,18 +418,8 @@ export async function commitPinnedWrite(
     ]);
 
     try {
-      await ctx.dynamodb.transactionQL(
-        {
-          list: commitItems(
-            ctx,
-            txUuid,
-            tx,
-            observed,
-            plan.entries,
-            payload,
-            trailing
-          ),
-        },
+      await ctx.dynamodb.transactWriteItems(
+        commitItems(ctx, txUuid, tx, observed, plan.entries, payload, trailing),
         ctx.signal
       );
     } catch (err) {
@@ -391,7 +430,11 @@ export async function commitPinnedWrite(
       ) {
         throw new SQLError({ code: 'ER_LOCK_DEADLOCK', cause: err });
       }
-      if (codes.includes('DuplicateItem')) {
+      if (
+        codes
+          .slice(0, plan.entries.length + 1)
+          .includes('ConditionalCheckFailed')
+      ) {
         tx = Math.max(await latestTxId(ctx), observed.highest) + 1;
         const replanned = await planner(pinned, tx, attempt, new Map());
         if (replanned === undefined || replanned.entries.length === 0) {
@@ -439,7 +482,12 @@ export async function commitPinnedWrite(
       ctx,
       state,
       tx,
-      { ...observed, head: tx, highest: Math.max(observed.highest, tx) },
+      {
+        ...observed,
+        head: tx,
+        highest: Math.max(observed.highest, tx),
+        dirty: dirtyAfter(observed.dirty, dirtiedTables(plan.entries), tx),
+      },
       { tx_id: tx, parent_tx_id: observed.head, schema_id: observed.schemaId }
     );
     return true;
@@ -705,21 +753,22 @@ export function secondaryWrites(
           pk: { INDEX_PARTITION: { S: 'ALL' }, INDEX_TX_ID: { B: tupleKey } },
           values: userAttrs,
         };
+        const names = new ExpressionNames();
+        const upper = encoder.encode(
+          values,
+          snapshot.ownTx ?? snapshot.highest,
+          MAX_CHANGE_ORDINAL
+        )[1];
         uniqueChecks.push({
           keyName: index.index_name,
           keyValue,
-          sql: `SELECT * FROM ${escapeIdentifier(indexTable)} WHERE INDEX_PARTITION = ? AND INDEX_TX_ID BETWEEN ? AND ? ORDER BY INDEX_TX_ID DESC`,
-          bound: [
-            { S: 'ALL' },
-            { B: tupleKey },
-            {
-              B: encoder.encode(
-                values,
-                snapshot.ownTx ?? snapshot.highest,
-                MAX_CHANGE_ORDINAL
-              )[1],
-            },
-          ],
+          query: {
+            table: indexTable,
+            keyCondition: `${names.name('INDEX_PARTITION')} = ${names.str('ALL')} AND ${names.name('INDEX_TX_ID')} BETWEEN ${names.value({ B: tupleKey })} AND ${names.value({ B: upper })}`,
+            names: names.names,
+            values: names.values,
+            forward: false,
+          },
           read,
         });
       }
@@ -779,11 +828,17 @@ export function secondaryWrites(
       values: common,
     });
     if (unique) {
+      const names = new ExpressionNames();
       uniqueChecks.push({
         keyName: index.index_name,
         keyValue,
-        sql: `SELECT * FROM ${escapeIdentifier(indexTable)} WHERE ${escapeIdentifier(partition.name)} = ? AND TX_ID <= ${snapshot.ownTx ?? snapshot.highest} ORDER BY TX_ID DESC`,
-        bound: [partitionAttr],
+        query: {
+          table: indexTable,
+          keyCondition: `${names.name(partition.name)} = ${names.value(partitionAttr)} AND ${names.name('TX_ID')} <= ${names.num(snapshot.ownTx ?? snapshot.highest)}`,
+          names: names.names,
+          values: names.values,
+          forward: false,
+        },
         read: {
           dynamodbTable: index.dynamodb_table,
           pk: partitionPk,

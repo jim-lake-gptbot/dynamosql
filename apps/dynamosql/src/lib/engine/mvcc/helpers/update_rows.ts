@@ -72,7 +72,11 @@ export async function uniqueConflict(
       continue;
     }
     scope.ctx.signal.throwIfAborted();
-    const version = await firstVisibleVersion(scope.ctx, scope.snapshot, check);
+    const version = await firstVisibleVersion(
+      scope.ctx,
+      scope.snapshot,
+      check.query
+    );
     if (version !== undefined && version.DELETED?.BOOL !== true) {
       return check;
     }

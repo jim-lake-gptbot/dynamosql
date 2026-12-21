@@ -5,7 +5,6 @@ import type { ColumnRefInfo } from '@/lib/helpers/column_ref_helper';
 import { lowerKeys } from '@/lib/helpers/duplicate_update';
 import { evaluateCell } from '@/lib/helpers/run_value';
 import { convertTruthValue } from '@/lib/helpers/sql_conversion';
-import { escapeIdentifier } from '@/tools/dynamodb_helper';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { parallelLimit } from '@/tools/parallel_limit';
 
@@ -13,6 +12,8 @@ import { toTableInfo } from '../catalog';
 import { decodeRow } from '../select';
 import { firstVisibleVersion } from '../storage';
 import { declaredDataKey, isEmptyKey } from '../write';
+
+import { ExpressionNames } from './expression';
 
 import type { MvccContext, Snapshot, TableEncoders } from '../storage';
 import type { PlanRead } from '../write';
@@ -40,15 +41,19 @@ export async function readVersions(params: {
   lookups: KeyLookup[];
 }): Promise<(ItemRecord | undefined)[]> {
   const { ctx, signal, snapshot, table, lookups } = params;
-  const dataTable = escapeIdentifier(`_${table.dynamodb_table}`);
+  const dataTable = `_${table.dynamodb_table}`;
   return parallelLimit(
     lookups,
     ROW_READ_CONCURRENCY,
-    async (lookup): Promise<ItemRecord | undefined> =>
-      firstVisibleVersion(ctx, snapshot, {
-        sql: `SELECT * FROM ${dataTable} WHERE ${escapeIdentifier(lookup.name)} = ? AND TX_ID <= ${snapshot.ownTx ?? snapshot.highest} ORDER BY TX_ID DESC`,
-        bound: [lookup.attr],
-      }),
+    async (lookup): Promise<ItemRecord | undefined> => {
+      const names = new ExpressionNames();
+      return firstVisibleVersion(ctx, snapshot, {
+        table: dataTable,
+        keyCondition: `${names.name(lookup.name)} = ${names.value(lookup.attr)} AND ${names.name('TX_ID')} <= ${names.num(snapshot.ownTx ?? snapshot.highest)}`,
+        names: names.names,
+        values: names.values,
+      });
+    },
     signal
   );
 }

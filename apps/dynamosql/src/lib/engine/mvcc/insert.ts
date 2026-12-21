@@ -259,7 +259,7 @@ export async function insertRowList(
       const versions = await parallelLimit(
         batch,
         ROW_READ_CONCURRENCY,
-        async ([, check]) => firstVisibleVersion(ctx, current, check),
+        async ([, check]) => firstVisibleVersion(ctx, current, check.query),
         signal
       );
       for (const [index, [tuple]] of batch.entries()) {

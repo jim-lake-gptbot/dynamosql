@@ -6,7 +6,6 @@ import { logger } from '@dynamosql/shared';
 import { DdlConflict, SQLError } from '@/error';
 import { ddlCommitsByDomain, dropTableIo } from '@/lib/perf';
 import type { KeyDefinition } from '@/tools/dynamodb';
-import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 import { NEVER_ABORT } from '@/tools/never_abort';
 
 import {
@@ -16,6 +15,7 @@ import {
   removeTable,
   toTableInfo,
 } from './catalog';
+import { ExpressionNames } from './helpers/expression';
 import {
   MAX_COMMIT_ATTEMPTS,
   MAX_COMMIT_CONFLICTS,
@@ -220,8 +220,14 @@ async function runDdl(
   if (next.retire.length > 0) {
     void (async () => {
       try {
-        const readers = await ctx.dynamodb.queryQL({
-          sql: `SELECT lease_key FROM ${escapeIdentifier(MVCC_TABLES.readerLease)} WHERE tx_domain = ${escapeValue(domain)} AND expires_at > ${Math.floor(Date.now() / 1000)}`,
+        const leaseNames = new ExpressionNames();
+        const readers = await ctx.dynamodb.queryFirst({
+          table: MVCC_TABLES.readerLease,
+          keyCondition: `${leaseNames.name('tx_domain')} = ${leaseNames.str(domain)}`,
+          filter: `${leaseNames.name('expires_at')} > ${leaseNames.num(Math.floor(Date.now() / 1000))}`,
+          projection: leaseNames.projection(['lease_key']),
+          names: leaseNames.names,
+          values: leaseNames.values,
           consistent: true,
           limit: 1,
           signal: NEVER_ABORT,
@@ -313,10 +319,30 @@ async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
     );
     const highest = Math.max(current.highest, tx);
     try {
-      await ctx.dynamodb.transactionQL(
+      const stateNames = new ExpressionNames();
+      const txNames = new ExpressionNames();
+      await ctx.dynamodb.transactWriteItems(
         [
-          `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${tx}, parent_tx_id = ${current.head}, highest_committed_tx_id = ${highest}, schema_id = ${schemaId} WHERE tx_domain = ${escapeValue(domain)} AND head_tx_id = ${current.head} AND highest_committed_tx_id = ${current.highest} AND compacted_below_tx_id = ${current.floor} AND schema_id = ${current.schemaId} AND ${tx} >= compacted_below_tx_id`,
-          `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET parent_tx_id = ${current.head}, schema_id = ${schemaId} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${tx} AND tx_uuid = ${escapeValue(txUuid)} AND invalidated IS MISSING`,
+          {
+            update: {
+              table: MVCC_TABLES.state,
+              key: { tx_domain: { S: domain } },
+              expression: `SET ${stateNames.name('head_tx_id')} = ${stateNames.num(tx)}, ${stateNames.name('parent_tx_id')} = ${stateNames.num(current.head)}, ${stateNames.name('highest_committed_tx_id')} = ${stateNames.num(highest)}, ${stateNames.name('schema_id')} = ${stateNames.num(schemaId)}`,
+              condition: `${stateNames.name('head_tx_id')} = ${stateNames.num(current.head)} AND ${stateNames.name('highest_committed_tx_id')} = ${stateNames.num(current.highest)} AND ${stateNames.name('compacted_below_tx_id')} = ${stateNames.num(current.floor)} AND ${stateNames.name('schema_id')} = ${stateNames.num(current.schemaId)} AND ${stateNames.num(tx)} >= ${stateNames.name('compacted_below_tx_id')}`,
+              names: stateNames.names,
+              values: stateNames.values,
+            },
+          },
+          {
+            update: {
+              table: MVCC_TABLES.transaction,
+              key: { tx_domain: { S: domain }, tx_id: { N: String(tx) } },
+              expression: `SET ${txNames.name('parent_tx_id')} = ${txNames.num(current.head)}, ${txNames.name('schema_id')} = ${txNames.num(schemaId)}`,
+              condition: `${txNames.name('tx_uuid')} = ${txNames.str(txUuid)} AND attribute_not_exists(${txNames.name('invalidated')})`,
+              names: txNames.names,
+              values: txNames.values,
+            },
+          },
         ],
         ctx.signal
       );
@@ -370,6 +396,7 @@ async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
       head: tx,
       highest,
       floor: current.floor,
+      dirty: current.dirty,
       schemaId,
       catalog,
     };
@@ -400,9 +427,19 @@ async function abandonDdl(
   const { tx, txUuid, provisioned } = input;
   const domain = ctx.session.transactionDomain;
   try {
-    await ctx.dynamodb.transactionQL(
+    const names = new ExpressionNames();
+    await ctx.dynamodb.transactWriteItems(
       [
-        `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET invalidated = true WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${tx} AND tx_uuid = ${escapeValue(txUuid)} AND invalidated IS MISSING`,
+        {
+          update: {
+            table: MVCC_TABLES.transaction,
+            key: { tx_domain: { S: domain }, tx_id: { N: String(tx) } },
+            expression: `SET ${names.name('invalidated')} = ${names.value({ BOOL: true })}`,
+            condition: `${names.name('tx_uuid')} = ${names.str(txUuid)} AND attribute_not_exists(${names.name('invalidated')})`,
+            names: names.names,
+            values: names.values,
+          },
+        },
       ],
       NEVER_ABORT
     );

@@ -39,6 +39,15 @@ export interface BoolAttr {
   NULL?: never;
 }
 
+export interface MapAttr {
+  M: Record<string, NumberAttr>;
+  S?: never;
+  N?: never;
+  B?: never;
+  BOOL?: never;
+  NULL?: never;
+}
+
 export interface NullAttr {
   NULL: true;
   S?: never;

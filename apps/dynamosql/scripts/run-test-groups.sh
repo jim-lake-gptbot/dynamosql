@@ -100,6 +100,7 @@ slow_mvcc_misc_specs=(
   test/mvcc/mvcc_partiql.test.ts
   test/mvcc/mvcc_ddl.test.js
   test/mvcc/mvcc_select.test.js
+  test/mvcc/mvcc_pushdown.test.ts
 )
 slow_raw_only_specs=(
   test/raw_only/raw_only.test.js

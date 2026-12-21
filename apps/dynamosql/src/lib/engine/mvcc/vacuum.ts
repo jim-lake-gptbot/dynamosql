@@ -1,9 +1,10 @@
 import { vacuumByDomain } from '@/lib/perf';
 import type { VacuumStats } from '@/lib/perf';
-import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
+import type { TransactWriteEntry } from '@/tools/dynamodb';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { parallelLimit } from '@/tools/parallel_limit';
 
+import { ExpressionNames } from './helpers/expression';
 import {
   BTREE_SUFFIX_BYTES,
   changeIdentity,
@@ -26,7 +27,6 @@ import {
 
 import type { Change, Scope, Target } from './identity';
 import type { MvccContext } from './storage';
-import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 
 const STALE_SECONDS = 600;
 const PAGE_SIZE = 500;
@@ -110,11 +110,7 @@ export function vacuum(ctx: MvccContext): Promise<void> {
 
 async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
   const domain = ctx.session.transactionDomain;
-  const dom = escapeValue(domain);
-  const txTable = escapeIdentifier(MVCC_TABLES.transaction);
-  const stateTable = escapeIdentifier(MVCC_TABLES.state);
   const leaseName = MVCC_TABLES.readerLease;
-  const leaseTable = escapeIdentifier(leaseName);
 
   for (let attempt = 1; ; attempt++) {
     ctx.signal.throwIfAborted();
@@ -131,10 +127,15 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
     const [liveHeads, txs] = await Promise.all([
       (async () => {
         const leases: { key: string; expires: number; head: number }[] = [];
-        for await (const page of ctx.dynamodb.queryQLIter({
-          sql: `SELECT * FROM ${leaseTable} WHERE tx_domain = ${dom}`,
+        const scan = new ExpressionNames();
+        const scanCondition = `${scan.name('tx_domain')} = ${scan.str(domain)}`;
+        for await (const page of ctx.dynamodb.queryIter({
+          table: leaseName,
+          keyCondition: scanCondition,
+          names: scan.names,
+          values: scan.values,
           consistent: true,
-          pageSize: PAGE_SIZE,
+          limit: PAGE_SIZE,
           signal: ctx.signal,
         })) {
           for (const item of page) {
@@ -149,20 +150,27 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
           leases,
           VACUUM_CONCURRENCY,
           async (lease) => {
-            const keyCond = `tx_domain = ${dom} AND lease_key = ${escapeValue(lease.key)}`;
             let expires = lease.expires;
             let live = expires > now;
             while (!live) {
               ctx.signal.throwIfAborted();
               try {
-                await ctx.dynamodb.transactionQL(
-                  {
-                    list: [
-                      {
-                        sql: `DELETE FROM ${leaseTable} WHERE ${keyCond} AND expires_at = ${expires}`,
+                const del = new ExpressionNames();
+                await ctx.dynamodb.transactWriteItems(
+                  [
+                    {
+                      delete: {
+                        table: leaseName,
+                        key: {
+                          tx_domain: { S: domain },
+                          lease_key: { S: lease.key },
+                        },
+                        condition: `${del.name('expires_at')} = ${del.num(expires)}`,
+                        names: del.names,
+                        values: del.values,
                       },
-                    ],
-                  },
+                    },
+                  ],
                   ctx.signal
                 );
                 break;
@@ -171,16 +179,20 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
                   throw err;
                 }
               }
-              const [reread] = await ctx.dynamodb.queryQL({
-                sql: `SELECT * FROM ${leaseTable} WHERE ${keyCond}`,
+              const reread = new ExpressionNames();
+              const [row] = await ctx.dynamodb.queryFirst({
+                table: leaseName,
+                keyCondition: `${reread.name('tx_domain')} = ${reread.str(domain)} AND ${reread.name('lease_key')} = ${reread.str(lease.key)}`,
+                names: reread.names,
+                values: reread.values,
                 consistent: true,
                 limit: 1,
                 signal: ctx.signal,
               });
-              if (reread === undefined) {
+              if (row === undefined) {
                 break;
               }
-              expires = readAttr(reread, leaseName, 'expires_at', 'N');
+              expires = readAttr(row, leaseName, 'expires_at', 'N');
               live = expires > now;
             }
             return live ? lease.head : undefined;
@@ -195,10 +207,23 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
           return rows;
         }
         const overflowing: { txId: number; changes: Change[] }[] = [];
-        for await (const page of ctx.dynamodb.queryQLIter({
-          sql: `SELECT tx_id, parent_tx_id, last_alive, invalidated, payload_zstd FROM ${txTable} WHERE tx_domain = ${dom} AND tx_id BETWEEN ${floor} AND ${highest}`,
+        const txScan = new ExpressionNames();
+        const txCondition = `${txScan.name('tx_domain')} = ${txScan.str(domain)} AND ${txScan.name('tx_id')} BETWEEN ${txScan.num(floor)} AND ${txScan.num(highest)}`;
+        const txProjection = txScan.projection([
+          'tx_id',
+          'parent_tx_id',
+          'last_alive',
+          'invalidated',
+          'payload_zstd',
+        ]);
+        for await (const page of ctx.dynamodb.queryIter({
+          table: MVCC_TABLES.transaction,
+          keyCondition: txCondition,
+          projection: txProjection,
+          names: txScan.names,
+          values: txScan.values,
           consistent: true,
-          pageSize: PAGE_SIZE,
+          limit: PAGE_SIZE,
           signal: ctx.signal,
         })) {
           for (const row of page) {
@@ -234,10 +259,15 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
           overflowing,
           VACUUM_CONCURRENCY,
           async ({ txId, changes }) => {
-            for await (const page of ctx.dynamodb.queryQLIter({
-              sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.spill)} WHERE tx_id = ${txId}`,
+            const spill = new ExpressionNames();
+            const spillCondition = `${spill.name('tx_id')} = ${spill.num(txId)}`;
+            for await (const page of ctx.dynamodb.queryIter({
+              table: MVCC_TABLES.spill,
+              keyCondition: spillCondition,
+              names: spill.names,
+              values: spill.values,
               consistent: true,
-              pageSize: PAGE_SIZE,
+              limit: PAGE_SIZE,
               signal: ctx.signal,
             })) {
               for (const item of page) {
@@ -282,19 +312,36 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
       const batch = stale.slice(start, start + FENCE_BATCH);
       ctx.signal.throwIfAborted();
       try {
-        await ctx.dynamodb.transactionQL(
+        const stateNames = new ExpressionNames();
+        const floorValue = stateNames.num(floor);
+        const headValue = stateNames.num(head);
+        const highestValue = stateNames.num(highest);
+        const entries: TransactWriteEntry[] = [
           {
-            list: [
-              {
-                sql: `UPDATE ${stateTable} SET compacted_below_tx_id = ${floor} WHERE tx_domain = ${dom} AND head_tx_id = ${head} AND highest_committed_tx_id = ${highest} AND compacted_below_tx_id = ${floor}`,
-              },
-              ...batch.map(([id, row]) => ({
-                sql: `UPDATE ${txTable} SET invalidated = true WHERE tx_domain = ${dom} AND tx_id = ${id} AND last_alive = ${row.lastAlive} AND invalidated IS MISSING`,
-              })),
-            ],
+            update: {
+              table: MVCC_TABLES.state,
+              key: { tx_domain: { S: domain } },
+              expression: `SET ${stateNames.name('compacted_below_tx_id')} = ${floorValue}`,
+              condition: `${stateNames.name('head_tx_id')} = ${headValue} AND ${stateNames.name('highest_committed_tx_id')} = ${highestValue} AND ${stateNames.name('compacted_below_tx_id')} = ${floorValue}`,
+              names: stateNames.names,
+              values: stateNames.values,
+            },
           },
-          ctx.signal
-        );
+        ];
+        for (const [id, row] of batch) {
+          const txNames = new ExpressionNames();
+          entries.push({
+            update: {
+              table: MVCC_TABLES.transaction,
+              key: { tx_domain: { S: domain }, tx_id: { N: String(id) } },
+              expression: `SET ${txNames.name('invalidated')} = ${txNames.value({ BOOL: true })}`,
+              condition: `${txNames.name('last_alive')} = ${txNames.num(row.lastAlive)} AND attribute_not_exists(${txNames.name('invalidated')})`,
+              names: txNames.names,
+              values: txNames.values,
+            },
+          });
+        }
+        await ctx.dynamodb.transactWriteItems(entries, ctx.signal);
       } catch (err) {
         if (!isConditionFailed(err)) {
           throw err;
@@ -525,35 +572,21 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
           return;
         }
         const scopeKey = scopeText(scope);
-        const table = escapeIdentifier(target.table);
-        const partName = escapeIdentifier(target.partName);
-        const sql =
-          target.family === 'partition'
-            ? `SELECT * FROM ${table} WHERE ${partName} = ? AND TX_ID < ${floor}`
-            : target.family === 'sequence'
-              ? `SELECT * FROM ${table} WHERE ${partName} = ? AND INDEX_TX_ID < ?`
-              : `SELECT * FROM ${table} WHERE INDEX_PARTITION = ? AND INDEX_TX_ID BETWEEN ? AND ?`;
-        const bound: AttributeValue[] =
+        const sweep = new ExpressionNames();
+        const keyCondition =
           scope.kind === 'partition'
             ? target.family === 'sequence'
-              ? [scope.attr, { B: ordinalSuffix(floor, 0) }]
-              : [scope.attr]
-            : [
-                { S: 'ALL' },
-                { B: Buffer.concat([scope.bytes, ordinalSuffix(0, 0)]) },
-                {
-                  B: Buffer.concat([
-                    scope.bytes,
-                    ordinalSuffix(floor - 1, MAX_ORDINAL),
-                  ]),
-                },
-              ];
+              ? `${sweep.name(target.partName)} = ${sweep.value(scope.attr)} AND ${sweep.name('INDEX_TX_ID')} < ${sweep.value({ B: ordinalSuffix(floor, 0) })}`
+              : `${sweep.name(target.partName)} = ${sweep.value(scope.attr)} AND ${sweep.name('TX_ID')} < ${sweep.num(floor)}`
+            : `${sweep.name('INDEX_PARTITION')} = ${sweep.str('ALL')} AND ${sweep.name('INDEX_TX_ID')} BETWEEN ${sweep.value({ B: Buffer.concat([scope.bytes, ordinalSuffix(0, 0)]) })} AND ${sweep.value({ B: Buffer.concat([scope.bytes, ordinalSuffix(floor - 1, MAX_ORDINAL)]) })}`;
         try {
-          for await (const page of ctx.dynamodb.queryQLIter({
-            sql,
-            bound,
+          for await (const page of ctx.dynamodb.queryIter({
+            table: target.table,
+            keyCondition,
+            names: sweep.names,
+            values: sweep.values,
             consistent: true,
-            pageSize: PAGE_SIZE,
+            limit: PAGE_SIZE,
             signal: ctx.signal,
           })) {
             for (const item of page) {
@@ -587,14 +620,30 @@ async function runVacuum(ctx: MvccContext, stats: VacuumStats): Promise<void> {
     stats.lastVersionsRemoved += await deleteKeys(ctx, doomed);
     stats.lastVersionsRemoved += await deleteKeys(ctx, survivors);
     try {
+      const floorUpdate = new ExpressionNames();
+      const compactedBelow = floorUpdate.name('compacted_below_tx_id');
+      const removed = [...snapshot.dirty].filter(
+        ([, dirtyTx]) => dirtyTx < cutoff
+      );
+      const paths = removed.map(
+        ([table]) =>
+          `${floorUpdate.name('dirty_tx_ids')}.${floorUpdate.name(table)}`
+      );
+      const observed = removed.map(
+        ([, dirtyTx], index) => `${paths[index]} = ${floorUpdate.num(dirtyTx)}`
+      );
+      const remove = paths.length === 0 ? '' : ` REMOVE ${paths.join(', ')}`;
       await ctx.dynamodb.updateItem(
         {
           table: MVCC_TABLES.state,
           key: { tx_domain: { S: domain } },
-          expression: 'SET #f = :c',
-          condition: '#f < :c',
-          names: { '#f': 'compacted_below_tx_id' },
-          values: { ':c': { N: String(cutoff) } },
+          expression: `SET ${compactedBelow} = ${floorUpdate.num(cutoff)}${remove}`,
+          condition: [
+            `${compactedBelow} < ${floorUpdate.num(cutoff)}`,
+            ...observed,
+          ].join(' AND '),
+          names: floorUpdate.names,
+          values: floorUpdate.values,
         },
         ctx.signal
       );

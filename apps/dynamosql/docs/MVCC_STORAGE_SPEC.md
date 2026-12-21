@@ -33,8 +33,11 @@ Row and spill writes are immutable and retry with identical contents. Each stagi
 | `parent_tx_id`            | N    | Previous committed head                                                                                                                         |
 | `schema_id`               | N    | Committed schema                                                                                                                                |
 | `compacted_below_tx_id`   | N    | Compaction floor F; every record strictly below F is committed, each identity has at most one such record, and that record is never a tombstone |
+| `dirty_tx_ids`            | M    | Map from a data table generation name (`dynamodb_table`) to N, the highest TX_ID of a commit with an update or delete for that table            |
 
-Genesis values are zero; schema 0 is an empty catalog. M and F are monotonic, with `F<=M`; H may decrease. Commit changes head/parent/maximum/schema; vacuum advances F. Update only affected fields.
+Genesis values are zero; schema 0 is an empty catalog. M and F are monotonic, with `F<=M`; H may decrease. Commit changes head/parent/maximum/schema and sets `dirty_tx_ids` entries; vacuum advances F and removes `dirty_tx_ids` entries. Update only affected fields.
+
+A commit containing an update or delete plan entry for a data table sets `dirty_tx_ids[dynamodb_table]` to the greater of its current value and T in its state update, where T is the commit's TX_ID. Inserts never set an entry. Vacuum removes every entry below the new F in the same update that sets F, conditioned on each removed entry's observed value, so a concurrent commit that dirties the table fails that update and F is not advanced. A table generation is clean for a snapshot when its entry is absent or below the snapshot's F and the reading transaction has no staged write for it. On a clean table, every visible record for an identity is the only record at or below the snapshot, so readers may evaluate filters and projections server side.
 
 ## `P__mvcc_transaction`
 
@@ -411,7 +414,7 @@ DOUBLE uses B if and only if its finite binary64 value is outside the [native N 
 
 The B value is exactly the eight order-preserving IEEE binary64 bytes from [index value encoding](MVCC_ORDERED_INDEX.md#value-bytes), without a tuple marker or terminator. Writers select N/B for each value; readers inspect the returned DynamoDB attribute type for every value, never infer it for the whole column. To decode B: if its high bit is 0, complement all bits; otherwise flip the high bit. Interpret the restored bits as IEEE binary64.
 
-PartiQL predicates must cover both native types: use numeric bounds for N and encoded binary bounds for B. Handle out-of-N-range bounds without constructing invalid N parameters. Binary bounds are passed as B parameters; mixed N/B values must not be compared as one native numeric type. Resolve MVCC visibility before mutable-value filtering.
+Key-condition and filter expressions must cover both native types: use numeric bounds for N and encoded binary bounds for B. Handle out-of-N-range bounds without constructing invalid N expression values. Binary bounds are passed as B expression values; mixed N/B values must not be compared as one native numeric type. Resolve MVCC visibility before mutable-value filtering, except on a clean table (see the state table), where a server-side filter on a user column cannot drop a newer version.
 
 SQL JSON column, decoded:
 

@@ -4,9 +4,9 @@ import { logger } from '@dynamosql/shared';
 
 import type { Transaction } from '@/lib/transaction_manager';
 import type { TransactWriteEntry } from '@/tools/dynamodb';
-import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 import { NEVER_ABORT } from '@/tools/never_abort';
 
+import { ExpressionNames } from './helpers/expression';
 import {
   MAX_COMMIT_ATTEMPTS,
   MVCC_TABLES,
@@ -162,8 +162,13 @@ export function confirmLease(lease: ReaderLease, sentAt: number): void {
           logger.error('mvcc reader lease renew failed:', lease.key, err);
           return;
         }
-        const [row] = await dynamodb.queryQL({
-          sql: `SELECT expires_at FROM ${escapeIdentifier(MVCC_TABLES.readerLease)} WHERE tx_domain = ${escapeValue(domain)} AND lease_key = ${escapeValue(lease.key)}`,
+        const read = new ExpressionNames();
+        const [row] = await dynamodb.queryFirst({
+          table: MVCC_TABLES.readerLease,
+          keyCondition: `${read.name('tx_domain')} = ${read.str(domain)} AND ${read.name('lease_key')} = ${read.str(lease.key)}`,
+          projection: read.projection(['expires_at']),
+          names: read.names,
+          values: read.values,
           consistent: true,
           limit: 1,
           signal,
@@ -223,13 +228,22 @@ export function endLease(lease: ReaderLease | undefined): void {
   const domain = session.transactionDomain;
   void lease.created
     .then(
-      () =>
-        dynamodb.transactionQL(
+      () => {
+        const names = new ExpressionNames();
+        return dynamodb.transactWriteItems(
           [
-            `DELETE FROM ${escapeIdentifier(MVCC_TABLES.readerLease)} WHERE tx_domain = ${escapeValue(domain)} AND lease_key = ${escapeValue(lease.key)}`,
+            {
+              delete: {
+                table: MVCC_TABLES.readerLease,
+                key: { tx_domain: { S: domain }, lease_key: { S: lease.key } },
+                condition: `attribute_exists(${names.name('tx_domain')})`,
+                names: names.names,
+              },
+            },
           ],
           NEVER_ABORT
-        ),
+        );
+      },
       () => undefined
     )
     .catch((err: unknown) => {

@@ -9,10 +9,10 @@ import type { Transaction } from '@/lib/transaction_manager';
 import { THROTTLE_ERRORS } from '@/tools/dynamodb';
 import type { TransactWriteEntry } from '@/tools/dynamodb';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
-import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 import { NEVER_ABORT } from '@/tools/never_abort';
 
 import { findTable } from './catalog';
+import { ExpressionNames } from './helpers/expression';
 import {
   changeIdentity,
   decodePayload,
@@ -32,6 +32,9 @@ import {
   MVCC_TABLES,
   allocateId,
   cancellationCodes,
+  dirtiedTables,
+  dirtyAfter,
+  dirtySetClauses,
   isConditionFailed,
   observe,
   readAttr,
@@ -40,7 +43,7 @@ import {
   tableEncoders,
   walkTxChain,
 } from './storage';
-import { changeJson } from './write';
+import { changeJson, leaseCheck } from './write';
 
 import type {
   LockRowsParams,
@@ -108,6 +111,7 @@ export interface TxState {
   reads: Set<string>;
   lockedReads: Map<string, string>;
   changes: Map<string, Change>;
+  dirtied: Set<string>;
   record: PayloadItem;
   overflow: boolean;
   open?: OpenSpill;
@@ -143,6 +147,7 @@ export function txStateFor(
     reads: new Set(),
     lockedReads: new Map(),
     changes: new Map(),
+    dirtied: new Set(),
     record: { bytes: 0, jsons: new Map() },
     overflow: false,
     nextSpill: 1,
@@ -329,6 +334,9 @@ export async function stageStatement(
 
   const jsons = new Map<string, string>();
   const changes = new Map<string, Change>();
+  for (const table of dirtiedTables(entries.values())) {
+    state.dirtied.add(table);
+  }
   for (const [key, entry] of entries) {
     jsons.set(
       key,
@@ -602,8 +610,13 @@ export async function checkLinks(
     if (state.checked.has(link.tx_id)) {
       continue;
     }
-    const [row] = await ctx.dynamodb.queryQL({
-      sql: `SELECT tx_id, payload_zstd FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND tx_id = ${link.tx_id}`,
+    const rowNames = new ExpressionNames();
+    const [row] = await ctx.dynamodb.queryFirst({
+      table: MVCC_TABLES.transaction,
+      keyCondition: `${rowNames.name('tx_domain')} = ${rowNames.str(ctx.session.transactionDomain)} AND ${rowNames.name('tx_id')} = ${rowNames.num(link.tx_id)}`,
+      projection: rowNames.projection(['tx_id', 'payload_zstd']),
+      names: rowNames.names,
+      values: rowNames.values,
       consistent: true,
       limit: 1,
       signal: ctx.signal,
@@ -619,10 +632,14 @@ export async function checkLinks(
     );
     const theirs = decoded.changes;
     if (decoded.overflow) {
-      for await (const page of ctx.dynamodb.queryQLIter({
-        sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.spill)} WHERE tx_id = ${link.tx_id}`,
+      const spillNames = new ExpressionNames();
+      for await (const page of ctx.dynamodb.queryIter({
+        table: MVCC_TABLES.spill,
+        keyCondition: `${spillNames.name('tx_id')} = ${spillNames.num(link.tx_id)}`,
+        names: spillNames.names,
+        values: spillNames.values,
         consistent: true,
-        pageSize: PAGE_SIZE,
+        limit: PAGE_SIZE,
         signal: ctx.signal,
       })) {
         for (const item of page) {
@@ -741,27 +758,51 @@ export async function commitTransaction(
         throw new SQLError('ER_LOCK_DEADLOCK');
       }
       const highest = Math.max(latest.highest, id);
-      const published = { ...latest, head: id, highest };
+      const published = {
+        ...latest,
+        head: id,
+        highest,
+        dirty: dirtyAfter(latest.dirty, state.dirtied, id),
+      };
       const link = {
         tx_id: id,
         parent_tx_id: latest.head,
         schema_id: latest.schemaId,
       };
-      try {
-        await ctx.dynamodb.transactionQL(
-          {
-            list: [
-              `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET parent_tx_id = ${latest.head} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND tx_id = ${id} AND tx_uuid = ${escapeValue(tx.uuid)} AND invalidated IS MISSING`,
-              `UPDATE ${escapeIdentifier(MVCC_TABLES.state)} SET head_tx_id = ${id}, parent_tx_id = ${latest.head}, highest_committed_tx_id = ${highest} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND head_tx_id = ${latest.head} AND compacted_below_tx_id = ${latest.floor} AND ${id} >= compacted_below_tx_id`,
-              ...(lease === undefined
-                ? []
-                : [
-                    `EXISTS(SELECT * FROM ${escapeIdentifier(MVCC_TABLES.readerLease)} WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND lease_key = ${escapeValue(lease.key)} AND expires_at > ${Math.floor(Date.now() / 1000)})`,
-                  ]),
-            ],
+      const domain = ctx.session.transactionDomain;
+      const txNames = new ExpressionNames();
+      const stateNames = new ExpressionNames();
+      const stateSet = [
+        `${stateNames.name('head_tx_id')} = ${stateNames.num(id)}`,
+        `${stateNames.name('parent_tx_id')} = ${stateNames.num(latest.head)}`,
+        `${stateNames.name('highest_committed_tx_id')} = ${stateNames.num(highest)}`,
+        ...dirtySetClauses(stateNames, latest.dirty, state.dirtied, id),
+      ];
+      const entries: TransactWriteEntry[] = [
+        {
+          update: {
+            table: MVCC_TABLES.transaction,
+            key: { tx_domain: { S: domain }, tx_id: { N: String(id) } },
+            expression: `SET ${txNames.name('parent_tx_id')} = ${txNames.num(latest.head)}`,
+            condition: `${txNames.name('tx_uuid')} = ${txNames.str(tx.uuid)} AND attribute_not_exists(${txNames.name('invalidated')})`,
+            names: txNames.names,
+            values: txNames.values,
           },
-          ctx.signal
-        );
+        },
+        {
+          update: {
+            table: MVCC_TABLES.state,
+            key: { tx_domain: { S: domain } },
+            expression: `SET ${stateSet.join(', ')}`,
+            condition: `${stateNames.name('head_tx_id')} = ${stateNames.num(latest.head)} AND ${stateNames.name('compacted_below_tx_id')} = ${stateNames.num(latest.floor)} AND ${stateNames.name('compacted_below_tx_id')} <= ${stateNames.num(id)}`,
+            names: stateNames.names,
+            values: stateNames.values,
+          },
+        },
+        ...(lease === undefined ? [] : [leaseCheck(domain, lease.key)]),
+      ];
+      try {
+        await ctx.dynamodb.transactWriteItems(entries, ctx.signal);
       } catch (err) {
         if (cancellationCodes(err)[2] === 'ConditionalCheckFailed') {
           throw new SQLError({ code: 'ER_LOCK_DEADLOCK', cause: err });
@@ -887,9 +928,22 @@ function stopRefresh(state: TxState): void {
 async function invalidate(ctx: MvccContext, tx: TxInfo): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
-      await ctx.dynamodb.transactionQL(
+      const names = new ExpressionNames();
+      await ctx.dynamodb.transactWriteItems(
         [
-          `UPDATE ${escapeIdentifier(MVCC_TABLES.transaction)} SET invalidated = true WHERE tx_domain = ${escapeValue(ctx.session.transactionDomain)} AND tx_id = ${tx.id} AND tx_uuid = ${escapeValue(tx.uuid)} AND invalidated IS MISSING`,
+          {
+            update: {
+              table: MVCC_TABLES.transaction,
+              key: {
+                tx_domain: { S: ctx.session.transactionDomain },
+                tx_id: { N: String(tx.id) },
+              },
+              expression: `SET ${names.name('invalidated')} = ${names.value({ BOOL: true })}`,
+              condition: `${names.name('tx_uuid')} = ${names.str(tx.uuid)} AND attribute_not_exists(${names.name('invalidated')})`,
+              names: names.names,
+              values: names.values,
+            },
+          },
         ],
         ctx.signal
       );

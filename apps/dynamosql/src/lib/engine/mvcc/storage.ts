@@ -5,7 +5,6 @@ import { createIndexEncoder } from '@dynamosql/mvcc-index-encode';
 import type { DynamoDBClient } from '@/lib/handler_types';
 import type { Session } from '@/session';
 import type { KeyDefinition, TransactWriteEntry } from '@/tools/dynamodb';
-import { escapeIdentifier, escapeValue } from '@/tools/dynamodb_helper';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { NEVER_ABORT } from '@/tools/never_abort';
 
@@ -15,8 +14,9 @@ import {
   primaryColumnsOf,
   resolveColumns,
 } from './catalog';
+import { ExpressionNames } from './helpers/expression';
 
-import type { AttributeValue } from '@aws-sdk/client-dynamodb';
+import type { VersionQuery } from './helpers/expression';
 import type {
   ColumnDef,
   SchemaCatalog,
@@ -45,6 +45,7 @@ export interface Snapshot {
   head: number;
   highest: number;
   floor: number;
+  dirty: Map<string, number>;
   schemaId: number;
   catalog: SchemaCatalog;
   ownTx?: number;
@@ -333,6 +334,7 @@ export async function bootstrap(ctx: MvccContext): Promise<void> {
       parent_tx_id: { N: '0' },
       schema_id: { N: '0' },
       compacted_below_tx_id: { N: '0' },
+      dirty_tx_ids: { M: {} },
     });
   } catch (err) {
     if (!isConditionFailed(err)) {
@@ -403,6 +405,51 @@ export function readAttr(
 export function snapshotVersion(snapshot: Snapshot): number | undefined {
   return snapshotVersions.get(snapshot);
 }
+
+export function dirtiedTables(
+  entries: Iterable<{
+    kind: 'delete' | 'insert' | 'update';
+    tableDef: TableDef;
+    dynamodbTable: string;
+  }>
+): string[] {
+  return [
+    ...new Set(
+      [...entries]
+        .filter(
+          (entry) =>
+            entry.kind !== 'insert' &&
+            entry.tableDef.dynamodb_table === entry.dynamodbTable
+        )
+        .map((entry) => entry.dynamodbTable)
+    ),
+  ];
+}
+
+export function dirtyAfter(
+  base: Map<string, number>,
+  tables: Iterable<string>,
+  tx: number
+): Map<string, number> {
+  const dirty = new Map(base);
+  for (const table of tables) {
+    dirty.set(table, Math.max(base.get(table) ?? tx, tx));
+  }
+  return dirty;
+}
+
+export function dirtySetClauses(
+  names: ExpressionNames,
+  base: Map<string, number>,
+  tables: Iterable<string>,
+  tx: number
+): string[] {
+  // Commits land out of tx-id order, so keep the highest dirtying tx; the head condition pins `base`.
+  return [...tables].map(
+    (table) =>
+      `${names.name('dirty_tx_ids')}.${names.name(table)} = ${names.num(Math.max(base.get(table) ?? tx, tx))}`
+  );
+}
 export function readSnapshot(
   ctx: MvccContext,
   fresh = false
@@ -418,8 +465,12 @@ export function readSnapshot(
       const domain = detached.session.transactionDomain;
       let state: ItemRecord | undefined;
       try {
-        [state] = await detached.dynamodb.queryQL({
-          sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.state)} WHERE tx_domain = ${escapeValue(domain)}`,
+        const stateNames = new ExpressionNames();
+        [state] = await detached.dynamodb.queryFirst({
+          table: MVCC_TABLES.state,
+          keyCondition: `${stateNames.name('tx_domain')} = ${stateNames.str(domain)}`,
+          names: stateNames.names,
+          values: stateNames.values,
           consistent: true,
           limit: 1,
           signal: detached.signal,
@@ -448,6 +499,12 @@ export function readSnapshot(
           'N'
         ),
         floor: readAttr(state, MVCC_TABLES.state, 'compacted_below_tx_id', 'N'),
+        dirty: new Map(
+          Object.entries(state.dirty_tx_ids?.M ?? {}).map(([table, value]) => [
+            table,
+            Number(value.N),
+          ])
+        ),
         schemaId,
         catalog,
       });
@@ -496,8 +553,12 @@ export async function loadSchema(
   if (schemaId === 0) {
     return { tx_domain: domain, databases: [], schema_id: 0 };
   }
-  const [schema] = await ctx.dynamodb.queryQL({
-    sql: `SELECT * FROM ${escapeIdentifier(MVCC_TABLES.schema)} WHERE tx_domain = ${escapeValue(domain)} AND schema_id = ${schemaId}`,
+  const schemaNames = new ExpressionNames();
+  const [schema] = await ctx.dynamodb.queryFirst({
+    table: MVCC_TABLES.schema,
+    keyCondition: `${schemaNames.name('tx_domain')} = ${schemaNames.str(domain)} AND ${schemaNames.name('schema_id')} = ${schemaNames.num(schemaId)}`,
+    names: schemaNames.names,
+    values: schemaNames.values,
     consistent: true,
     limit: 1,
     signal: ctx.signal,
@@ -564,8 +625,13 @@ async function loadTxRange(
     return;
   }
   const domain = ctx.session.transactionDomain;
-  for await (const page of ctx.dynamodb.queryQLIter({
-    sql: `SELECT tx_id, parent_tx_id, schema_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id BETWEEN ${low} AND ${high}`,
+  const rangeNames = new ExpressionNames();
+  for await (const page of ctx.dynamodb.queryIter({
+    table: MVCC_TABLES.transaction,
+    keyCondition: `${rangeNames.name('tx_domain')} = ${rangeNames.str(domain)} AND ${rangeNames.name('tx_id')} BETWEEN ${rangeNames.num(low)} AND ${rangeNames.num(high)}`,
+    projection: rangeNames.projection(['tx_id', 'parent_tx_id', 'schema_id']),
+    names: rangeNames.names,
+    values: rangeNames.values,
     consistent: true,
     signal: ctx.signal,
   })) {
@@ -620,8 +686,17 @@ export async function walkTxChain(
       if (found !== undefined && found.schema_id !== undefined) {
         link = { ...found, schema_id: found.schema_id };
       } else {
-        const [row] = await ctx.dynamodb.queryQL({
-          sql: `SELECT tx_id, parent_tx_id, schema_id FROM ${escapeIdentifier(MVCC_TABLES.transaction)} WHERE tx_domain = ${escapeValue(domain)} AND tx_id = ${cursor}`,
+        const rowNames = new ExpressionNames();
+        const [row] = await ctx.dynamodb.queryFirst({
+          table: MVCC_TABLES.transaction,
+          keyCondition: `${rowNames.name('tx_domain')} = ${rowNames.str(domain)} AND ${rowNames.name('tx_id')} = ${rowNames.num(cursor)}`,
+          projection: rowNames.projection([
+            'tx_id',
+            'parent_tx_id',
+            'schema_id',
+          ]),
+          names: rowNames.names,
+          values: rowNames.values,
           consistent: true,
           limit: 1,
           signal: ctx.signal,
@@ -688,13 +763,13 @@ export async function isVisible(
 export async function firstVisibleVersion(
   ctx: MvccContext,
   snapshot: Snapshot | Promise<Snapshot>,
-  query: { sql: string; bound: AttributeValue[] }
+  query: VersionQuery
 ): Promise<ItemRecord | undefined> {
-  const pages = ctx.dynamodb.queryQLIter({
-    sql: query.sql,
-    bound: query.bound,
+  const pages = ctx.dynamodb.queryIter({
+    ...query,
+    forward: query.forward ?? false,
     consistent: true,
-    pageSize: VERSION_PAGE_SIZE,
+    limit: VERSION_PAGE_SIZE,
     signal: ctx.signal,
   });
   const [resolved, first] = await Promise.all([snapshot, pages.next()]);
@@ -815,9 +890,15 @@ export async function allocateId(
   let refreshes = 0;
   for (;;) {
     ctx.signal.throwIfAborted();
+    const latestNames = new ExpressionNames();
     const [[latest], entries] = await Promise.all([
-      ctx.dynamodb.queryQL({
-        sql: `SELECT ${escapeIdentifier(sortKey)} FROM ${escapeIdentifier(table)} WHERE tx_domain = ${escapeValue(domain)} ORDER BY ${escapeIdentifier(sortKey)} DESC`,
+      ctx.dynamodb.queryFirst({
+        table,
+        keyCondition: `${latestNames.name('tx_domain')} = ${latestNames.str(domain)}`,
+        projection: latestNames.projection([sortKey]),
+        names: latestNames.names,
+        values: latestNames.values,
+        forward: false,
         consistent: true,
         limit: 1,
         signal: ctx.signal,
@@ -859,8 +940,12 @@ export async function allocateId(
       if (ownerUuid === undefined) {
         throw err;
       }
-      const [existing] = await ctx.dynamodb.queryQL({
-        sql: `SELECT * FROM ${escapeIdentifier(table)} WHERE tx_domain = ${escapeValue(domain)} AND ${escapeIdentifier(sortKey)} = ${id}`,
+      const existingNames = new ExpressionNames();
+      const [existing] = await ctx.dynamodb.queryFirst({
+        table,
+        keyCondition: `${existingNames.name('tx_domain')} = ${existingNames.str(domain)} AND ${existingNames.name(sortKey)} = ${existingNames.num(id)}`,
+        names: existingNames.names,
+        values: existingNames.values,
         consistent: true,
         limit: 1,
         signal: ctx.signal,

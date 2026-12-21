@@ -1,4 +1,10 @@
-import type { BinaryAttr, BoolAttr, NumberAttr, StringAttr } from './raw';
+import type {
+  BinaryAttr,
+  BoolAttr,
+  MapAttr,
+  NumberAttr,
+  StringAttr,
+} from './raw';
 
 /** `P__mvcc_state`: a single item per tx_domain. */
 export interface MvccStateItem {
@@ -8,6 +14,7 @@ export interface MvccStateItem {
   parent_tx_id: NumberAttr;
   schema_id: NumberAttr;
   compacted_below_tx_id: NumberAttr;
+  dirty_tx_ids: MapAttr;
 }
 
 /** `P__mvcc_transaction`: one item per transaction. */
