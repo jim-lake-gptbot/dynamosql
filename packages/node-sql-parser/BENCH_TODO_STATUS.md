@@ -15,10 +15,11 @@ Base `7a11e0a`. Complete the [work order](BENCH_TODO.md) using the [runbook](FAS
 | Other available package-local SQL inputs | Report coverage by source | — |
 | Local parse → sqlify → reparse | 36 failures, including 4 among the hint inputs | — |
 | Generated hint placements | All 1,825 lost the hint | — |
+| Fast routes on those inputs, plain → hinted | `astify` 1,644 → 0, `parse` 1,642 → 0 | — |
 
 ## Hint regressions
 
-Use independent AST assertions for the ordered names, argument text and owner. Check serialization and reparse. Run against the release and fresh Peggy with and without locations.
+Use independent AST assertions for the ordered names, argument text and owner. Check serialization and reparse. Run against the release and fresh Peggy with and without locations. Also run the eight positive examples in the first SQL block on the production build with default options and `MYSQL_FAST_ONLY_TRAP=1`. Both APIs must return the expected hints without entering Peggy.
 
 ```sql
 SELECT /*+ JOIN_PREFIX(a,b) MAX_EXECUTION_TIME(500) */ DISTINCT a.id FROM a JOIN b ON a.id=b.id;
@@ -31,9 +32,23 @@ UPDATE /*+ NO_RANGE_OPTIMIZATION(t PRIMARY) */ t SET a=? WHERE id=?;
 DELETE /*+ MAX_EXECUTION_TIME(1000) */ FROM t WHERE id=?;
 ```
 
+**Ignored placements.** Each statement below must parse through both APIs with no `optimizer_hints` field, no emitted hint and no hint on reparse. The malformed body in the last example must never reach the hint parser.
+
+```sql
+/*+ QB_NAME(x) */ SELECT 1;
+EXPLAIN /*+ QB_NAME(x) */ SELECT 1;
+SELECT DISTINCT /*+ QB_NAME(x) */ id FROM t;
+SELECT id FROM /*+ QB_NAME(x) */ t;
+SELECT /* ordinary */ /*+ QB_NAME(x) */ 1;
+SELECT * FROM t FOR UPDATE /*+ QB_NAME(x) */;
+INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE /*+ QB_NAME(x) */ id=2;
+SELECT 1 /*+ broken( */;
+```
+
+- In `SELECT/*+ QB_NAME(a) */ /*+ QB_NAME(b) */ 1`, keep only `a` through serialization and reparse. Repeat with a newline and tabs between the verb and first comment. Test an intervening line comment closes the window. In `EXPLAIN /*+ QB_NAME(x) */ SELECT /*+ QB_NAME(y) */ 1`, keep only `y` on the SELECT.
 - Add `JOIN_ORDER(@qb a,b)`, backtick identifiers, `SET_VAR` with quoted commas, spaces and parentheses, mixed case and adjacent keyword/comment boundaries. Test ignored or inapplicable hints independently of optimizer effects.
-- Check ordinary `/* … */`, `/* + … */`, `/*! … */`, strings and identifiers containing hint-like text, multiple hint comments, bad delimiters and comments after a modifier. Keep `USE INDEX`, `FORCE INDEX` and `IGNORE INDEX` independent.
-- Generate the 1,825 cases by inserting ` /*+ QB_NAME(q_test) */` just after the leading keyword matching `/^\s*(select|update|insert|replace|delete)\b/i` in each original fixture. Keep duplicates. Require the hint on the expected node and after round trip. Assert hint order and scope directly. Test that hint text never introduces spurious metadata with focused examples.
+- Check ordinary `/* … */`, `/* + … */`, `/*! … */`, strings and identifiers containing hint-like text, bad delimiters and unterminated comments. Keep `USE INDEX`, `FORCE INDEX` and `IGNORE INDEX` independent.
+- Generate the 1,825 cases by inserting ` /*+ QB_NAME(q_test) */` just after the leading keyword matching `/^\s*(select|update|insert|replace|delete)\b/i` in each original fixture. Keep duplicates. Require the hint on the expected node and after round trip. Assert hint order and scope directly. Test that hint text never introduces spurious metadata with focused examples. Verify [fast routing per input and API](FAST_PARSER.md#hint-overhead-check).
 
 ## Syntax cases
 
@@ -56,5 +71,6 @@ Reproduce all 36 by ID with `astify(sql)`, `sqlify(ast)`, then `astify(output)` 
 
 - [ ] The full build, published entry points and package tests work. Report any pre-existing skips.
 - [ ] Independent tests cover all five hintable verbs, nested scopes, EXPLAIN and the known parser bugs.
+- [ ] Ignored comments stay absent. On each API every fast control remains fast with hints. Record [routing and timing](FAST_PARSER.md#hint-overhead-check). Require zero hint-induced fallbacks or restarts and no reproducible unhinted slowdown.
 - [ ] Strict type checking passes. For each corpus source report inputs, successes, syntax rejections and type failures per API. Every expected-valid query parses. Every returned statement and parse wrapper passes its guard.
 - [ ] List any failing input ID, API, field path and observed shape. Mark **ready** or **blocked** on parser evidence alone. No historical corpus replay or downstream suite is required.

@@ -8,6 +8,15 @@ Run in `packages/node-sql-parser/` with Node 24 and the package lockfile. Use on
 2. Rebuild with `npm run build:mysql` and `npm run build:mysql:peggy` after grammar changes. Add runtime tests through the existing package test runner. Exercise both public APIs on each build. During edits run the affected tests.
 3. Add a package-local, rerunnable check for the [hint examples](BENCH_TODO_STATUS.md#hint-regressions), generated placements and round trips. Test untouched SQL alongside the hinted forms. Include quoted delimiters, escaped text, mixed whitespace, semicolons, error recovery and reuse of one parser after a failure. Verify errors still point to the original SQL. Keep assertion failures, crashes and invalid return shapes distinct from syntax errors.
 
+## Hint overhead check
+
+Keep this short and package-local. Before editing, save the production MySQL build under `bench-results/`. Build the same target again immediately after the hint change, before unrelated fixes. Use the same Node version, flags and machine.
+
+1. **Prove native handling first.** In a separate process set `MYSQL_FAST_ONLY_TRAP=1` on the production build with default MySQL options. For each [generated pair](BENCH_TODO_STATUS.md#hint-regressions) run the plain query first, then the hinted version, separately for `astify()` and `parse()`. Record only `FastOnlyTrap` as fallback. For every fast control require a fast hinted result with the intended AST and owner. Compare by fixture ID, never aggregate counts alone. Check candidate controls against the starting build so newly declining both forms cannot pass.
+2. Include adjacent openers, repeated comments, nested hints, writes and `SELECT /*+ JOIN_PREFIX(a,b) */ a.id, b.value FROM a JOIN b ON b.id = a.id WHERE a.id = ?`. Verify AST-only SELECTs stay AST-only and existing restarted queries retain hints. The trap catches Peggy calls only. Check restarts separately with test-only tracing outside timing. Run the ordinary correctness tests with the trap off, including options that already require Peggy.
+3. **Measure both forms.** With tracing and the trap off, warm both builds. Time identical unhinted inputs on each build and the corresponding hinted inputs separately. Include short SELECTs, writes and the hinted join. Use in-memory inputs, five paired runs alternating build order and separate results per API. Keep I/O, guards and serialization outside timing.
+4. Report median time per statement and paired variation. Separate fast and fallback inputs. Fix any reproducible unhinted slowdown. On fast queries report the incremental cost of reading hints against the same plain SQL on the candidate. Skip external workloads and broad performance investigations.
+
 ## Release build
 
 Use a clean copy of the candidate package without old builds or ignored reports. Install from the lockfile. Run the normal build, including all dialect bundles. Do not substitute the MySQL-only build for it.
