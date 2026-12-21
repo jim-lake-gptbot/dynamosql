@@ -546,7 +546,7 @@ export type PredicateExpr = ExpressionValue;
 
 export type ExprList = {
   type: "expr_list";
-  value: (ExpressionValue | ConvertDataType | ExprList | Interval | ExtractFunc)[] | null;
+  value: (ExpressionValue | ConvertDataType | ExprList | Interval | ExtractFunc | Values)[] | null;
   loc?: LocationRange;
   parentheses?: boolean;
   separator?: string;
@@ -751,7 +751,44 @@ export type DeleteTargetNameList = DeleteTargetName[] & { 0: DeleteTargetName };
  * tuple, because the generated guard for `[T]` checks index 0 but not the length.
  */
 export type DeleteImplicitTargetList = DeleteImplicitTarget[] & { 0: DeleteImplicitTarget; length: 1 };
-export type DeleteSingleFromList = BaseFrom[] & { 0: BaseFrom; length: 1 };
+/**
+ * The one table of a single-table DELETE without USING that has an alias or a PARTITION clause.
+ * A bare name (no alias, no partition) is a DeleteTargetName, so the two never overlap.
+ */
+export interface DeleteSingleFrom {
+  db: string | null;
+  table: string;
+  /** The alias, or null when only PARTITION is present. */
+  as: string | null;
+  /** Partition names in source order. Absent when there is no PARTITION clause; then `as` is set. */
+  partition?: string[];
+  /** Never present. Only the implicit target is marked with `addition: true`. */
+  addition?: never;
+  /** Never present. A single-table DELETE source is never a join. */
+  join?: never;
+  /** Never present. MySQL does not take index hints on a single-table DELETE. */
+  index_hints?: never;
+  /** Never present. A parenthesized single table is not a valid DELETE target. */
+  parentheses?: never;
+  loc?: LocationRange;
+}
+/** An aliased source, with an optional PARTITION clause. */
+export interface DeleteSingleFromAliased extends DeleteSingleFrom {
+  as: string;
+}
+/** An unaliased source with a PARTITION clause. */
+export interface DeleteSingleFromPartitioned extends DeleteSingleFrom {
+  as: null;
+  partition: string[];
+}
+/** The one source of a single-table DELETE with an alias or partition. */
+export type DeleteSingleFromList =
+  | (DeleteSingleFromAliased[] & { 0: DeleteSingleFromAliased; length: 1 })
+  | (DeleteSingleFromPartitioned[] & { 0: DeleteSingleFromPartitioned; length: 1 });
+/** The one plain table name after USING, as in `DELETE FROM t USING ...`. */
+export type DeleteUsingFromList = DeleteTargetName[] & { 0: DeleteTargetName; length: 1 };
+/** Exactly one row count for DELETE LIMIT. */
+export type DeleteLimitValueList = LimitValue[] & { 0: LimitValue; length: 1 };
 /** Two or more targets, for `DELETE FROM a, b USING ...`. One target with USING is a DeleteSingleTable. */
 export type DeleteTargetNamePairList = DeleteTargetName[] & { 0: DeleteTargetName; 1: DeleteTargetName };
 
@@ -768,6 +805,14 @@ export interface DeleteTargetName {
   as: null;
   /** Never present. Only the implicit single-table target is marked with `addition: true`. */
   addition?: never;
+  /** Never present. A join belongs to `from`, not to a target name. */
+  join?: never;
+  /** Never present. A partition belongs to the source table, not to a target name. */
+  partition?: never;
+  /** Never present. Index hints are not allowed on a DELETE target. */
+  index_hints?: never;
+  /** Never present. A parenthesized target is not a valid DELETE target. */
+  parentheses?: never;
   loc?: LocationRange;
 }
 
@@ -779,14 +824,8 @@ export interface DeleteImplicitTarget {
   addition: true;
 }
 
-/**
- * DELETE with one target and no target list before FROM. Two SQL forms share this shape:
- * - `DELETE FROM t [[AS] alias] [PARTITION (...)] [WHERE] [ORDER BY] [LIMIT]`, where `using` is null.
- * - `DELETE FROM t[.*] USING table_references [WHERE]`, where `using` is set, `from[0]` is a plain
- *   name and `orderby` and `limit` are null.
- * `table` holds the target with `addition: true` and `from` holds the same table.
- */
-export interface DeleteSingleTable {
+/** DELETE with one plain-named target, no target list before FROM, and no USING clause. */
+export interface DeleteSingleTableNoUsing {
   with: With[] | null;
   type: "delete";
   priority?: DeletePriority[];
@@ -795,13 +834,69 @@ export interface DeleteSingleTable {
   ignore?: "ignore" | null;
   /** Hints from the `/*+ ... *\/` comment right after DELETE. Absent when there is none. */
   optimizer_hints?: OptimizerHint[];
+  /** The implicit target, which copies `from[0]` without partition. */
   table: DeleteImplicitTargetList;
-  from: DeleteSingleFromList;
-  /** Tables listed after USING, or null when there is no USING clause. A parenthesized join after USING is a LeftmostJoinGroup. */
-  using: DeleteTableRefList | LeftmostJoinGroup | null;
+  /** The table after FROM, a plain name with no alias or partition. */
+  from: DeleteUsingFromList;
+  /** Always null. Without USING, the table is the one after FROM. */
+  using: null;
   where: PredicateExpr | FulltextSearch | null;
   orderby: OrderBy[] | null;
-  limit: Limit | null;
+  limit: DeleteLimit | null;
+  loc?: LocationRange;
+}
+
+/** DELETE with one target, no USING clause, and an alias or PARTITION on the table after FROM. */
+export interface DeleteSingleTableAliased {
+  with: With[] | null;
+  type: "delete";
+  priority?: DeletePriority[];
+  quick?: null;
+  ignore?: "ignore" | null;
+  optimizer_hints?: OptimizerHint[];
+  /** The implicit target, which copies `from[0]` without partition. */
+  table: DeleteImplicitTargetList;
+  /** The table after FROM, with an alias, a PARTITION clause, or both. */
+  from: DeleteSingleFromList;
+  /** Always null. Without USING, the table is the one after FROM. */
+  using: null;
+  where: PredicateExpr | FulltextSearch | null;
+  orderby: OrderBy[] | null;
+  limit: DeleteLimit | null;
+  loc?: LocationRange;
+}
+
+/**
+ * DELETE with one target and a USING clause: `DELETE FROM t[.*] USING table_references [WHERE]`.
+ * `from[0]` is a plain table name with no alias or partition, and ORDER BY and LIMIT are null.
+ */
+export interface DeleteSingleTableUsing {
+  with: With[] | null;
+  type: "delete";
+  priority?: DeletePriority[];
+  quick?: null;
+  ignore?: "ignore" | null;
+  optimizer_hints?: OptimizerHint[];
+  table: DeleteImplicitTargetList;
+  from: DeleteUsingFromList;
+  /** Tables listed after USING. A parenthesized join after USING is a LeftmostJoinGroup. */
+  using: DeleteTableRefList | LeftmostJoinGroup;
+  where: PredicateExpr | FulltextSearch | null;
+  orderby: null;
+  limit: null;
+  loc?: LocationRange;
+}
+
+/** One target with no target list before FROM. `using` selects the form. */
+export type DeleteSingleTable = DeleteSingleTableNoUsing | DeleteSingleTableAliased | DeleteSingleTableUsing;
+
+/**
+ * DELETE LIMIT. MySQL allows only a bare row count, so `seperator` is always empty and `value`
+ * holds exactly one LimitValue.
+ */
+export interface DeleteLimit {
+  seperator: "";
+  value: DeleteLimitValueList;
   loc?: LocationRange;
 }
 

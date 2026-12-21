@@ -107,6 +107,8 @@ function parseDeleteStatementBody(p: ParseContext): DeleteParse | NoMatch {
   if (orderby === NO_MATCH) return NO_MATCH
   const limit = parseLimitClause(p)
   if (limit === NO_MATCH) return NO_MATCH
+  // DELETE takes one row count. A comma or OFFSET form declines, so the Peggy path reports the error.
+  if (limit !== null && limit.seperator !== '') return p.fail('limit-offset', null)
   if (!p.atEnd()) return p.fail('trailing-token', p.current())
   if (checkQualifiers(p, name.table, alias) === NO_MATCH) return NO_MATCH
   // The alias rewrite would also touch subquery entries, whose exact Peggy output is not modeled.

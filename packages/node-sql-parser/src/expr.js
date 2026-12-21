@@ -96,7 +96,9 @@ function getExprListSQL(exprList) {
 }
 
 exprToSQLConvertFn.expr_list = expr => {
-  const result = getExprListSQL(expr.value)
+  // A VALUES statement inside a list, as in MySQL `IN (VALUES ROW(1))`, keeps its keyword.
+  const items = expr.value && Array.isArray(expr.value) ? expr.value : [expr.value]
+  const result = expr.value ? items.map(entry => (entry && entry.type === 'values' ? `VALUES ${valuesToSQL(entry)}` : exprToSQL(entry))) : []
   const { parentheses, separator } = expr
   if (!parentheses && !separator) return result
   const joinSymbol = separator || ', '

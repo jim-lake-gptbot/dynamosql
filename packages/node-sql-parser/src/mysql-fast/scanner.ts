@@ -125,6 +125,15 @@ function isSpace(code: number): boolean {
   return code === 32 || code === 9 || code === 10 || code === 13
 }
 
+// `--` starts a comment only when the next character is whitespace, a control character or the
+// end of input, as in MySQL. `1--2` is subtraction of -2, and `--?` is a negated parameter.
+function isDashComment(input: string, pos: number): boolean {
+  if (input.charCodeAt(pos) !== 45 || input.charCodeAt(pos + 1) !== 45) return false
+  if (pos + 2 >= input.length) return true
+  const after = input.charCodeAt(pos + 2)
+  return after <= 32 || after === 127
+}
+
 // Printable ASCII only. Used for backtick names, which keep the narrow rule.
 function isPlainCode(code: number): boolean {
   return code !== 92 && code >= 0x20 && code <= 0x7e
@@ -472,7 +481,7 @@ export function lexToken(input: string, from: number, prev: Token | undefined, s
   if (pos >= len) return LEX_END
   const code = input.charCodeAt(pos)
   const next = input.charCodeAt(pos + 1)
-  if ((code === 45 && next === 45) || (code === 47 && next === 42) || code === 35) {
+  if (isDashComment(input, pos) || (code === 47 && next === 42) || code === 35) {
     return lexFail('comment', pos, input[pos])
   }
   if (code === 88 || code === 120 || code === 66 || code === 98) {
