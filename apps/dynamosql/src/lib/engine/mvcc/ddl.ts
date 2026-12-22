@@ -36,7 +36,7 @@ import {
 
 import type {
   CreateTableParams,
-  DropTableParams,
+  DropTablesParams,
   TableInfo,
   TableInfoParams,
   TableList,
@@ -92,18 +92,23 @@ export async function createTable(params: CreateTableParams): Promise<void> {
   });
 }
 
-export async function dropTable(params: DropTableParams): Promise<void> {
+export async function dropTables(params: DropTablesParams): Promise<void> {
   const snapshot = await readSnapshot(params);
   if (snapshot === undefined) {
-    throw new SQLError({ err: 'table_not_found', args: [params.table] });
+    throw new SQLError({
+      err: 'table_not_found',
+      args: [params.tables.map(({ table }) => table).join(',')],
+    });
   }
   await runDdl(params, (catalog) => {
-    const target = findTable(catalog, params.database, params.table);
-    if (target === undefined) {
-      throw new SQLError({ err: 'table_not_found', args: [params.table] });
-    }
-    dropTableIo(params.database, params.table);
-    const retiring = [
+    const targets = params.tables.map(({ database, table }) => {
+      const target = findTable(catalog, database, table);
+      if (target === undefined) {
+        throw new SQLError({ err: 'table_not_found', args: [table] });
+      }
+      return { database, target };
+    });
+    const retiring = targets.flatMap(({ target }) => [
       { table_uuid: target.table_uuid, dynamodb_table: target.dynamodb_table },
       ...target.indexes
         .filter((index) => 'index_uuid' in index)
@@ -111,16 +116,26 @@ export async function dropTable(params: DropTableParams): Promise<void> {
           table_uuid: target.table_uuid,
           dynamodb_table: index.dynamodb_table,
         })),
-    ];
+    ]);
+    function removeAll(base: SchemaCatalog): SchemaCatalog {
+      return targets.reduce(
+        (current, { database, target }) =>
+          removeTable(current, database, target),
+        base
+      );
+    }
     return {
       intents: retiring.map((table) => ({ kind: 'retire_table', ...table })),
-      catalog: removeTable(catalog, params.database, target),
-      apply: (current) => removeTable(current, params.database, target),
-      names: [`${params.database}.${params.table}`],
+      catalog: removeAll(catalog),
+      apply: removeAll,
+      names: params.tables.map(({ database, table }) => `${database}.${table}`),
       provision: [],
       retire: retiring.map((table) => `_${table.dynamodb_table}`),
     };
   });
+  for (const { database, table } of params.tables) {
+    dropTableIo(database, table);
+  }
 }
 
 export async function getTableList(

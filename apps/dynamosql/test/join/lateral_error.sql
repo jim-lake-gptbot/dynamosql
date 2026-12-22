@@ -17,6 +17,4 @@ SELECT t1.id AS t1_id, d.a AS a FROM mem_lateral_err.t1 JOIN LATERAL (SELECT t3.
 SELECT t1.id AS t1_id, d.x AS x FROM mem_lateral_err.t1 JOIN (SELECT t2.x AS x FROM mem_lateral_err.t2 WHERE t2.a = t1.a) d ON TRUE;
 SELECT t1.id AS t1_id, d.x AS x FROM mem_lateral_err.t1, (SELECT t2.x AS x FROM mem_lateral_err.t2 WHERE t2.a = t1.a) d;
 
-DROP TEMPORARY TABLE mem_lateral_err.t3;
-DROP TEMPORARY TABLE mem_lateral_err.t2;
-DROP TEMPORARY TABLE mem_lateral_err.t1;
+DROP TEMPORARY TABLE mem_lateral_err.t3, mem_lateral_err.t2, mem_lateral_err.t1;

@@ -22,5 +22,4 @@ CREATE TEMPORARY TABLE mem_keyless.kl_odku (val INT, n INT);
 INSERT INTO mem_keyless.kl_odku (val, n) VALUES (1, 1), (2, 2);
 INSERT INTO mem_keyless.kl_odku (val, n) VALUES (1, 9), (3, 3) ON DUPLICATE KEY UPDATE n = 100;
 SELECT val, n FROM mem_keyless.kl_odku ORDER BY val, n;
-DROP TABLE mem_keyless.kl_odku;
-DROP TABLE mem_keyless.kl;
+DROP TABLE mem_keyless.kl_odku, mem_keyless.kl;

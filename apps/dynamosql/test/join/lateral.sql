@@ -59,7 +59,4 @@ SELECT t1.id AS t1_id, d.x AS x FROM mem_lateral.t1 JOIN LATERAL (SELECT t2.x AS
 -- Outer table alias used in the lateral reference
 SELECT p.id AS t1_id, d.x AS x FROM mem_lateral.t1 AS p JOIN LATERAL (SELECT t2.x AS x FROM mem_lateral.t2 WHERE t2.a = p.a) d ON TRUE ORDER BY t1_id, x;
 
-DROP TEMPORARY TABLE mem_lateral.t4;
-DROP TEMPORARY TABLE mem_lateral.t3;
-DROP TEMPORARY TABLE mem_lateral.t2;
-DROP TEMPORARY TABLE mem_lateral.t1;
+DROP TEMPORARY TABLE mem_lateral.t4, mem_lateral.t3, mem_lateral.t2, mem_lateral.t1;

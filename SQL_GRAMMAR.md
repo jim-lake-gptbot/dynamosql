@@ -546,7 +546,7 @@ Subqueries are independent (no reference to the outer query) or dependent (corre
 | `DROP TABLE t`                                            |    ✅     |       |
 | `DROP TABLE IF EXISTS t`                                  |    ✅     |       |
 | `DROP TEMPORARY TABLE t`                                  |    ✅     |       |
-| `DROP TABLE t1, t2, ...` (several tables)                 |    ❌     |       |
+| `DROP [TEMPORARY] TABLE [IF EXISTS] t1, t2, ...`          |    ✅     | Tables may be in different databases and engines. `test/join/join_right_raw.sql`, `test/raw_only/insert_select_raw_only.sql`, `test/memory/memory_ctas.sql`, `test/mvcc/mvcc_ddl.sql`, `test/mvcc/mvcc.test.ts`. |
 | `DROP TABLE ... RESTRICT \| CASCADE`                      |    ❌     |       |
 | `DROP INDEX name ON tbl [ALGORITHM ...] [LOCK ...]`       |    ✅     |       | Memory tables only. DynamoDB tables return `unsupported`. |
 | `DROP INDEX PRIMARY ON tbl`                               |    ❌     |       |

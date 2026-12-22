@@ -4,6 +4,7 @@ import { zstdDecompressSync } from 'node:zlib';
 import * as DynamoSQL from '../../src/callbacks';
 import { createDynamoDB } from '../../src/lib/dynamodb';
 import { MVCC_TABLES, readAttr } from '../../src/lib/engine/mvcc/storage';
+import { txReader } from '../helpers/mvcc_tx_reader';
 import { testNamespace } from '../test_namespace';
 
 import type { Session } from '../../src/session';
@@ -18,20 +19,6 @@ const DB = 'mvcc_spec_storage_suite';
 const DOMAIN = '__dynamosql_default';
 
 type Conn = Session;
-
-interface PhysicalChange {
-  kind: string;
-  table_uuid: string;
-  dynamodb_table: string;
-  pk?: Record<string, unknown>;
-  values?: Record<string, unknown>;
-  previous_row_tx_id?: number;
-}
-
-interface TransactionPayload {
-  overflow: boolean;
-  changes: PhysicalChange[];
-}
 
 function runQuery(conn: Conn, sql: string): Promise<Record<string, unknown>[]> {
   return new Promise((resolve, reject) => {
@@ -108,23 +95,7 @@ describe('mvcc spec storage', function () {
     }
   });
 
-  async function stateRow(): Promise<ItemRecord> {
-    return requireRow(
-      await dynamo.getItem(
-        {
-          table: MVCC_TABLES.state,
-          key: { tx_domain: { S: DOMAIN } },
-          consistent: true,
-        },
-        signal
-      ),
-      'state'
-    );
-  }
-
-  async function headTxId(): Promise<number> {
-    return num(await stateRow(), 'head_tx_id');
-  }
+  const { stateRow, headTxId, txRecord, txPayload } = txReader(dynamo, signal);
 
   async function schemaRow(schemaId: number): Promise<ItemRecord> {
     return requireRow(
@@ -163,26 +134,6 @@ describe('mvcc spec storage', function () {
       throw new Error(`catalog has no table ${DB}.${name}`);
     }
     return table;
-  }
-
-  async function txRecord(tx: number): Promise<ItemRecord> {
-    return requireRow(
-      await dynamo.getItem(
-        {
-          table: MVCC_TABLES.transaction,
-          key: { tx_domain: { S: DOMAIN }, tx_id: { N: String(tx) } },
-          consistent: true,
-        },
-        signal
-      ),
-      `transaction ${tx}`
-    );
-  }
-
-  async function txPayload(tx: number): Promise<TransactionPayload> {
-    return decodeZstdJson(
-      readAttr(await txRecord(tx), MVCC_TABLES.transaction, 'payload_zstd', 'B')
-    ) as TransactionPayload;
   }
 
   async function physicalRows(physical: string): Promise<ItemRecord[]> {

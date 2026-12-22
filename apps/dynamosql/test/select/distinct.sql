@@ -298,11 +298,7 @@ SELECT DISTINCT HEX(dec_1) AS c FROM dst_distinct.dst_hex_tie ORDER BY c;
 SELECT DISTINCT HEX(-dec_1) AS c FROM dst_distinct.dst_hex_tie ORDER BY c;
 DROP TEMPORARY TABLE IF EXISTS dst_distinct.dst_hex_tie;
 
-DROP TEMPORARY TABLE IF EXISTS dst_distinct.dst_fn;
-DROP TEMPORARY TABLE IF EXISTS dst_distinct.dst_ai_ci;
-DROP TEMPORARY TABLE IF EXISTS dst_distinct.dst_as_cs;
-DROP TEMPORARY TABLE IF EXISTS dst_distinct.dst_num;
-DROP TEMPORARY TABLE IF EXISTS dst_distinct.dst_dt;
+DROP TEMPORARY TABLE IF EXISTS dst_distinct.dst_fn, dst_distinct.dst_ai_ci, dst_distinct.dst_as_cs, dst_distinct.dst_num, dst_distinct.dst_dt;
 
 DELETE FROM _dynamodb.foo WHERE id = "dis1";
 DELETE FROM _dynamodb.foo WHERE id = "dis2";

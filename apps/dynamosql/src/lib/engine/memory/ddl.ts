@@ -44,7 +44,7 @@ import type {
   TableListParams,
   TableList,
   CreateTableParams,
-  DropTableParams,
+  DropTablesParams,
   IndexType,
   ColumnDefParam,
 } from '../index';
@@ -188,20 +188,26 @@ export async function createTable(params: CreateTableParams): Promise<void> {
     Storage.saveTable(database, table, data);
   }
 }
-export async function dropTable(params: DropTableParams): Promise<void> {
-  const { session, database, table, signal } = params;
-  dropTableIo(database, table);
-  if (session.getTempTable(database, table)) {
-    session.deleteTempTable(database, table);
-  } else {
-    await DdlLock.withWrite(
-      [`${database}.${table}`],
-      session,
-      signal,
-      async () => {
+export async function dropTables(params: DropTablesParams): Promise<void> {
+  const { session, tables, signal } = params;
+  const persistent: { database: string; table: string }[] = [];
+  for (const { database, table } of tables) {
+    dropTableIo(database, table);
+    if (session.getTempTable(database, table)) {
+      session.deleteTempTable(database, table);
+    } else {
+      persistent.push({ database, table });
+    }
+  }
+  if (persistent.length > 0) {
+    const keys = persistent.map(
+      ({ database, table }) => `${database}.${table}`
+    );
+    await DdlLock.withWrite(keys, session, signal, async () => {
+      for (const { database, table } of persistent) {
         Storage.deleteTable(database, table);
       }
-    );
+    });
   }
 }
 

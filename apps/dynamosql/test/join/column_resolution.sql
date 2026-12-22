@@ -36,5 +36,4 @@ SELECT extra FROM (SELECT id FROM mem_join.dt) a JOIN (SELECT id, extra FROM mem
 SELECT dt.id FROM mem_join.dt JOIN (SELECT id, extra FROM mem_join.du) s ON s.id = dt.id WHERE extra > 100;
 SELECT dt.id FROM mem_join.dt JOIN (SELECT id, extra FROM mem_join.du) s ON s.id = dt.id ORDER BY extra DESC;
 SELECT SUM(extra) AS total FROM mem_join.dt JOIN (SELECT id, extra FROM mem_join.du) s ON s.id = dt.id;
-DROP TABLE mem_join.dt;
-DROP TABLE mem_join.du;
+DROP TABLE mem_join.dt, mem_join.du;

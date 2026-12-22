@@ -21,7 +21,7 @@ import type {
   CommitParams,
   CreateTableParams,
   DeleteParams,
-  DropTableParams,
+  DropTablesParams,
   InsertParams,
   MultiDeleteParams,
   ModifyTableParams,
@@ -90,8 +90,8 @@ export async function createTable(params: CreateTableParams): Promise<void> {
   await ddl.createTable(params);
 }
 
-export async function dropTable(params: DropTableParams): Promise<void> {
-  await ddl.dropTable(params);
+export async function dropTables(params: DropTablesParams): Promise<void> {
+  await ddl.dropTables(params);
 }
 
 export async function getTableInfo(params: TableInfoParams) {

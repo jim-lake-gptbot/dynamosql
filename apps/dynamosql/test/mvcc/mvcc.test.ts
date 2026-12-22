@@ -5,6 +5,7 @@ import { setTimeout } from 'node:timers/promises';
 import * as DynamoSQL from '../../src/callbacks';
 import { createDynamoDB } from '../../src/lib/dynamodb';
 import { MVCC_TABLES } from '../../src/lib/engine/mvcc/storage';
+import { txReader } from '../helpers/mvcc_tx_reader';
 import { testNamespace } from '../test_namespace';
 
 const DB = 'mvcc_lifecycle_db';
@@ -92,6 +93,7 @@ describe('mvcc CREATE TABLE and DROP TABLE', function () {
   const namespace = testNamespace();
   const dynamo = createDynamoDB({ namespace, region: process.env.AWS_REGION });
   const signal = new AbortController().signal;
+  const { headTxId, txRecord, txPayload } = txReader(dynamo, signal);
   let conn: Conn;
 
   before(async function () {
@@ -142,18 +144,6 @@ describe('mvcc CREATE TABLE and DROP TABLE', function () {
       throw new Error(`schema ${schemaId} is missing`);
     }
     return JSON.parse(zstdDecompressSync(bytes).toString('utf8')) as Catalog;
-  }
-
-  async function headTxId(): Promise<number> {
-    const state = await dynamo.getItem(
-      {
-        table: MVCC_TABLES.state,
-        key: { tx_domain: { S: '__dynamosql_default' } },
-        consistent: true,
-      },
-      signal
-    );
-    return Number(attr(state, 'head_tx_id'));
   }
 
   async function waitForDeleted(name: string): Promise<void> {
@@ -607,8 +597,10 @@ describe('mvcc CREATE TABLE and DROP TABLE', function () {
       assert.equal(chain.length, 2);
     } finally {
       other.destroy();
-      await runQuery(conn, `DROP TABLE IF EXISTS ${DB}.reorder_a`);
-      await runQuery(conn, `DROP TABLE IF EXISTS ${DB}.reorder_b`);
+      await runQuery(
+        conn,
+        `DROP TABLE IF EXISTS ${DB}.reorder_a, ${DB}.reorder_b`
+      );
     }
   });
 
@@ -627,8 +619,25 @@ describe('mvcc CREATE TABLE and DROP TABLE', function () {
     const second = requireTable(catalog, DB_OTHER, TABLE);
     assert.notEqual(first.table_uuid, second.table_uuid);
     assert.notEqual(first.dynamodb_table, second.dynamodb_table);
-    await runQuery(conn, `DROP TABLE ${DB}.${TABLE}`);
-    await runQuery(conn, `DROP TABLE ${DB_OTHER}.${TABLE}`);
+    const headBefore = await headTxId();
+    await runQuery(conn, `DROP TABLE ${DB}.${TABLE}, ${DB_OTHER}.${TABLE}`);
+    const headAfter = await headTxId();
+    assert.notEqual(headAfter, headBefore);
+    const parent = Number(attr(await txRecord(headAfter), 'parent_tx_id'));
+    assert.equal(parent, headBefore, 'one transaction was added by the DROP');
+    const payload = await txPayload(headAfter);
+    assert.isFalse(payload.overflow);
+    for (const table of [first, second]) {
+      assert.isTrue(
+        payload.changes.some(
+          (c) =>
+            c.kind === 'retire_table' &&
+            c.table_uuid === table.table_uuid &&
+            c.dynamodb_table === table.dynamodb_table
+        ),
+        `retire_table intent for ${table.dynamodb_table}`
+      );
+    }
     const after = await readCatalog();
     assert.isUndefined(findTable(after, DB, TABLE));
     assert.isUndefined(findTable(after, DB_OTHER, TABLE));

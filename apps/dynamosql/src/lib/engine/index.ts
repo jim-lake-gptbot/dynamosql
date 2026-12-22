@@ -204,11 +204,10 @@ export interface UniqueDefParam {
   key_list: KeyDef[];
   type: IndexType;
 }
-export interface DropTableParams {
+export interface DropTablesParams {
   dynamodb: DynamoDBClient;
-  table: string;
+  tables: { database: string; table: string }[];
   session: Session;
-  database: string;
   signal: AbortSignal;
 }
 export interface KeyDef {
@@ -353,7 +352,7 @@ export interface Engine {
   startRowTrack(params: RowTrackParams): () => RowTrackResult[];
   getTableList(params: TableListParams): Promise<TableList>;
   createTable(params: CreateTableParams): Promise<void>;
-  dropTable(params: DropTableParams): Promise<void>;
+  dropTables(params: DropTablesParams): Promise<void>;
   modifyTable(params: ModifyTableParams): Promise<ModifyTableResult>;
   getTableInfo(params: TableInfoParams): Promise<TableInfo>;
   getRowList(params: RowListParams): Promise<RowListResult>;
@@ -384,7 +383,7 @@ const NullEngine: Engine = {
   createTable: async () => {
     throw new Error('unsupported');
   },
-  dropTable: async () => {
+  dropTables: async () => {
     throw new Error('unsupported');
   },
   modifyTable: async () => {
@@ -452,7 +451,7 @@ export function getDatabaseError(database: string): Engine {
     createTable: async () => {
       throw error;
     },
-    dropTable: async () => {
+    dropTables: async () => {
       throw error;
     },
     modifyTable: async () => {
@@ -506,7 +505,7 @@ export function getTableError(table: string): Engine {
     createTable: async () => {
       throw error;
     },
-    dropTable: async () => {
+    dropTables: async () => {
       throw error;
     },
     modifyTable: async () => {

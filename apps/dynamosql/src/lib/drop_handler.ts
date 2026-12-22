@@ -28,46 +28,27 @@ export async function query(
     if (!Array.isArray(tableAst.name)) {
       throw new SQLError('invalid_drop_table');
     }
-    if (tableAst.name.length > 1) {
-      throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
-    }
-    const firstTable = tableAst.name[0];
-    if (!firstTable) {
-      throw new SQLError('invalid_drop_table');
-    }
-    const database =
-      ('db' in firstTable ? firstTable.db : null) ??
-      session.getCurrentDatabase();
-    const table = 'table' in firstTable ? firstTable.table : undefined;
+    const tables = tableAst.name.map((tableName) => {
+      if (!('table' in tableName)) {
+        throw new SQLError('invalid_drop_table');
+      }
+      const database =
+        ('db' in tableName ? tableName.db : null) ??
+        session.getCurrentDatabase();
+      if (!database) {
+        throw new SQLError('no_current_database');
+      }
+      return { database, table: tableName.table };
+    });
 
-    if (!database) {
-      throw new SQLError('no_current_database');
-    }
-
-    const is_temp = ast.temporary === 'temporary';
-    const opts = {
+    await SchemaManager.dropTables({
       dynamodb,
       session,
-      database,
-      table: table ?? '',
-      is_temp,
       signal,
-    };
-
-    try {
-      await SchemaManager.dropTable(opts);
-    } catch (err) {
-      if (
-        err instanceof Error &&
-        err.message === 'resource_not_found' &&
-        ast.prefix === 'if exists'
-      ) {
-        return { affectedRows: 0 };
-      } else if (err instanceof Error && err.message === 'resource_not_found') {
-        throw new SQLError({ err: 'ER_BAD_TABLE_ERROR', args: [table] });
-      }
-      throw err;
-    }
+      tables,
+      is_temp: ast.temporary === 'temporary',
+      if_exists: ast.prefix === 'if exists',
+    });
     return { affectedRows: 0 };
   } else if (ast.keyword === 'index') {
     const indexAst = ast;

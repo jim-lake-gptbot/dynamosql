@@ -715,12 +715,12 @@ async function _createTable(
       };
       return await engine.insertRowList({ ...insertOpts, transaction });
     } catch (err) {
-      await SchemaManager.dropTable({
+      await SchemaManager.dropTables({
         dynamodb,
         session,
-        database,
-        table,
+        tables: [{ database, table }],
         is_temp: false,
+        if_exists: false,
         signal: NEVER_ABORT,
       }).catch((dropErr: unknown) => {
         logger.error('create select: drop table after err:', dropErr);

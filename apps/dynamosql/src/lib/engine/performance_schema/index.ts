@@ -22,7 +22,7 @@ export async function createTable() {
     args: ['user', 'performance_schema'],
   });
 }
-export async function dropTable() {
+export async function dropTables() {
   throw new SQLError({
     code: 'ER_DBACCESS_DENIED_ERROR',
     args: ['user', 'performance_schema'],

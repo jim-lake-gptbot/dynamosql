@@ -12,7 +12,7 @@ import type {
   TableListParams,
   TableList,
   CreateTableParams,
-  DropTableParams,
+  DropTablesParams,
   ModifyTableParams,
   ModifyTableResult,
   ColumnDef,
@@ -163,34 +163,54 @@ export async function createTable(params: CreateTableParams): Promise<void> {
   await dynamodb.waitForTable(table, { signal });
 }
 
-export async function dropTable(params: DropTableParams): Promise<void> {
-  const { dynamodb, table, signal } = params;
+export async function dropTables(params: DropTablesParams): Promise<void> {
+  const { dynamodb, tables, signal } = params;
 
-  try {
-    await dynamodb.deleteTable(table, signal);
-    g_schemaVersion++;
-  } catch (delete_err: unknown) {
-    if (
-      delete_err instanceof Error &&
-      delete_err.name === 'ResourceNotFoundException'
-    ) {
-      throw new SQLError('table_not_found');
+  const results = await Promise.allSettled(
+    tables.map(async ({ table }) => {
+      try {
+        await dynamodb.deleteTable(table, signal);
+        g_schemaVersion++;
+      } catch (delete_err: unknown) {
+        if (
+          delete_err instanceof Error &&
+          delete_err.name === 'ResourceNotFoundException'
+        ) {
+          throw new SQLError('table_not_found');
+        }
+        logger.error('raw_engine.dropTable: deleteTable err:', delete_err);
+        throw delete_err;
+      }
+
+      try {
+        await dynamodb.waitForTable(table, { signal });
+      } catch (wait_err: unknown) {
+        if (
+          wait_err instanceof Error &&
+          wait_err.message === 'resource_not_found'
+        ) {
+          return;
+        }
+        logger.error('raw_engine.dropTable: waitForTable err:', wait_err);
+        throw wait_err;
+      }
+    })
+  );
+
+  const failures: unknown[] = [];
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      failures.push(result.reason);
     }
-    logger.error('raw_engine.dropTable: deleteTable err:', delete_err);
-    throw delete_err;
   }
-
-  try {
-    await dynamodb.waitForTable(table, { signal });
-  } catch (wait_err: unknown) {
-    if (
-      wait_err instanceof Error &&
-      wait_err.message === 'resource_not_found'
-    ) {
-      return;
-    }
-    logger.error('raw_engine.dropTable: waitForTable err:', wait_err);
-    throw wait_err;
+  if (failures.length > 0) {
+    throw (
+      failures.find(
+        (reason) =>
+          reason !== signal.reason &&
+          !(reason instanceof Error && reason.name === 'AbortError')
+      ) ?? failures[0]
+    );
   }
 }
 

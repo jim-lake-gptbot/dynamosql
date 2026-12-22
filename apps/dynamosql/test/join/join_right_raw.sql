@@ -24,7 +24,5 @@ SELECT * FROM _dynamodb.rj_l RIGHT JOIN mem_r ON rj_l.id = mem_r.id WHERE rj_l.i
 SELECT * FROM _dynamodb.rj_l RIGHT JOIN mem_r ON rj_l.id = mem_r.id WHERE rj_l.x > 15 ORDER BY mem_r.id;
 SELECT * FROM mem_l RIGHT JOIN _dynamodb.rj_r ON mem_l.id = rj_r.id WHERE mem_l.id IS NULL ORDER BY rj_r.id;
 SELECT * FROM mem_l RIGHT JOIN _dynamodb.rj_r ON mem_l.id = rj_r.id WHERE rj_r.y > 250 ORDER BY rj_r.id;
-DROP TABLE _dynamodb.rj_l;
-DROP TABLE _dynamodb.rj_r;
-DROP TEMPORARY TABLE mem_l;
-DROP TEMPORARY TABLE mem_r;
+DROP TABLE _dynamodb.rj_l, _dynamodb.rj_r;
+DROP TEMPORARY TABLE mem_l, mem_r;

@@ -1,9 +1,6 @@
 CREATE DATABASE IF NOT EXISTS in_subq_test;
 USE in_subq_test;
-DROP TABLE IF EXISTS in_outer;
-DROP TABLE IF EXISTS in_src;
-DROP TABLE IF EXISTS in_src_null;
-DROP TABLE IF EXISTS in_src_empty;
+DROP TABLE IF EXISTS in_outer, in_src, in_src_null, in_src_empty;
 CREATE TABLE in_outer (id INT PRIMARY KEY, v INT) ENGINE=MEMORY;
 CREATE TABLE in_src (id INT PRIMARY KEY, v INT) ENGINE=MEMORY;
 CREATE TABLE in_src_null (id INT PRIMARY KEY, v INT) ENGINE=MEMORY;

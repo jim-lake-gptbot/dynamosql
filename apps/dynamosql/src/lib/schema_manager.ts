@@ -281,21 +281,38 @@ export async function dropDatabase(
   }
   session.deleteTempTablesForDatabase(database_lc);
   const table_count = schema.tables.size;
+  const engineTables = new Map<string, { database: string; table: string }[]>();
+  for (const entry of schema.tables.values()) {
+    const list = engineTables.get(entry.tableEngine) ?? [];
+    list.push({ database: schema.database, table: entry.table });
+    engineTables.set(entry.tableEngine, list);
+  }
   const dropped = new Set<string>();
   try {
-    for (const [table_lc, entry] of [...schema.tables]) {
-      signal.throwIfAborted();
-      try {
-        await Engine.getEngineByName(entry.tableEngine).dropTable({
-          ...params,
-          table: entry.table,
-        });
-      } catch (err) {
-        logger.error('dropDatabase: table:', table_lc, 'drop err:', err);
-        throw err;
+    signal.throwIfAborted();
+    const results = await Promise.allSettled(
+      [...engineTables].map(async ([engineName, tables]) => {
+        try {
+          await Engine.getEngineByName(engineName).dropTables({
+            dynamodb,
+            session,
+            tables,
+            signal,
+          });
+        } catch (err) {
+          logger.error('dropDatabase: engine:', engineName, 'drop err:', err);
+          throw err;
+        }
+        dropped.add(engineName);
+        for (const { table } of tables) {
+          schema.tables.delete(table.toLowerCase());
+        }
+      })
+    );
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        throw result.reason;
       }
-      dropped.add(entry.tableEngine);
-      schema.tables.delete(table_lc);
     }
     g_schemaMap.delete(database_lc);
   } finally {
@@ -359,62 +376,130 @@ export async function createTable(params: CreateTableParams): Promise<void> {
   }
 }
 
-interface DropTableParams extends Omit<SyncParams, 'signal'> {
+interface TableName {
   database: string;
   table: string;
-  is_temp: boolean;
-  signal: AbortSignal;
 }
 
-export async function dropTable(params: DropTableParams): Promise<void> {
-  const { session, database, table, is_temp, dynamodb, signal } = params;
-  const database_lc = database.toLowerCase();
-  const table_lc = table.toLowerCase();
-  const temp_table =
-    database_lc && table_lc && session.getTempTable(database_lc, table_lc);
-  if (temp_table) {
-    session.deleteTempTable(database_lc, table_lc);
-  } else if (is_temp) {
-    throw new SQLError('resource_not_found');
-  } else if (database_lc === '_dynamodb') {
-    const raw = Engine.getEngineByName('raw');
-    await raw.dropTable(params);
-    await syncAfterDdl(params, 'raw');
-  } else if (database_lc === 'performance_schema') {
-    throw new SQLError({
-      code: 'ER_DBACCESS_DENIED_ERROR',
-      args: ['user', 'performance_schema'],
-    });
-  } else {
-    let schema = g_schemaMap.get(database_lc);
-    if (!schema?.tables.has(table_lc)) {
-      await syncEngines({ dynamodb, session, signal }, ENGINE_NAMES);
-      schema = g_schemaMap.get(database_lc);
+interface DropTablesParams extends SyncParams {
+  tables: TableName[];
+  is_temp: boolean;
+  if_exists: boolean;
+}
+
+interface ResolvedTable extends TableName {
+  tableEngine: string;
+}
+
+export async function dropTables(params: DropTablesParams): Promise<void> {
+  const { dynamodb, session, tables, is_temp, if_exists, signal } = params;
+  const unique = new Map<string, TableName>();
+  for (const name of tables) {
+    const key = `${name.database.toLowerCase()}.${name.table.toLowerCase()}`;
+    if (!unique.has(key)) {
+      unique.set(key, name);
     }
-    const entry = schema?.tables.get(table_lc);
-    if (!schema || !entry) {
-      throw new SQLError('resource_not_found');
+  }
+
+  const deletedTemp = new Set<string>();
+  const pending: [string, TableName][] = [];
+  for (const [key, name] of unique) {
+    const database_lc = name.database.toLowerCase();
+    const table_lc = name.table.toLowerCase();
+    if (session.getTempTable(database_lc, table_lc)) {
+      session.deleteTempTable(database_lc, table_lc);
+      deletedTemp.add(key);
+    } else if (is_temp) {
+      continue;
+    } else if (database_lc === 'performance_schema') {
+      throw new SQLError({
+        code: 'ER_DBACCESS_DENIED_ERROR',
+        args: ['user', 'performance_schema'],
+      });
+    } else {
+      pending.push([key, name]);
     }
-    const engine = Engine.getEngineByName(entry.tableEngine);
-    try {
-      await engine.dropTable(params);
-    } catch (err) {
-      if (
-        signal.aborted ||
-        err instanceof DdlConflict ||
-        (err instanceof SQLError && err.code === 'ER_LOCK_WAIT_TIMEOUT')
-      ) {
-        throw err;
+  }
+
+  const found = new Map<string, ResolvedTable>();
+  function locate(list: [string, TableName][]) {
+    const unresolved: [string, TableName][] = [];
+    for (const [key, name] of list) {
+      const database_lc = name.database.toLowerCase();
+      const schema = g_schemaMap.get(database_lc);
+      const entry = schema?.tables.get(name.table.toLowerCase());
+      if (schema && entry) {
+        const tableEngine =
+          database_lc === '_dynamodb' ? 'raw' : entry.tableEngine;
+        found.set(key, {
+          database: schema.database,
+          table: entry.table,
+          tableEngine,
+        });
+      } else {
+        unresolved.push([key, name]);
       }
-      logger.error(
-        'SchemaManager.dropTable: drop error but deleting table anyway: err:',
-        err,
-        database,
-        table
-      );
     }
-    schema.tables.delete(table_lc);
-    await syncAfterDdl(params, entry.tableEngine);
+    return unresolved;
+  }
+  const unresolved = locate(pending);
+  if (unresolved.length > 0) {
+    await syncEngines({ dynamodb, session, signal }, ENGINE_NAMES);
+    locate(unresolved);
+  }
+
+  const byEngine = new Map<string, TableName[]>();
+  for (const { database, table, tableEngine } of found.values()) {
+    const list = byEngine.get(tableEngine) ?? [];
+    list.push({ database, table });
+    byEngine.set(tableEngine, list);
+  }
+  signal.throwIfAborted();
+  const results = await Promise.allSettled(
+    [...byEngine].map(async ([engineName, list]) => {
+      try {
+        await Engine.getEngineByName(engineName).dropTables({
+          dynamodb,
+          session,
+          tables: list,
+          signal,
+        });
+      } catch (err) {
+        if (
+          signal.aborted ||
+          err instanceof DdlConflict ||
+          (err instanceof SQLError && err.code === 'ER_LOCK_WAIT_TIMEOUT')
+        ) {
+          throw err;
+        }
+        logger.error(
+          'SchemaManager.dropTables: drop error but deleting tables anyway: err:',
+          err,
+          list
+        );
+      }
+      for (const { database, table } of list) {
+        g_schemaMap
+          .get(database.toLowerCase())
+          ?.tables.delete(table.toLowerCase());
+      }
+      await syncAfterDdl({ dynamodb, session, signal }, engineName);
+    })
+  );
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      throw result.reason;
+    }
+  }
+
+  const missing = [...unique]
+    .filter(([key]) => !deletedTemp.has(key) && !found.has(key))
+    .map(([, name]) => `${name.database}.${name.table}`);
+  if (missing.length > 0 && !if_exists) {
+    throw new SQLError({
+      err: 'ER_BAD_TABLE_ERROR',
+      args: [missing.join(',')],
+    });
   }
 }
 

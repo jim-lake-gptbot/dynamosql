@@ -42,9 +42,4 @@ SELECT COUNT(*) = 6 AS assert_count, SUM(JSON_TYPE(v) = 'STRING') = 6 AS assert_
 -- Copying a second time (copy of a copy) is stable
 INSERT INTO _dynamodb.raw_ins_sel_str_dst (id, v) SELECT CONCAT(id, '2'), v FROM _dynamodb.raw_ins_sel_str_dst;
 SELECT COUNT(*) = 12 AS assert_count, SUM(JSON_TYPE(v) = 'STRING') = 12 AS assert_all_string FROM _dynamodb.raw_ins_sel_str_dst;
-DROP TABLE _dynamodb.raw_ins_sel_str_ctas;
-DROP TABLE _dynamodb.raw_ins_sel_str_dst;
-DROP TABLE _dynamodb.raw_ins_sel_str;
-
-DROP TABLE _dynamodb.raw_ins_sel;
-DROP TABLE _dynamodb.raw_ins_sel_src;
+DROP TABLE _dynamodb.raw_ins_sel_str_ctas, _dynamodb.raw_ins_sel_str_dst, _dynamodb.raw_ins_sel_str, _dynamodb.raw_ins_sel, _dynamodb.raw_ins_sel_src;

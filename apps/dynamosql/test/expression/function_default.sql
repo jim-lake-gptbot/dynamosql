@@ -23,5 +23,4 @@ SELECT b, c FROM function_default.default_input WHERE id = 1;
 CREATE TEMPORARY TABLE function_default.default_now (id INT PRIMARY KEY, t DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=MEMORY;
 INSERT INTO function_default.default_now (id) VALUES (1);
 SELECT DEFAULT(t) AS default_now FROM function_default.default_now;
-DROP TEMPORARY TABLE function_default.default_now;
-DROP TEMPORARY TABLE function_default.default_input;
+DROP TEMPORARY TABLE function_default.default_now, function_default.default_input;
