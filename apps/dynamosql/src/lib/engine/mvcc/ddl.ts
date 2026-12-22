@@ -5,6 +5,7 @@ import { logger } from '@dynamosql/shared';
 
 import { DdlConflict, SQLError } from '@/error';
 import { ddlCommitsByDomain, dropTableIo } from '@/lib/perf';
+import { backoffDelayMs } from '@/tools/backoff';
 import type { KeyDefinition } from '@/tools/dynamodb';
 import { NEVER_ABORT } from '@/tools/never_abort';
 
@@ -378,6 +379,9 @@ async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
           stats.failed++;
           throw new DdlConflict(GAVE_UP_MESSAGE);
         }
+        await sleepMs(backoffDelayMs(contention - 1), undefined, {
+          signal: ctx.signal,
+        });
       } else {
         const metadata =
           err instanceof Object && '$metadata' in err
@@ -400,11 +404,6 @@ async function commitDdl(ctx: MvccContext, input: CommitInput): Promise<void> {
         return;
       }
       stats.retries++;
-      await sleepMs(
-        25 + Math.random() * 25 * Math.min(stateChanges + contention, 4),
-        undefined,
-        { signal: ctx.signal }
-      );
       continue;
     }
     const committed: Snapshot = {

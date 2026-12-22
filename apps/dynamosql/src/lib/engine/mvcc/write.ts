@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleepMs } from 'node:timers/promises';
 import { zstdCompressSync } from 'node:zlib';
 
 import { SQLError } from '@/error';
 import type { Transaction } from '@/lib/transaction_manager';
+import { backoffDelayMs } from '@/tools/backoff';
 import type { TransactWriteEntry } from '@/tools/dynamodb';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { NEVER_ABORT } from '@/tools/never_abort';
@@ -269,6 +271,7 @@ export async function commitWithRetry(
   const domain = ctx.session.transactionDomain;
   const txUuid = randomUUID();
   let { snapshot, tx } = start;
+  let conflicts = 0;
 
   for (let attempt = 0; attempt < MAX_COMMIT_ATTEMPTS; attempt++) {
     ctx.signal.throwIfAborted();
@@ -322,6 +325,12 @@ export async function commitWithRetry(
         }
         rememberTxGuess(ctx, tx);
         return true;
+      }
+      if (codes.includes('TransactionConflict')) {
+        await sleepMs(backoffDelayMs(conflicts), undefined, {
+          signal: ctx.signal,
+        });
+        conflicts += 1;
       }
       const [reloaded, transactionHighest] = await Promise.all([
         readSnapshot(ctx, true),
@@ -378,6 +387,7 @@ export async function commitPinnedWrite(
   const detached: MvccContext = { ...ctx, signal: NEVER_ABORT };
   const targets = (state.targets ??= identityTargets(pinned.catalog));
   let observed = pinned;
+  let conflicts = 0;
 
   for (let attempt = 0; ; attempt++) {
     ctx.signal.throwIfAborted();
@@ -447,6 +457,12 @@ export async function commitPinnedWrite(
         codes.includes('TransactionConflict') ||
         codes[plan.entries.length + 1] === 'ConditionalCheckFailed'
       ) {
+        if (codes.includes('TransactionConflict')) {
+          await sleepMs(backoffDelayMs(conflicts), undefined, {
+            signal: ctx.signal,
+          });
+          conflicts += 1;
+        }
         const latest = await readSnapshot(ctx, true);
         if (latest === undefined) {
           throw new Error(`mvcc ${MVCC_TABLES.state} has no row`, {

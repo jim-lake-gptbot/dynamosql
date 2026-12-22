@@ -6,6 +6,7 @@ import { logger } from '@dynamosql/shared';
 
 import { SQLError } from '@/error';
 import type { Transaction } from '@/lib/transaction_manager';
+import { RETRY_MAX_ATTEMPTS, backoffDelayMs } from '@/tools/backoff';
 import { THROTTLE_ERRORS } from '@/tools/dynamodb';
 import type { TransactWriteEntry } from '@/tools/dynamodb';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
@@ -28,7 +29,6 @@ import {
 } from './reader_lease';
 import {
   MAX_COMMIT_ATTEMPTS,
-  MAX_COMMIT_CONFLICTS,
   MVCC_TABLES,
   allocateId,
   cancellationCodes,
@@ -64,7 +64,6 @@ const MAX_REQUEST_ITEMS = 98;
 export const MAX_REQUEST_BYTES = 3_500_000;
 export const ITEM_OVERHEAD_BYTES = 100;
 const REFRESH_MS = 60_000;
-const MAX_BACKOFF_MS = 1_000;
 const PAGE_SIZE = 500;
 const UNRESOLVED_MESSAGE =
   'mvcc commit outcome is unresolved; the transaction may still commit';
@@ -727,6 +726,7 @@ export async function commitTransaction(
     ),
   ]);
   try {
+    let conflicts = 0;
     for (let attempt = 0; ; attempt++) {
       ctx.signal.throwIfAborted();
       const latest = await readSnapshot(ctx, true);
@@ -807,11 +807,18 @@ export async function commitTransaction(
         if (cancellationCodes(err)[2] === 'ConditionalCheckFailed') {
           throw new SQLError({ code: 'ER_LOCK_DEADLOCK', cause: err });
         }
-        if (
-          isConditionFailed(err) ||
-          cancellationCodes(err).includes('TransactionConflict')
-        ) {
+        if (isConditionFailed(err)) {
           continue;
+        }
+        if (cancellationCodes(err).includes('TransactionConflict')) {
+          await sleepMs(backoffDelayMs(conflicts), undefined, {
+            signal: ctx.signal,
+          });
+          conflicts += 1;
+          continue;
+        }
+        if (err instanceof Error && THROTTLE_ERRORS.has(err.name)) {
+          throw err;
         }
         const status = httpStatus(err);
         const known =
@@ -871,7 +878,6 @@ async function backoffTransient(
 ): Promise<void> {
   const status = httpStatus(err);
   const transient =
-    (err instanceof Error && THROTTLE_ERRORS.has(err.name)) ||
     cancellationCodes(err).includes('TransactionConflict') ||
     (status === undefined
       ? !(err instanceof TypeError || err instanceof RangeError)
@@ -880,13 +886,11 @@ async function backoffTransient(
     ctx.signal.aborted ||
     isConditionFailed(err) ||
     !transient ||
-    attempt >= MAX_COMMIT_CONFLICTS
+    attempt + 1 >= RETRY_MAX_ATTEMPTS
   ) {
     throw err;
   }
-  await sleepMs(Math.min(MAX_BACKOFF_MS, 2 ** attempt * 10), undefined, {
-    signal: ctx.signal,
-  });
+  await sleepMs(backoffDelayMs(attempt), undefined, { signal: ctx.signal });
 }
 
 export async function finishCommit(

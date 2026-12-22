@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleepMs } from 'node:timers/promises';
 
 import { logger } from '@dynamosql/shared';
 
 import type { Transaction } from '@/lib/transaction_manager';
+import { backoffDelayMs } from '@/tools/backoff';
 import type { TransactWriteEntry } from '@/tools/dynamodb';
 import { NEVER_ABORT } from '@/tools/never_abort';
 
@@ -108,6 +110,11 @@ export function startLease(
           attempt >= MAX_COMMIT_ATTEMPTS
         ) {
           throw err;
+        }
+        if (codes.includes('TransactionConflict')) {
+          await sleepMs(backoffDelayMs(attempt - 1), undefined, {
+            signal: NEVER_ABORT,
+          });
         }
       }
       const fresh = await readSnapshot(lease.ctx, true);

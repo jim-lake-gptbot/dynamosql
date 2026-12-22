@@ -1,9 +1,11 @@
+import { setTimeout as sleepMs } from 'node:timers/promises';
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 
 import { createIndexEncoder } from '@dynamosql/mvcc-index-encode';
 
 import type { DynamoDBClient } from '@/lib/handler_types';
 import type { Session } from '@/session';
+import { RETRY_MAX_ATTEMPTS, backoffDelayMs } from '@/tools/backoff';
 import type { KeyDefinition, TransactWriteEntry } from '@/tools/dynamodb';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { NEVER_ABORT } from '@/tools/never_abort';
@@ -870,9 +872,12 @@ export async function insertIfAbsent(
     } catch (err) {
       const conflict =
         err instanceof Error && err.name === 'TransactionConflictException';
-      if (!conflict || attempt >= MAX_COMMIT_ATTEMPTS) {
+      if (!conflict || attempt >= RETRY_MAX_ATTEMPTS) {
         throw err;
       }
+      await sleepMs(backoffDelayMs(attempt - 1), undefined, {
+        signal: ctx.signal,
+      });
     }
   }
 }
@@ -888,6 +893,7 @@ export async function allocateId(
   const domain = ctx.session.transactionDomain;
   let refresh = false;
   let refreshes = 0;
+  let conflicts = 0;
   for (;;) {
     ctx.signal.throwIfAborted();
     const latestNames = new ExpressionNames();
@@ -926,6 +932,12 @@ export async function allocateId(
         refresh =
           codes.at(-1) === 'ConditionalCheckFailed' ||
           codes.includes('TransactionConflict');
+        if (codes.includes('TransactionConflict')) {
+          await sleepMs(backoffDelayMs(conflicts), undefined, {
+            signal: ctx.signal,
+          });
+          conflicts += 1;
+        }
         if (
           (refresh || codes[0] === 'ConditionalCheckFailed') &&
           (!refresh || ++refreshes < MAX_COMMIT_ATTEMPTS)
