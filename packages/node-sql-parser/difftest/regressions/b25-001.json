@@ -1,0 +1,6 @@
+{
+  "sql": "DROP TABLE t",
+  "messages": [
+    "guard-violation: \"DROP TABLE t\""
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "sql": "UPDATE quick SET a = 1",
+  "messages": [
+    "peggy-threw-fast-handled: \"UPDATE quick SET a = 1\"",
+    "sequence-first-differs: \"UPDATE quick SET a = 1\""
+  ]
+}

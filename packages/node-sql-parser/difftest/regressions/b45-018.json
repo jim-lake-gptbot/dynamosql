@@ -1,0 +1,36 @@
+{
+  "seed": 20260420,
+  "context": "update-set",
+  "original": "UPDATE t SET a = !a NoT ReGExp BINArY b IN (1) WHERE b = 1",
+  "sql": "UPDATE t SET a=a ReGExp BINArYb IN(1)WHERE b",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.set.0.value.left.operator"
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "fast-astify-value",
+      "detail": "ast.set.0.value.left.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.columnList(keys)"
+    }
+  ]
+}

@@ -17,17 +17,14 @@ import type { LateralSource } from './lateral';
 import type {
   From,
   Binary,
-  Function,
-  ColumnRef,
-  Unary,
-  FulltextSearch,
+  ExpressionValue,
 } from 'node-sql-parser/build/mysql';
 
 export interface FormJoinParams {
   transaction: Transaction | null;
   sourceMap: SourceMap;
   from: From[];
-  where: Binary | Function | Unary | FulltextSearch | ColumnRef | null;
+  where: ExpressionValue | null;
   state: EvaluationState;
   laterals: Map<From, LateralSource>;
   tableInfoMap: TableInfoMap;

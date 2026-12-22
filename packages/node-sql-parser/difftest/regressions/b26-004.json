@@ -1,0 +1,6 @@
+{
+  "sql": "SELECT u&'abc'",
+  "messages": [
+    "frozen: unicode string"
+  ]
+}

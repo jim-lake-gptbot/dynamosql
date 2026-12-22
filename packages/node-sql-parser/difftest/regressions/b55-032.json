@@ -1,0 +1,20 @@
+{
+  "seed": 20260424,
+  "context": "window-frame",
+  "original": "sELECT Min(x) Over (ORdeR bY ID ROwS 2 FOlLOwINg) fROm T",
+  "sql": "sELECT Min(x)Over(ORdeR bY D ROwS 2 FOlLOwINg)",
+  "problems": [
+    {
+      "kind": "parse-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "astify-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "fast-handled-baseline-throws",
+      "detail": "tryFast returned a result"
+    }
+  ]
+}

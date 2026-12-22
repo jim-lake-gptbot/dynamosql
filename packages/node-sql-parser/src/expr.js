@@ -57,6 +57,11 @@ function varToSQL(expr) {
   const { prefix = '@', name, members, quoted, suffix } = expr
   const val = []
   const varName = members && members.length > 0 ? `${name}.${members.join('.')}` : name
+  // MySQL quoted user variable: the delimiter sits inside the prefix, as in @`x`, @'x', @"x".
+  if (prefix && quoted) {
+    val.push(`${prefix}${quoted}${varName}${quoted}${suffix || ''}`)
+    return val.join(' ')
+  }
   let result = `${prefix || ''}${varName}`
   if (suffix) result += suffix
   val.push(result)
@@ -67,14 +72,9 @@ exprToSQLConvertFn.var = varToSQL
 
 function exprToSQL(exprOrigin) {
   if (!exprOrigin) return
-  const expr = exprOrigin
-  if (exprOrigin.ast) {
-    const { ast } = expr
-    Reflect.deleteProperty(expr, ast)
-    for (const key of Object.keys(ast)) {
-      expr[key] = ast[key]
-    }
-  }
+  // A subquery wrapper `{ ast }` is read through a shallow copy, so sqlify never writes the select's
+  // fields onto the caller's AST.
+  const expr = exprOrigin.ast ? { ...exprOrigin, ...exprOrigin.ast } : exprOrigin
   const { type } = expr
   if (type === 'expr') return exprToSQL(expr.expr)
   return exprToSQLConvertFn[type] ? exprToSQLConvertFn[type](expr) : literalToSQL(expr)
@@ -82,8 +82,10 @@ function exprToSQL(exprOrigin) {
 
 function unaryToSQL(unarExpr) {
   const { operator, parentheses, expr } = unarExpr
-  const space = (operator === '-' || operator === '+' || operator === '~' || operator === '!') ? '' : ' '
-  const str = `${operator}${space}${exprToSQL(expr)}`
+  const operand = exprToSQL(expr)
+  // `--` starts a comment in MySQL, so a minus before an operand that starts with minus needs a space.
+  const space = (operator === '-' || operator === '+' || operator === '~' || operator === '!') && !(operator === '-' && operand.startsWith('-')) ? '' : ' '
+  const str = `${operator}${space}${operand}`
   return parentheses ? `(${str})` : str
 }
 
@@ -94,7 +96,9 @@ function getExprListSQL(exprList) {
 }
 
 exprToSQLConvertFn.expr_list = expr => {
-  const result = getExprListSQL(expr.value)
+  // A VALUES statement inside a list, as in MySQL `IN (VALUES ROW(1))`, keeps its keyword.
+  const items = expr.value && Array.isArray(expr.value) ? expr.value : [expr.value]
+  const result = expr.value ? items.map(entry => (entry && entry.type === 'values' ? `VALUES ${valuesToSQL(entry)}` : exprToSQL(entry))) : []
   const { parentheses, separator } = expr
   if (!parentheses && !separator) return result
   const joinSymbol = separator || ', '

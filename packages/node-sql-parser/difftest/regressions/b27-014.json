@@ -1,0 +1,36 @@
+{
+  "seed": 20260416,
+  "context": "alias",
+  "original": "SeLEct 1\nas$",
+  "sql": "SeLEct 1\nas$",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.columns.0.as"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.columns.0.as"
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.ast.columns.0.as"
+    },
+    {
+      "kind": "fast-astify-value",
+      "detail": "ast.columns.0.as"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.columns.0.as"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.columns.0.as"
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.ast.columns.0.as"
+    }
+  ]
+}

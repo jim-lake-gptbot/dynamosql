@@ -1,0 +1,6 @@
+{
+  "sql": "UPDATE t SET x=true1",
+  "messages": [
+    "frozen: syntax error"
+  ]
+}

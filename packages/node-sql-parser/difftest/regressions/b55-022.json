@@ -1,0 +1,20 @@
+{
+  "seed": 20260424,
+  "context": "window-frame",
+  "original": "SELECT SUM(X) OVER (ORDER BY ID DESC RANGE 1000 FOLLOWING) FROM T",
+  "sql": "SELECT SUM(X)OVER(ORDER BY D RANGE 1 FOLLOWING)",
+  "problems": [
+    {
+      "kind": "parse-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "astify-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "fast-handled-baseline-throws",
+      "detail": "tryFast returned a result"
+    }
+  ]
+}

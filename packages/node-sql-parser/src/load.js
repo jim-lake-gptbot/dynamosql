@@ -43,7 +43,7 @@ function loadDataToSQL(expr) {
     'INTO TABLE',
     tableToSQL(table),
     partitionToSQL(partition),
-    commonOptionConnector('CHARACTER SET', literalToSQL, character_set),
+    character_set && ['CHARACTER SET', literalToSQL(character_set[2])].join(' '),
     loadDataFields(fields),
     loadDataLines(lines),
     loadDataIgnore(ignore),

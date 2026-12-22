@@ -1,0 +1,20 @@
+{
+  "seed": 20260424,
+  "context": "fixed",
+  "original": "SELECT SUM(x) OVER (ORDER BY id ROWS 1 FOLLOWING) FROM t",
+  "sql": "SELECT SUM(x)OVER(ORDER BY d ROWS 1 FOLLOWING)",
+  "problems": [
+    {
+      "kind": "parse-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "astify-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "fast-handled-baseline-throws",
+      "detail": "tryFast returned a result"
+    }
+  ]
+}

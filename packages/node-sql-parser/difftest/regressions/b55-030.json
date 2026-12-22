@@ -1,0 +1,20 @@
+{
+  "seed": 20260424,
+  "context": "window-frame",
+  "original": "select sum(x) over (order by a, id range unbounded following) from t",
+  "sql": "select sum(x)over(order by a range unbounded following)",
+  "problems": [
+    {
+      "kind": "parse-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "astify-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "fast-handled-baseline-throws",
+      "detail": "tryFast returned a result"
+    }
+  ]
+}

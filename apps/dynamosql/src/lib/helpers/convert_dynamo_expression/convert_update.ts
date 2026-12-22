@@ -22,6 +22,7 @@ import type {
   ExtractFunc,
   From,
   Interval,
+  Values,
   SetList,
 } from 'node-sql-parser/build/mysql';
 
@@ -253,6 +254,7 @@ function isTargetRef(
     | ExtractFunc
     | ConvertDataType
     | Interval
+    | Values
     | undefined,
   column: string,
   state: ConvertUpdateState

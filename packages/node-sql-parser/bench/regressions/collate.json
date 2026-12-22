@@ -1,0 +1,21 @@
+{
+  "suite": "collate",
+  "description": "COLLATE statements whose batch5 route is peggy and first decline is trailing-token, collate or arrow-operand",
+  "frozenFrom": "ignored bench-results (fallback-classes/classes.json plus batch route reports) as of 2026-12-20",
+  "statements": [
+    "CREATE TEMPORARY TABLE t_jq2 AS SELECT\n  JSON_QUOTE(s) COLLATE utf8mb4_0900_bin AS quote1,\n  JSON_QUOTE(sn) COLLATE utf8mb4_0900_bin AS quote2,\n  JSON_TYPE(j) COLLATE utf8mb4_0900_bin AS type1,\n  JSON_TYPE(jn) COLLATE utf8mb4_0900_bin AS type2,\n  JSON_PRETTY(j) COLLATE utf8mb4_0900_bin AS pretty1,\n  JSON_PRETTY(jn) COLLATE utf8mb4_0900_bin AS pretty2,\n  JSON_UNQUOTE(s) COLLATE utf8mb4_0900_bin AS unq1,\n  JSON_UNQUOTE(sn) COLLATE utf8mb4_0900_bin AS unq2,\n  JSON_UNQUOTE(j) COLLATE utf8mb4_0900_bin AS unq3,\n  JSON_UNQUOTE(JSON_EXTRACT(j, '$.c')) COLLATE utf8mb4_0900_bin AS unq4,\n  (j ->> '$.c') COLLATE utf8mb4_0900_bin AS darrow1,\n  (jn ->> '$.a') COLLATE utf8mb4_0900_bin AS darrow2\nFROM src_j",
+    "CREATE TEMPORARY TABLE ops_json AS SELECT j -> '$.a' AS j_arrow, (j ->> '$.b') COLLATE utf8mb4_0900_bin AS j_arrow2, (j ->> '$.a') COLLATE utf8mb4_0900_bin AS j_arrow2n, j -> '$.c[0]' AS j_arrow3, 1 MEMBER OF (j -> '$.c') AS j_mem, 'x' MEMBER OF ('[\"x\", \"y\"]') AS j_mem2, i MEMBER OF (j -> '$.c') AS j_mem3, n MEMBER OF ('[1, 2]') AS j_mem4 FROM ops_src",
+    "SELECT _utf8mb4'a' COLLATE latin1_bin",
+    "SELECT _latin1'a' COLLATE utf8mb4_bin",
+    "SELECT X'61' COLLATE utf8mb4_bin AS r",
+    "SELECT 0x61 COLLATE utf8mb4_bin AS r",
+    "SELECT b'1' COLLATE utf8mb4_bin AS r",
+    "SELECT CAST('2020-01-02 03:04:05' AS DATETIME) COLLATE latin1_bin AS c",
+    "SELECT _latin1'a' COLLATE latin1_bin c",
+    "SELECT _utf8mb4'a' COLLATE utf8mb4_general_ci c",
+    "SELECT CAST('[1]' AS JSON) COLLATE UTF8MB4_BIN AS result",
+    "SELECT @c COLLATE utf8mb4_0900_ai_ci = 'A' AS result",
+    "SELECT COLLATION(@c COLLATE utf8mb4_0900_ai_ci) AS result",
+    "SELECT COUNT(*) AS c FROM gcol GROUP BY j ->> '$.s' COLLATE utf8mb4_0900_ai_ci ORDER BY c"
+  ]
+}

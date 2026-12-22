@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "select-list",
+  "original": "SELECT A nOt reGeXp bInaRY 'x' 'y' REGEXP 'x' FROM t",
+  "sql": "SELECT A reGeXp bInaRY''''REGEXP''",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.columns.0.expr.left.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.columns.0.expr.left.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.columns.0.expr.left.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.columns.0.expr.left.operator"
+    }
+  ]
+}

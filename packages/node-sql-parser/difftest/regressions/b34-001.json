@@ -1,0 +1,6 @@
+{
+  "sql": "SELECT a FROM t WHERE a IN (SELECT b FROM u) AND b IN (SELECT c FROM v)",
+  "messages": [
+    "astify-value: $.where.right.right.value.0.tableList: Peggy's per-subquery tableList is cumulative parse state (baseline [\"select::null::u\",\"select::null::v\"], fast path gave [\"select::null::v\"]). The fast path must decline a second subquery in a statement or reproduce the cumulative list."
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "sql": "SELECT TRUE1",
+  "messages": [
+    "frozen: syntax error"
+  ]
+}

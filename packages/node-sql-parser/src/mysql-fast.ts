@@ -1,0 +1,604 @@
+// Fast path for the MySQL parser. It handles a small subset of statements and
+// returns the same AST the Peggy grammar returns. Anything else returns
+// UNSUPPORTED and the Peggy grammar parses the input.
+//
+// Contract:
+// - tryFast(input, parseOptions, diag) returns the AST or UNSUPPORTED. It does
+//   not throw for input it does not understand. Any exception is a bug.
+// - parseOptions must be undefined or exactly { includeLocations: false }.
+//   Any other value declines.
+// - diag, when given, receives { reason, pos, token } for the first decline.
+//   The release path passes undefined.
+// - The default export wrapMysql(peggyParse) keeps the public parse signature.
+
+import { parseSelectWithoutFrom, parseSelectAstOnly, parseParenUnion, startsWithParen, RESTART,parseDropTable, parseInsertTable, parseUpdateTable, parseDeleteTable, parseCreateTable, parseShow, parseUseText, parseSetText, parseTransactionText, selectAst } from './mysql-fast/parser'
+import { parseAlterTable, parseOptimizeTable, parseDescTable } from './mysql-fast/alter'
+import { publicColumnList } from './mysql-fast/ast'
+import type { AlterTableParse, OptimizeParse, DescParse } from './mysql-fast/alter'
+import type { CreateParse, DeleteParse, DropDatabaseParse, DropParse, InsertParse, SetParse, ShowParse, TransactionParse, UpdateParse, UseParse } from './mysql-fast/parser'
+
+import type { Expr, FromNode, SelectAst, SelectDecline, SelectParse } from './mysql-fast/parser'
+
+export const UNSUPPORTED: unique symbol = Symbol('mysql-fast:unsupported')
+export type Unsupported = typeof UNSUPPORTED
+
+// Peggy's parse entry point as the wrapper sees it. Typed once here, at the boundary.
+export interface PeggyParser {
+  parse(input: string, parseOptions?: unknown): unknown
+}
+
+export interface Diag {
+  reason?: string
+  pos?: number | null
+  token?: string | null
+}
+
+export interface ParseOptionsLike {
+  includeLocations?: boolean
+}
+
+export interface SelectResult {
+  tableList: string[]
+  columnList: string[]
+  ast: SelectAst
+}
+
+export interface DropResult {
+  tableList: string[]
+  columnList: string[]
+  ast: {
+    type: 'drop'
+    keyword: 'table'
+    prefix: 'if exists' | null
+    name: FromNode[]
+    temporary: 'temporary' | undefined
+    suffix: [{ type: 'origin', value: 'restrict' | 'cascade' }] | undefined
+  }
+}
+
+export interface DropDatabaseResult {
+  tableList: string[]
+  columnList: string[]
+  ast: {
+    type: 'drop'
+    keyword: 'database' | 'schema'
+    prefix: 'if exists' | null
+    name: string
+  }
+}
+
+export interface InsertResult {
+  tableList: string[]
+  columnList: string[]
+  ast: InsertParse['ast']
+}
+
+export interface UpdateResult {
+  tableList: string[]
+  columnList: string[]
+  ast: UpdateParse['ast']
+}
+
+export interface DeleteResult {
+  tableList: string[]
+  columnList: string[]
+  ast: DeleteParse['ast']
+}
+
+export interface CreateResult {
+  tableList: string[]
+  columnList: string[]
+  ast: CreateParse['ast']
+}
+
+export interface ShowResult {
+  tableList: string[]
+  columnList: string[]
+  ast: ShowParse['ast']
+}
+
+export interface UseResult {
+  tableList: string[]
+  columnList: string[]
+  ast: UseParse['ast']
+}
+
+export interface SetResult {
+  tableList: string[]
+  columnList: string[]
+  ast: SetParse['ast']
+}
+
+export interface TransactionResult {
+  tableList: string[]
+  columnList: string[]
+  ast: TransactionParse['ast']
+}
+
+export type { Expr, SelectParse }
+
+function isDefaultOptions(parseOptions: unknown): boolean {
+  if (parseOptions == null) return true
+  const keys = Object.keys(parseOptions)
+  const options = parseOptions as ParseOptionsLike
+  return keys.length === 1 && keys[0] === 'includeLocations' && options.includeLocations === false
+}
+
+// O(1) statement-kind check. Reads at most the leading whitespace and the first keyword, with
+// no allocation and no whole-input work. Returns the leading keyword (SELECT, DROP, INSERT, UPDATE, DELETE, CREATE, SHOW, USE, SET, START, BEGIN, COMMIT or ROLLBACK) when the input
+// starts with that keyword followed by whitespace, '(' (SELECT only), a hint comment `/*+` (hintable verbs only), or the end of input.
+// Otherwise null.
+type LeadKeyword = 'SELECT' | 'WITH' | 'EXPLAIN' | 'DROP' | 'ALTER' | 'OPTIMIZE' | 'DESC' | 'DESCRIBE' | 'INSERT' | 'REPLACE' | 'UPDATE' | 'DELETE' | 'CREATE' | 'SHOW' | 'USE' | 'SET' | 'START' | 'BEGIN' | 'COMMIT' | 'ROLLBACK'
+
+function leadingKeyword(input: string): LeadKeyword | null {
+  let pos = 0
+  while (pos < input.length && SPACE_CODES.has(input.charCodeAt(pos))) pos += 1
+  const kind: LeadKeyword | null = matchesKeyword(input, pos, 'SELECT') ? 'SELECT'
+    : matchesKeyword(input, pos, 'WITH') ? 'WITH'
+    : matchesKeyword(input, pos, 'EXPLAIN') ? 'EXPLAIN'
+    : matchesKeyword(input, pos, 'DROP') ? 'DROP'
+    : matchesKeyword(input, pos, 'ALTER') ? 'ALTER'
+    : matchesKeyword(input, pos, 'OPTIMIZE') ? 'OPTIMIZE'
+    : matchesKeyword(input, pos, 'DESCRIBE') ? 'DESCRIBE'
+    : matchesKeyword(input, pos, 'DESC') ? 'DESC'
+    : matchesKeyword(input, pos, 'INSERT') ? 'INSERT'
+    : matchesKeyword(input, pos, 'REPLACE') ? 'REPLACE'
+    : matchesKeyword(input, pos, 'UPDATE') ? 'UPDATE'
+    : matchesKeyword(input, pos, 'DELETE') ? 'DELETE'
+    : matchesKeyword(input, pos, 'CREATE') ? 'CREATE'
+    : matchesKeyword(input, pos, 'SHOW') ? 'SHOW'
+    : matchesKeyword(input, pos, 'USE') ? 'USE'
+    : matchesKeyword(input, pos, 'SET') ? 'SET'
+    : matchesKeyword(input, pos, 'START') ? 'START'
+    : matchesKeyword(input, pos, 'BEGIN') ? 'BEGIN'
+    : matchesKeyword(input, pos, 'COMMIT') ? 'COMMIT'
+    : matchesKeyword(input, pos, 'ROLLBACK') ? 'ROLLBACK'
+    : null
+  if (kind === null) return null
+  const after = pos + kind.length
+  if (after === input.length) return kind
+  const next = input.charCodeAt(after)
+  if (SPACE_CODES.has(next)) return kind
+  if (kind === 'SELECT' && next === 0x28) return kind // '('
+  // `SELECT/*+ ... */` and the same for a write verb: the statement reader reads the hint comment.
+  if (next === 0x2f && input.charCodeAt(after + 1) === 0x2a && input.charCodeAt(after + 2) === 0x2b && isHintLead(kind)) return kind
+  return null
+}
+
+function isHintLead(kind: LeadKeyword): boolean {
+  return kind === 'SELECT' || kind === 'INSERT' || kind === 'REPLACE' || kind === 'UPDATE' || kind === 'DELETE'
+}
+
+// Case-insensitive match of an uppercase ASCII word at pos, without building a substring.
+function matchesKeyword(input: string, pos: number, word: string): boolean {
+  if (input.length - pos < word.length) return false
+  for (let index = 0; index < word.length; index += 1) {
+    const code = input.charCodeAt(pos + index) & 0xdf
+    if (code !== word.charCodeAt(index)) return false
+  }
+  return true
+}
+
+// Declines with the reason the scanner and parser would report for this input.
+const SPACE_CODES: ReadonlySet<number> = new Set([0x20, 0x09, 0x0a, 0x0d])
+
+// Records the first decline in diag. Later declines do not overwrite it.
+function declineWith(diag: Diag | undefined, reason: string, pos: number | null, token: string | null): Unsupported {
+  if (diag && !diag.reason) {
+    diag.reason = reason
+    diag.pos = pos
+    diag.token = token
+  }
+  return UNSUPPORTED
+}
+
+export type ExplainFormat = 'JSON' | 'TREE' | 'TRADITIONAL'
+
+// EXPLAIN [FORMAT=...] SELECT, UPDATE, DELETE, INSERT or REPLACE. Peggy's node has `format` only when the FORMAT clause is present.
+export interface ExplainResult {
+  tableList: string[]
+  columnList: string[]
+  ast: {
+    type: 'explain'
+    expr: SelectAst | UpdateParse['ast'] | DeleteParse['ast'] | InsertParse['ast']
+    format?: ExplainFormat
+  }
+}
+
+type FastResult = SelectResult | ExplainResult | DropResult | DropDatabaseResult | InsertResult | UpdateResult | DeleteResult | CreateResult | ShowResult | UseResult | SetResult | TransactionResult | AlterTableParse | OptimizeParse | DescParse
+
+// A statement ended by `;`. Peggy wraps its ast in a one-element array, so `ast` becomes A[].
+type Wrap<T> = T extends { ast: infer A } ? Omit<T, 'ast'> & { ast: A[] } : never
+type TerminatedResult = Wrap<FastResult>
+
+// Client wrapping that the wrapper removes before the statement parsers run. `text` is the statement.
+// `terminated` is true when a `;` ended it. Peggy then returns `ast` as a one-element array.
+interface Stripped {
+  text: string
+  terminated: boolean
+}
+
+// Removes leading `/* ... */` comments and one `;` that is the last non-whitespace character.
+// A leading `/*!` (version comment) is left in place, so it still declines. A leading `/*+` comes
+// before the verb, outside any hint window, so it is an ordinary comment and is removed like one.
+// A comment with no closing `*/` returns null. Nothing else is removed. A `;` that ends the text
+// inside a string or comment is not the last character of a complete statement, so the statement
+// parser declines the stripped text. Peggy ends a comment at the first `*/`, as this does.
+function stripClientWrapping(input: string): Stripped | null {
+  let start = 0
+  const len = input.length
+  for (;;) {
+    let pos = start
+    while (pos < len && SPACE_CODES.has(input.charCodeAt(pos))) pos += 1
+    if (input.charCodeAt(pos) !== 47 || input.charCodeAt(pos + 1) !== 42) break // '/*'
+    const next = input.charCodeAt(pos + 2)
+    if (next === 33) break // '/*!' stays in the text and declines
+    const close = input.indexOf('*/', pos + 2)
+    if (close < 0) return null
+    start = close + 2
+  }
+  let end = len
+  while (end > start && SPACE_CODES.has(input.charCodeAt(end - 1))) end -= 1
+  if (end > start && input.charCodeAt(end - 1) === 59) { // ';'
+    return { text: input.slice(start, end - 1), terminated: true }
+  }
+  return { text: input.slice(start), terminated: false }
+}
+
+export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): FastResult | TerminatedResult | Unsupported {
+  return tryFastRoute(input, parseOptions, diag, true)
+}
+
+// Shared body of tryFast. With publicLists false, the top-level columnList keeps its internal
+// QSEP form. Only astOnly passes false, and it reads the ast alone. Every other decision is the same.
+function tryFastRoute(input: unknown, parseOptions: unknown, diag: Diag | undefined, publicLists: boolean): FastResult | TerminatedResult | Unsupported {
+  if (typeof input !== 'string') return declineWith(diag, 'not-string', null, null)
+  if (!isDefaultOptions(parseOptions)) return declineWith(diag, 'options', null, null)
+  const stripped = stripClientWrapping(input)
+  if (stripped === null) return declineWith(diag, 'comment', null, null)
+  const result = tryFastStatement(stripped.text, diag, publicLists)
+  if (result === UNSUPPORTED || !stripped.terminated) return result
+  return { ...result, ast: [result.ast] } as TerminatedResult
+}
+
+// Every statement result leaves here. Internal columnList entries are QSEP-joined; the public
+// result uses `::` and drops duplicates by that text.
+function tryFastStatement(input: string, diag: Diag | undefined, publicLists: boolean): FastResult | Unsupported {
+  const result = tryFastStatementInner(input, diag)
+  if (!publicLists || result === UNSUPPORTED || !('columnList' in result)) return result
+  result.columnList = publicColumnList(result.columnList)
+  return result
+}
+
+function tryFastStatementInner(input: string, diag?: Diag): FastResult | Unsupported {
+  const lead = leadingKeyword(input)
+  if (lead === 'EXPLAIN') return tryExplain(input, diag)
+  if (lead === 'DROP') return tryDrop(input, diag)
+  if (lead === 'ALTER') return tryAlter(input, diag)
+  if (lead === 'OPTIMIZE') return tryOptimize(input, diag)
+  if (lead === 'DESC' || lead === 'DESCRIBE') return tryDesc(input, diag)
+  if (lead === 'INSERT' || lead === 'REPLACE') return tryInsert(input, diag)
+  if (lead === 'UPDATE') return tryUpdate(input, diag)
+  if (lead === 'DELETE') return tryDelete(input, diag)
+  if (lead === 'CREATE') return tryCreate(input, diag)
+  if (lead === 'SHOW') return tryShow(input, diag)
+  if (lead === 'USE') return tryUse(input, diag)
+  if (lead === 'SET') return trySet(input, diag)
+  if (lead === 'START' || lead === 'BEGIN' || lead === 'COMMIT' || lead === 'ROLLBACK') return tryTransaction(input, diag)
+  if (lead === null && startsWithParen(input)) {
+    const paren = parseParenUnion(input)
+    if ('decline' in paren) {
+      const { reason, pos, token } = paren.decline ?? { reason: 'unknown', pos: null, token: null }
+      return declineWith(diag, reason, pos, token)
+    }
+    return { tableList: paren.tableList, columnList: paren.columnList, ast: paren.ast }
+  }
+  if (lead !== 'SELECT' && lead !== 'WITH') return declineWith(diag, 'not-select', null, null)
+  const parsed: SelectParse | SelectDecline = parseSelectWithoutFrom(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return {
+    tableList  : parsed.tableList,
+    columnList : parsed.columnList,
+    ast        : selectAst(parsed),
+  }
+}
+
+// EXPLAIN [FORMAT=JSON|TREE|TRADITIONAL] SELECT. The SELECT reader parses the child. Any other
+// shape declines, so Peggy parses the original statement once. A UNION child declines too, because
+// Peggy rejects EXPLAIN of a UNION.
+function tryExplain(input: string, diag?: Diag): ExplainResult | Unsupported {
+  let pos = skipSpaceCodes(input, 'EXPLAIN'.length)
+  let format: ExplainFormat | undefined
+  if (matchesKeyword(input, pos, 'FORMAT') && !isIdentPartCode(input.charCodeAt(pos + 6))) {
+    pos = skipSpaceCodes(input, pos + 6)
+    if (input.charCodeAt(pos) !== 0x3d) return declineWith(diag, 'explain-format', pos, null) // '='
+    pos = skipSpaceCodes(input, pos + 1)
+    const quote = input.charCodeAt(pos)
+    const quoted = quote === 0x27 || quote === 0x22 // ' or "
+    if (quoted) pos += 1
+    const name = readExplainFormat(input, pos)
+    if (name === null) return declineWith(diag, 'explain-format', pos, null)
+    pos += name.length
+    if (quoted) {
+      if (input.charCodeAt(pos) !== quote) return declineWith(diag, 'explain-format', pos, null)
+      pos += 1
+    } else if (isIdentPartCode(input.charCodeAt(pos))) {
+      return declineWith(diag, 'explain-format', pos, null)
+    }
+    format = name
+    pos = skipSpaceCodes(input, pos)
+  }
+  const rest = input.slice(pos)
+  const child = leadingKeyword(rest)
+  if (child === 'UPDATE' || child === 'DELETE' || child === 'INSERT' || child === 'REPLACE') {
+    // The write readers decline with their own reason. Their result already has Peggy's shape.
+    const inner = child === 'UPDATE' ? tryUpdate(rest, diag)
+      : child === 'DELETE' ? tryDelete(rest, diag)
+      : tryInsert(rest, diag)
+    if (inner === UNSUPPORTED) return UNSUPPORTED
+    return {
+      tableList  : inner.tableList,
+      columnList : inner.columnList,
+      ast        : format === undefined
+        ? { type: 'explain', expr: inner.ast }
+        : { type: 'explain', expr: inner.ast, format },
+    }
+  }
+  const parsed: SelectParse | SelectDecline = parseSelectWithoutFrom(rest)
+  if ('decline' in parsed) {
+    const { reason, pos: declinePos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, declinePos, token)
+  }
+  if (parsed.next !== undefined) return declineWith(diag, 'explain-union', null, null)
+  return {
+    tableList  : parsed.tableList,
+    columnList : parsed.columnList,
+    ast        : format === undefined
+      ? { type: 'explain', expr: selectAst(parsed) }
+      : { type: 'explain', expr: selectAst(parsed), format },
+  }
+}
+
+const EXPLAIN_FORMATS: readonly ExplainFormat[] = ['JSON', 'TREE', 'TRADITIONAL']
+
+// The format name at pos, matched case-insensitively and returned uppercase. Null when no name matches.
+function readExplainFormat(input: string, pos: number): ExplainFormat | null {
+  for (const name of EXPLAIN_FORMATS) {
+    if (matchesKeyword(input, pos, name)) return name
+  }
+  return null
+}
+
+function skipSpaceCodes(input: string, pos: number): number {
+  let index = pos
+  while (index < input.length && SPACE_CODES.has(input.charCodeAt(index))) index += 1
+  return index
+}
+
+// Same character class as Peggy's ident_part: ASCII letters, digits, `_` and `$`, and any code from U+0080.
+function isIdentPartCode(code: number): boolean {
+  return (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || code === 0x5f || code === 0x24 || code >= 0x80
+}
+
+// ALTER TABLE for the subset. Declines are handled in alter.ts.
+function tryAlter(input: string, diag?: Diag): AlterTableParse | Unsupported {
+  const parsed: AlterTableParse | SelectDecline = parseAlterTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// OPTIMIZE TABLE for the subset. Declines are handled in alter.ts.
+function tryOptimize(input: string, diag?: Diag): OptimizeParse | Unsupported {
+  const parsed: OptimizeParse | SelectDecline = parseOptimizeTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// DESC and DESCRIBE for the subset. Declines are handled in alter.ts.
+function tryDesc(input: string, diag?: Diag): DescParse | Unsupported {
+  const parsed: DescParse | SelectDecline = parseDescTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// DROP TABLE. Peggy returns the statement node itself. Its temporary and suffix keys are always
+// present, holding undefined when the clause is absent.
+function tryDrop(input: string, diag?: Diag): DropResult | DropDatabaseResult | Unsupported {
+  const parsed: DropParse | DropDatabaseParse | SelectDecline = parseDropTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  if ('keyword' in parsed) {
+    return { tableList: parsed.tableList, columnList: parsed.columnList, ast: { type: 'drop', keyword: parsed.keyword, prefix: parsed.prefix, name: parsed.name } }
+  }
+  return {
+    tableList  : parsed.tableList,
+    columnList : parsed.columnList,
+    ast        : {
+      type      : 'drop',
+      keyword   : 'table',
+      prefix    : parsed.prefix,
+      name      : parsed.name,
+      temporary : parsed.temporary === 'temporary' ? 'temporary' : undefined,
+      suffix    : parsed.suffix === null ? undefined : [{ type: 'origin', value: parsed.suffix }],
+    },
+  }
+}
+
+// INSERT ... VALUES. Peggy returns the statement node with the table, columns, values, partition,
+// prefix and on_duplicate_update keys, in that order. Declines are handled in insert.ts.
+function tryInsert(input: string, diag?: Diag): InsertResult | Unsupported {
+  const parsed: InsertParse | SelectDecline = parseInsertTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// UPDATE for the subset. Declines are handled in update.ts.
+function tryUpdate(input: string, diag?: Diag): UpdateResult | Unsupported {
+  const parsed: UpdateParse | SelectDecline = parseUpdateTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// DELETE for the subset. Declines are handled in delete.ts.
+function tryDelete(input: string, diag?: Diag): DeleteResult | Unsupported {
+  const parsed: DeleteParse | SelectDecline = parseDeleteTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// CREATE TABLE ... AS SELECT. Declines are handled in create.ts.
+function tryCreate(input: string, diag?: Diag): CreateResult | Unsupported {
+  const parsed: CreateParse | SelectDecline = parseCreateTable(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// The SHOW forms listed in show.ts. Declines are handled there.
+function tryShow(input: string, diag?: Diag): ShowResult | Unsupported {
+  const parsed: ShowParse | SelectDecline = parseShow(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// USE db. Declines are handled in misc.ts.
+function tryUse(input: string, diag?: Diag): UseResult | Unsupported {
+  const parsed: UseParse | SelectDecline = parseUseText(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// SET assignments. Declines are handled in misc.ts.
+function trySet(input: string, diag?: Diag): SetResult | Unsupported {
+  const parsed: SetParse | SelectDecline = parseSetText(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// START TRANSACTION, BEGIN, COMMIT and ROLLBACK. Declines are handled in misc.ts.
+function tryTransaction(input: string, diag?: Diag): TransactionResult | Unsupported {
+  const parsed: TransactionParse | SelectDecline = parseTransactionText(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// The AST of `parse(input, parseOptions)`, for `astify`. A flat top-level SELECT is parsed
+// without building the column and table lists, which astify discards. Anything else, including
+// every input the AST-only route cannot finish, goes through the full `parse` unchanged, so the
+// result is always the `ast` that `parse` would return.
+function astOnly(input: unknown, parseOptions: unknown, peggyParse: PeggyParser['parse']): unknown {
+  if (typeof input === 'string' && isDefaultOptions(parseOptions)) {
+    const stripped = stripClientWrapping(input)
+    if (stripped !== null && leadingKeyword(stripped.text) === 'SELECT') {
+      const body = parseSelectAstOnly(stripped.text)
+      if (body !== RESTART) {
+        const ast = selectAst(body)
+        return stripped.terminated ? [ast] : ast
+      }
+    }
+    // Writes and restarted SELECTs: the fast parser runs without the top-level column list,
+    // which astify never reads. The ast is the same as the complete result.
+    const fast = tryFastRoute(input, parseOptions, undefined, false)
+    if (fast !== UNSUPPORTED) return fast.ast
+  }
+  const result = peggyParse(input as string, parseOptions) as { ast?: unknown } | null | undefined
+  return result && result.ast
+}
+
+// Test-only fast-only trap. When this environment variable is non-empty, every entry into Peggy
+// throws FastOnlyTrap instead of parsing. The check runs only inside the Peggy fallback, so the
+// fast path never reads the environment. Nothing here is exported from the package types or docs.
+const FAST_ONLY_ENV = 'MYSQL_FAST_ONLY_TRAP'
+
+// The source project compiles without Node types, because the bundle also runs outside Node. The
+// environment is read through globalThis, and only on the Peggy path.
+interface ProcessLike { env?: Record<string, string | undefined> }
+function fastOnlyTrapArmed(): boolean {
+  const proc: ProcessLike | undefined = (globalThis as { process?: ProcessLike }).process
+  return Boolean(proc?.env?.[FAST_ONLY_ENV])
+}
+
+export class FastOnlyTrap extends Error {
+  readonly sql: string
+  readonly reason: string
+  readonly pos: number | null
+  readonly token: string | null
+
+  constructor(sql: string, diag: Diag) {
+    super(`fast-only: Peggy entered (${diag.reason ?? 'unknown'})`)
+    this.name = 'FastOnlyTrap'
+    this.sql = sql
+    this.reason = diag.reason ?? 'unknown'
+    this.pos = diag.pos ?? null
+    this.token = diag.token ?? null
+  }
+}
+
+// Wraps the Peggy entry. Re-runs the fast route with a diagnostic to name the decline reason.
+// If the re-run accepts the input, the reason is 'fast-accepted-on-recheck', which points at a
+// route mismatch rather than a real decline.
+function guardPeggy(peggy: PeggyParser['parse']): PeggyParser['parse'] {
+  return function guardedPeggy(input: string, parseOptions?: unknown): unknown {
+    if (fastOnlyTrapArmed()) {
+      const diag: Diag = {}
+      const again = tryFast(input, parseOptions, diag)
+      if (again !== UNSUPPORTED && !diag.reason) diag.reason = 'fast-accepted-on-recheck'
+      throw new FastOnlyTrap(input, diag)
+    }
+    return peggy(input, parseOptions)
+  }
+}
+
+export interface MysqlParse {
+  (input: string, parseOptions?: unknown): unknown
+  // Internal: the AST-only entry used by Parser.astify. Not part of the public API.
+  astOnly(input: string, parseOptions?: unknown): unknown
+}
+
+export default function wrapMysql(peggyParse: PeggyParser['parse']): MysqlParse {
+  peggyParse = guardPeggy(peggyParse)
+  const parse = function parse(input: string, parseOptions?: unknown): unknown {
+    const result = tryFast(input, parseOptions)
+    if (result === UNSUPPORTED) return peggyParse(input, parseOptions)
+    return result
+  } as MysqlParse
+  parse.astOnly = (input: string, parseOptions?: unknown): unknown => astOnly(input, parseOptions, peggyParse)
+  return parse
+}

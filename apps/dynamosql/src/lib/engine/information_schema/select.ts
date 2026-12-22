@@ -52,8 +52,8 @@ import type {
   RowListResult,
   QueryTableInfo,
   TableInfo,
+  FromJoin,
 } from '../index';
-import type { BaseFrom } from 'node-sql-parser/build/mysql';
 
 export async function getRowList(
   params: RowListParams
@@ -70,7 +70,7 @@ export async function getRowList(
   return { sourceMap, tableInfoMap, orderMap: new Map() };
 }
 async function _getFromTable(
-  params: RowListParams & { from: BaseFrom }
+  params: RowListParams & { from: FromJoin }
 ): Promise<{ results: Row[]; tableInfo: QueryTableInfo }> {
   const { dynamodb, session, signal } = params;
   switch (params.from.table.toLowerCase()) {

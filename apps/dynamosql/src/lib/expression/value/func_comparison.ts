@@ -38,6 +38,7 @@ import type {
   Binary,
   ConvertDataType,
   Unary,
+  Values,
 } from 'node-sql-parser/build/mysql';
 
 type Compare = (a: MysqlValue, b: MysqlValue) => number | null;
@@ -276,7 +277,7 @@ function compileComparison(
 
 function rowElements(
   expr: Binary['left']
-): (Binary['left'] | ConvertDataType)[] | null {
+): (Binary['left'] | ConvertDataType | Values)[] | null {
   if (!('type' in expr)) {
     return null;
   }
@@ -295,10 +296,10 @@ function compileRowComparison(
   operator: '=' | '<=>',
   negate: boolean
 ): GetValueResult {
-  const leftList: (Binary['left'] | ConvertDataType)[] = rowElements(
+  const leftList: (Binary['left'] | ConvertDataType | Values)[] = rowElements(
     expr.left
   ) ?? [expr.left];
-  const rightList: (Binary['right'] | ConvertDataType)[] = rowElements(
+  const rightList: (Binary['right'] | ConvertDataType | Values)[] = rowElements(
     expr.right
   ) ?? [expr.right];
   if (leftList.length !== rightList.length) {
@@ -312,8 +313,9 @@ function compileRowComparison(
     const right = rightList[index];
     if (
       !right ||
-      ('type' in left && left.type === 'datatype') ||
-      ('type' in right && right.type === 'datatype')
+      ('type' in left && (left.type === 'datatype' || left.type === 'values')) ||
+      ('type' in right &&
+        (right.type === 'datatype' || right.type === 'values'))
     ) {
       throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
     }

@@ -2,7 +2,7 @@
  * Generated type guards for "mysql.d.ts".
  * WARNING: Do not manually change this file.
  */
-import { With, Location, LocationRange, ParseOptions, Option, TableColumnAst, IndexHint, BaseFrom, Join, Values, TableExpr, JoinGroup, LeftmostJoinGroup, OdbcOuterJoinGroup, Dual, From, LimitValue, Limit, OrderBy, LikeEscape, ValueExpr, StringValue, OriginValue, DefaultValue, NumberValue, IntervalExprValue, SeparatorValue, SortDirection, ColumnRefItem, ColumnRef, IndexKeyPart, SetList, InsertReplaceValue, Star, Case, CastTarget, CastCharsetSuffix, Cast, AggrFunc, FunctionNameValue, FunctionName, Function, JsonOnClause, JsonTable, JsonTableColumn, FulltextSearch, Column, Interval, Var, Assign, Binary, Unary, Expr, ExtractFunc, ExpressionValue, ExprList, DateIntervalArgs, PartitionBy, WindowSpec, WindowFrameBound, WindowFrameBetween, WindowFrameClause, AsWindowSpec, NamedWindowExpr, WindowExpr, Select, Insert_Replace, Update, Delete, Alter, AlterIndexVisibility, AlterExpr, AlterAddColumnList, AlterKeysSwitch, AlterOrderBy, AlterForce, AlterTablespace, AlterColumnPosition, AlterAddColumn, AlterDropColumn, AlterModifyColumn, AlterChangeColumn, AlterRenameTable, AlterRenameIndex, AlterColumnVisibility, AlterSetColumnDefault, AlterDropColumnDefault, AlterRenameColumn, AlterAddIndex, AlterDropIndex, AlterDropKey, AlterAddConstraint, AlterDropConstraint, AlterEnforcedConstraint, AlterAddPartition, AlterDropPartition, PartitionAll, PartitionItem, AlterOperatePartition, AlterCoalescePartition, TablePartitionBy, TablePartitionByHash, TablePartitionByKey, TablePartitionByRange, TablePartitionByList, PartitionInDefinition, PartitionDefinition, AlterPartitionBy, AlterRemovePartitioning, AlterReorganizePartition, AlterExchangePartition, AlterAddPartitionCount, AlterAlgorithm, AlterLock, AlterCharsetValue, AlterConvertCharset, AlterTableOption, StatsPersistentValue, StatsAutoRecalcValue, PackKeysValue, Use, KeywordComment, CollateExpr, MysqlType, ConvertDataType, DataType, OnUpdateCurrentTimestamp, LiteralNotNull, LiteralNull, ColumnConstraint, ColumnDefinitionOptList, ReferenceDefinition, OnReference, ReferenceOptionValue, CreateColumnDefinition, IndexType, IndexOption, CreateIndexDefinition, FulltextSpatialIndexOption, CreateFulltextSpatialIndexDefinition, ConstraintName, CreateConstraintPrimary, CreateConstraintUnique, CreateConstraintForeign, CreateConstraintCheck, CreateConstraintDefinition, CreateDefinition, CreateTable, DatabaseOption, CreateDatabase, CreateSchema, CreateIndex, CreateView, CreateTrigger, AlterUser, AlterUserAuthOption, AlterUserAuth, CreateUser, Create, TriggerEvent, UserAuthOption, RequireTlsString, RequireTlsList, RequireTlsOrigin, RequireOption, ResourceOption, PasswordOption, TableOption, TableCharsetValue, DropTable, DropDatabase, DropView, DropIndex, DropTrigger, Drop, ShowLogs, ShowStatus, ShowTables, ShowVariables, ShowSimple, ShowProfile, ShowWarningsErrors, ShowProcedureFunctionStatus, ShowBinlogEvents, ShowCharacterSet, ShowCollationDatabases, ShowColumnsIndexes, ShowCreateTable, ShowCreateView, ShowCreateEvent, ShowCreateTrigger, ShowCreateProcedure, ShowCreateDatabase, ShowGrants, Show, Desc, Explain, Call, SetAssign, SetStatement, SetNames, SetPassword, SetPasswordValue, Lock, LockTable, Unlock, GrantUser, Grant, LoadData, LoadDataField, LoadDataLine, Truncate, Optimize, Rename, Transaction, AST } from "./mysql";
+import { With, Location, LocationRange, ParseOptions, Option, TableColumnAst, NestedQueryAst, IndexHint, BaseFrom, Join, Values, TableExpr, JoinGroup, LeftmostJoinGroup, OdbcOuterJoinGroup, Dual, From, LimitValue, Limit, OrderBy, LikeEscape, ValueExprCommon, StringValueExpr, NumberValueExpr, BoolValueExpr, NullValueExpr, ValueExpr, StringValue, OriginValue, DefaultValue, QuotedName, NamePart, NumberValue, IntervalExprValue, SeparatorValue, SortDirection, ColumnRefItem, ColumnRef, IndexKeyPart, SetList, InsertReplaceValue, Star, Case, CastTarget, CastCharsetSuffix, Cast, AggrFunc, FunctionNameValue, FunctionName, Function, JsonOnClause, JsonTable, JsonTableColumn, FulltextSearch, Column, Interval, Var, Assign, Binary, Unary, Expr, ExtractFunc, ParamMarker, ExpressionValue, PredicateExpr, ExprList, DateIntervalArgs, PartitionBy, WindowSpec, WindowFrameBound, WindowFrameBetween, WindowFrameClause, AsWindowSpec, NamedWindowExpr, WindowExpr, OptimizerHintTable, OptimizerHintValue, OptimizerHint, Select, Insert_Replace, Update, DeleteTableRef, DeleteTableRefList, DeleteTargetNameList, DeleteImplicitTargetList, DeleteSingleFrom, DeleteSingleFromAliased, DeleteSingleFromPartitioned, DeleteSingleFromList, DeleteUsingFromList, DeleteLimitValueList, DeleteTargetNamePairList, DeletePriority, DeleteTargetName, DeleteImplicitTarget, DeleteSingleTableNoUsing, DeleteSingleTableAliased, DeleteSingleTableUsing, DeleteSingleTable, DeleteLimit, DeleteTargets, DeleteFromTargets, Delete, Alter, AlterIndexVisibility, AlterExpr, AlterSetColumnDefault, AlterSetDefault, AlterDropColumnDefault, AlterDropDefault, AlterAddColumnList, AlterKeysSwitch, AlterOrderBy, AlterForce, AlterTablespace, AlterColumnPosition, AlterAddColumn, AlterDropColumn, AlterModifyColumn, AlterChangeColumn, AlterRenameTable, AlterRenameIndex, AlterColumnVisibility, AlterRenameColumn, AlterAddIndex, AlterDropIndex, AlterDropKey, AlterAddConstraint, AlterDropConstraint, AlterEnforcedConstraint, AlterAddPartition, AlterDropPartition, PartitionAll, PartitionItem, AlterOperatePartition, AlterCoalescePartition, TablePartitionBy, TablePartitionByHash, TablePartitionByKey, TablePartitionByRange, TablePartitionByList, PartitionInDefinition, PartitionDefinition, AlterPartitionBy, AlterRemovePartitioning, AlterReorganizePartition, AlterExchangePartition, AlterAddPartitionCount, AlterAlgorithm, AlterLock, AlterCharsetValue, AlterConvertCharset, AlterTableOption, StatsPersistentValue, StatsAutoRecalcValue, PackKeysValue, Use, KeywordComment, CollateExpr, MysqlType, ConvertDataType, DataType, OnUpdateCurrentTimestamp, LiteralNotNull, LiteralNull, ColumnConstraint, ColumnDefinitionOptList, ReferenceDefinition, OnReference, ReferenceOptionValue, CreateColumnDefinition, IndexType, IndexOption, CreateIndexDefinition, FulltextSpatialIndexOption, CreateFulltextSpatialIndexDefinition, ConstraintName, CreateConstraintPrimary, CreateConstraintUnique, CreateConstraintForeign, CreateConstraintCheck, CreateConstraintDefinition, CreateDefinition, CreateTable, DatabaseOption, CreateDatabase, CreateSchema, CreateIndex, CreateView, CreateTrigger, AlterUser, AlterUserAuthOption, AlterUserAuth, CreateUser, Create, TriggerEvent, UserAuthOption, RequireTlsString, RequireTlsList, RequireTlsOrigin, RequireOption, ResourceOption, PasswordOption, TableOption, TableCharsetValue, DropTable, DropDatabase, DropView, DropIndex, DropTrigger, Drop, ShowLogs, ShowStatus, ShowTables, ShowVariables, ShowSimple, ShowProfile, ShowWarningsErrors, ShowProcedureFunctionStatus, ShowBinlogEvents, ShowCharacterSet, ShowCollationDatabases, ShowColumnsIndexes, ShowCreateTable, ShowCreateView, ShowCreateEvent, ShowCreateTrigger, ShowCreateProcedure, ShowCreateDatabase, ShowGrants, Show, Desc, Explain, Call, SetAssign, SetStatement, SetNames, SetCharset, SetTransaction, SetPassword, SetPasswordValue, Lock, LockTable, Unlock, GrantUser, Grant, LoadData, LoadDataField, LoadDataLine, Truncate, Optimize, Rename, Transaction, AST } from "./mysql";
 
 export function isWith(obj: unknown): obj is With {
     const typedObj = obj as With
@@ -13,27 +13,16 @@ export function isWith(obj: unknown): obj is With {
         (typedObj["name"] !== null &&
             typeof typedObj["name"] === "object" ||
             typeof typedObj["name"] === "function") &&
+        typedObj["name"]["type"] === "default" &&
         typeof typedObj["name"]["value"] === "string" &&
-        (typedObj["stmt"] !== null &&
-            typeof typedObj["stmt"] === "object" ||
-            typeof typedObj["stmt"] === "function") &&
-        (typeof typedObj["stmt"]["_parentheses"] === "undefined" ||
-            typedObj["stmt"]["_parentheses"] === false ||
-            typedObj["stmt"]["_parentheses"] === true) &&
-        Array.isArray(typedObj["stmt"]["tableList"]) &&
-        typedObj["stmt"]["tableList"].every((e: any) =>
-            typeof e === "string"
-        ) &&
-        Array.isArray(typedObj["stmt"]["columnList"]) &&
-        typedObj["stmt"]["columnList"].every((e: any) =>
-            typeof e === "string"
-        ) &&
-        isSelect(typedObj["stmt"]["ast"]) as boolean &&
+        isNestedQueryAst(typedObj["stmt"]) as boolean &&
         (typedObj["columns"] === null ||
             Array.isArray(typedObj["columns"]) &&
             typedObj["columns"].every((e: any) =>
                 isColumnRefItem(e) as boolean
-            ))
+            )) &&
+        (typeof typedObj["recursive"] === "undefined" ||
+            typedObj["recursive"] === true)
     )
 }
 
@@ -113,7 +102,11 @@ export function isTableColumnAst(obj: unknown): obj is TableColumnAst {
         (isSelect(typedObj["ast"]) as boolean ||
             isInsert_Replace(typedObj["ast"]) as boolean ||
             isUpdate(typedObj["ast"]) as boolean ||
-            isDelete(typedObj["ast"]) as boolean ||
+            isDeleteSingleTableNoUsing(typedObj["ast"]) as boolean ||
+            isDeleteSingleTableAliased(typedObj["ast"]) as boolean ||
+            isDeleteSingleTableUsing(typedObj["ast"]) as boolean ||
+            isDeleteTargets(typedObj["ast"]) as boolean ||
+            isDeleteFromTargets(typedObj["ast"]) as boolean ||
             isAlter(typedObj["ast"]) as boolean ||
             isUse(typedObj["ast"]) as boolean ||
             isCreateTable(typedObj["ast"]) as boolean ||
@@ -153,6 +146,8 @@ export function isTableColumnAst(obj: unknown): obj is TableColumnAst {
             isCall(typedObj["ast"]) as boolean ||
             isSetStatement(typedObj["ast"]) as boolean ||
             isSetNames(typedObj["ast"]) as boolean ||
+            isSetCharset(typedObj["ast"]) as boolean ||
+            isSetTransaction(typedObj["ast"]) as boolean ||
             isSetPassword(typedObj["ast"]) as boolean ||
             isLock(typedObj["ast"]) as boolean ||
             isUnlock(typedObj["ast"]) as boolean ||
@@ -166,6 +161,29 @@ export function isTableColumnAst(obj: unknown): obj is TableColumnAst {
             typedObj["ast"].every((e: any) =>
                 isAST(e) as boolean
             )) &&
+        (typeof typedObj["parentheses"] === "undefined" ||
+            typedObj["parentheses"] === false ||
+            typedObj["parentheses"] === true) &&
+        (typeof typedObj["escape"] === "undefined" ||
+            isLikeEscape(typedObj["escape"]) as boolean) &&
+        (typeof typedObj["collate"] === "undefined" ||
+            typedObj["collate"] === null ||
+            isCollateExpr(typedObj["collate"]) as boolean) &&
+        (typeof typedObj["loc"] === "undefined" ||
+            isLocationRange(typedObj["loc"]) as boolean)
+    )
+}
+
+export function isNestedQueryAst(obj: unknown): obj is NestedQueryAst {
+    const typedObj = obj as NestedQueryAst
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        isSelect(typedObj["ast"]) as boolean &&
+        (typeof typedObj["_parentheses"] === "undefined" ||
+            typedObj["_parentheses"] === false ||
+            typedObj["_parentheses"] === true) &&
         (typeof typedObj["parentheses"] === "undefined" ||
             typedObj["parentheses"] === false ||
             typedObj["parentheses"] === true) &&
@@ -217,6 +235,8 @@ export function isBaseFrom(obj: unknown): obj is BaseFrom {
         (typeof typedObj["addition"] === "undefined" ||
             typedObj["addition"] === false ||
             typedObj["addition"] === true) &&
+        typeof typedObj["join"] === "undefined" &&
+        typeof typedObj["type"] === "undefined" &&
         (typeof typedObj["parentheses"] === "undefined" ||
             typedObj["parentheses"] === true) &&
         (typeof typedObj["index_hints"] === "undefined" ||
@@ -237,7 +257,34 @@ export function isBaseFrom(obj: unknown): obj is BaseFrom {
 export function isJoin(obj: unknown): obj is Join {
     const typedObj = obj as Join
     return (
-        isBaseFrom(typedObj) as boolean &&
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        (typedObj["db"] === null ||
+            typeof typedObj["db"] === "string") &&
+        typeof typedObj["table"] === "string" &&
+        (typedObj["as"] === null ||
+            typeof typedObj["as"] === "string") &&
+        (typeof typedObj["schema"] === "undefined" ||
+            typeof typedObj["schema"] === "string") &&
+        (typeof typedObj["addition"] === "undefined" ||
+            typedObj["addition"] === false ||
+            typedObj["addition"] === true) &&
+        typeof typedObj["type"] === "undefined" &&
+        (typeof typedObj["parentheses"] === "undefined" ||
+            typedObj["parentheses"] === true) &&
+        (typeof typedObj["index_hints"] === "undefined" ||
+            Array.isArray(typedObj["index_hints"]) &&
+            typedObj["index_hints"].every((e: any) =>
+                isIndexHint(e) as boolean
+            )) &&
+        (typeof typedObj["partition"] === "undefined" ||
+            Array.isArray(typedObj["partition"]) &&
+            typedObj["partition"].every((e: any) =>
+                typeof e === "string"
+            )) &&
+        (typeof typedObj["loc"] === "undefined" ||
+            isLocationRange(typedObj["loc"]) as boolean) &&
         (typedObj["join"] === "INNER JOIN" ||
             typedObj["join"] === "LEFT JOIN" ||
             typedObj["join"] === "RIGHT JOIN" ||
@@ -253,18 +300,30 @@ export function isJoin(obj: unknown): obj is Join {
                     typeof e === "object" ||
                     typeof e === "function") &&
                 (e["type"] === "default" ||
-                    e["type"] === "backticks_quote_string") &&
+                    e["type"] === "backticks_quote_string" ||
+                    e["type"] === "single_quote_string" ||
+                    e["type"] === "double_quote_string") &&
                 typeof e["value"] === "string"
             )) &&
         (typeof typedObj["on"] === "undefined" ||
             typedObj["on"] === null ||
+            isNestedQueryAst(typedObj["on"]) as boolean ||
+            isStringValueExpr(typedObj["on"]) as boolean ||
+            isNumberValueExpr(typedObj["on"]) as boolean ||
+            isBoolValueExpr(typedObj["on"]) as boolean ||
+            isNullValueExpr(typedObj["on"]) as boolean ||
+            isColumnRefItem(typedObj["on"]) as boolean ||
+            isVar(typedObj["on"]) as boolean ||
             isFunction(typedObj["on"]) as boolean ||
+            isCase(typedObj["on"]) as boolean ||
+            isAggrFunc(typedObj["on"]) as boolean ||
             isBinary(typedObj["on"]) as boolean ||
-            (typedObj["on"] !== null &&
-                typeof typedObj["on"] === "object" ||
-                typeof typedObj["on"] === "function") &&
-            typedObj["on"]["type"] === "bool" &&
-            typeof typedObj["on"]["value"] === "boolean")
+            isUnary(typedObj["on"]) as boolean ||
+            isCast(typedObj["on"]) as boolean ||
+            isExtractFunc(typedObj["on"]) as boolean ||
+            isAssign(typedObj["on"]) as boolean ||
+            isFulltextSearch(typedObj["on"]) as boolean ||
+            isParamMarker(typedObj["on"]) as boolean)
     )
 }
 
@@ -280,7 +339,9 @@ export function isValues(obj: unknown): obj is Values {
             isExprList(e) as boolean
         ) &&
         (typeof typedObj["prefix"] === "undefined" ||
-            typeof typedObj["prefix"] === "string")
+            typeof typedObj["prefix"] === "string") &&
+        (typeof typedObj["parentheses"] === "undefined" ||
+            typedObj["parentheses"] === true)
     )
 }
 
@@ -292,18 +353,10 @@ export function isTableExpr(obj: unknown): obj is TableExpr {
             typeof typedObj === "function") &&
         (isValues(typedObj["expr"]) as boolean ||
             isJsonTable(typedObj["expr"]) as boolean ||
+            isNestedQueryAst(typedObj["expr"]) as boolean &&
             (typedObj["expr"] !== null &&
                 typeof typedObj["expr"] === "object" ||
                 typeof typedObj["expr"] === "function") &&
-            Array.isArray(typedObj["expr"]["tableList"]) &&
-            typedObj["expr"]["tableList"].every((e: any) =>
-                typeof e === "string"
-            ) &&
-            Array.isArray(typedObj["expr"]["columnList"]) &&
-            typedObj["expr"]["columnList"].every((e: any) =>
-                typeof e === "string"
-            ) &&
-            isSelect(typedObj["expr"]["ast"]) as boolean &&
             typeof typedObj["expr"]["parentheses"] === "boolean") &&
         (typedObj["as"] === null ||
             typeof typedObj["as"] === "string") &&
@@ -325,13 +378,23 @@ export function isTableExpr(obj: unknown): obj is TableExpr {
             typedObj["join"] === "NATURAL RIGHT JOIN") &&
         (typeof typedObj["on"] === "undefined" ||
             typedObj["on"] === null ||
+            isNestedQueryAst(typedObj["on"]) as boolean ||
+            isStringValueExpr(typedObj["on"]) as boolean ||
+            isNumberValueExpr(typedObj["on"]) as boolean ||
+            isBoolValueExpr(typedObj["on"]) as boolean ||
+            isNullValueExpr(typedObj["on"]) as boolean ||
+            isColumnRefItem(typedObj["on"]) as boolean ||
+            isVar(typedObj["on"]) as boolean ||
             isFunction(typedObj["on"]) as boolean ||
+            isCase(typedObj["on"]) as boolean ||
+            isAggrFunc(typedObj["on"]) as boolean ||
             isBinary(typedObj["on"]) as boolean ||
-            (typedObj["on"] !== null &&
-                typeof typedObj["on"] === "object" ||
-                typeof typedObj["on"] === "function") &&
-            typedObj["on"]["type"] === "bool" &&
-            typeof typedObj["on"]["value"] === "boolean") &&
+            isUnary(typedObj["on"]) as boolean ||
+            isCast(typedObj["on"]) as boolean ||
+            isExtractFunc(typedObj["on"]) as boolean ||
+            isAssign(typedObj["on"]) as boolean ||
+            isFulltextSearch(typedObj["on"]) as boolean ||
+            isParamMarker(typedObj["on"]) as boolean) &&
         (typeof typedObj["using"] === "undefined" ||
             Array.isArray(typedObj["using"]) &&
             typedObj["using"].every((e: any) =>
@@ -339,7 +402,9 @@ export function isTableExpr(obj: unknown): obj is TableExpr {
                     typeof e === "object" ||
                     typeof e === "function") &&
                 (e["type"] === "default" ||
-                    e["type"] === "backticks_quote_string") &&
+                    e["type"] === "backticks_quote_string" ||
+                    e["type"] === "single_quote_string" ||
+                    e["type"] === "double_quote_string") &&
                 typeof e["value"] === "string"
             ))
     )
@@ -374,13 +439,23 @@ export function isJoinGroup(obj: unknown): obj is JoinGroup {
             typedObj["join"] === "NATURAL RIGHT JOIN") &&
         (typeof typedObj["on"] === "undefined" ||
             typedObj["on"] === null ||
+            isNestedQueryAst(typedObj["on"]) as boolean ||
+            isStringValueExpr(typedObj["on"]) as boolean ||
+            isNumberValueExpr(typedObj["on"]) as boolean ||
+            isBoolValueExpr(typedObj["on"]) as boolean ||
+            isNullValueExpr(typedObj["on"]) as boolean ||
+            isColumnRefItem(typedObj["on"]) as boolean ||
+            isVar(typedObj["on"]) as boolean ||
             isFunction(typedObj["on"]) as boolean ||
+            isCase(typedObj["on"]) as boolean ||
+            isAggrFunc(typedObj["on"]) as boolean ||
             isBinary(typedObj["on"]) as boolean ||
-            (typedObj["on"] !== null &&
-                typeof typedObj["on"] === "object" ||
-                typeof typedObj["on"] === "function") &&
-            typedObj["on"]["type"] === "bool" &&
-            typeof typedObj["on"]["value"] === "boolean") &&
+            isUnary(typedObj["on"]) as boolean ||
+            isCast(typedObj["on"]) as boolean ||
+            isExtractFunc(typedObj["on"]) as boolean ||
+            isAssign(typedObj["on"]) as boolean ||
+            isFulltextSearch(typedObj["on"]) as boolean ||
+            isParamMarker(typedObj["on"]) as boolean) &&
         (typeof typedObj["using"] === "undefined" ||
             Array.isArray(typedObj["using"]) &&
             typedObj["using"].every((e: any) =>
@@ -388,7 +463,9 @@ export function isJoinGroup(obj: unknown): obj is JoinGroup {
                     typeof e === "object" ||
                     typeof e === "function") &&
                 (e["type"] === "default" ||
-                    e["type"] === "backticks_quote_string") &&
+                    e["type"] === "backticks_quote_string" ||
+                    e["type"] === "single_quote_string" ||
+                    e["type"] === "double_quote_string") &&
                 typeof e["value"] === "string"
             ))
     )
@@ -410,8 +487,7 @@ export function isLeftmostJoinGroup(obj: unknown): obj is LeftmostJoinGroup {
         typeof typedObj["parentheses"]["length"] === "number" &&
         Array.isArray(typedObj["joins"]) &&
         typedObj["joins"].every((e: any) =>
-        (isJoin(e) as boolean ||
-            isJoinGroup(e) as boolean)
+            isFrom(e) as boolean
         )
     )
 }
@@ -438,13 +514,23 @@ export function isOdbcOuterJoinGroup(obj: unknown): obj is OdbcOuterJoinGroup {
             typedObj["join"] === "NATURAL RIGHT JOIN") &&
         (typeof typedObj["on"] === "undefined" ||
             typedObj["on"] === null ||
+            isNestedQueryAst(typedObj["on"]) as boolean ||
+            isStringValueExpr(typedObj["on"]) as boolean ||
+            isNumberValueExpr(typedObj["on"]) as boolean ||
+            isBoolValueExpr(typedObj["on"]) as boolean ||
+            isNullValueExpr(typedObj["on"]) as boolean ||
+            isColumnRefItem(typedObj["on"]) as boolean ||
+            isVar(typedObj["on"]) as boolean ||
             isFunction(typedObj["on"]) as boolean ||
+            isCase(typedObj["on"]) as boolean ||
+            isAggrFunc(typedObj["on"]) as boolean ||
             isBinary(typedObj["on"]) as boolean ||
-            (typedObj["on"] !== null &&
-                typeof typedObj["on"] === "object" ||
-                typeof typedObj["on"] === "function") &&
-            typedObj["on"]["type"] === "bool" &&
-            typeof typedObj["on"]["value"] === "boolean") &&
+            isUnary(typedObj["on"]) as boolean ||
+            isCast(typedObj["on"]) as boolean ||
+            isExtractFunc(typedObj["on"]) as boolean ||
+            isAssign(typedObj["on"]) as boolean ||
+            isFulltextSearch(typedObj["on"]) as boolean ||
+            isParamMarker(typedObj["on"]) as boolean) &&
         (typeof typedObj["using"] === "undefined" ||
             Array.isArray(typedObj["using"]) &&
             typedObj["using"].every((e: any) =>
@@ -452,7 +538,9 @@ export function isOdbcOuterJoinGroup(obj: unknown): obj is OdbcOuterJoinGroup {
                     typeof e === "object" ||
                     typeof e === "function") &&
                 (e["type"] === "default" ||
-                    e["type"] === "backticks_quote_string") &&
+                    e["type"] === "backticks_quote_string" ||
+                    e["type"] === "single_quote_string" ||
+                    e["type"] === "double_quote_string") &&
                 typeof e["value"] === "string"
             ))
     )
@@ -485,13 +573,27 @@ export function isFrom(obj: unknown): obj is From {
 export function isLimitValue(obj: unknown): obj is LimitValue {
     const typedObj = obj as LimitValue
     return (
-        (typedObj !== null &&
+        ((typedObj !== null &&
             typeof typedObj === "object" ||
             typeof typedObj === "function") &&
-        typeof typedObj["type"] === "string" &&
-        typeof typedObj["value"] === "number" &&
-        (typeof typedObj["loc"] === "undefined" ||
-            isLocationRange(typedObj["loc"]) as boolean)
+            typedObj["type"] === "number" &&
+            typeof typedObj["value"] === "number" &&
+            (typeof typedObj["loc"] === "undefined" ||
+                isLocationRange(typedObj["loc"]) as boolean) ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["type"] === "bigint" &&
+            typeof typedObj["value"] === "string" &&
+            (typeof typedObj["loc"] === "undefined" ||
+                isLocationRange(typedObj["loc"]) as boolean) ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["type"] === "origin" &&
+            typedObj["value"] === "?" &&
+            (typeof typedObj["loc"] === "undefined" ||
+                isLocationRange(typedObj["loc"]) as boolean))
     )
 }
 
@@ -501,7 +603,9 @@ export function isLimit(obj: unknown): obj is Limit {
         (typedObj !== null &&
             typeof typedObj === "object" ||
             typeof typedObj === "function") &&
-        typeof typedObj["seperator"] === "string" &&
+        (typedObj["seperator"] === "" ||
+            typedObj["seperator"] === "," ||
+            typedObj["seperator"] === "offset") &&
         Array.isArray(typedObj["value"]) &&
         typedObj["value"].every((e: any) =>
             isLimitValue(e) as boolean
@@ -520,7 +624,7 @@ export function isOrderBy(obj: unknown): obj is OrderBy {
         (typedObj["type"] === null ||
             typedObj["type"] === "ASC" ||
             typedObj["type"] === "DESC") &&
-        isExpressionValue(typedObj["expr"]) as boolean &&
+        isIntervalExprValue(typedObj["expr"]) as boolean &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -542,33 +646,12 @@ export function isLikeEscape(obj: unknown): obj is LikeEscape {
     )
 }
 
-export function isValueExpr(obj: unknown): obj is ValueExpr {
-    const typedObj = obj as ValueExpr
+export function isValueExprCommon(obj: unknown): obj is ValueExprCommon {
+    const typedObj = obj as ValueExprCommon
     return (
         (typedObj !== null &&
             typeof typedObj === "object" ||
             typeof typedObj === "function") &&
-        (typedObj["type"] === "number" ||
-            typedObj["type"] === "bigint" ||
-            typedObj["type"] === "default" ||
-            typedObj["type"] === "bool" ||
-            typedObj["type"] === "null" ||
-            typedObj["type"] === "single_quote_string" ||
-            typedObj["type"] === "double_quote_string" ||
-            typedObj["type"] === "hex_string" ||
-            typedObj["type"] === "full_hex_string" ||
-            typedObj["type"] === "bit_string" ||
-            typedObj["type"] === "natural_string" ||
-            typedObj["type"] === "date" ||
-            typedObj["type"] === "time" ||
-            typedObj["type"] === "timestamp" ||
-            typedObj["type"] === "star" ||
-            typedObj["type"] === "origin") &&
-        (typedObj["value"] === null ||
-            typeof typedObj["value"] === "string" ||
-            typeof typedObj["value"] === "number" ||
-            typedObj["value"] === false ||
-            typedObj["value"] === true) &&
         (typeof typedObj["suffix"] === "undefined" ||
             typeof typedObj["suffix"] === "string" ||
             (typedObj["suffix"] !== null &&
@@ -578,6 +661,65 @@ export function isValueExpr(obj: unknown): obj is ValueExpr {
                 isCollateExpr(typedObj["suffix"]["collate"]) as boolean)) &&
         (typeof typedObj["escape"] === "undefined" ||
             isLikeEscape(typedObj["escape"]) as boolean)
+    )
+}
+
+export function isStringValueExpr(obj: unknown): obj is StringValueExpr {
+    const typedObj = obj as StringValueExpr
+    return (
+        isValueExprCommon(typedObj) as boolean &&
+        (typedObj["type"] === "bigint" ||
+            typedObj["type"] === "default" ||
+            typedObj["type"] === "single_quote_string" ||
+            typedObj["type"] === "double_quote_string" ||
+            typedObj["type"] === "origin" ||
+            typedObj["type"] === "hex_string" ||
+            typedObj["type"] === "full_hex_string" ||
+            typedObj["type"] === "bit_string" ||
+            typedObj["type"] === "natural_string" ||
+            typedObj["type"] === "date" ||
+            typedObj["type"] === "time" ||
+            typedObj["type"] === "timestamp" ||
+            typedObj["type"] === "star") &&
+        typeof typedObj["value"] === "string"
+    )
+}
+
+export function isNumberValueExpr(obj: unknown): obj is NumberValueExpr {
+    const typedObj = obj as NumberValueExpr
+    return (
+        isValueExprCommon(typedObj) as boolean &&
+        typedObj["type"] === "number" &&
+        (typeof typedObj["value"] === "string" ||
+            typeof typedObj["value"] === "number")
+    )
+}
+
+export function isBoolValueExpr(obj: unknown): obj is BoolValueExpr {
+    const typedObj = obj as BoolValueExpr
+    return (
+        isValueExprCommon(typedObj) as boolean &&
+        typedObj["type"] === "bool" &&
+        typeof typedObj["value"] === "boolean"
+    )
+}
+
+export function isNullValueExpr(obj: unknown): obj is NullValueExpr {
+    const typedObj = obj as NullValueExpr
+    return (
+        isValueExprCommon(typedObj) as boolean &&
+        typedObj["type"] === "null" &&
+        typedObj["value"] === null
+    )
+}
+
+export function isValueExpr(obj: unknown): obj is ValueExpr {
+    const typedObj = obj as ValueExpr
+    return (
+        (isStringValueExpr(typedObj) as boolean ||
+            isNumberValueExpr(typedObj) as boolean ||
+            isBoolValueExpr(typedObj) as boolean ||
+            isNullValueExpr(typedObj) as boolean)
     )
 }
 
@@ -615,6 +757,25 @@ export function isDefaultValue(obj: unknown): obj is DefaultValue {
     )
 }
 
+export function isQuotedName(obj: unknown): obj is QuotedName {
+    const typedObj = obj as QuotedName
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "backticks_quote_string" &&
+        typeof typedObj["value"] === "string"
+    )
+}
+
+export function isNamePart(obj: unknown): obj is NamePart {
+    const typedObj = obj as NamePart
+    return (
+        (isDefaultValue(typedObj) as boolean ||
+            isQuotedName(typedObj) as boolean)
+    )
+}
+
 export function isNumberValue(obj: unknown): obj is NumberValue {
     const typedObj = obj as NumberValue
     return (
@@ -629,16 +790,23 @@ export function isNumberValue(obj: unknown): obj is NumberValue {
 export function isIntervalExprValue(obj: unknown): obj is IntervalExprValue {
     const typedObj = obj as IntervalExprValue
     return (
-        (typedObj !== null &&
-            typeof typedObj === "object" ||
-            typeof typedObj === "function") &&
-        (typedObj["type"] === "number" ||
-            typedObj["type"] === "single_quote_string" ||
-            typedObj["type"] === "double_quote_string") &&
-        (typeof typedObj["value"] === "string" ||
-            typeof typedObj["value"] === "number") &&
-        (typeof typedObj["loc"] === "undefined" ||
-            isLocationRange(typedObj["loc"]) as boolean)
+        (isNestedQueryAst(typedObj) as boolean ||
+            isStringValueExpr(typedObj) as boolean ||
+            isNumberValueExpr(typedObj) as boolean ||
+            isBoolValueExpr(typedObj) as boolean ||
+            isNullValueExpr(typedObj) as boolean ||
+            isColumnRefItem(typedObj) as boolean ||
+            isVar(typedObj) as boolean ||
+            isFunction(typedObj) as boolean ||
+            isCase(typedObj) as boolean ||
+            isAggrFunc(typedObj) as boolean ||
+            isBinary(typedObj) as boolean ||
+            isUnary(typedObj) as boolean ||
+            isCast(typedObj) as boolean ||
+            isExtractFunc(typedObj) as boolean ||
+            isAssign(typedObj) as boolean ||
+            isFulltextSearch(typedObj) as boolean ||
+            isParamMarker(typedObj) as boolean)
     )
 }
 
@@ -675,10 +843,12 @@ export function isColumnRefItem(obj: unknown): obj is ColumnRefItem {
             isLikeEscape(typedObj["escape"]) as boolean) &&
         (typeof typedObj["db"] === "undefined" ||
             typedObj["db"] === null ||
-            typeof typedObj["db"] === "string") &&
+            typeof typedObj["db"] === "string" ||
+            isQuotedName(typedObj["db"]) as boolean) &&
         (typeof typedObj["table"] === "undefined" ||
             typedObj["table"] === null ||
-            typeof typedObj["table"] === "string") &&
+            typeof typedObj["table"] === "string" ||
+            isQuotedName(typedObj["table"]) as boolean) &&
         typeof typedObj["column"] === "string" &&
         (typeof typedObj["options"] === "undefined" ||
             isExprList(typedObj["options"]) as boolean) &&
@@ -694,7 +864,9 @@ export function isColumnRefItem(obj: unknown): obj is ColumnRefItem {
             typedObj["order_by"] === "asc" ||
             typedObj["order_by"] === "desc") &&
         (typeof typedObj["suffix"] === "undefined" ||
-            typeof typedObj["suffix"] === "string")
+            typeof typedObj["suffix"] === "string") &&
+        (typeof typedObj["quoted_star"] === "undefined" ||
+            typedObj["quoted_star"] === true)
     )
 }
 
@@ -709,10 +881,12 @@ export function isColumnRef(obj: unknown): obj is ColumnRef {
             isLikeEscape(typedObj["escape"]) as boolean) &&
         (typeof typedObj["db"] === "undefined" ||
             typedObj["db"] === null ||
-            typeof typedObj["db"] === "string") &&
+            typeof typedObj["db"] === "string" ||
+            isQuotedName(typedObj["db"]) as boolean) &&
         (typeof typedObj["table"] === "undefined" ||
             typedObj["table"] === null ||
-            typeof typedObj["table"] === "string") &&
+            typeof typedObj["table"] === "string" ||
+            isQuotedName(typedObj["table"]) as boolean) &&
         typeof typedObj["column"] === "string" &&
         (typeof typedObj["options"] === "undefined" ||
             isExprList(typedObj["options"]) as boolean) &&
@@ -728,7 +902,9 @@ export function isColumnRef(obj: unknown): obj is ColumnRef {
             typedObj["order_by"] === "asc" ||
             typedObj["order_by"] === "desc") &&
         (typeof typedObj["suffix"] === "undefined" ||
-            typeof typedObj["suffix"] === "string")
+            typeof typedObj["suffix"] === "string") &&
+        (typeof typedObj["quoted_star"] === "undefined" ||
+            typedObj["quoted_star"] === true)
     )
 }
 
@@ -736,7 +912,7 @@ export function isIndexKeyPart(obj: unknown): obj is IndexKeyPart {
     const typedObj = obj as IndexKeyPart
     return (
         (isColumnRefItem(typedObj) as boolean ||
-            isTableColumnAst(typedObj) as boolean &&
+            isNestedQueryAst(typedObj) as boolean &&
             (typedObj !== null &&
                 typeof typedObj === "object" ||
                 typeof typedObj === "function") &&
@@ -746,7 +922,37 @@ export function isIndexKeyPart(obj: unknown): obj is IndexKeyPart {
                 typedObj["order_by"] === "DESC" ||
                 typedObj["order_by"] === "asc" ||
                 typedObj["order_by"] === "desc") ||
-            isValueExpr(typedObj) as boolean &&
+            isStringValueExpr(typedObj) as boolean &&
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            (typeof typedObj["order_by"] === "undefined" ||
+                typedObj["order_by"] === null ||
+                typedObj["order_by"] === "ASC" ||
+                typedObj["order_by"] === "DESC" ||
+                typedObj["order_by"] === "asc" ||
+                typedObj["order_by"] === "desc") ||
+            isNumberValueExpr(typedObj) as boolean &&
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            (typeof typedObj["order_by"] === "undefined" ||
+                typedObj["order_by"] === null ||
+                typedObj["order_by"] === "ASC" ||
+                typedObj["order_by"] === "DESC" ||
+                typedObj["order_by"] === "asc" ||
+                typedObj["order_by"] === "desc") ||
+            isBoolValueExpr(typedObj) as boolean &&
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            (typeof typedObj["order_by"] === "undefined" ||
+                typedObj["order_by"] === null ||
+                typedObj["order_by"] === "ASC" ||
+                typedObj["order_by"] === "DESC" ||
+                typedObj["order_by"] === "asc" ||
+                typedObj["order_by"] === "desc") ||
+            isNullValueExpr(typedObj) as boolean &&
             (typedObj !== null &&
                 typeof typedObj === "object" ||
                 typeof typedObj === "function") &&
@@ -835,6 +1041,46 @@ export function isIndexKeyPart(obj: unknown): obj is IndexKeyPart {
                 typedObj["order_by"] === "ASC" ||
                 typedObj["order_by"] === "DESC" ||
                 typedObj["order_by"] === "asc" ||
+                typedObj["order_by"] === "desc") ||
+            isExtractFunc(typedObj) as boolean &&
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            (typeof typedObj["order_by"] === "undefined" ||
+                typedObj["order_by"] === null ||
+                typedObj["order_by"] === "ASC" ||
+                typedObj["order_by"] === "DESC" ||
+                typedObj["order_by"] === "asc" ||
+                typedObj["order_by"] === "desc") ||
+            isAssign(typedObj) as boolean &&
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            (typeof typedObj["order_by"] === "undefined" ||
+                typedObj["order_by"] === null ||
+                typedObj["order_by"] === "ASC" ||
+                typedObj["order_by"] === "DESC" ||
+                typedObj["order_by"] === "asc" ||
+                typedObj["order_by"] === "desc") ||
+            isFulltextSearch(typedObj) as boolean &&
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            (typeof typedObj["order_by"] === "undefined" ||
+                typedObj["order_by"] === null ||
+                typedObj["order_by"] === "ASC" ||
+                typedObj["order_by"] === "DESC" ||
+                typedObj["order_by"] === "asc" ||
+                typedObj["order_by"] === "desc") ||
+            isParamMarker(typedObj) as boolean &&
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            (typeof typedObj["order_by"] === "undefined" ||
+                typedObj["order_by"] === null ||
+                typedObj["order_by"] === "ASC" ||
+                typedObj["order_by"] === "DESC" ||
+                typedObj["order_by"] === "asc" ||
                 typedObj["order_by"] === "desc"))
     )
 }
@@ -846,17 +1092,7 @@ export function isSetList(obj: unknown): obj is SetList {
             typeof typedObj === "object" ||
             typeof typedObj === "function") &&
         typeof typedObj["column"] === "string" &&
-        (isTableColumnAst(typedObj["value"]) as boolean ||
-            isValueExpr(typedObj["value"]) as boolean ||
-            isColumnRefItem(typedObj["value"]) as boolean ||
-            isVar(typedObj["value"]) as boolean ||
-            isFunction(typedObj["value"]) as boolean ||
-            isCase(typedObj["value"]) as boolean ||
-            isAggrFunc(typedObj["value"]) as boolean ||
-            isBinary(typedObj["value"]) as boolean ||
-            isUnary(typedObj["value"]) as boolean ||
-            isCast(typedObj["value"]) as boolean ||
-            isExtractFunc(typedObj["value"]) as boolean) &&
+        isIntervalExprValue(typedObj["value"]) as boolean &&
         (typedObj["table"] === null ||
             typeof typedObj["table"] === "string") &&
         (typeof typedObj["loc"] === "undefined" ||
@@ -873,7 +1109,7 @@ export function isInsertReplaceValue(obj: unknown): obj is InsertReplaceValue {
         typedObj["type"] === "expr_list" &&
         Array.isArray(typedObj["value"]) &&
         typedObj["value"].every((e: any) =>
-            isExpressionValue(e) as boolean
+            isIntervalExprValue(e) as boolean
         ) &&
         (typedObj["prefix"] === null ||
             typeof typedObj["prefix"] === "string") &&
@@ -906,8 +1142,11 @@ export function isCase(obj: unknown): obj is Case {
         (typeof typedObj["escape"] === "undefined" ||
             isLikeEscape(typedObj["escape"]) as boolean) &&
         (typedObj["expr"] === null ||
-            isTableColumnAst(typedObj["expr"]) as boolean ||
-            isValueExpr(typedObj["expr"]) as boolean ||
+            isNestedQueryAst(typedObj["expr"]) as boolean ||
+            isStringValueExpr(typedObj["expr"]) as boolean ||
+            isNumberValueExpr(typedObj["expr"]) as boolean ||
+            isBoolValueExpr(typedObj["expr"]) as boolean ||
+            isNullValueExpr(typedObj["expr"]) as boolean ||
             isColumnRefItem(typedObj["expr"]) as boolean ||
             isVar(typedObj["expr"]) as boolean ||
             isFunction(typedObj["expr"]) as boolean ||
@@ -915,14 +1154,21 @@ export function isCase(obj: unknown): obj is Case {
             isAggrFunc(typedObj["expr"]) as boolean ||
             isBinary(typedObj["expr"]) as boolean ||
             isUnary(typedObj["expr"]) as boolean ||
-            isCast(typedObj["expr"]) as boolean) &&
+            isCast(typedObj["expr"]) as boolean ||
+            isExtractFunc(typedObj["expr"]) as boolean ||
+            isAssign(typedObj["expr"]) as boolean ||
+            isFulltextSearch(typedObj["expr"]) as boolean ||
+            isParamMarker(typedObj["expr"]) as boolean) &&
         Array.isArray(typedObj["args"]) &&
         typedObj["args"].every((e: any) =>
         ((e !== null &&
             typeof e === "object" ||
             typeof e === "function") &&
-            (isTableColumnAst(e["cond"]) as boolean ||
-                isValueExpr(e["cond"]) as boolean ||
+            (isNestedQueryAst(e["cond"]) as boolean ||
+                isStringValueExpr(e["cond"]) as boolean ||
+                isNumberValueExpr(e["cond"]) as boolean ||
+                isBoolValueExpr(e["cond"]) as boolean ||
+                isNullValueExpr(e["cond"]) as boolean ||
                 isColumnRefItem(e["cond"]) as boolean ||
                 isVar(e["cond"]) as boolean ||
                 isFunction(e["cond"]) as boolean ||
@@ -931,13 +1177,17 @@ export function isCase(obj: unknown): obj is Case {
                 isBinary(e["cond"]) as boolean ||
                 isUnary(e["cond"]) as boolean ||
                 isCast(e["cond"]) as boolean ||
+                isExtractFunc(e["cond"]) as boolean ||
+                isAssign(e["cond"]) as boolean ||
+                isFulltextSearch(e["cond"]) as boolean ||
+                isParamMarker(e["cond"]) as boolean ||
                 isExprList(e["cond"]) as boolean) &&
-            isExpressionValue(e["result"]) as boolean &&
+            isIntervalExprValue(e["result"]) as boolean &&
             e["type"] === "when" ||
             (e !== null &&
                 typeof e === "object" ||
                 typeof e === "function") &&
-            isExpressionValue(e["result"]) as boolean &&
+            isIntervalExprValue(e["result"]) as boolean &&
             e["type"] === "else")
         ) &&
         (typeof typedObj["collate"] === "undefined" ||
@@ -953,6 +1203,9 @@ export function isCastTarget(obj: unknown): obj is CastTarget {
             typeof typedObj === "object" ||
             typeof typedObj === "function") &&
             typeof typedObj["dataType"] === "string" &&
+            typeof typedObj["length"] === "undefined" &&
+            typeof typedObj["scale"] === "undefined" &&
+            typeof typedObj["parentheses"] === "undefined" &&
             Array.isArray(typedObj["suffix"]) &&
             typedObj["suffix"].every((e: any) =>
                 isCastCharsetSuffix(e) as boolean
@@ -1034,7 +1287,7 @@ export function isCast(obj: unknown): obj is Cast {
         (typeof typedObj["escape"] === "undefined" ||
             isLikeEscape(typedObj["escape"]) as boolean) &&
         typedObj["keyword"] === "cast" &&
-        isExpressionValue(typedObj["expr"]) as boolean &&
+        isIntervalExprValue(typedObj["expr"]) as boolean &&
         typedObj["symbol"] === "as" &&
         Array.isArray(typedObj["target"]) &&
         typedObj["target"].every((e: any) =>
@@ -1059,8 +1312,11 @@ export function isAggrFunc(obj: unknown): obj is AggrFunc {
         (typedObj["args"] !== null &&
             typeof typedObj["args"] === "object" ||
             typeof typedObj["args"] === "function") &&
-        (isTableColumnAst(typedObj["args"]["expr"]) as boolean ||
-            isValueExpr(typedObj["args"]["expr"]) as boolean ||
+        (isNestedQueryAst(typedObj["args"]["expr"]) as boolean ||
+            isStringValueExpr(typedObj["args"]["expr"]) as boolean ||
+            isNumberValueExpr(typedObj["args"]["expr"]) as boolean ||
+            isBoolValueExpr(typedObj["args"]["expr"]) as boolean ||
+            isNullValueExpr(typedObj["args"]["expr"]) as boolean ||
             isColumnRefItem(typedObj["args"]["expr"]) as boolean ||
             isVar(typedObj["args"]["expr"]) as boolean ||
             isFunction(typedObj["args"]["expr"]) as boolean ||
@@ -1069,6 +1325,10 @@ export function isAggrFunc(obj: unknown): obj is AggrFunc {
             isBinary(typedObj["args"]["expr"]) as boolean ||
             isUnary(typedObj["args"]["expr"]) as boolean ||
             isCast(typedObj["args"]["expr"]) as boolean ||
+            isExtractFunc(typedObj["args"]["expr"]) as boolean ||
+            isAssign(typedObj["args"]["expr"]) as boolean ||
+            isFulltextSearch(typedObj["args"]["expr"]) as boolean ||
+            isParamMarker(typedObj["args"]["expr"]) as boolean ||
             isStar(typedObj["args"]["expr"]) as boolean ||
             isExprList(typedObj["args"]["expr"]) as boolean) &&
         (typeof typedObj["args"]["distinct"] === "undefined" ||
@@ -1190,8 +1450,11 @@ export function isJsonOnClause(obj: unknown): obj is JsonOnClause {
             typedObj["behavior"] === "NULL" ||
             typedObj["behavior"] === "DEFAULT") &&
         (typedObj["value"] === null ||
-            isTableColumnAst(typedObj["value"]) as boolean ||
-            isValueExpr(typedObj["value"]) as boolean ||
+            isNestedQueryAst(typedObj["value"]) as boolean ||
+            isStringValueExpr(typedObj["value"]) as boolean ||
+            isNumberValueExpr(typedObj["value"]) as boolean ||
+            isBoolValueExpr(typedObj["value"]) as boolean ||
+            isNullValueExpr(typedObj["value"]) as boolean ||
             isColumnRefItem(typedObj["value"]) as boolean ||
             isVar(typedObj["value"]) as boolean ||
             isFunction(typedObj["value"]) as boolean ||
@@ -1199,7 +1462,11 @@ export function isJsonOnClause(obj: unknown): obj is JsonOnClause {
             isAggrFunc(typedObj["value"]) as boolean ||
             isBinary(typedObj["value"]) as boolean ||
             isUnary(typedObj["value"]) as boolean ||
-            isCast(typedObj["value"]) as boolean)
+            isCast(typedObj["value"]) as boolean ||
+            isExtractFunc(typedObj["value"]) as boolean ||
+            isAssign(typedObj["value"]) as boolean ||
+            isFulltextSearch(typedObj["value"]) as boolean ||
+            isParamMarker(typedObj["value"]) as boolean)
     )
 }
 
@@ -1210,12 +1477,13 @@ export function isJsonTable(obj: unknown): obj is JsonTable {
             typeof typedObj === "object" ||
             typeof typedObj === "function") &&
         typedObj["type"] === "json_table" &&
-        isExpressionValue(typedObj["json"]) as boolean &&
+        isIntervalExprValue(typedObj["json"]) as boolean &&
         isStringValue(typedObj["path"]) as boolean &&
         Array.isArray(typedObj["columns"]) &&
         typedObj["columns"].every((e: any) =>
             isJsonTableColumn(e) as boolean
-        )
+        ) &&
+        typeof typedObj["parentheses"] === "undefined"
     )
 }
 
@@ -1264,7 +1532,7 @@ export function isFulltextSearch(obj: unknown): obj is FulltextSearch {
             isColumnRefItem(e) as boolean
         ) &&
         typedObj["against"] === "against" &&
-        isExpressionValue(typedObj["expr"]) as boolean &&
+        isIntervalExprValue(typedObj["expr"]) as boolean &&
         (typedObj["mode"] === null ||
             (typedObj["mode"] !== null &&
                 typeof typedObj["mode"] === "object" ||
@@ -1283,8 +1551,11 @@ export function isColumn(obj: unknown): obj is Column {
         (typedObj !== null &&
             typeof typedObj === "object" ||
             typeof typedObj === "function") &&
-        (isTableColumnAst(typedObj["expr"]) as boolean ||
-            isValueExpr(typedObj["expr"]) as boolean ||
+        (isNestedQueryAst(typedObj["expr"]) as boolean ||
+            isStringValueExpr(typedObj["expr"]) as boolean ||
+            isNumberValueExpr(typedObj["expr"]) as boolean ||
+            isBoolValueExpr(typedObj["expr"]) as boolean ||
+            isNullValueExpr(typedObj["expr"]) as boolean ||
             isColumnRefItem(typedObj["expr"]) as boolean ||
             isVar(typedObj["expr"]) as boolean ||
             isFunction(typedObj["expr"]) as boolean ||
@@ -1293,10 +1564,11 @@ export function isColumn(obj: unknown): obj is Column {
             isBinary(typedObj["expr"]) as boolean ||
             isUnary(typedObj["expr"]) as boolean ||
             isCast(typedObj["expr"]) as boolean ||
-            isStar(typedObj["expr"]) as boolean ||
-            isFulltextSearch(typedObj["expr"]) as boolean ||
+            isExtractFunc(typedObj["expr"]) as boolean ||
             isAssign(typedObj["expr"]) as boolean ||
-            isExtractFunc(typedObj["expr"]) as boolean) &&
+            isFulltextSearch(typedObj["expr"]) as boolean ||
+            isParamMarker(typedObj["expr"]) as boolean ||
+            isStar(typedObj["expr"]) as boolean) &&
         (typedObj["as"] === null ||
             typeof typedObj["as"] === "string") &&
         (typeof typedObj["type"] === "undefined" ||
@@ -1338,6 +1610,11 @@ export function isVar(obj: unknown): obj is Var {
         (typedObj["prefix"] === null ||
             typedObj["prefix"] === "@" ||
             typedObj["prefix"] === "@@") &&
+        (typeof typedObj["quoted"] === "undefined" ||
+            typedObj["quoted"] === null ||
+            typedObj["quoted"] === "`" ||
+            typedObj["quoted"] === "'" ||
+            typedObj["quoted"] === "\"") &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean) &&
         (typeof typedObj["escape"] === "undefined" ||
@@ -1354,7 +1631,9 @@ export function isAssign(obj: unknown): obj is Assign {
         typedObj["type"] === "assign" &&
         isVar(typedObj["left"]) as boolean &&
         typedObj["symbol"] === ":=" &&
-        isExpressionValue(typedObj["right"]) as boolean &&
+        isIntervalExprValue(typedObj["right"]) as boolean &&
+        (typeof typedObj["parentheses"] === "undefined" ||
+            typedObj["parentheses"] === true) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -1370,8 +1649,12 @@ export function isBinary(obj: unknown): obj is Binary {
         (typeof typedObj["escape"] === "undefined" ||
             isLikeEscape(typedObj["escape"]) as boolean) &&
         typeof typedObj["operator"] === "string" &&
-        (isTableColumnAst(typedObj["left"]) as boolean ||
-            isValueExpr(typedObj["left"]) as boolean ||
+        typeof typedObj["op"] === "undefined" &&
+        (isNestedQueryAst(typedObj["left"]) as boolean ||
+            isStringValueExpr(typedObj["left"]) as boolean ||
+            isNumberValueExpr(typedObj["left"]) as boolean ||
+            isBoolValueExpr(typedObj["left"]) as boolean ||
+            isNullValueExpr(typedObj["left"]) as boolean ||
             isColumnRefItem(typedObj["left"]) as boolean ||
             isVar(typedObj["left"]) as boolean ||
             isFunction(typedObj["left"]) as boolean ||
@@ -1380,11 +1663,17 @@ export function isBinary(obj: unknown): obj is Binary {
             isBinary(typedObj["left"]) as boolean ||
             isUnary(typedObj["left"]) as boolean ||
             isCast(typedObj["left"]) as boolean ||
-            isInterval(typedObj["left"]) as boolean ||
             isExtractFunc(typedObj["left"]) as boolean ||
+            isAssign(typedObj["left"]) as boolean ||
+            isFulltextSearch(typedObj["left"]) as boolean ||
+            isParamMarker(typedObj["left"]) as boolean ||
+            isInterval(typedObj["left"]) as boolean ||
             isExprList(typedObj["left"]) as boolean) &&
-        (isTableColumnAst(typedObj["right"]) as boolean ||
-            isValueExpr(typedObj["right"]) as boolean ||
+        (isNestedQueryAst(typedObj["right"]) as boolean ||
+            isStringValueExpr(typedObj["right"]) as boolean ||
+            isNumberValueExpr(typedObj["right"]) as boolean ||
+            isBoolValueExpr(typedObj["right"]) as boolean ||
+            isNullValueExpr(typedObj["right"]) as boolean ||
             isColumnRefItem(typedObj["right"]) as boolean ||
             isVar(typedObj["right"]) as boolean ||
             isFunction(typedObj["right"]) as boolean ||
@@ -1393,8 +1682,11 @@ export function isBinary(obj: unknown): obj is Binary {
             isBinary(typedObj["right"]) as boolean ||
             isUnary(typedObj["right"]) as boolean ||
             isCast(typedObj["right"]) as boolean ||
-            isInterval(typedObj["right"]) as boolean ||
             isExtractFunc(typedObj["right"]) as boolean ||
+            isAssign(typedObj["right"]) as boolean ||
+            isFulltextSearch(typedObj["right"]) as boolean ||
+            isParamMarker(typedObj["right"]) as boolean ||
+            isInterval(typedObj["right"]) as boolean ||
             isExprList(typedObj["right"]) as boolean) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean) &&
@@ -1414,8 +1706,11 @@ export function isUnary(obj: unknown): obj is Unary {
         (typeof typedObj["escape"] === "undefined" ||
             isLikeEscape(typedObj["escape"]) as boolean) &&
         typeof typedObj["operator"] === "string" &&
-        (isTableColumnAst(typedObj["expr"]) as boolean ||
-            isValueExpr(typedObj["expr"]) as boolean ||
+        (isNestedQueryAst(typedObj["expr"]) as boolean ||
+            isStringValueExpr(typedObj["expr"]) as boolean ||
+            isNumberValueExpr(typedObj["expr"]) as boolean ||
+            isBoolValueExpr(typedObj["expr"]) as boolean ||
+            isNullValueExpr(typedObj["expr"]) as boolean ||
             isColumnRefItem(typedObj["expr"]) as boolean ||
             isVar(typedObj["expr"]) as boolean ||
             isFunction(typedObj["expr"]) as boolean ||
@@ -1424,6 +1719,10 @@ export function isUnary(obj: unknown): obj is Unary {
             isBinary(typedObj["expr"]) as boolean ||
             isUnary(typedObj["expr"]) as boolean ||
             isCast(typedObj["expr"]) as boolean ||
+            isExtractFunc(typedObj["expr"]) as boolean ||
+            isAssign(typedObj["expr"]) as boolean ||
+            isFulltextSearch(typedObj["expr"]) as boolean ||
+            isParamMarker(typedObj["expr"]) as boolean ||
             isInterval(typedObj["expr"]) as boolean) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean) &&
@@ -1452,7 +1751,20 @@ export function isExtractFunc(obj: unknown): obj is ExtractFunc {
             typeof typedObj["args"] === "object" ||
             typeof typedObj["args"] === "function") &&
         typeof typedObj["args"]["field"] === "string" &&
-        isExpressionValue(typedObj["args"]["source"]) as boolean &&
+        isIntervalExprValue(typedObj["args"]["source"]) as boolean &&
+        (typeof typedObj["loc"] === "undefined" ||
+            isLocationRange(typedObj["loc"]) as boolean)
+    )
+}
+
+export function isParamMarker(obj: unknown): obj is ParamMarker {
+    const typedObj = obj as ParamMarker
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "origin" &&
+        typedObj["value"] === "?" &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -1461,8 +1773,11 @@ export function isExtractFunc(obj: unknown): obj is ExtractFunc {
 export function isExpressionValue(obj: unknown): obj is ExpressionValue {
     const typedObj = obj as ExpressionValue
     return (
-        (isTableColumnAst(typedObj) as boolean ||
-            isValueExpr(typedObj) as boolean ||
+        (isNestedQueryAst(typedObj) as boolean ||
+            isStringValueExpr(typedObj) as boolean ||
+            isNumberValueExpr(typedObj) as boolean ||
+            isBoolValueExpr(typedObj) as boolean ||
+            isNullValueExpr(typedObj) as boolean ||
             isColumnRefItem(typedObj) as boolean ||
             isVar(typedObj) as boolean ||
             isFunction(typedObj) as boolean ||
@@ -1470,7 +1785,34 @@ export function isExpressionValue(obj: unknown): obj is ExpressionValue {
             isAggrFunc(typedObj) as boolean ||
             isBinary(typedObj) as boolean ||
             isUnary(typedObj) as boolean ||
-            isCast(typedObj) as boolean)
+            isCast(typedObj) as boolean ||
+            isExtractFunc(typedObj) as boolean ||
+            isAssign(typedObj) as boolean ||
+            isFulltextSearch(typedObj) as boolean ||
+            isParamMarker(typedObj) as boolean)
+    )
+}
+
+export function isPredicateExpr(obj: unknown): obj is PredicateExpr {
+    const typedObj = obj as PredicateExpr
+    return (
+        (isNestedQueryAst(typedObj) as boolean ||
+            isStringValueExpr(typedObj) as boolean ||
+            isNumberValueExpr(typedObj) as boolean ||
+            isBoolValueExpr(typedObj) as boolean ||
+            isNullValueExpr(typedObj) as boolean ||
+            isColumnRefItem(typedObj) as boolean ||
+            isVar(typedObj) as boolean ||
+            isFunction(typedObj) as boolean ||
+            isCase(typedObj) as boolean ||
+            isAggrFunc(typedObj) as boolean ||
+            isBinary(typedObj) as boolean ||
+            isUnary(typedObj) as boolean ||
+            isCast(typedObj) as boolean ||
+            isExtractFunc(typedObj) as boolean ||
+            isAssign(typedObj) as boolean ||
+            isFulltextSearch(typedObj) as boolean ||
+            isParamMarker(typedObj) as boolean)
     )
 }
 
@@ -1484,8 +1826,12 @@ export function isExprList(obj: unknown): obj is ExprList {
         (typedObj["value"] === null ||
             Array.isArray(typedObj["value"]) &&
             typedObj["value"].every((e: any) =>
-            (isTableColumnAst(e) as boolean ||
-                isValueExpr(e) as boolean ||
+            (isNestedQueryAst(e) as boolean ||
+                isValues(e) as boolean ||
+                isStringValueExpr(e) as boolean ||
+                isNumberValueExpr(e) as boolean ||
+                isBoolValueExpr(e) as boolean ||
+                isNullValueExpr(e) as boolean ||
                 isColumnRefItem(e) as boolean ||
                 isVar(e) as boolean ||
                 isFunction(e) as boolean ||
@@ -1494,6 +1840,11 @@ export function isExprList(obj: unknown): obj is ExprList {
                 isBinary(e) as boolean ||
                 isUnary(e) as boolean ||
                 isCast(e) as boolean ||
+                isExtractFunc(e) as boolean ||
+                isAssign(e) as boolean ||
+                isFulltextSearch(e) as boolean ||
+                isParamMarker(e) as boolean ||
+                isInterval(e) as boolean ||
                 isExprList(e) as boolean ||
                 isConvertDataType(e) as boolean)
             )) &&
@@ -1515,7 +1866,7 @@ export function isDateIntervalArgs(obj: unknown): obj is DateIntervalArgs {
             typeof typedObj === "function") &&
         typedObj["type"] === "expr_list" &&
         Array.isArray(typedObj["value"]) &&
-        isExpressionValue(typedObj["value"][0]) as boolean &&
+        isIntervalExprValue(typedObj["value"][0]) as boolean &&
         isInterval(typedObj["value"][1]) as boolean &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
@@ -1648,6 +1999,160 @@ export function isWindowExpr(obj: unknown): obj is WindowExpr {
     )
 }
 
+export function isOptimizerHintTable(obj: unknown): obj is OptimizerHintTable {
+    const typedObj = obj as OptimizerHintTable
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typeof typedObj["table"] === "string" &&
+        (typeof typedObj["queryBlock"] === "undefined" ||
+            typeof typedObj["queryBlock"] === "string")
+    )
+}
+
+export function isOptimizerHintValue(obj: unknown): obj is OptimizerHintValue {
+    const typedObj = obj as OptimizerHintValue
+    return (
+        ((typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+            typedObj["type"] === "number" &&
+            typeof typedObj["value"] === "number" &&
+            (typeof typedObj["scale"] === "undefined" ||
+                typedObj["scale"] === "K" ||
+                typedObj["scale"] === "M" ||
+                typedObj["scale"] === "G") ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["type"] === "large_number" &&
+            typeof typedObj["value"] === "string" &&
+            (typeof typedObj["scale"] === "undefined" ||
+                typedObj["scale"] === "K" ||
+                typedObj["scale"] === "M" ||
+                typedObj["scale"] === "G") ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["type"] === "decimal" &&
+            typeof typedObj["value"] === "string" ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["type"] === "string" &&
+            typeof typedObj["value"] === "string" ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["type"] === "identifier" &&
+            typeof typedObj["value"] === "string")
+    )
+}
+
+export function isOptimizerHint(obj: unknown): obj is OptimizerHint {
+    const typedObj = obj as OptimizerHint
+    return (
+        ((typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+            (typedObj["name"] === "JOIN_PREFIX" ||
+                typedObj["name"] === "JOIN_ORDER" ||
+                typedObj["name"] === "JOIN_SUFFIX" ||
+                typedObj["name"] === "BKA" ||
+                typedObj["name"] === "NO_BKA" ||
+                typedObj["name"] === "BNL" ||
+                typedObj["name"] === "NO_BNL" ||
+                typedObj["name"] === "HASH_JOIN" ||
+                typedObj["name"] === "NO_HASH_JOIN" ||
+                typedObj["name"] === "MERGE" ||
+                typedObj["name"] === "NO_MERGE" ||
+                typedObj["name"] === "DERIVED_CONDITION_PUSHDOWN" ||
+                typedObj["name"] === "NO_DERIVED_CONDITION_PUSHDOWN") &&
+            (typeof typedObj["queryBlock"] === "undefined" ||
+                typeof typedObj["queryBlock"] === "string") &&
+            Array.isArray(typedObj["tables"]) &&
+            typedObj["tables"].every((e: any) =>
+                isOptimizerHintTable(e) as boolean
+            ) ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            (typedObj["name"] === "INDEX" ||
+                typedObj["name"] === "NO_INDEX" ||
+                typedObj["name"] === "INDEX_MERGE" ||
+                typedObj["name"] === "NO_INDEX_MERGE" ||
+                typedObj["name"] === "MRR" ||
+                typedObj["name"] === "NO_MRR" ||
+                typedObj["name"] === "SKIP_SCAN" ||
+                typedObj["name"] === "NO_SKIP_SCAN" ||
+                typedObj["name"] === "JOIN_INDEX" ||
+                typedObj["name"] === "NO_JOIN_INDEX" ||
+                typedObj["name"] === "GROUP_INDEX" ||
+                typedObj["name"] === "NO_GROUP_INDEX" ||
+                typedObj["name"] === "ORDER_INDEX" ||
+                typedObj["name"] === "NO_ORDER_INDEX" ||
+                typedObj["name"] === "NO_ICP" ||
+                typedObj["name"] === "NO_RANGE_OPTIMIZATION") &&
+            (typeof typedObj["queryBlock"] === "undefined" ||
+                typeof typedObj["queryBlock"] === "string") &&
+            isOptimizerHintTable(typedObj["table"]) as boolean &&
+            Array.isArray(typedObj["indexes"]) &&
+            typedObj["indexes"].every((e: any) =>
+                typeof e === "string"
+            ) ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["name"] === "JOIN_FIXED_ORDER" &&
+            (typeof typedObj["queryBlock"] === "undefined" ||
+                typeof typedObj["queryBlock"] === "string") ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            (typedObj["name"] === "SEMIJOIN" ||
+                typedObj["name"] === "NO_SEMIJOIN") &&
+            (typeof typedObj["queryBlock"] === "undefined" ||
+                typeof typedObj["queryBlock"] === "string") &&
+            Array.isArray(typedObj["strategies"]) &&
+            typedObj["strategies"].every((e: any) =>
+            (e === "FIRSTMATCH" ||
+                e === "LOOSESCAN" ||
+                e === "MATERIALIZATION" ||
+                e === "DUPSWEEDOUT")
+            ) ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["name"] === "SUBQUERY" &&
+            (typeof typedObj["queryBlock"] === "undefined" ||
+                typeof typedObj["queryBlock"] === "string") &&
+            (typedObj["strategy"] === "MATERIALIZATION" ||
+                typedObj["strategy"] === "INTOEXISTS") ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["name"] === "QB_NAME" &&
+            typeof typedObj["queryBlock"] === "string" ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["name"] === "RESOURCE_GROUP" &&
+            typeof typedObj["group"] === "string" ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["name"] === "MAX_EXECUTION_TIME" &&
+            typeof typedObj["value"] === "number" ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            typedObj["name"] === "SET_VAR" &&
+            typeof typedObj["variable"] === "string" &&
+            isOptimizerHintValue(typedObj["value"]) as boolean)
+    )
+}
+
 export function isSelect(obj: unknown): obj is Select {
     const typedObj = obj as Select
     return (
@@ -1663,14 +2168,23 @@ export function isSelect(obj: unknown): obj is Select {
         (typedObj["options"] === null ||
             Array.isArray(typedObj["options"]) &&
             typedObj["options"].every((e: any) =>
-            (e === "SQL_CALC_FOUND_ROWS" ||
+            (e === "STRAIGHT_JOIN" ||
+                e === "SQL_CALC_FOUND_ROWS" ||
                 e === "SQL_NO_CACHE" ||
                 e === "SQL_SMALL_RESULT" ||
                 e === "SQL_BIG_RESULT" ||
-                e === "SQL_BUFFER_RESULT")
+                e === "SQL_BUFFER_RESULT" ||
+                e === "HIGH_PRIORITY")
             )) &&
         (typedObj["distinct"] === null ||
-            typedObj["distinct"] === "DISTINCT") &&
+            typedObj["distinct"] === "DISTINCT" ||
+            typedObj["distinct"] === "DISTINCTROW" ||
+            typedObj["distinct"] === "ALL") &&
+        (typeof typedObj["optimizer_hints"] === "undefined" ||
+            Array.isArray(typedObj["optimizer_hints"]) &&
+            typedObj["optimizer_hints"].every((e: any) =>
+                isOptimizerHint(e) as boolean
+            )) &&
         Array.isArray(typedObj["columns"]) &&
         typedObj["columns"].every((e: any) =>
             isColumn(e) as boolean
@@ -1700,11 +2214,23 @@ export function isSelect(obj: unknown): obj is Select {
                 isFrom(e) as boolean
             )) &&
         (typedObj["where"] === null ||
+            isNestedQueryAst(typedObj["where"]) as boolean ||
+            isStringValueExpr(typedObj["where"]) as boolean ||
+            isNumberValueExpr(typedObj["where"]) as boolean ||
+            isBoolValueExpr(typedObj["where"]) as boolean ||
+            isNullValueExpr(typedObj["where"]) as boolean ||
             isColumnRefItem(typedObj["where"]) as boolean ||
+            isVar(typedObj["where"]) as boolean ||
             isFunction(typedObj["where"]) as boolean ||
+            isCase(typedObj["where"]) as boolean ||
+            isAggrFunc(typedObj["where"]) as boolean ||
             isBinary(typedObj["where"]) as boolean ||
             isUnary(typedObj["where"]) as boolean ||
-            isFulltextSearch(typedObj["where"]) as boolean) &&
+            isCast(typedObj["where"]) as boolean ||
+            isExtractFunc(typedObj["where"]) as boolean ||
+            isAssign(typedObj["where"]) as boolean ||
+            isFulltextSearch(typedObj["where"]) as boolean ||
+            isParamMarker(typedObj["where"]) as boolean) &&
         (typedObj["groupby"] === null ||
             (typedObj["groupby"] !== null &&
                 typeof typedObj["groupby"] === "object" ||
@@ -1712,7 +2238,7 @@ export function isSelect(obj: unknown): obj is Select {
             (typedObj["groupby"]["columns"] === null ||
                 Array.isArray(typedObj["groupby"]["columns"]) &&
                 typedObj["groupby"]["columns"].every((e: any) =>
-                    isExpressionValue(e) as boolean
+                    isIntervalExprValue(e) as boolean
                 )) &&
             Array.isArray(typedObj["groupby"]["modifiers"]) &&
             typedObj["groupby"]["modifiers"].every((e: any) =>
@@ -1720,7 +2246,23 @@ export function isSelect(obj: unknown): obj is Select {
                 isOriginValue(e) as boolean)
             )) &&
         (typedObj["having"] === null ||
-            isBinary(typedObj["having"]) as boolean) &&
+            isNestedQueryAst(typedObj["having"]) as boolean ||
+            isStringValueExpr(typedObj["having"]) as boolean ||
+            isNumberValueExpr(typedObj["having"]) as boolean ||
+            isBoolValueExpr(typedObj["having"]) as boolean ||
+            isNullValueExpr(typedObj["having"]) as boolean ||
+            isColumnRefItem(typedObj["having"]) as boolean ||
+            isVar(typedObj["having"]) as boolean ||
+            isFunction(typedObj["having"]) as boolean ||
+            isCase(typedObj["having"]) as boolean ||
+            isAggrFunc(typedObj["having"]) as boolean ||
+            isBinary(typedObj["having"]) as boolean ||
+            isUnary(typedObj["having"]) as boolean ||
+            isCast(typedObj["having"]) as boolean ||
+            isExtractFunc(typedObj["having"]) as boolean ||
+            isAssign(typedObj["having"]) as boolean ||
+            isFulltextSearch(typedObj["having"]) as boolean ||
+            isParamMarker(typedObj["having"]) as boolean) &&
         (typedObj["orderby"] === null ||
             Array.isArray(typedObj["orderby"]) &&
             typedObj["orderby"].every((e: any) =>
@@ -1769,6 +2311,11 @@ export function isInsert_Replace(obj: unknown): obj is Insert_Replace {
             typeof typedObj === "function") &&
         (typedObj["type"] === "replace" ||
             typedObj["type"] === "insert") &&
+        (typeof typedObj["optimizer_hints"] === "undefined" ||
+            Array.isArray(typedObj["optimizer_hints"]) &&
+            typedObj["optimizer_hints"].every((e: any) =>
+                isOptimizerHint(e) as boolean
+            )) &&
         (isBaseFrom(typedObj["table"]) as boolean ||
             isJoin(typedObj["table"]) as boolean ||
             isTableExpr(typedObj["table"]) as boolean ||
@@ -1805,13 +2352,21 @@ export function isInsert_Replace(obj: unknown): obj is Insert_Replace {
                 typeof e === "string"
             )) &&
         (typedObj["prefix"] === "" ||
+            typedObj["prefix"] === "low_priority" ||
             typedObj["prefix"] === "ignore" ||
             typedObj["prefix"] === "into" ||
             typedObj["prefix"] === "ignore into" ||
+            typedObj["prefix"] === "low_priority ignore" ||
             typedObj["prefix"] === "low_priority into" ||
+            typedObj["prefix"] === "low_priority ignore into" ||
+            typedObj["prefix"] === "delayed" ||
+            typedObj["prefix"] === "delayed ignore" ||
             typedObj["prefix"] === "delayed into" ||
-            typedObj["prefix"] === "low_priority" ||
-            typedObj["prefix"] === "delayed") &&
+            typedObj["prefix"] === "delayed ignore into" ||
+            typedObj["prefix"] === "high_priority" ||
+            typedObj["prefix"] === "high_priority ignore" ||
+            typedObj["prefix"] === "high_priority into" ||
+            typedObj["prefix"] === "high_priority ignore into") &&
         (typedObj["on_duplicate_update"] === null ||
             (typedObj["on_duplicate_update"] !== null &&
                 typeof typedObj["on_duplicate_update"] === "object" ||
@@ -1848,9 +2403,19 @@ export function isUpdate(obj: unknown): obj is Update {
                 isWith(e) as boolean
             )) &&
         typedObj["type"] === "update" &&
+        (typeof typedObj["priority"] === "undefined" ||
+            Array.isArray(typedObj["priority"]) &&
+            typedObj["priority"].every((e: any) =>
+                e === "low_priority"
+            )) &&
         (typeof typedObj["ignore"] === "undefined" ||
             typedObj["ignore"] === null ||
             typedObj["ignore"] === "ignore") &&
+        (typeof typedObj["optimizer_hints"] === "undefined" ||
+            Array.isArray(typedObj["optimizer_hints"]) &&
+            typedObj["optimizer_hints"].every((e: any) =>
+                isOptimizerHint(e) as boolean
+            )) &&
         (typedObj["table"] === null ||
             Array.isArray(typedObj["table"]) &&
             typedObj["table"].every((e: any) =>
@@ -1861,10 +2426,23 @@ export function isUpdate(obj: unknown): obj is Update {
             isSetList(e) as boolean
         ) &&
         (typedObj["where"] === null ||
+            isNestedQueryAst(typedObj["where"]) as boolean ||
+            isStringValueExpr(typedObj["where"]) as boolean ||
+            isNumberValueExpr(typedObj["where"]) as boolean ||
+            isBoolValueExpr(typedObj["where"]) as boolean ||
+            isNullValueExpr(typedObj["where"]) as boolean ||
+            isColumnRefItem(typedObj["where"]) as boolean ||
+            isVar(typedObj["where"]) as boolean ||
             isFunction(typedObj["where"]) as boolean ||
+            isCase(typedObj["where"]) as boolean ||
+            isAggrFunc(typedObj["where"]) as boolean ||
             isBinary(typedObj["where"]) as boolean ||
             isUnary(typedObj["where"]) as boolean ||
-            isFulltextSearch(typedObj["where"]) as boolean) &&
+            isCast(typedObj["where"]) as boolean ||
+            isExtractFunc(typedObj["where"]) as boolean ||
+            isAssign(typedObj["where"]) as boolean ||
+            isFulltextSearch(typedObj["where"]) as boolean ||
+            isParamMarker(typedObj["where"]) as boolean) &&
         (typedObj["orderby"] === null ||
             Array.isArray(typedObj["orderby"]) &&
             typedObj["orderby"].every((e: any) =>
@@ -1877,8 +2455,219 @@ export function isUpdate(obj: unknown): obj is Update {
     )
 }
 
-export function isDelete(obj: unknown): obj is Delete {
-    const typedObj = obj as Delete
+export function isDeleteTableRef(obj: unknown): obj is DeleteTableRef {
+    const typedObj = obj as DeleteTableRef
+    return (
+        (isBaseFrom(typedObj) as boolean ||
+            isJoin(typedObj) as boolean ||
+            isTableExpr(typedObj) as boolean ||
+            isJoinGroup(typedObj) as boolean ||
+            isOdbcOuterJoinGroup(typedObj) as boolean)
+    )
+}
+
+export function isDeleteTableRefList(obj: unknown): obj is DeleteTableRefList {
+    const typedObj = obj as DeleteTableRefList
+    return (
+        Array.isArray(typedObj) &&
+        typedObj.every((e: any) =>
+            isDeleteTableRef(e) as boolean
+        ) &&
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        isDeleteTableRef(typedObj["0"]) as boolean
+    )
+}
+
+export function isDeleteTargetNameList(obj: unknown): obj is DeleteTargetNameList {
+    const typedObj = obj as DeleteTargetNameList
+    return (
+        Array.isArray(typedObj) &&
+        typedObj.every((e: any) =>
+            isDeleteTargetName(e) as boolean
+        ) &&
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        isDeleteTargetName(typedObj["0"]) as boolean
+    )
+}
+
+export function isDeleteImplicitTargetList(obj: unknown): obj is DeleteImplicitTargetList {
+    const typedObj = obj as DeleteImplicitTargetList
+    return (
+        Array.isArray(typedObj) &&
+        typedObj.every((e: any) =>
+            isDeleteImplicitTarget(e) as boolean
+        ) &&
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        isDeleteImplicitTarget(typedObj["0"]) as boolean &&
+        typedObj["length"] === 1
+    )
+}
+
+export function isDeleteSingleFrom(obj: unknown): obj is DeleteSingleFrom {
+    const typedObj = obj as DeleteSingleFrom
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        (typedObj["db"] === null ||
+            typeof typedObj["db"] === "string") &&
+        typeof typedObj["table"] === "string" &&
+        (typedObj["as"] === null ||
+            typeof typedObj["as"] === "string") &&
+        (typeof typedObj["partition"] === "undefined" ||
+            Array.isArray(typedObj["partition"]) &&
+            typedObj["partition"].every((e: any) =>
+                typeof e === "string"
+            )) &&
+        typeof typedObj["addition"] === "undefined" &&
+        typeof typedObj["join"] === "undefined" &&
+        typeof typedObj["index_hints"] === "undefined" &&
+        typeof typedObj["parentheses"] === "undefined" &&
+        (typeof typedObj["loc"] === "undefined" ||
+            isLocationRange(typedObj["loc"]) as boolean)
+    )
+}
+
+export function isDeleteSingleFromAliased(obj: unknown): obj is DeleteSingleFromAliased {
+    const typedObj = obj as DeleteSingleFromAliased
+    return (
+        isDeleteSingleFrom(typedObj) as boolean &&
+        typeof typedObj["as"] === "string"
+    )
+}
+
+export function isDeleteSingleFromPartitioned(obj: unknown): obj is DeleteSingleFromPartitioned {
+    const typedObj = obj as DeleteSingleFromPartitioned
+    return (
+        isDeleteSingleFrom(typedObj) as boolean &&
+        typedObj["as"] === null &&
+        Array.isArray(typedObj["partition"]) &&
+        typedObj["partition"].every((e: any) =>
+            typeof e === "string"
+        )
+    )
+}
+
+export function isDeleteSingleFromList(obj: unknown): obj is DeleteSingleFromList {
+    const typedObj = obj as DeleteSingleFromList
+    return (
+        (Array.isArray(typedObj) &&
+            typedObj.every((e: any) =>
+                isDeleteSingleFromAliased(e) as boolean
+            ) &&
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            isDeleteSingleFromAliased(typedObj["0"]) as boolean &&
+            typedObj["length"] === 1 ||
+            Array.isArray(typedObj) &&
+            typedObj.every((e: any) =>
+                isDeleteSingleFromPartitioned(e) as boolean
+            ) &&
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
+            isDeleteSingleFromPartitioned(typedObj["0"]) as boolean &&
+            typedObj["length"] === 1)
+    )
+}
+
+export function isDeleteUsingFromList(obj: unknown): obj is DeleteUsingFromList {
+    const typedObj = obj as DeleteUsingFromList
+    return (
+        Array.isArray(typedObj) &&
+        typedObj.every((e: any) =>
+            isDeleteTargetName(e) as boolean
+        ) &&
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        isDeleteTargetName(typedObj["0"]) as boolean &&
+        typedObj["length"] === 1
+    )
+}
+
+export function isDeleteLimitValueList(obj: unknown): obj is DeleteLimitValueList {
+    const typedObj = obj as DeleteLimitValueList
+    return (
+        Array.isArray(typedObj) &&
+        typedObj.every((e: any) =>
+            isLimitValue(e) as boolean
+        ) &&
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        isLimitValue(typedObj["0"]) as boolean &&
+        typedObj["length"] === 1
+    )
+}
+
+export function isDeleteTargetNamePairList(obj: unknown): obj is DeleteTargetNamePairList {
+    const typedObj = obj as DeleteTargetNamePairList
+    return (
+        Array.isArray(typedObj) &&
+        typedObj.every((e: any) =>
+            isDeleteTargetName(e) as boolean
+        ) &&
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        isDeleteTargetName(typedObj["0"]) as boolean &&
+        isDeleteTargetName(typedObj["1"]) as boolean
+    )
+}
+
+export function isDeletePriority(obj: unknown): obj is DeletePriority {
+    const typedObj = obj as DeletePriority
+    return (
+        (typedObj === "low_priority" ||
+            typedObj === "quick")
+    )
+}
+
+export function isDeleteTargetName(obj: unknown): obj is DeleteTargetName {
+    const typedObj = obj as DeleteTargetName
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        (typedObj["db"] === null ||
+            typeof typedObj["db"] === "string") &&
+        typeof typedObj["table"] === "string" &&
+        typedObj["as"] === null &&
+        typeof typedObj["addition"] === "undefined" &&
+        typeof typedObj["join"] === "undefined" &&
+        typeof typedObj["partition"] === "undefined" &&
+        typeof typedObj["index_hints"] === "undefined" &&
+        typeof typedObj["parentheses"] === "undefined" &&
+        (typeof typedObj["loc"] === "undefined" ||
+            isLocationRange(typedObj["loc"]) as boolean)
+    )
+}
+
+export function isDeleteImplicitTarget(obj: unknown): obj is DeleteImplicitTarget {
+    const typedObj = obj as DeleteImplicitTarget
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        (typedObj["db"] === null ||
+            typeof typedObj["db"] === "string") &&
+        typeof typedObj["table"] === "string" &&
+        (typedObj["as"] === null ||
+            typeof typedObj["as"] === "string") &&
+        typedObj["addition"] === true
+    )
+}
+
+export function isDeleteSingleTableNoUsing(obj: unknown): obj is DeleteSingleTableNoUsing {
+    const typedObj = obj as DeleteSingleTableNoUsing
     return (
         (typedObj !== null &&
             typeof typedObj === "object" ||
@@ -1892,83 +2681,309 @@ export function isDelete(obj: unknown): obj is Delete {
         (typeof typedObj["priority"] === "undefined" ||
             Array.isArray(typedObj["priority"]) &&
             typedObj["priority"].every((e: any) =>
-                typeof e === "string"
+                isDeletePriority(e) as boolean
             )) &&
         (typeof typedObj["quick"] === "undefined" ||
             typedObj["quick"] === null) &&
         (typeof typedObj["ignore"] === "undefined" ||
             typedObj["ignore"] === null ||
             typedObj["ignore"] === "ignore") &&
-        (typedObj["table"] === null ||
-            Array.isArray(typedObj["table"]) &&
-            typedObj["table"].every((e: any) =>
-            (isBaseFrom(e) as boolean &&
-                (e !== null &&
-                    typeof e === "object" ||
-                    typeof e === "function") &&
-                (typeof e["addition"] === "undefined" ||
-                    e["addition"] === false ||
-                    e["addition"] === true) ||
-                isJoin(e) as boolean &&
-                (e !== null &&
-                    typeof e === "object" ||
-                    typeof e === "function") &&
-                (typeof e["addition"] === "undefined" ||
-                    e["addition"] === false ||
-                    e["addition"] === true) ||
-                isTableExpr(e) as boolean &&
-                (e !== null &&
-                    typeof e === "object" ||
-                    typeof e === "function") &&
-                (typeof e["addition"] === "undefined" ||
-                    e["addition"] === false ||
-                    e["addition"] === true) ||
-                isJoinGroup(e) as boolean &&
-                (e !== null &&
-                    typeof e === "object" ||
-                    typeof e === "function") &&
-                (typeof e["addition"] === "undefined" ||
-                    e["addition"] === false ||
-                    e["addition"] === true) ||
-                isOdbcOuterJoinGroup(e) as boolean &&
-                (e !== null &&
-                    typeof e === "object" ||
-                    typeof e === "function") &&
-                (typeof e["addition"] === "undefined" ||
-                    e["addition"] === false ||
-                    e["addition"] === true) ||
-                isDual(e) as boolean &&
-                (e !== null &&
-                    typeof e === "object" ||
-                    typeof e === "function") &&
-                (typeof e["addition"] === "undefined" ||
-                    e["addition"] === false ||
-                    e["addition"] === true))
+        (typeof typedObj["optimizer_hints"] === "undefined" ||
+            Array.isArray(typedObj["optimizer_hints"]) &&
+            typedObj["optimizer_hints"].every((e: any) =>
+                isOptimizerHint(e) as boolean
             )) &&
-        Array.isArray(typedObj["from"]) &&
-        typedObj["from"].every((e: any) =>
-            isFrom(e) as boolean
-        ) &&
-        (typeof typedObj["using"] === "undefined" ||
-            typedObj["using"] === null ||
-            Array.isArray(typedObj["using"]) &&
-            typedObj["using"].every((e: any) =>
-                isFrom(e) as boolean
-            )) &&
+        isDeleteImplicitTargetList(typedObj["table"]) as boolean &&
+        isDeleteUsingFromList(typedObj["from"]) as boolean &&
+        typedObj["using"] === null &&
         (typedObj["where"] === null ||
+            isNestedQueryAst(typedObj["where"]) as boolean ||
+            isStringValueExpr(typedObj["where"]) as boolean ||
+            isNumberValueExpr(typedObj["where"]) as boolean ||
+            isBoolValueExpr(typedObj["where"]) as boolean ||
+            isNullValueExpr(typedObj["where"]) as boolean ||
+            isColumnRefItem(typedObj["where"]) as boolean ||
+            isVar(typedObj["where"]) as boolean ||
             isFunction(typedObj["where"]) as boolean ||
+            isCase(typedObj["where"]) as boolean ||
+            isAggrFunc(typedObj["where"]) as boolean ||
             isBinary(typedObj["where"]) as boolean ||
             isUnary(typedObj["where"]) as boolean ||
-            isFulltextSearch(typedObj["where"]) as boolean) &&
+            isCast(typedObj["where"]) as boolean ||
+            isExtractFunc(typedObj["where"]) as boolean ||
+            isAssign(typedObj["where"]) as boolean ||
+            isFulltextSearch(typedObj["where"]) as boolean ||
+            isParamMarker(typedObj["where"]) as boolean) &&
         (typedObj["orderby"] === null ||
             Array.isArray(typedObj["orderby"]) &&
             typedObj["orderby"].every((e: any) =>
                 isOrderBy(e) as boolean
             )) &&
         (typedObj["limit"] === null ||
-            isLimit(typedObj["limit"]) as boolean) &&
+            isDeleteLimit(typedObj["limit"]) as boolean) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
+    )
+}
+
+export function isDeleteSingleTableAliased(obj: unknown): obj is DeleteSingleTableAliased {
+    const typedObj = obj as DeleteSingleTableAliased
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        (typedObj["with"] === null ||
+            Array.isArray(typedObj["with"]) &&
+            typedObj["with"].every((e: any) =>
+                isWith(e) as boolean
+            )) &&
+        typedObj["type"] === "delete" &&
+        (typeof typedObj["priority"] === "undefined" ||
+            Array.isArray(typedObj["priority"]) &&
+            typedObj["priority"].every((e: any) =>
+                isDeletePriority(e) as boolean
+            )) &&
+        (typeof typedObj["quick"] === "undefined" ||
+            typedObj["quick"] === null) &&
+        (typeof typedObj["ignore"] === "undefined" ||
+            typedObj["ignore"] === null ||
+            typedObj["ignore"] === "ignore") &&
+        (typeof typedObj["optimizer_hints"] === "undefined" ||
+            Array.isArray(typedObj["optimizer_hints"]) &&
+            typedObj["optimizer_hints"].every((e: any) =>
+                isOptimizerHint(e) as boolean
+            )) &&
+        isDeleteImplicitTargetList(typedObj["table"]) as boolean &&
+        isDeleteSingleFromList(typedObj["from"]) as boolean &&
+        typedObj["using"] === null &&
+        (typedObj["where"] === null ||
+            isNestedQueryAst(typedObj["where"]) as boolean ||
+            isStringValueExpr(typedObj["where"]) as boolean ||
+            isNumberValueExpr(typedObj["where"]) as boolean ||
+            isBoolValueExpr(typedObj["where"]) as boolean ||
+            isNullValueExpr(typedObj["where"]) as boolean ||
+            isColumnRefItem(typedObj["where"]) as boolean ||
+            isVar(typedObj["where"]) as boolean ||
+            isFunction(typedObj["where"]) as boolean ||
+            isCase(typedObj["where"]) as boolean ||
+            isAggrFunc(typedObj["where"]) as boolean ||
+            isBinary(typedObj["where"]) as boolean ||
+            isUnary(typedObj["where"]) as boolean ||
+            isCast(typedObj["where"]) as boolean ||
+            isExtractFunc(typedObj["where"]) as boolean ||
+            isAssign(typedObj["where"]) as boolean ||
+            isFulltextSearch(typedObj["where"]) as boolean ||
+            isParamMarker(typedObj["where"]) as boolean) &&
+        (typedObj["orderby"] === null ||
+            Array.isArray(typedObj["orderby"]) &&
+            typedObj["orderby"].every((e: any) =>
+                isOrderBy(e) as boolean
+            )) &&
+        (typedObj["limit"] === null ||
+            isDeleteLimit(typedObj["limit"]) as boolean) &&
+        (typeof typedObj["loc"] === "undefined" ||
+            isLocationRange(typedObj["loc"]) as boolean)
+    )
+}
+
+export function isDeleteSingleTableUsing(obj: unknown): obj is DeleteSingleTableUsing {
+    const typedObj = obj as DeleteSingleTableUsing
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        (typedObj["with"] === null ||
+            Array.isArray(typedObj["with"]) &&
+            typedObj["with"].every((e: any) =>
+                isWith(e) as boolean
+            )) &&
+        typedObj["type"] === "delete" &&
+        (typeof typedObj["priority"] === "undefined" ||
+            Array.isArray(typedObj["priority"]) &&
+            typedObj["priority"].every((e: any) =>
+                isDeletePriority(e) as boolean
+            )) &&
+        (typeof typedObj["quick"] === "undefined" ||
+            typedObj["quick"] === null) &&
+        (typeof typedObj["ignore"] === "undefined" ||
+            typedObj["ignore"] === null ||
+            typedObj["ignore"] === "ignore") &&
+        (typeof typedObj["optimizer_hints"] === "undefined" ||
+            Array.isArray(typedObj["optimizer_hints"]) &&
+            typedObj["optimizer_hints"].every((e: any) =>
+                isOptimizerHint(e) as boolean
+            )) &&
+        isDeleteImplicitTargetList(typedObj["table"]) as boolean &&
+        isDeleteUsingFromList(typedObj["from"]) as boolean &&
+        (isLeftmostJoinGroup(typedObj["using"]) as boolean ||
+            isDeleteTableRefList(typedObj["using"]) as boolean) &&
+        (typedObj["where"] === null ||
+            isNestedQueryAst(typedObj["where"]) as boolean ||
+            isStringValueExpr(typedObj["where"]) as boolean ||
+            isNumberValueExpr(typedObj["where"]) as boolean ||
+            isBoolValueExpr(typedObj["where"]) as boolean ||
+            isNullValueExpr(typedObj["where"]) as boolean ||
+            isColumnRefItem(typedObj["where"]) as boolean ||
+            isVar(typedObj["where"]) as boolean ||
+            isFunction(typedObj["where"]) as boolean ||
+            isCase(typedObj["where"]) as boolean ||
+            isAggrFunc(typedObj["where"]) as boolean ||
+            isBinary(typedObj["where"]) as boolean ||
+            isUnary(typedObj["where"]) as boolean ||
+            isCast(typedObj["where"]) as boolean ||
+            isExtractFunc(typedObj["where"]) as boolean ||
+            isAssign(typedObj["where"]) as boolean ||
+            isFulltextSearch(typedObj["where"]) as boolean ||
+            isParamMarker(typedObj["where"]) as boolean) &&
+        typedObj["orderby"] === null &&
+        typedObj["limit"] === null &&
+        (typeof typedObj["loc"] === "undefined" ||
+            isLocationRange(typedObj["loc"]) as boolean)
+    )
+}
+
+export function isDeleteSingleTable(obj: unknown): obj is DeleteSingleTable {
+    const typedObj = obj as DeleteSingleTable
+    return (
+        (isDeleteSingleTableNoUsing(typedObj) as boolean ||
+            isDeleteSingleTableAliased(typedObj) as boolean ||
+            isDeleteSingleTableUsing(typedObj) as boolean)
+    )
+}
+
+export function isDeleteLimit(obj: unknown): obj is DeleteLimit {
+    const typedObj = obj as DeleteLimit
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["seperator"] === "" &&
+        isDeleteLimitValueList(typedObj["value"]) as boolean &&
+        (typeof typedObj["loc"] === "undefined" ||
+            isLocationRange(typedObj["loc"]) as boolean)
+    )
+}
+
+export function isDeleteTargets(obj: unknown): obj is DeleteTargets {
+    const typedObj = obj as DeleteTargets
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        (typedObj["with"] === null ||
+            Array.isArray(typedObj["with"]) &&
+            typedObj["with"].every((e: any) =>
+                isWith(e) as boolean
+            )) &&
+        typedObj["type"] === "delete" &&
+        (typeof typedObj["priority"] === "undefined" ||
+            Array.isArray(typedObj["priority"]) &&
+            typedObj["priority"].every((e: any) =>
+                isDeletePriority(e) as boolean
+            )) &&
+        (typeof typedObj["quick"] === "undefined" ||
+            typedObj["quick"] === null) &&
+        (typeof typedObj["ignore"] === "undefined" ||
+            typedObj["ignore"] === null ||
+            typedObj["ignore"] === "ignore") &&
+        (typeof typedObj["optimizer_hints"] === "undefined" ||
+            Array.isArray(typedObj["optimizer_hints"]) &&
+            typedObj["optimizer_hints"].every((e: any) =>
+                isOptimizerHint(e) as boolean
+            )) &&
+        isDeleteTargetNameList(typedObj["table"]) as boolean &&
+        (isLeftmostJoinGroup(typedObj["from"]) as boolean ||
+            isDeleteTableRefList(typedObj["from"]) as boolean) &&
+        typedObj["using"] === null &&
+        (typedObj["where"] === null ||
+            isNestedQueryAst(typedObj["where"]) as boolean ||
+            isStringValueExpr(typedObj["where"]) as boolean ||
+            isNumberValueExpr(typedObj["where"]) as boolean ||
+            isBoolValueExpr(typedObj["where"]) as boolean ||
+            isNullValueExpr(typedObj["where"]) as boolean ||
+            isColumnRefItem(typedObj["where"]) as boolean ||
+            isVar(typedObj["where"]) as boolean ||
+            isFunction(typedObj["where"]) as boolean ||
+            isCase(typedObj["where"]) as boolean ||
+            isAggrFunc(typedObj["where"]) as boolean ||
+            isBinary(typedObj["where"]) as boolean ||
+            isUnary(typedObj["where"]) as boolean ||
+            isCast(typedObj["where"]) as boolean ||
+            isExtractFunc(typedObj["where"]) as boolean ||
+            isAssign(typedObj["where"]) as boolean ||
+            isFulltextSearch(typedObj["where"]) as boolean ||
+            isParamMarker(typedObj["where"]) as boolean) &&
+        typedObj["orderby"] === null &&
+        typedObj["limit"] === null &&
+        (typeof typedObj["loc"] === "undefined" ||
+            isLocationRange(typedObj["loc"]) as boolean)
+    )
+}
+
+export function isDeleteFromTargets(obj: unknown): obj is DeleteFromTargets {
+    const typedObj = obj as DeleteFromTargets
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        (typedObj["with"] === null ||
+            Array.isArray(typedObj["with"]) &&
+            typedObj["with"].every((e: any) =>
+                isWith(e) as boolean
+            )) &&
+        typedObj["type"] === "delete" &&
+        (typeof typedObj["priority"] === "undefined" ||
+            Array.isArray(typedObj["priority"]) &&
+            typedObj["priority"].every((e: any) =>
+                isDeletePriority(e) as boolean
+            )) &&
+        (typeof typedObj["quick"] === "undefined" ||
+            typedObj["quick"] === null) &&
+        (typeof typedObj["ignore"] === "undefined" ||
+            typedObj["ignore"] === null ||
+            typedObj["ignore"] === "ignore") &&
+        (typeof typedObj["optimizer_hints"] === "undefined" ||
+            Array.isArray(typedObj["optimizer_hints"]) &&
+            typedObj["optimizer_hints"].every((e: any) =>
+                isOptimizerHint(e) as boolean
+            )) &&
+        typedObj["table"] === null &&
+        isDeleteTargetNamePairList(typedObj["from"]) as boolean &&
+        (isLeftmostJoinGroup(typedObj["using"]) as boolean ||
+            isDeleteTableRefList(typedObj["using"]) as boolean) &&
+        (typedObj["where"] === null ||
+            isNestedQueryAst(typedObj["where"]) as boolean ||
+            isStringValueExpr(typedObj["where"]) as boolean ||
+            isNumberValueExpr(typedObj["where"]) as boolean ||
+            isBoolValueExpr(typedObj["where"]) as boolean ||
+            isNullValueExpr(typedObj["where"]) as boolean ||
+            isColumnRefItem(typedObj["where"]) as boolean ||
+            isVar(typedObj["where"]) as boolean ||
+            isFunction(typedObj["where"]) as boolean ||
+            isCase(typedObj["where"]) as boolean ||
+            isAggrFunc(typedObj["where"]) as boolean ||
+            isBinary(typedObj["where"]) as boolean ||
+            isUnary(typedObj["where"]) as boolean ||
+            isCast(typedObj["where"]) as boolean ||
+            isExtractFunc(typedObj["where"]) as boolean ||
+            isAssign(typedObj["where"]) as boolean ||
+            isFulltextSearch(typedObj["where"]) as boolean ||
+            isParamMarker(typedObj["where"]) as boolean) &&
+        typedObj["orderby"] === null &&
+        typedObj["limit"] === null &&
+        (typeof typedObj["loc"] === "undefined" ||
+            isLocationRange(typedObj["loc"]) as boolean)
+    )
+}
+
+export function isDelete(obj: unknown): obj is Delete {
+    const typedObj = obj as Delete
+    return (
+        (isDeleteSingleTableNoUsing(typedObj) as boolean ||
+            isDeleteSingleTableAliased(typedObj) as boolean ||
+            isDeleteSingleTableUsing(typedObj) as boolean ||
+            isDeleteTargets(typedObj) as boolean ||
+            isDeleteFromTargets(typedObj) as boolean)
     )
 }
 
@@ -2297,6 +3312,64 @@ export function isAlterExpr(obj: unknown): obj is AlterExpr {
     )
 }
 
+export function isAlterSetColumnDefault(obj: unknown): obj is AlterSetColumnDefault {
+    const typedObj = obj as AlterSetColumnDefault
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "alter" &&
+        typedObj["resource"] === "column" &&
+        typedObj["action"] === "set default" &&
+        typedObj["keyword"] === "column" &&
+        isColumnRefItem(typedObj["column"]) as boolean &&
+        isIntervalExprValue(typedObj["default"]) as boolean
+    )
+}
+
+export function isAlterSetDefault(obj: unknown): obj is AlterSetDefault {
+    const typedObj = obj as AlterSetDefault
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "alter" &&
+        typedObj["resource"] === "column" &&
+        typedObj["action"] === "set default" &&
+        typedObj["keyword"] === "column" &&
+        isColumnRefItem(typedObj["column"]) as boolean &&
+        isIntervalExprValue(typedObj["default"]) as boolean
+    )
+}
+
+export function isAlterDropColumnDefault(obj: unknown): obj is AlterDropColumnDefault {
+    const typedObj = obj as AlterDropColumnDefault
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "alter" &&
+        typedObj["resource"] === "column" &&
+        typedObj["action"] === "drop default" &&
+        typedObj["keyword"] === "column" &&
+        isColumnRefItem(typedObj["column"]) as boolean
+    )
+}
+
+export function isAlterDropDefault(obj: unknown): obj is AlterDropDefault {
+    const typedObj = obj as AlterDropDefault
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "alter" &&
+        typedObj["resource"] === "column" &&
+        typedObj["action"] === "drop default" &&
+        typedObj["keyword"] === "column" &&
+        isColumnRefItem(typedObj["column"]) as boolean
+    )
+}
+
 export function isAlterAddColumnList(obj: unknown): obj is AlterAddColumnList {
     const typedObj = obj as AlterAddColumnList
     return (
@@ -2376,7 +3449,8 @@ export function isAlterColumnPosition(obj: unknown): obj is AlterColumnPosition 
         ((typedObj !== null &&
             typeof typedObj === "object" ||
             typeof typedObj === "function") &&
-            typeof typedObj["keyword"] === "string" ||
+            typeof typedObj["keyword"] === "string" &&
+            typeof typedObj["expr"] === "undefined" ||
             (typedObj !== null &&
                 typeof typedObj === "object" ||
                 typeof typedObj === "function") &&
@@ -2402,7 +3476,8 @@ export function isAlterAddColumn(obj: unknown): obj is AlterAddColumn {
             (typedObj["suffix"] !== null &&
                 typeof typedObj["suffix"] === "object" ||
                 typeof typedObj["suffix"] === "function") &&
-            typeof typedObj["suffix"]["keyword"] === "string" ||
+            typeof typedObj["suffix"]["keyword"] === "string" &&
+            typeof typedObj["suffix"]["expr"] === "undefined" ||
             (typedObj["suffix"] !== null &&
                 typeof typedObj["suffix"] === "object" ||
                 typeof typedObj["suffix"] === "function") &&
@@ -2422,7 +3497,7 @@ export function isAlterAddColumn(obj: unknown): obj is AlterAddColumn {
                 typeof typedObj["default_val"] === "object" ||
                 typeof typedObj["default_val"] === "function") &&
             typedObj["default_val"]["type"] === "default" &&
-            isExpressionValue(typedObj["default_val"]["value"]) as boolean) &&
+            isIntervalExprValue(typedObj["default_val"]["value"]) as boolean) &&
         (typeof typedObj["on_update"] === "undefined" ||
             isOnUpdateCurrentTimestamp(typedObj["on_update"]) as boolean) &&
         (typeof typedObj["auto_increment"] === "undefined" ||
@@ -2482,7 +3557,7 @@ export function isAlterAddColumn(obj: unknown): obj is AlterAddColumn {
                 typeof typedObj["generated"] === "object" ||
                 typeof typedObj["generated"] === "function") &&
             typedObj["generated"]["type"] === "generated" &&
-            isExpressionValue(typedObj["generated"]["expr"]) as boolean &&
+            isIntervalExprValue(typedObj["generated"]["expr"]) as boolean &&
             typeof typedObj["generated"]["value"] === "string" &&
             (typeof typedObj["generated"]["storage_type"] === "undefined" ||
                 typedObj["generated"]["storage_type"] === "stored" ||
@@ -2522,7 +3597,8 @@ export function isAlterModifyColumn(obj: unknown): obj is AlterModifyColumn {
             (typedObj["suffix"] !== null &&
                 typeof typedObj["suffix"] === "object" ||
                 typeof typedObj["suffix"] === "function") &&
-            typeof typedObj["suffix"]["keyword"] === "string" ||
+            typeof typedObj["suffix"]["keyword"] === "string" &&
+            typeof typedObj["suffix"]["expr"] === "undefined" ||
             (typedObj["suffix"] !== null &&
                 typeof typedObj["suffix"] === "object" ||
                 typeof typedObj["suffix"] === "function") &&
@@ -2539,7 +3615,7 @@ export function isAlterModifyColumn(obj: unknown): obj is AlterModifyColumn {
                 typeof typedObj["default_val"] === "object" ||
                 typeof typedObj["default_val"] === "function") &&
             typedObj["default_val"]["type"] === "default" &&
-            isExpressionValue(typedObj["default_val"]["value"]) as boolean) &&
+            isIntervalExprValue(typedObj["default_val"]["value"]) as boolean) &&
         (typeof typedObj["on_update"] === "undefined" ||
             isOnUpdateCurrentTimestamp(typedObj["on_update"]) as boolean) &&
         (typeof typedObj["auto_increment"] === "undefined" ||
@@ -2599,7 +3675,7 @@ export function isAlterModifyColumn(obj: unknown): obj is AlterModifyColumn {
                 typeof typedObj["generated"] === "object" ||
                 typeof typedObj["generated"] === "function") &&
             typedObj["generated"]["type"] === "generated" &&
-            isExpressionValue(typedObj["generated"]["expr"]) as boolean &&
+            isIntervalExprValue(typedObj["generated"]["expr"]) as boolean &&
             typeof typedObj["generated"]["value"] === "string" &&
             (typeof typedObj["generated"]["storage_type"] === "undefined" ||
                 typedObj["generated"]["storage_type"] === "stored" ||
@@ -2625,7 +3701,8 @@ export function isAlterChangeColumn(obj: unknown): obj is AlterChangeColumn {
             (typedObj["suffix"] !== null &&
                 typeof typedObj["suffix"] === "object" ||
                 typeof typedObj["suffix"] === "function") &&
-            typeof typedObj["suffix"]["keyword"] === "string" ||
+            typeof typedObj["suffix"]["keyword"] === "string" &&
+            typeof typedObj["suffix"]["expr"] === "undefined" ||
             (typedObj["suffix"] !== null &&
                 typeof typedObj["suffix"] === "object" ||
                 typeof typedObj["suffix"] === "function") &&
@@ -2642,7 +3719,7 @@ export function isAlterChangeColumn(obj: unknown): obj is AlterChangeColumn {
                 typeof typedObj["default_val"] === "object" ||
                 typeof typedObj["default_val"] === "function") &&
             typedObj["default_val"]["type"] === "default" &&
-            isExpressionValue(typedObj["default_val"]["value"]) as boolean) &&
+            isIntervalExprValue(typedObj["default_val"]["value"]) as boolean) &&
         (typeof typedObj["on_update"] === "undefined" ||
             isOnUpdateCurrentTimestamp(typedObj["on_update"]) as boolean) &&
         (typeof typedObj["auto_increment"] === "undefined" ||
@@ -2702,7 +3779,7 @@ export function isAlterChangeColumn(obj: unknown): obj is AlterChangeColumn {
                 typeof typedObj["generated"] === "object" ||
                 typeof typedObj["generated"] === "function") &&
             typedObj["generated"]["type"] === "generated" &&
-            isExpressionValue(typedObj["generated"]["expr"]) as boolean &&
+            isIntervalExprValue(typedObj["generated"]["expr"]) as boolean &&
             typeof typedObj["generated"]["value"] === "string" &&
             (typeof typedObj["generated"]["storage_type"] === "undefined" ||
                 typedObj["generated"]["storage_type"] === "stored" ||
@@ -2761,35 +3838,6 @@ export function isAlterColumnVisibility(obj: unknown): obj is AlterColumnVisibil
     )
 }
 
-export function isAlterSetColumnDefault(obj: unknown): obj is AlterSetColumnDefault {
-    const typedObj = obj as AlterSetColumnDefault
-    return (
-        (typedObj !== null &&
-            typeof typedObj === "object" ||
-            typeof typedObj === "function") &&
-        typedObj["type"] === "alter" &&
-        typedObj["resource"] === "column" &&
-        typedObj["action"] === "set default" &&
-        typedObj["keyword"] === "column" &&
-        isColumnRefItem(typedObj["column"]) as boolean &&
-        isExpressionValue(typedObj["default"]) as boolean
-    )
-}
-
-export function isAlterDropColumnDefault(obj: unknown): obj is AlterDropColumnDefault {
-    const typedObj = obj as AlterDropColumnDefault
-    return (
-        (typedObj !== null &&
-            typeof typedObj === "object" ||
-            typeof typedObj === "function") &&
-        typedObj["type"] === "alter" &&
-        typedObj["resource"] === "column" &&
-        typedObj["action"] === "drop default" &&
-        typedObj["keyword"] === "column" &&
-        isColumnRefItem(typedObj["column"]) as boolean
-    )
-}
-
 export function isAlterRenameColumn(obj: unknown): obj is AlterRenameColumn {
     const typedObj = obj as AlterRenameColumn
     return (
@@ -2823,7 +3871,9 @@ export function isAlterAddIndex(obj: unknown): obj is AlterAddIndex {
             typedObj["keyword"] === "spatial key" ||
             typedObj["keyword"] === "fulltext index" ||
             typedObj["keyword"] === "spatial index") &&
-        typeof typedObj["index"] === "string" &&
+        (typeof typedObj["index"] === "undefined" ||
+            typedObj["index"] === null ||
+            typeof typedObj["index"] === "string") &&
         Array.isArray(typedObj["definition"]) &&
         typedObj["definition"].every((e: any) =>
             isIndexKeyPart(e) as boolean
@@ -2839,6 +3889,7 @@ export function isAlterAddIndex(obj: unknown): obj is AlterAddIndex {
                     typeof e === "object" ||
                     typeof e === "function") &&
                 e["type"] === "key_block_size" &&
+                typeof e["keyword"] === "undefined" &&
                 (typeof e["symbol"] === "undefined" ||
                     e["symbol"] === null ||
                     e["symbol"] === "=") &&
@@ -2854,6 +3905,7 @@ export function isAlterAddIndex(obj: unknown): obj is AlterAddIndex {
                     typeof e === "function") &&
                 (e["type"] === "visible" ||
                     e["type"] === "invisible") &&
+                typeof e["keyword"] === "undefined" &&
                 typeof e["expr"] === "string" ||
                 (e !== null &&
                     typeof e === "object" ||
@@ -2974,7 +4026,10 @@ export function isAlterAddPartition(obj: unknown): obj is AlterAddPartition {
                 typeof e["value"] === "object" ||
                 typeof e["value"] === "function") &&
             e["value"]["type"] === "less than" &&
-            (isValueExpr(e["value"]["expr"]) as boolean ||
+            (isStringValueExpr(e["value"]["expr"]) as boolean ||
+                isNumberValueExpr(e["value"]["expr"]) as boolean ||
+                isBoolValueExpr(e["value"]["expr"]) as boolean ||
+                isNullValueExpr(e["value"]["expr"]) as boolean ||
                 isOriginValue(e["value"]["expr"]) as boolean ||
                 isNumberValue(e["value"]["expr"]) as boolean ||
                 isExprList(e["value"]["expr"]) as boolean) &&
@@ -3165,7 +4220,10 @@ export function isPartitionInDefinition(obj: unknown): obj is PartitionInDefinit
         typedObj["value"]["expr"]["type"] === "expr_list" &&
         Array.isArray(typedObj["value"]["expr"]["value"]) &&
         typedObj["value"]["expr"]["value"].every((e: any) =>
-        (isValueExpr(e) as boolean ||
+        (isStringValueExpr(e) as boolean ||
+            isNumberValueExpr(e) as boolean ||
+            isBoolValueExpr(e) as boolean ||
+            isNullValueExpr(e) as boolean ||
             isStringValue(e) as boolean ||
             isNumberValue(e) as boolean ||
             isExprList(e) as boolean)
@@ -3185,7 +4243,10 @@ export function isPartitionDefinition(obj: unknown): obj is PartitionDefinition 
             typeof typedObj["value"] === "object" ||
             typeof typedObj["value"] === "function") &&
         typedObj["value"]["type"] === "less than" &&
-        (isValueExpr(typedObj["value"]["expr"]) as boolean ||
+        (isStringValueExpr(typedObj["value"]["expr"]) as boolean ||
+            isNumberValueExpr(typedObj["value"]["expr"]) as boolean ||
+            isBoolValueExpr(typedObj["value"]["expr"]) as boolean ||
+            isNullValueExpr(typedObj["value"]["expr"]) as boolean ||
             isOriginValue(typedObj["value"]["expr"]) as boolean ||
             isNumberValue(typedObj["value"]["expr"]) as boolean ||
             isExprList(typedObj["value"]["expr"]) as boolean) &&
@@ -3333,6 +4394,7 @@ export function isAlterConvertCharset(obj: unknown): obj is AlterConvertCharset 
         typedObj["action"] === "convert" &&
         typedObj["resource"] === "charset" &&
         typedObj["keyword"] === "charset" &&
+        typeof typedObj["symbol"] === "undefined" &&
         typeof typedObj["charset"] === "string" &&
         (typeof typedObj["collate"] === "undefined" ||
             typeof typedObj["collate"] === "string")
@@ -3883,7 +4945,7 @@ export function isColumnConstraint(obj: unknown): obj is ColumnConstraint {
             typeof typedObj["default_val"] === "object" ||
             typeof typedObj["default_val"] === "function") &&
         typedObj["default_val"]["type"] === "default" &&
-        isExpressionValue(typedObj["default_val"]["value"]) as boolean &&
+        isIntervalExprValue(typedObj["default_val"]["value"]) as boolean &&
         (isLiteralNotNull(typedObj["nullable"]) as boolean ||
             isLiteralNull(typedObj["nullable"]) as boolean)
     )
@@ -3903,7 +4965,7 @@ export function isColumnDefinitionOptList(obj: unknown): obj is ColumnDefinition
                 typeof typedObj["default_val"] === "object" ||
                 typeof typedObj["default_val"] === "function") &&
             typedObj["default_val"]["type"] === "default" &&
-            isExpressionValue(typedObj["default_val"]["value"]) as boolean) &&
+            isIntervalExprValue(typedObj["default_val"]["value"]) as boolean) &&
         (typeof typedObj["on_update"] === "undefined" ||
             isOnUpdateCurrentTimestamp(typedObj["on_update"]) as boolean) &&
         (typeof typedObj["auto_increment"] === "undefined" ||
@@ -3963,7 +5025,7 @@ export function isColumnDefinitionOptList(obj: unknown): obj is ColumnDefinition
                 typeof typedObj["generated"] === "object" ||
                 typeof typedObj["generated"] === "function") &&
             typedObj["generated"]["type"] === "generated" &&
-            isExpressionValue(typedObj["generated"]["expr"]) as boolean &&
+            isIntervalExprValue(typedObj["generated"]["expr"]) as boolean &&
             typeof typedObj["generated"]["value"] === "string" &&
             (typeof typedObj["generated"]["storage_type"] === "undefined" ||
                 typedObj["generated"]["storage_type"] === "stored" ||
@@ -4061,6 +5123,7 @@ export function isIndexOption(obj: unknown): obj is IndexOption {
                 typeof typedObj === "object" ||
                 typeof typedObj === "function") &&
             typedObj["type"] === "key_block_size" &&
+            typeof typedObj["keyword"] === "undefined" &&
             (typeof typedObj["symbol"] === "undefined" ||
                 typedObj["symbol"] === null ||
                 typedObj["symbol"] === "=") &&
@@ -4076,6 +5139,7 @@ export function isIndexOption(obj: unknown): obj is IndexOption {
                 typeof typedObj === "function") &&
             (typedObj["type"] === "visible" ||
                 typedObj["type"] === "invisible") &&
+            typeof typedObj["keyword"] === "undefined" &&
             typeof typedObj["expr"] === "string")
     )
 }
@@ -4105,6 +5169,7 @@ export function isCreateIndexDefinition(obj: unknown): obj is CreateIndexDefinit
                     typeof e === "object" ||
                     typeof e === "function") &&
                 e["type"] === "key_block_size" &&
+                typeof e["keyword"] === "undefined" &&
                 (typeof e["symbol"] === "undefined" ||
                     e["symbol"] === null ||
                     e["symbol"] === "=") &&
@@ -4120,6 +5185,7 @@ export function isCreateIndexDefinition(obj: unknown): obj is CreateIndexDefinit
                     typeof e === "function") &&
                 (e["type"] === "visible" ||
                     e["type"] === "invisible") &&
+                typeof e["keyword"] === "undefined" &&
                 typeof e["expr"] === "string" ||
                 (e !== null &&
                     typeof e === "object" ||
@@ -4456,7 +5522,7 @@ export function isCreateDatabase(obj: unknown): obj is CreateDatabase {
                 typeof typedObj["database"] === "function") &&
             Array.isArray(typedObj["database"]["schema"]) &&
             typedObj["database"]["schema"].every((e: any) =>
-                isDefaultValue(e) as boolean
+                isNamePart(e) as boolean
             )) &&
         (typeof typedObj["create_definitions"] === "undefined" ||
             typedObj["create_definitions"] === null ||
@@ -4486,7 +5552,7 @@ export function isCreateSchema(obj: unknown): obj is CreateSchema {
                 typeof typedObj["schema"] === "function") &&
             Array.isArray(typedObj["schema"]["schema"]) &&
             typedObj["schema"]["schema"].every((e: any) =>
-                isDefaultValue(e) as boolean
+                isNamePart(e) as boolean
             )) &&
         (typeof typedObj["create_definitions"] === "undefined" ||
             typedObj["create_definitions"] === null ||
@@ -4520,15 +5586,6 @@ export function isCreateIndex(obj: unknown): obj is CreateIndex {
             typedObj["on_kw"] === null ||
             typedObj["on_kw"] === "on") &&
         (typeof typedObj["table"] === "undefined" ||
-            Array.isArray(typedObj["table"]) &&
-            typedObj["table"].every((e: any) =>
-                (e !== null &&
-                    typeof e === "object" ||
-                    typeof e === "function") &&
-                (e["db"] === null ||
-                    typeof e["db"] === "string") &&
-                typeof e["table"] === "string"
-            ) ||
             (typedObj["table"] !== null &&
                 typeof typedObj["table"] === "object" ||
                 typeof typedObj["table"] === "function") &&
@@ -4555,6 +5612,7 @@ export function isCreateIndex(obj: unknown): obj is CreateIndex {
                     typeof e === "object" ||
                     typeof e === "function") &&
                 e["type"] === "key_block_size" &&
+                typeof e["keyword"] === "undefined" &&
                 (typeof e["symbol"] === "undefined" ||
                     e["symbol"] === null ||
                     e["symbol"] === "=") &&
@@ -4570,6 +5628,7 @@ export function isCreateIndex(obj: unknown): obj is CreateIndex {
                     typeof e === "function") &&
                 (e["type"] === "visible" ||
                     e["type"] === "invisible") &&
+                typeof e["keyword"] === "undefined" &&
                 typeof e["expr"] === "string" ||
                 (e !== null &&
                     typeof e === "object" ||
@@ -4629,8 +5688,8 @@ export function isCreateView(obj: unknown): obj is CreateView {
         (typedObj["replace"] === null ||
             typedObj["replace"] === "or replace") &&
         (typedObj["algorithm"] === null ||
-            typedObj["algorithm"] === "UNDEFINED" ||
             typedObj["algorithm"] === "MERGE" ||
+            typedObj["algorithm"] === "UNDEFINED" ||
             typedObj["algorithm"] === "TEMPTABLE") &&
         (typedObj["definer"] === null ||
             isBinary(typedObj["definer"]) as boolean) &&
@@ -5282,13 +6341,29 @@ export function isDropTable(obj: unknown): obj is DropTable {
         typedObj["keyword"] === "table" &&
         Array.isArray(typedObj["name"]) &&
         typedObj["name"].every((e: any) =>
-            isFrom(e) as boolean
+        (isBaseFrom(e) as boolean ||
+            isJoin(e) as boolean ||
+            isTableExpr(e) as boolean ||
+            isJoinGroup(e) as boolean ||
+            isOdbcOuterJoinGroup(e) as boolean ||
+            isDual(e) as boolean ||
+            isVar(e) as boolean)
         ) &&
         (typedObj["prefix"] === null ||
             typedObj["prefix"] === "if exists") &&
         (typeof typedObj["temporary"] === "undefined" ||
             typedObj["temporary"] === null ||
             typedObj["temporary"] === "temporary") &&
+        (typeof typedObj["suffix"] === "undefined" ||
+            Array.isArray(typedObj["suffix"]) &&
+            typedObj["suffix"].every((e: any) =>
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["type"] === "origin" &&
+                (e["value"] === "cascade" ||
+                    e["value"] === "restrict")
+            )) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -5301,8 +6376,8 @@ export function isDropDatabase(obj: unknown): obj is DropDatabase {
             typeof typedObj === "object" ||
             typeof typedObj === "function") &&
         typedObj["type"] === "drop" &&
-        (typedObj["keyword"] === "database" ||
-            typedObj["keyword"] === "schema") &&
+        (typedObj["keyword"] === "schema" ||
+            typedObj["keyword"] === "database") &&
         typeof typedObj["name"] === "string" &&
         (typedObj["prefix"] === null ||
             typedObj["prefix"] === "if exists") &&
@@ -5471,7 +6546,7 @@ export function isShowTables(obj: unknown): obj is ShowTables {
                 typeof typedObj["expr"] === "function") &&
             (typedObj["expr"]["op"] === "LIKE" ||
                 typedObj["expr"]["op"] === "NOT LIKE") &&
-            isExpressionValue(typedObj["expr"]["right"]) as boolean) &&
+            isIntervalExprValue(typedObj["expr"]["right"]) as boolean) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -5495,7 +6570,7 @@ export function isShowVariables(obj: unknown): obj is ShowVariables {
                 typeof typedObj["expr"] === "function") &&
             (typedObj["expr"]["op"] === "LIKE" ||
                 typedObj["expr"]["op"] === "NOT LIKE") &&
-            isExpressionValue(typedObj["expr"]["right"]) as boolean) &&
+            isIntervalExprValue(typedObj["expr"]["right"]) as boolean) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -5597,7 +6672,7 @@ export function isShowBinlogEvents(obj: unknown): obj is ShowBinlogEvents {
                 typeof typedObj["in"] === "object" ||
                 typeof typedObj["in"] === "function") &&
             typedObj["in"]["op"] === "IN" &&
-            isExpressionValue(typedObj["in"]["right"]) as boolean) &&
+            isIntervalExprValue(typedObj["in"]["right"]) as boolean) &&
         (typedObj["from"] === null ||
             isNumberValue(typedObj["from"]) as boolean ||
             (typedObj["from"] !== null &&
@@ -5630,7 +6705,7 @@ export function isShowCharacterSet(obj: unknown): obj is ShowCharacterSet {
                 typeof typedObj["expr"] === "function") &&
             (typedObj["expr"]["op"] === "LIKE" ||
                 typedObj["expr"]["op"] === "NOT LIKE") &&
-            isExpressionValue(typedObj["expr"]["right"]) as boolean) &&
+            isIntervalExprValue(typedObj["expr"]["right"]) as boolean) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -5653,7 +6728,7 @@ export function isShowCollationDatabases(obj: unknown): obj is ShowCollationData
                 typeof typedObj["expr"] === "function") &&
             (typedObj["expr"]["op"] === "LIKE" ||
                 typedObj["expr"]["op"] === "NOT LIKE") &&
-            isExpressionValue(typedObj["expr"]["right"]) as boolean) &&
+            isIntervalExprValue(typedObj["expr"]["right"]) as boolean) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -5683,7 +6758,7 @@ export function isShowColumnsIndexes(obj: unknown): obj is ShowColumnsIndexes {
                 typeof typedObj["expr"] === "function") &&
             (typedObj["expr"]["op"] === "LIKE" ||
                 typedObj["expr"]["op"] === "NOT LIKE") &&
-            isExpressionValue(typedObj["expr"]["right"]) as boolean) &&
+            isIntervalExprValue(typedObj["expr"]["right"]) as boolean) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -5797,8 +6872,8 @@ export function isShowCreateDatabase(obj: unknown): obj is ShowCreateDatabase {
             typeof typedObj === "function") &&
         typedObj["type"] === "show" &&
         typedObj["keyword"] === "create" &&
-        (typedObj["suffix"] === "database" ||
-            typedObj["suffix"] === "schema") &&
+        (typedObj["suffix"] === "schema" ||
+            typedObj["suffix"] === "database") &&
         (typeof typedObj["if_not_exists"] === "undefined" ||
             typedObj["if_not_exists"] === "IF NOT EXISTS") &&
         typeof typedObj["database"] === "string" &&
@@ -5894,9 +6969,15 @@ export function isExplain(obj: unknown): obj is Explain {
         (isSelect(typedObj["expr"]) as boolean ||
             isInsert_Replace(typedObj["expr"]) as boolean ||
             isUpdate(typedObj["expr"]) as boolean ||
-            isDelete(typedObj["expr"]) as boolean) &&
+            isDeleteSingleTableNoUsing(typedObj["expr"]) as boolean ||
+            isDeleteSingleTableAliased(typedObj["expr"]) as boolean ||
+            isDeleteSingleTableUsing(typedObj["expr"]) as boolean ||
+            isDeleteTargets(typedObj["expr"]) as boolean ||
+            isDeleteFromTargets(typedObj["expr"]) as boolean) &&
         (typeof typedObj["format"] === "undefined" ||
-            typeof typedObj["format"] === "string") &&
+            typedObj["format"] === "JSON" ||
+            typedObj["format"] === "TREE" ||
+            typedObj["format"] === "TRADITIONAL") &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -5934,18 +7015,7 @@ export function isSetAssign(obj: unknown): obj is SetAssign {
         (typedObj["left"]["prefix"] === null ||
             typeof typedObj["left"]["prefix"] === "string") &&
         typeof typedObj["symbol"] === "string" &&
-        (isTableColumnAst(typedObj["right"]) as boolean ||
-            isValueExpr(typedObj["right"]) as boolean ||
-            isColumnRefItem(typedObj["right"]) as boolean ||
-            isVar(typedObj["right"]) as boolean ||
-            isFunction(typedObj["right"]) as boolean ||
-            isCase(typedObj["right"]) as boolean ||
-            isAggrFunc(typedObj["right"]) as boolean ||
-            isBinary(typedObj["right"]) as boolean ||
-            isUnary(typedObj["right"]) as boolean ||
-            isCast(typedObj["right"]) as boolean ||
-            isFulltextSearch(typedObj["right"]) as boolean ||
-            isExtractFunc(typedObj["right"]) as boolean)
+        isIntervalExprValue(typedObj["right"]) as boolean
     )
 }
 
@@ -5979,6 +7049,40 @@ export function isSetNames(obj: unknown): obj is SetNames {
         typeof typedObj["charset"] === "string" &&
         (typedObj["collate"] === null ||
             typeof typedObj["collate"] === "string") &&
+        (typeof typedObj["loc"] === "undefined" ||
+            isLocationRange(typedObj["loc"]) as boolean)
+    )
+}
+
+export function isSetCharset(obj: unknown): obj is SetCharset {
+    const typedObj = obj as SetCharset
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "set" &&
+        typedObj["keyword"] === "charset" &&
+        typeof typedObj["charset"] === "string" &&
+        (typeof typedObj["loc"] === "undefined" ||
+            isLocationRange(typedObj["loc"]) as boolean)
+    )
+}
+
+export function isSetTransaction(obj: unknown): obj is SetTransaction {
+    const typedObj = obj as SetTransaction
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typedObj["type"] === "set" &&
+        typedObj["keyword"] === "transaction" &&
+        (typedObj["scope"] === null ||
+            typedObj["scope"] === "GLOBAL" ||
+            typedObj["scope"] === "SESSION") &&
+        Array.isArray(typedObj["modes"]) &&
+        typedObj["modes"].every((e: any) =>
+            isOriginValue(e) as boolean
+        ) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -6094,7 +7198,9 @@ export function isGrantUser(obj: unknown): obj is GrantUser {
             (typedObj["name"]["value"] === "current_user" ||
                 typedObj["name"]["value"] === "current_user()")) &&
         (typedObj["host"] === null ||
-            isStringValue(typedObj["host"]) as boolean)
+            isStringValue(typedObj["host"]) as boolean) &&
+        typeof typedObj["object_type"] === "undefined" &&
+        typeof typedObj["priv_level"] === "undefined"
     )
 }
 
@@ -6226,8 +7332,11 @@ export function isLoadData(obj: unknown): obj is LoadData {
                 (e !== null &&
                     typeof e === "object" ||
                     typeof e === "function") &&
-                (isTableColumnAst(e["expr"]) as boolean ||
-                    isValueExpr(e["expr"]) as boolean ||
+                (isNestedQueryAst(e["expr"]) as boolean ||
+                    isStringValueExpr(e["expr"]) as boolean ||
+                    isNumberValueExpr(e["expr"]) as boolean ||
+                    isBoolValueExpr(e["expr"]) as boolean ||
+                    isNullValueExpr(e["expr"]) as boolean ||
                     isColumnRefItem(e["expr"]) as boolean ||
                     isVar(e["expr"]) as boolean ||
                     isFunction(e["expr"]) as boolean ||
@@ -6236,6 +7345,10 @@ export function isLoadData(obj: unknown): obj is LoadData {
                     isBinary(e["expr"]) as boolean ||
                     isUnary(e["expr"]) as boolean ||
                     isCast(e["expr"]) as boolean ||
+                    isExtractFunc(e["expr"]) as boolean ||
+                    isAssign(e["expr"]) as boolean ||
+                    isFulltextSearch(e["expr"]) as boolean ||
+                    isParamMarker(e["expr"]) as boolean ||
                     isStar(e["expr"]) as boolean ||
                     isExprList(e["expr"]) as boolean) &&
                 (e["as"] === null ||
@@ -6406,7 +7519,11 @@ export function isAST(obj: unknown): obj is AST {
         (isSelect(typedObj) as boolean ||
             isInsert_Replace(typedObj) as boolean ||
             isUpdate(typedObj) as boolean ||
-            isDelete(typedObj) as boolean ||
+            isDeleteSingleTableNoUsing(typedObj) as boolean ||
+            isDeleteSingleTableAliased(typedObj) as boolean ||
+            isDeleteSingleTableUsing(typedObj) as boolean ||
+            isDeleteTargets(typedObj) as boolean ||
+            isDeleteFromTargets(typedObj) as boolean ||
             isAlter(typedObj) as boolean ||
             isUse(typedObj) as boolean ||
             isCreateTable(typedObj) as boolean ||
@@ -6446,6 +7563,8 @@ export function isAST(obj: unknown): obj is AST {
             isCall(typedObj) as boolean ||
             isSetStatement(typedObj) as boolean ||
             isSetNames(typedObj) as boolean ||
+            isSetCharset(typedObj) as boolean ||
+            isSetTransaction(typedObj) as boolean ||
             isSetPassword(typedObj) as boolean ||
             isLock(typedObj) as boolean ||
             isUnlock(typedObj) as boolean ||

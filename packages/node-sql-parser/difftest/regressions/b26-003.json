@@ -1,0 +1,6 @@
+{
+  "sql": "SELECT 1 AND1",
+  "messages": [
+    "frozen: logical AND of two literals"
+  ]
+}

@@ -64,17 +64,17 @@ export async function* dedupRows<T extends SourceRow>(
 export function limitBounds(limit: Limit): { skip: number; send: number } {
   if (limit.seperator === 'offset') {
     return {
-      skip: limit.value[1]?.value ?? 0,
-      send: limit.value[0]?.value ?? 0,
+      skip: Number(limit.value[1]?.value ?? 0),
+      send: Number(limit.value[0]?.value ?? 0),
     };
   }
   if (limit.value.length > 1) {
     return {
-      skip: limit.value[0]?.value ?? 0,
-      send: limit.value[1]?.value ?? 0,
+      skip: Number(limit.value[0]?.value ?? 0),
+      send: Number(limit.value[1]?.value ?? 0),
     };
   }
-  return { skip: 0, send: limit.value[0]?.value ?? 0 };
+  return { skip: 0, send: Number(limit.value[0]?.value ?? 0) };
 }
 export async function* makeLimit(
   iter: AsyncIterable<SourceRow[]>,

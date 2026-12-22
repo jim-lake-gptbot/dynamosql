@@ -5,14 +5,11 @@
 // TypeScript Version: 2.4
 
 export interface With {
-  name: { value: string };
-  stmt: {
-    _parentheses?: boolean;
-    tableList: string[];
-    columnList: string[];
-    ast: Select;
-  };
+  name: { type: 'default'; value: string };
+  stmt: NestedQueryAst;
   columns: ColumnRef[] | null;
+  /** Set only on the first entry of a WITH RECURSIVE clause. Absent otherwise. */
+  recursive?: true;
 }
 /** Position within the parsed source. */
 export interface Location {
@@ -52,6 +49,19 @@ export interface TableColumnAst {
   collate?: CollateExpr | null;
   loc?: LocationRange;
 }
+/**
+ * A nested query wrapper, such as a subquery, derived table, CTE body, EXISTS operand or
+ * INSERT ... SELECT source. It has no tableList or columnList. The outer statement result
+ * carries the lists for the whole statement.
+ */
+export interface NestedQueryAst {
+  ast: Select;
+  _parentheses?: boolean;
+  parentheses?: boolean;
+  escape?: LikeEscape;
+  collate?: CollateExpr | null;
+  loc?: LocationRange;
+}
 /** One `USE | IGNORE | FORCE INDEX | KEY` hint after a table reference. */
 export interface IndexHint {
   action: "USE" | "IGNORE" | "FORCE";
@@ -67,6 +77,10 @@ export interface BaseFrom {
   as: string | null;
   schema?: string;
   addition?: boolean;
+  /** Never present on a plain table. A joined table is a `Join`, which has a `join` keyword, so this keeps a malformed join from matching BaseFrom. */
+  join?: never;
+  /** Never present on a plain table. A `Dual` has `type: "dual"`, so this keeps the two apart when narrowing a `From` by `type`. */
+  type?: never;
   /** `true` when the table name is wrapped in parentheses, such as `FROM (a)`. Absent otherwise. */
   parentheses?: true;
   /** Index hints after the table reference. Absent when there are none. */
@@ -75,26 +89,23 @@ export interface BaseFrom {
   partition?: string[];
   loc?: LocationRange;
 }
-export interface Join extends BaseFrom {
+export interface Join extends Omit<BaseFrom, "join"> {
   join: "INNER JOIN" | "LEFT JOIN" | "RIGHT JOIN" | "CROSS JOIN" | "STRAIGHT_JOIN" | "NATURAL JOIN" | "NATURAL LEFT JOIN" | "NATURAL RIGHT JOIN";
   /** `USING (col, ...)` column names. Each item keeps the quote style of the source. */
-  using?: { type: "default" | "backticks_quote_string"; value: string }[];
-  /** `ON` condition. `ON TRUE` gives a bool literal, `ON EXISTS (...)` gives a Function. */
-  on?: Binary | Function | { type: "bool"; value: boolean } | null;
+  using?: { type: "default" | "backticks_quote_string" | "single_quote_string" | "double_quote_string"; value: string }[];
+  /** `ON` condition. Same shapes as a WHERE clause (see `PredicateExpr`). `ON TRUE` gives a bool literal, `ON EXISTS (...)` gives a Function, `ON 1` gives a number literal, and `ON x` gives a column reference. */
+  on?: PredicateExpr | null;
 }
 export interface Values {
   type: "values";
   values: ExprList[];
   prefix?: string;
+  /** Set when the VALUES form is wrapped in parentheses, as in `FROM (VALUES ROW(1)) AS v`. */
+  parentheses?: true;
 }
 
 export interface TableExpr {
-  expr: {
-    tableList: string[];
-    columnList: string[];
-    ast: Select;
-    parentheses: boolean;
-  } | Values | JsonTable;
+  expr: (NestedQueryAst & { parentheses: boolean }) | Values | JsonTable;
   as: string | null;
   /** `LATERAL` keyword before a derived table, kept in the case the source used (`LATERAL`, `lateral`, `Lateral`). Absent otherwise. */
   prefix?: string;
@@ -131,8 +142,8 @@ export interface JoinGroup {
 export interface LeftmostJoinGroup {
   expr: From[];
   parentheses: { length: number };
-  /** Joins after the group. A parenthesized right-side group is a JoinGroup. */
-  joins: (Join | JoinGroup)[];
+  /** Joins after the group. A parenthesized right-side group is a JoinGroup, and a plain table after a comma is a BaseFrom. */
+  joins: From[];
 }
 /**
  * An ODBC outer join escape, `{ OJ a LEFT JOIN b ON ... }`. `expr` holds the
@@ -154,13 +165,15 @@ export interface Dual {
   loc?: LocationRange;
 }
 export type From = BaseFrom | Join | TableExpr | Dual | JoinGroup | OdbcOuterJoinGroup;
-export interface LimitValue {
-  type: string;
-  value: number;
-  loc?: LocationRange;
-}
+/** One LIMIT or OFFSET operand: a numeric literal, or the `?` placeholder of a prepared statement. */
+export type LimitValue =
+  | { type: "number"; value: number; loc?: LocationRange }
+  /** A LIMIT or OFFSET value whose number is not a safe JavaScript integer. `value` is the source digits as written, leading zeros included, so no precision is lost. The grammar accepts at most 18446744073709551615. */
+  | { type: "bigint"; value: string; loc?: LocationRange }
+  | { type: "origin"; value: "?"; loc?: LocationRange };
 export interface Limit {
-  seperator: string;
+  /** `","` for `LIMIT offset, count`, `"offset"` for `LIMIT count OFFSET offset`, and `""` for a bare `LIMIT count`. */
+  seperator: "" | "," | "offset";
   value: LimitValue[];
   loc?: LocationRange;
 }
@@ -176,14 +189,18 @@ export type LikeEscape = {
   value: StringValue | { type: "null"; value: null };
 };
 
-export interface ValueExpr {
+/** Fields shared by every literal and keyword value node. */
+interface ValueExprCommon {
+  suffix?: { collate?: CollateExpr } | string;
+  escape?: LikeEscape;
+}
+
+/** Value nodes whose payload is always a string. */
+export interface StringValueExpr extends ValueExprCommon {
   type:
     | "single_quote_string"
     | "double_quote_string"
-    | "number"
     | "bigint"
-    | "bool"
-    | "null"
     | "hex_string"
     | "full_hex_string"
     | "bit_string"
@@ -194,10 +211,29 @@ export interface ValueExpr {
     | "star"
     | "origin"
     | "default";
-  value: string | number | boolean | null;
-  suffix?: { collate?: CollateExpr } | string;
-  escape?: LikeEscape;
+  value: string;
 }
+
+/**
+ * Numeric literal. The parser emits a JS number for most literals, and a string for
+ * literals whose spelling must be kept (`0.50`, `0.5E1`).
+ */
+export interface NumberValueExpr extends ValueExprCommon {
+  type: "number";
+  value: number | string;
+}
+
+export interface BoolValueExpr extends ValueExprCommon {
+  type: "bool";
+  value: boolean;
+}
+
+export interface NullValueExpr extends ValueExprCommon {
+  type: "null";
+  value: null;
+}
+
+export type ValueExpr = StringValueExpr | NumberValueExpr | BoolValueExpr | NullValueExpr;
 
 export type StringValue = {
   type: "single_quote_string" | "double_quote_string";
@@ -214,16 +250,22 @@ export type DefaultValue = {
   value: string;
 };
 
+/** A backtick-quoted identifier, e.g. `` `a` ``. The value is the text between the backticks, with doubled backticks still doubled. */
+export type QuotedName = {
+  type: "backticks_quote_string";
+  value: string;
+};
+
+/** One identifier part of a schema or database name. Unquoted names are `default`; backtick names are `backticks_quote_string`. */
+export type NamePart = DefaultValue | QuotedName;
+
 export type NumberValue = {
   type: "number";
   value: number;
 };
 
-export type IntervalExprValue = {
-  type: "number" | "single_quote_string" | "double_quote_string";
-  value: number | string;
-  loc?: LocationRange;
-};
+/** The amount in `INTERVAL expr unit`: a literal, a column, a function call, NULL, or an arithmetic expression. */
+export type IntervalExprValue = ExpressionValue;
 
 export type SeparatorValue = {
   type: "single_quote_string" | "double_quote_string";
@@ -236,8 +278,10 @@ export interface ColumnRefItem {
   type: "column_ref";
   escape?: LikeEscape;
   /** Set for a schema-qualified reference such as `db.t.*` or `db.t.col`. */
-  db?: string | null;
-  table?: string | null;
+  /** A quoted qualifier such as `` `a` `` in `` `a`.b `` is a `QuotedName` object. An unquoted one is a string. */
+  db?: string | QuotedName | null;
+  /** A quoted qualifier is a `QuotedName` object. An unquoted one is a string. */
+  table?: string | QuotedName | null;
   column: string;
   options?: ExprList;
   loc?: LocationRange;
@@ -245,6 +289,8 @@ export interface ColumnRefItem {
   order_by?: SortDirection | null;
   /** Index key prefix length as written, e.g. `"(10)"` in `INDEX (col(10))`. */
   suffix?: string;
+  /** Set only when `column` is `*` from a backtick-quoted name, such as `` `*` `` or `` t.`*` ``. An unquoted wildcard has no flag. */
+  quoted_star?: true;
 }
 export type ColumnRef = ColumnRefItem;
 
@@ -299,6 +345,9 @@ export type CastTarget =
        * length is a number. Specs assert the exact value.
        */
       dataType: "CHAR" | string;
+      length?: undefined;
+      scale?: undefined;
+      parentheses?: undefined;
       suffix: CastCharsetSuffix[];
       /** Set when the target ends with ARRAY (a multi-valued index cast). Absent otherwise. */
       array_suffix?: true;
@@ -332,7 +381,7 @@ export interface AggrFunc {
   escape?: LikeEscape;
   name: string;
   args: {
-    expr: ExpressionValue | Star | ExprList;
+    expr: ExpressionValue | Star | ExprList | ExtractFunc;
     distinct?: "DISTINCT" | null;
     orderby?: OrderBy[] | null;
     parentheses?: boolean;
@@ -383,6 +432,7 @@ export interface JsonTable {
   json: ExpressionValue;
   path: StringValue;
   columns: JsonTableColumn[];
+  parentheses?: undefined;
 }
 
 export type JsonTableColumn =
@@ -422,14 +472,20 @@ export interface Interval {
   suffix?: OriginValue;
 }
 
-/** prefix is "@" for a user variable, "@@" for a system variable, or null for a bare SET name. MySQL has no $ variables. */
-export type Var = { type: "var"; name: string; members: string[]; prefix: "@" | "@@" | null; loc?: LocationRange; escape?: LikeEscape };
+/**
+ * prefix is "@" for a user variable, "@@" for a system variable, or null for a bare SET name. MySQL has no $ variables.
+ * name is the source text. A digit-leading name such as `@01` or `@1.5` keeps its spelling as a string.
+ * quoted is the delimiter of a quoted user variable (`@`x``, `@'x'`, `@"x"`), or null when unquoted.
+ */
+export type Var = { type: "var"; name: string; members: string[]; prefix: "@" | "@@" | null; quoted?: "`" | "'" | "\"" | null; loc?: LocationRange; escape?: LikeEscape };
 
 export type Assign = {
   type: "assign";
   left: Var;
   symbol: ":=";
   right: ExpressionValue;
+  /** True when the assignment is written inside parentheses, as in `(@x := ?)`. */
+  parentheses?: true;
   loc?: LocationRange;
 };
 
@@ -437,6 +493,7 @@ export type Binary = {
   type: "binary_expr";
   escape?: LikeEscape;
   operator: string;
+  op?: undefined;
   /** A bare Interval is produced only as an operand of binary + or -. */
   left: ExpressionValue | ExprList | ExtractFunc | Interval;
   right: ExpressionValue | ExprList | ExtractFunc | Interval;
@@ -465,6 +522,9 @@ export interface ExtractFunc {
   loc?: LocationRange;
 }
 
+/** A `?` placeholder in a prepared statement. The parser emits it as an origin node. */
+export type ParamMarker = { type: "origin"; value: "?"; loc?: LocationRange };
+
 export type ExpressionValue =
   | ColumnRef
   | Var
@@ -475,11 +535,18 @@ export type ExpressionValue =
   | Binary
   | Unary
   | Cast
-  | TableColumnAst;
+  | NestedQueryAst
+  | ExtractFunc
+  | Assign
+  | FulltextSearch
+  | ParamMarker;
+
+/** Expression used as a WHERE, ON, or join condition. The parser emits the same shapes in all three positions. */
+export type PredicateExpr = ExpressionValue;
 
 export type ExprList = {
   type: "expr_list";
-  value: (ExpressionValue | ConvertDataType | ExprList)[] | null;
+  value: (ExpressionValue | ConvertDataType | ExprList | Interval | ExtractFunc | Values)[] | null;
   loc?: LocationRange;
   parentheses?: boolean;
   separator?: string;
@@ -527,11 +594,71 @@ export type WindowExpr = {
   expr: NamedWindowExpr[];
 };
 
+/** A table in a hint argument, with the query block it is scoped to when written as `t@qb`. */
+export interface OptimizerHintTable {
+  table: string;
+  /** Query block name from a `t@qb` suffix. Absent when not written. */
+  queryBlock?: string;
+}
+
+/**
+ * A value in SET_VAR. Numbers that fit in a safe JavaScript integer are `number`. Larger integers
+ * stay exact in `large_number`. A decimal literal such as `0.5` is `decimal`. Quoted text is
+ * `string`, and a bare or backtick-quoted word is `identifier`.
+ */
+export type OptimizerHintValue =
+  | { type: "number"; value: number; scale?: "K" | "M" | "G" }
+  | { type: "large_number"; value: string; scale?: "K" | "M" | "G" }
+  | { type: "decimal"; value: string }
+  | { type: "string"; value: string }
+  | { type: "identifier"; value: string };
+
+/**
+ * One optimizer hint, keyed on the uppercase `name`. Narrowing on `name` gives the fields for that
+ * hint. Hints in a `/*+ ... *\/` comment keep their source order. A hint that is not in this union is
+ * not produced by the parser.
+ */
+export type OptimizerHint =
+  /** JOIN_PREFIX, JOIN_ORDER, JOIN_SUFFIX and the table-level hints (BKA, MERGE, etc.). */
+  | {
+      name: "JOIN_PREFIX" | "JOIN_ORDER" | "JOIN_SUFFIX" | "BKA" | "NO_BKA" | "BNL" | "NO_BNL" | "HASH_JOIN" | "NO_HASH_JOIN" | "MERGE" | "NO_MERGE" | "DERIVED_CONDITION_PUSHDOWN" | "NO_DERIVED_CONDITION_PUSHDOWN";
+      queryBlock?: string;
+      tables: OptimizerHintTable[];
+    }
+  /** Index hints: one table and its ordered index names. The list may be empty. */
+  | {
+      name: "INDEX" | "NO_INDEX" | "INDEX_MERGE" | "NO_INDEX_MERGE" | "MRR" | "NO_MRR" | "SKIP_SCAN" | "NO_SKIP_SCAN" | "JOIN_INDEX" | "NO_JOIN_INDEX" | "GROUP_INDEX" | "NO_GROUP_INDEX" | "ORDER_INDEX" | "NO_ORDER_INDEX" | "NO_ICP" | "NO_RANGE_OPTIMIZATION";
+      queryBlock?: string;
+      table: OptimizerHintTable;
+      indexes: string[];
+    }
+  /** JOIN_FIXED_ORDER. The parentheses may be empty. */
+  | { name: "JOIN_FIXED_ORDER"; queryBlock?: string }
+  /** SEMIJOIN or NO_SEMIJOIN. The list may be empty and each strategy is one keyword. */
+  | {
+      name: "SEMIJOIN" | "NO_SEMIJOIN";
+      queryBlock?: string;
+      strategies: ("FIRSTMATCH" | "LOOSESCAN" | "MATERIALIZATION" | "DUPSWEEDOUT")[];
+    }
+  /** SUBQUERY with one strategy keyword. */
+  | { name: "SUBQUERY"; queryBlock?: string; strategy: "INTOEXISTS" | "MATERIALIZATION" }
+  /** QB_NAME. The query block name is required. */
+  | { name: "QB_NAME"; queryBlock: string }
+  /** RESOURCE_GROUP. The group name is required. */
+  | { name: "RESOURCE_GROUP"; group: string }
+  /** MAX_EXECUTION_TIME in milliseconds. An integer no larger than 4294967295. */
+  | { name: "MAX_EXECUTION_TIME"; value: number }
+  /** SET_VAR. `variable` is the system variable name and `value` is its typed value. */
+  | { name: "SET_VAR"; variable: string; value: OptimizerHintValue };
 export interface Select {
   with: With[] | null;
   type: "select";
-  options: ("SQL_CALC_FOUND_ROWS" | "SQL_NO_CACHE" | "SQL_SMALL_RESULT" | "SQL_BIG_RESULT" | "SQL_BUFFER_RESULT")[] | null;
-  distinct: "DISTINCT" | null;
+  /** Uppercased query options and select modifiers between SELECT and the columns, in source order. */
+  options: ("SQL_CALC_FOUND_ROWS" | "SQL_NO_CACHE" | "SQL_SMALL_RESULT" | "SQL_BIG_RESULT" | "SQL_BUFFER_RESULT" | "HIGH_PRIORITY" | "STRAIGHT_JOIN")[] | null;
+  /** Set quantifier as written in uppercase. `ALL` and `DISTINCTROW` are emitted as their own values. */
+  distinct: "DISTINCT" | "DISTINCTROW" | "ALL" | null;
+  /** Structured hints from the `/*+ ... *\/` comment right after this SELECT. Each entry has a literal uppercase `name` and typed fields, not the raw comment text. Absent when there is none. */
+  optimizer_hints?: OptimizerHint[];
   columns: Column[];
   into: {
     keyword?: string;
@@ -540,9 +667,9 @@ export interface Select {
     position: 'column' | 'from' | 'end' | null;
   };
   from: From[] | TableExpr | LeftmostJoinGroup | null;
-  where: Binary | Unary | Function | FulltextSearch | ColumnRef | null;
+  where: PredicateExpr | FulltextSearch | null;
   groupby: { columns: ExpressionValue[] | null, modifiers: (OriginValue | null)[] } | null;
-  having: Binary | null;
+  having: ExpressionValue | null;
   orderby: OrderBy[] | null;
   limit: Limit | null;
   window: WindowExpr | null;
@@ -560,6 +687,8 @@ export interface Select {
 }
 export interface Insert_Replace {
   type: "replace" | "insert";
+  /** Hints from the `/*+ ... *\/` comment right after INSERT or REPLACE. Absent when there is none. */
+  optimizer_hints?: OptimizerHint[];
   table: From[] | From;
   columns: string[] | null;
   values?: {
@@ -568,8 +697,17 @@ export interface Insert_Replace {
   } | Select;
   set?: SetList[];
   partition: string[] | null;
-  /** Modifiers between the verb and the table. REPLACE allows only `low_priority`/`delayed` and `into`. INSERT allows the `ignore` forms too. */
-  prefix: "" | "ignore" | "into" | "ignore into" | "low_priority into" | "delayed into" | "low_priority" | "delayed";
+  /**
+   * Modifiers between the verb and the table, in the order priority, IGNORE, INTO, joined by a space.
+   * At most one priority keyword. The union covers all INSERT forms; REPLACE only emits the
+   * subset without `ignore` and `high_priority`.
+   */
+  prefix:
+    | ""
+    | "ignore" | "into" | "ignore into"
+    | "low_priority" | "low_priority ignore" | "low_priority into" | "low_priority ignore into"
+    | "delayed" | "delayed ignore" | "delayed into" | "delayed ignore into"
+    | "high_priority" | "high_priority ignore" | "high_priority into" | "high_priority ignore into";
   /** Always null for REPLACE. */
   on_duplicate_update: {
     keyword: "on duplicate key update",
@@ -582,32 +720,236 @@ export interface Insert_Replace {
 export interface Update {
   with: With[] | null;
   type: "update";
+  /** Lowercased modifiers: `["low_priority"]` for `UPDATE LOW_PRIORITY`, otherwise empty. */
+  priority?: "low_priority"[];
   /** Set when the statement is `UPDATE IGNORE`. */
   ignore?: "ignore" | null;
+  /** Hints from the `/*+ ... *\/` comment right after UPDATE. Absent when there is none. */
+  optimizer_hints?: OptimizerHint[];
   table: Array<From | Dual> | null;
   set: SetList[];
-  where: Binary | Unary | Function | FulltextSearch | null;
+  where: PredicateExpr | FulltextSearch | null;
   orderby: OrderBy[] | null;
   limit: Limit | null;
   loc?: LocationRange;
 }
-export interface Delete {
+/**
+ * A table reference in a DELETE `from` or `using` list. `dual` is left out because the parser
+ * rejects `DELETE ... FROM dual` (MySQL 8.4 also rejects it).
+ */
+export type DeleteTableRef = BaseFrom | Join | TableExpr | JoinGroup | OdbcOuterJoinGroup;
+
+/**
+ * Non-empty DELETE lists. Each is written as `T[] & { 0: T }` rather than a rest tuple, because
+ * the installed ts-auto-guard checks each position of `[T, ...T[]]` separately (it would reject a
+ * one-element list) and cannot generate a guard for a generic alias.
+ */
+export type DeleteTableRefList = DeleteTableRef[] & { 0: DeleteTableRef };
+export type DeleteTargetNameList = DeleteTargetName[] & { 0: DeleteTargetName };
+/**
+ * Exactly one entry, for DeleteSingleTable. Written with `length: 1` rather than a one-element
+ * tuple, because the generated guard for `[T]` checks index 0 but not the length.
+ */
+export type DeleteImplicitTargetList = DeleteImplicitTarget[] & { 0: DeleteImplicitTarget; length: 1 };
+/**
+ * The one table of a single-table DELETE without USING that has an alias or a PARTITION clause.
+ * A bare name (no alias, no partition) is a DeleteTargetName, so the two never overlap.
+ */
+export interface DeleteSingleFrom {
+  db: string | null;
+  table: string;
+  /** The alias, or null when only PARTITION is present. */
+  as: string | null;
+  /** Partition names in source order. Absent when there is no PARTITION clause; then `as` is set. */
+  partition?: string[];
+  /** Never present. Only the implicit target is marked with `addition: true`. */
+  addition?: never;
+  /** Never present. A single-table DELETE source is never a join. */
+  join?: never;
+  /** Never present. MySQL does not take index hints on a single-table DELETE. */
+  index_hints?: never;
+  /** Never present. A parenthesized single table is not a valid DELETE target. */
+  parentheses?: never;
+  loc?: LocationRange;
+}
+/** An aliased source, with an optional PARTITION clause. */
+export interface DeleteSingleFromAliased extends DeleteSingleFrom {
+  as: string;
+}
+/** An unaliased source with a PARTITION clause. */
+export interface DeleteSingleFromPartitioned extends DeleteSingleFrom {
+  as: null;
+  partition: string[];
+}
+/** The one source of a single-table DELETE with an alias or partition. */
+export type DeleteSingleFromList =
+  | (DeleteSingleFromAliased[] & { 0: DeleteSingleFromAliased; length: 1 })
+  | (DeleteSingleFromPartitioned[] & { 0: DeleteSingleFromPartitioned; length: 1 });
+/** The one plain table name after USING, as in `DELETE FROM t USING ...`. */
+export type DeleteUsingFromList = DeleteTargetName[] & { 0: DeleteTargetName; length: 1 };
+/** Exactly one row count for DELETE LIMIT. */
+export type DeleteLimitValueList = LimitValue[] & { 0: LimitValue; length: 1 };
+/** Two or more targets, for `DELETE FROM a, b USING ...`. One target with USING is a DeleteSingleTable. */
+export type DeleteTargetNamePairList = DeleteTargetName[] & { 0: DeleteTargetName; 1: DeleteTargetName };
+
+/** Lowercased DELETE modifiers in source order. MySQL 8.4 DELETE takes only LOW_PRIORITY and QUICK. */
+export type DeletePriority = "low_priority" | "quick";
+
+/**
+ * A name in a multi-table DELETE target list: `t`, `db.t` or an alias, with an optional `.*`
+ * suffix that is not kept. A target is a name, so it never has an alias, partition or join.
+ */
+export interface DeleteTargetName {
+  db: string | null;
+  table: string;
+  as: null;
+  /** Never present. Only the implicit single-table target is marked with `addition: true`. */
+  addition?: never;
+  /** Never present. A join belongs to `from`, not to a target name. */
+  join?: never;
+  /** Never present. A partition belongs to the source table, not to a target name. */
+  partition?: never;
+  /** Never present. Index hints are not allowed on a DELETE target. */
+  index_hints?: never;
+  /** Never present. A parenthesized target is not a valid DELETE target. */
+  parentheses?: never;
+  loc?: LocationRange;
+}
+
+/** The implicit target of a DELETE without a target list. It copies `from[0]` without partition. */
+export interface DeleteImplicitTarget {
+  db: string | null;
+  table: string;
+  as: string | null;
+  addition: true;
+}
+
+/** DELETE with one plain-named target, no target list before FROM, and no USING clause. */
+export interface DeleteSingleTableNoUsing {
   with: With[] | null;
   type: "delete";
-  /** Lowercased DML modifiers such as "low_priority", "quick" (MySQL 8.4 DELETE). */
-  priority?: string[];
+  priority?: DeletePriority[];
   /** Always null. The parser reads QUICK as a priority modifier, so it lands in `priority`. */
   quick?: null;
   ignore?: "ignore" | null;
-  table: (From & { addition?: boolean })[] | null;
-  from: Array<From | Dual>;
-  /** Tables listed after USING in a multi-table DELETE. */
-  using?: Array<From | Dual> | null;
-  where: Binary | Unary | Function | FulltextSearch | null;
+  /** Hints from the `/*+ ... *\/` comment right after DELETE. Absent when there is none. */
+  optimizer_hints?: OptimizerHint[];
+  /** The implicit target, which copies `from[0]` without partition. */
+  table: DeleteImplicitTargetList;
+  /** The table after FROM, a plain name with no alias or partition. */
+  from: DeleteUsingFromList;
+  /** Always null. Without USING, the table is the one after FROM. */
+  using: null;
+  where: PredicateExpr | FulltextSearch | null;
   orderby: OrderBy[] | null;
-  limit: Limit | null;
+  limit: DeleteLimit | null;
   loc?: LocationRange;
 }
+
+/** DELETE with one target, no USING clause, and an alias or PARTITION on the table after FROM. */
+export interface DeleteSingleTableAliased {
+  with: With[] | null;
+  type: "delete";
+  priority?: DeletePriority[];
+  quick?: null;
+  ignore?: "ignore" | null;
+  optimizer_hints?: OptimizerHint[];
+  /** The implicit target, which copies `from[0]` without partition. */
+  table: DeleteImplicitTargetList;
+  /** The table after FROM, with an alias, a PARTITION clause, or both. */
+  from: DeleteSingleFromList;
+  /** Always null. Without USING, the table is the one after FROM. */
+  using: null;
+  where: PredicateExpr | FulltextSearch | null;
+  orderby: OrderBy[] | null;
+  limit: DeleteLimit | null;
+  loc?: LocationRange;
+}
+
+/**
+ * DELETE with one target and a USING clause: `DELETE FROM t[.*] USING table_references [WHERE]`.
+ * `from[0]` is a plain table name with no alias or partition, and ORDER BY and LIMIT are null.
+ */
+export interface DeleteSingleTableUsing {
+  with: With[] | null;
+  type: "delete";
+  priority?: DeletePriority[];
+  quick?: null;
+  ignore?: "ignore" | null;
+  optimizer_hints?: OptimizerHint[];
+  table: DeleteImplicitTargetList;
+  from: DeleteUsingFromList;
+  /** Tables listed after USING. A parenthesized join after USING is a LeftmostJoinGroup. */
+  using: DeleteTableRefList | LeftmostJoinGroup;
+  where: PredicateExpr | FulltextSearch | null;
+  orderby: null;
+  limit: null;
+  loc?: LocationRange;
+}
+
+/** One target with no target list before FROM. `using` selects the form. */
+export type DeleteSingleTable = DeleteSingleTableNoUsing | DeleteSingleTableAliased | DeleteSingleTableUsing;
+
+/**
+ * DELETE LIMIT. MySQL allows only a bare row count, so `seperator` is always empty and `value`
+ * holds exactly one LimitValue.
+ */
+export interface DeleteLimit {
+  seperator: "";
+  value: DeleteLimitValueList;
+  loc?: LocationRange;
+}
+
+/**
+ * DELETE with a target list before FROM: `DELETE a[.*], b[.*] FROM table_references [WHERE]`.
+ * `table` lists the deleted names in source order. `from` is the join or table list. MySQL allows
+ * no DELETE-level USING, ORDER BY or LIMIT in this form.
+ */
+export interface DeleteTargets {
+  with: With[] | null;
+  type: "delete";
+  priority?: DeletePriority[];
+  quick?: null;
+  ignore?: "ignore" | null;
+  optimizer_hints?: OptimizerHint[];
+  table: DeleteTargetNameList;
+  /** The table or join list. A parenthesized leftmost group, such as `FROM (a JOIN b ON ...)`, is a LeftmostJoinGroup. */
+  from: DeleteTableRefList | LeftmostJoinGroup;
+  using: null;
+  where: PredicateExpr | FulltextSearch | null;
+  orderby: null;
+  limit: null;
+  loc?: LocationRange;
+}
+
+/**
+ * Multi-table DELETE with a USING clause and two or more targets:
+ * `DELETE FROM a[.*], b[.*] USING table_references [WHERE]`. The names before USING are the
+ * targets, so they are in `from`. `table` is null. One target with USING is a DeleteSingleTable.
+ */
+export interface DeleteFromTargets {
+  with: With[] | null;
+  type: "delete";
+  priority?: DeletePriority[];
+  quick?: null;
+  ignore?: "ignore" | null;
+  optimizer_hints?: OptimizerHint[];
+  table: null;
+  from: DeleteTargetNamePairList;
+  /** Tables listed after USING. A parenthesized join is a LeftmostJoinGroup. */
+  using: DeleteTableRefList | LeftmostJoinGroup;
+  where: PredicateExpr | FulltextSearch | null;
+  orderby: null;
+  limit: null;
+  loc?: LocationRange;
+}
+
+/**
+ * Any DELETE statement. Narrow on `table`: `table === null` is DeleteFromTargets, where the
+ * targets are in `from`. Otherwise `table` holds the targets, and `addition: true` on the
+ * first one selects DeleteSingleTable.
+ */
+export type Delete = DeleteSingleTable | DeleteTargets | DeleteFromTargets;
 
 export interface Alter {
   type: "alter";
@@ -658,10 +1000,37 @@ export type AlterExpr =
   | AlterLock
   | AlterTableOption
   | AlterTablespace
+  | AlterSetColumnDefault
+  | AlterDropColumnDefault
   | AlterAddColumnList
   | AlterKeysSwitch
   | AlterOrderBy
   | AlterForce;
+
+/** ALTER [COLUMN] col SET DEFAULT expr. The grammar accepts a bare literal or a parenthesized expression. */
+export type AlterSetColumnDefault = {
+  type: 'alter';
+  resource: 'column';
+  action: 'set default';
+  keyword: 'column';
+  column: ColumnRef;
+  default: ExpressionValue;
+};
+
+/** Alias for AlterSetColumnDefault so both parents' imports resolve. */
+export type AlterSetDefault = AlterSetColumnDefault;
+
+/** ALTER [COLUMN] col DROP DEFAULT */
+export type AlterDropColumnDefault = {
+  type: 'alter';
+  resource: 'column';
+  action: 'drop default';
+  keyword: 'column';
+  column: ColumnRef;
+};
+
+/** Alias for AlterDropColumnDefault so both parents' imports resolve. */
+export type AlterDropDefault = AlterDropColumnDefault;
 
 /** ALTER TABLE t ADD [COLUMN] (col_def, ...) */
 export type AlterAddColumnList = {
@@ -679,7 +1048,7 @@ export type AlterKeysSwitch = {
   action: 'disable' | 'enable';
 };
 
-/** ALTER TABLE t ORDER BY col, ... */
+/** ALTER TABLE t ORDER BY col [ASC | DESC], ... */
 export type AlterOrderBy = {
   type: 'alter';
   resource: 'order';
@@ -702,7 +1071,7 @@ export type AlterTablespace = {
   keyword: 'tablespace';
 };
 
-export type AlterColumnPosition = { keyword: string } | { keyword: string; expr: ColumnRef };
+export type AlterColumnPosition = { keyword: string; expr?: undefined } | { keyword: string; expr: ColumnRef };
 
 export type AlterAddColumn = {
   type: 'alter';
@@ -776,25 +1145,6 @@ export type AlterColumnVisibility = {
   visibility: 'VISIBLE' | 'INVISIBLE';
 };
 
-/** ALTER TABLE t ALTER [COLUMN] c SET DEFAULT expr */
-export type AlterSetColumnDefault = {
-  type: 'alter';
-  resource: 'column';
-  action: 'set default';
-  keyword: 'column';
-  column: ColumnRef;
-  default: ExpressionValue;
-};
-
-/** ALTER TABLE t ALTER [COLUMN] c DROP DEFAULT */
-export type AlterDropColumnDefault = {
-  type: 'alter';
-  resource: 'column';
-  action: 'drop default';
-  keyword: 'column';
-  column: ColumnRef;
-};
-
 export type AlterRenameColumn = {
   type: 'alter';
   resource: 'column';
@@ -810,7 +1160,7 @@ export type AlterAddIndex = {
   resource: 'index';
   action: 'add';
   keyword: "index" | "key" | "fulltext" | "spatial" | "fulltext key" | "spatial key" | "fulltext index" | "spatial index";
-  index: string;
+  index?: string | null;
   definition: IndexKeyPart[];
   index_type?: IndexType | null;
   index_options: (IndexOption | FulltextSpatialIndexOption)[] | null;
@@ -1053,6 +1403,7 @@ export type AlterConvertCharset = {
   action: 'convert';
   resource: 'charset';
   keyword: 'charset';
+  symbol?: undefined;
   charset: string;
   collate?: string;
 };
@@ -1241,6 +1592,7 @@ export type IndexType = {
 
 export type IndexOption = {
   type: "key_block_size";
+  keyword?: undefined;
   symbol?: "=" | null;
   expr: NumberValue;
 } | {
@@ -1248,6 +1600,7 @@ export type IndexOption = {
   type: "btree" | "hash";
 } | {
   type: "visible" | "invisible";
+  keyword?: undefined;
   expr: string;
 } | KeywordComment;
 
@@ -1381,7 +1734,7 @@ export interface CreateDatabase {
   type: "create";
   keyword: "database";
   if_not_exists?: "IF NOT EXISTS" | null;
-  database?: string | { schema: DefaultValue[] };
+  database?: string | { schema: NamePart[] };
   create_definitions?: DatabaseOption[] | null;
   loc?: LocationRange;
 }
@@ -1390,7 +1743,7 @@ export interface CreateSchema {
   type: "create";
   keyword: "schema";
   if_not_exists?: "IF NOT EXISTS" | null;
-  schema?: { schema: DefaultValue[] };
+  schema?: { schema: NamePart[] };
   create_definitions?: DatabaseOption[] | null;
   loc?: LocationRange;
 }
@@ -1404,7 +1757,7 @@ export interface CreateIndex {
   } | null;
   index: string;
   on_kw?: "on" | null;
-  table?: { db: string | null; table: string }[] | { db: string | null, table: string };
+  table?: { db: string | null; table: string };
   index_columns?: IndexKeyPart[] | null;
   index_type?: "unique" | "fulltext" | "spatial" | null;
   index_options?: (IndexOption | FulltextSpatialIndexOption)[] | null;
@@ -1597,9 +1950,10 @@ export type TableCharsetValue =
 export interface DropTable {
   type: "drop";
   keyword: "table";
-  name: From[];
+  name: (From | Var)[];
   prefix: 'if exists' | null;
   temporary?: "temporary" | null;
+  suffix?: { type: 'origin'; value: 'restrict' | 'cascade' }[];
   loc?: LocationRange;
 }
 
@@ -1828,7 +2182,8 @@ export interface Desc {
 export interface Explain {
   type: "explain";
   expr: Select | Update | Delete | Insert_Replace;
-  format?: string;
+  /** Present only when FORMAT= was given. Absent on plain EXPLAIN. */
+  format?: "JSON" | "TREE" | "TRADITIONAL";
   loc?: LocationRange;
 }
 
@@ -1842,6 +2197,7 @@ export interface SetAssign {
   type: "assign";
   left: {
     type: "var";
+    /** The name as source text. A digit-led name such as `01` in `@01` stays the string "01". */
     name: string;
     members: string[];
     prefix: string | null;
@@ -1863,6 +2219,23 @@ export interface SetNames {
   keyword: "names";
   charset: string;
   collate: string | null;
+  loc?: LocationRange;
+}
+
+/** `SET CHARSET name` or `SET CHARACTER SET name`. The keyword is always the lowercase literal "charset". */
+export interface SetCharset {
+  type: "set";
+  keyword: "charset";
+  charset: string;
+  loc?: LocationRange;
+}
+
+/** `SET [GLOBAL | SESSION] TRANSACTION mode [, mode]`. Modes are lowercase origin values such as "isolation level read committed". */
+export interface SetTransaction {
+  type: "set";
+  keyword: "transaction";
+  scope: "GLOBAL" | "SESSION" | null;
+  modes: OriginValue[];
   loc?: LocationRange;
 }
 
@@ -1909,6 +2282,8 @@ export interface Unlock {
 export interface GrantUser {
   name: StringValue | { type: "origin"; value: "current_user" | "current_user()" };
   host: StringValue | null;
+  object_type?: undefined;
+  priv_level?: undefined;
 }
 
 export interface Grant {
@@ -2011,6 +2386,8 @@ export type AST =
   | Call
   | SetStatement
   | SetNames
+  | SetCharset
+  | SetTransaction
   | SetPassword
   | Lock
   | Unlock

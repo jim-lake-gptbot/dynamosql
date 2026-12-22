@@ -85,3 +85,13 @@ test('IGNORE must sit directly after UPDATE and must have a table and SET', () =
   assertRejected('UPDATE IGNORE t');
   assertRejected('UPDATE IGNORE');
 });
+
+test('UPDATE LOW_PRIORITY records the modifier in priority', () => {
+  const ast = parser.astify('UPDATE LOW_PRIORITY IGNORE t SET a = 1');
+  assertType(isUpdate, ast);
+  assert.deepStrictEqual(ast.priority, ['low_priority']);
+  assert.strictEqual(ast.ignore, 'ignore');
+  const plain = parser.astify('UPDATE t SET a = 1');
+  assertType(isUpdate, plain);
+  assert.deepStrictEqual(plain.priority, []);
+});

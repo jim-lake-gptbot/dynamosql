@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "select-where-not",
+  "original": "SELECT a FROM t WHERE NOT `a` Not regexp binary '[0-9]+'",
+  "sql": "SELECT a WHERE NOT`a`Not regexp binary''",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.where.expr.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.where.expr.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.where.expr.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.where.expr.operator"
+    }
+  ]
+}

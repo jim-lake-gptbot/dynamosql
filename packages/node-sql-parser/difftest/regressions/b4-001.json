@@ -1,0 +1,6 @@
+{
+  "sql": "REPLACE t VALUES (1)",
+  "messages": [
+    "guard-violation: \"REPLACE t VALUES (1)\""
+  ]
+}

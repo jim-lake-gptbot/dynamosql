@@ -16,7 +16,6 @@ import type {
   Delete,
   From,
   SetList,
-  BaseFrom,
   ColumnRef,
   Column,
   ExpressionValue,
@@ -31,7 +30,7 @@ interface TableMapEntry {
 
 type TableMap = Record<string, From>;
 
-type DbMap = Record<string, Record<string, BaseFrom>>;
+type DbMap = Record<string, Record<string, From>>;
 
 type ResultMap = Record<string, number>;
 

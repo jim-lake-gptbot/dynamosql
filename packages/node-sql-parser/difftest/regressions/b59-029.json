@@ -1,0 +1,36 @@
+{
+  "seed": 20260424,
+  "context": "utc",
+  "original": "SELECT Utc_tiMEsTaMp",
+  "sql": "SELECT Utc_tiMEsTaMp",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.columns.0.expr: keys [type,name,args,over] vs [type,name,over]"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.columns.0.expr: keys [type,name,args,over] vs [type,name,over]"
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.ast.columns.0.expr: keys [type,name,over] vs [type,name,args,over]"
+    },
+    {
+      "kind": "fast-astify-value",
+      "detail": "ast.columns.0.expr: keys [type,name,over] vs [type,name,args,over]"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.columns.0.expr: keys [type,name,args,over] vs [type,name,over]"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.columns.0.expr: keys [type,name,args,over] vs [type,name,over]"
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.ast.columns.0.expr: keys [type,name,args,over] vs [type,name,over]"
+    }
+  ]
+}

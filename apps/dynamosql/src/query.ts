@@ -440,7 +440,9 @@ export class Query extends EventEmitter {
     if (session.getTransaction()?.readOnly) {
       const writeList =
         ast.type === 'delete'
-          ? ast.from
+          ? Array.isArray(ast.from)
+            ? ast.from
+            : []
           : ast.type === 'update'
             ? (ast.table ?? [])
             : ast.type === 'insert' || ast.type === 'replace'
@@ -449,6 +451,7 @@ export class Query extends EventEmitter {
       const violates =
         ast.type === 'create' ||
         ast.type === 'drop' ||
+        (ast.type === 'delete' && !Array.isArray(ast.from)) ||
         writeList.some(
           (from) =>
             isBaseFrom(from) &&

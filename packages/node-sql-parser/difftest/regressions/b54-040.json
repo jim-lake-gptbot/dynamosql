@@ -1,0 +1,24 @@
+{
+  "seed": 20260424,
+  "context": "col-tail",
+  "original": "CREATE Table db.t (id INT DEFAULT (1.5)) SELECT id FROM (SELECT id FROM ta) s",
+  "sql": "CREATE Table b(d INT DEFAULT(5))SELECT d FROM(SELECT d)s",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.query_expr.from.0.expr.columnList(keys)"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.query_expr.from.0.expr.columnList(keys)"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.query_expr.from.0.expr.columnList(keys)"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.query_expr.from.0.expr.columnList(keys)"
+    }
+  ]
+}

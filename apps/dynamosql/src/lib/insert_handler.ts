@@ -311,7 +311,9 @@ async function _runInsert(
           }
           return insert_columns[pos] ?? null;
         }
-        if (!ref.table || ref.table.toLowerCase() !== alias_name) {
+        const refTable =
+          typeof ref.table === 'object' ? ref.table.value : ref.table;
+        if (!refTable || refTable.toLowerCase() !== alias_name) {
           return null;
         }
         const pos = alias_lc.indexOf(name);

@@ -1,0 +1,28 @@
+{
+  "seed": 20260416,
+  "context": "order-by",
+  "original": "select\tA FROM  t\norder by INTERVAL9z",
+  "sql": "select\tA\norder by INTERVAL9z",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.columnList(keys)"
+    }
+  ]
+}

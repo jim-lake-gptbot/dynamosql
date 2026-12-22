@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "group-by",
+  "original": "SELECT a FROM t GROUP BY name regexp binary '^a'",
+  "sql": "SELECT a GROUP BY e regexp binary''",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.groupby.columns.0.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.groupby.columns.0.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.groupby.columns.0.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.groupby.columns.0.operator"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "seed": 20260424,
+  "context": "char-using",
+  "original": "SELECT cHAr(2, a USING utf8mb4)",
+  "sql": "SELECT cHAr(2,a USING f)",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"CHAR\" vs \"cHAr\""
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.columns.0.expr.name.name.0.value: \"CHAR\" vs \"cHAr\""
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"cHAr\" vs \"CHAR\""
+    },
+    {
+      "kind": "fast-astify-value",
+      "detail": "ast.columns.0.expr.name.name.0.value: \"cHAr\" vs \"CHAR\""
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"CHAR\" vs \"cHAr\""
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"CHAR\" vs \"cHAr\""
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.ast.columns.0.expr.name.name.0.value: \"CHAR\" vs \"cHAr\""
+    }
+  ]
+}

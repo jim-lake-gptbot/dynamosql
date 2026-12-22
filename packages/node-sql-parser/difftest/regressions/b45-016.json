@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "order-by",
+  "original": "SELECT a FROM t ORDER BY `a` Regexp '' = AI Not regexp binary 'x' 'y' 'z' OR t.a MEMBER OF (JSON_ARRAY(1, 2)), a",
+  "sql": "SELECT a ORDER BY`a`Regexp''=I regexp binary''''''OR t MEMBER OF(JSON_ARRAY()),a",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.orderby.0.expr.left.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.orderby.0.expr.left.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.orderby.0.expr.left.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.orderby.0.expr.left.operator"
+    }
+  ]
+}

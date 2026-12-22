@@ -166,11 +166,10 @@ describe('insert', () => {
       expect(backSQL).to.be.equal('INSERT INTO `account` PARTITION(`date`, `id`) SET `id` = 234, `name` = "my-name" ON DUPLICATE KEY UPDATE `id` = 123, `name` = "test"')
     })
 
-    it('should support parse insert partition expr', () => {
+    it('should reject insert partition expr in MySQL', () => {
+      // MySQL 8.4 reports error 1064 for PARTITION (col = value) in INSERT.
       const sql = 'INSERT into account partition(date = 20191218, id = 2) (id, name) values(123, "test"), (124, "test2")'
-      const ast = parser.astify(sql)
-      const backSQL = parser.sqlify(ast)
-      expect(backSQL).to.be.equal('INSERT INTO `account` PARTITION(`date` = 20191218, `id` = 2) (id, name) VALUES (123,"test"), (124,"test2")')
+      expect(() => parser.astify(sql)).to.throw()
     })
 
     it('should support parse insert partition for hive', () => {

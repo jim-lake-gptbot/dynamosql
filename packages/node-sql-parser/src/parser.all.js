@@ -5,6 +5,7 @@ import db2 from '../pegjs/db2.pegjs'
 import flinksql from '../pegjs/flinksql.pegjs'
 import hive from '../pegjs/hive.pegjs'
 import mysql from '../pegjs/mysql.pegjs'
+import wrapMysql from './mysql-fast.ts'
 import mariadb from '../pegjs/mariadb.pegjs'
 import noql from '../pegjs/noql.pegjs'
 import postgresql from '../pegjs/postgresql.pegjs'
@@ -20,7 +21,7 @@ export default {
   db2         : db2.parse,
   flinksql    : flinksql.parse,
   hive        : hive.parse,
-  mysql       : mysql.parse,
+  mysql       : wrapMysql(mysql.parse),
   mariadb     : mariadb.parse,
   noql        : noql.parse,
   postgresql  : postgresql.parse,

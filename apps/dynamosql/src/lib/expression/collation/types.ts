@@ -9,6 +9,7 @@ import type {
   ExtractFunc,
   FulltextSearch,
   Interval,
+  Values,
 } from 'node-sql-parser/build/mysql';
 
 export enum COERCIBILITY {
@@ -29,6 +30,7 @@ export type ExprArgument =
   | ExtractFunc
   | FulltextSearch
   | Interval
+  | Values
   | undefined;
 
 export type ExprResult = [COLLATIONS, COERCIBILITY];

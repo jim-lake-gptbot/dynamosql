@@ -42,6 +42,14 @@ function readSqlFile(filename: string): string[] {
   return statements;
 }
 
+test('alter-column-keyword-prefix.sql statements', () => {
+  const statements = readSqlFile('alter-column-keyword-prefix.sql');
+  for (const sql of statements) {
+    const ast = astify(sql);
+    assertType(isAlter, ast, `isAlter: ${sql}`);
+  }
+});
+
 test('alter.sql statements', () => {
   const statements = readSqlFile('alter.sql');
   for (const sql of statements) {
@@ -135,6 +143,19 @@ test('rollback.sql statements', () => {
   }
 });
 
+test('dml-priority-and-where.sql statements', () => {
+  const statements = readSqlFile('dml-priority-and-where.sql');
+  for (const sql of statements) {
+    const ast = astify(sql);
+    const word = sql.split(' ')[0];
+    if (word === 'SELECT') assertType(isSelect, ast, `isSelect: ${sql}`);
+    else if (word === 'UPDATE') assertType(isUpdate, ast, `isUpdate: ${sql}`);
+    else if (word === 'DELETE') assertType(isDelete, ast, `isDelete: ${sql}`);
+    else if (word === 'SET') assertType(isSetStatement, ast, `isSetStatement: ${sql}`);
+    else assertType(isInsert_Replace, ast, `isInsert_Replace: ${sql}`);
+  }
+});
+
 test('drop.sql statements', () => {
   const statements = readSqlFile('drop.sql');
   for (const sql of statements) {
@@ -175,6 +196,25 @@ test('join-operators.sql statements', () => {
   }
 });
 
+test('limit-max-value.sql statements', () => {
+  const statements = readSqlFile('limit-max-value.sql');
+  for (const sql of statements) {
+    const ast = astify(sql);
+    assertType(isSelect, ast, `isSelect: ${sql}`);
+  }
+});
+
+test('limit-placeholder-and-where-column.sql statements', () => {
+  const statements = readSqlFile('limit-placeholder-and-where-column.sql');
+  for (const sql of statements) {
+    const ast = astify(sql);
+    const word = sql.split(' ')[0];
+    if (word === 'SELECT') assertType(isSelect, ast, `isSelect: ${sql}`);
+    else if (word === 'UPDATE') assertType(isUpdate, ast, `isUpdate: ${sql}`);
+    else assertType(isDelete, ast, `isDelete: ${sql}`);
+  }
+});
+
 test('load.sql statements', () => {
   const statements = readSqlFile('load.sql');
   for (const sql of statements) {
@@ -207,6 +247,34 @@ test('natural-join.sql statements', () => {
   }
 });
 
+test('optimizer-hints.sql statements', () => {
+  const statements = readSqlFile('optimizer-hints.sql');
+  for (const sql of statements) {
+    const ast = astify(sql);
+    // Skip a leading comment (a hint placed before the verb is ignored), then read the verb.
+    const verb = sql.replace(/^\s*\/\*[\s\S]*?\*\/\s*/, '').split(/\s/)[0].toUpperCase();
+    if (verb === 'SELECT') assertType(isSelect, ast, `isSelect: ${sql}`);
+    else if (verb === 'UPDATE') assertType(isUpdate, ast, `isUpdate: ${sql}`);
+    else if (verb === 'DELETE') assertType(isDelete, ast, `isDelete: ${sql}`);
+    else if (verb === 'EXPLAIN') assertType(isExplain, ast, `isExplain: ${sql}`);
+    else if (verb === 'WITH') assertType(isSelect, ast, `isSelect: ${sql}`);
+    else assertType(isInsert_Replace, ast, `isInsert_Replace: ${sql}`);
+  }
+});
+
+test('quoted-names-and-numeric-vars.sql statements', () => {
+  const statements = readSqlFile('quoted-names-and-numeric-vars.sql');
+  for (const sql of statements) {
+    const ast = astify(sql);
+    const word = sql.split(' ')[0];
+    if (word === 'SELECT') assertType(isSelect, ast, `isSelect: ${sql}`);
+    else if (word === 'UPDATE') assertType(isUpdate, ast, `isUpdate: ${sql}`);
+    else if (word === 'SET') assertType(isSetStatement, ast, `isSetStatement: ${sql}`);
+    else if (word === 'CREATE') assertType(isCreate, ast, `isCreate: ${sql}`);
+    else assertType(isInsert_Replace, ast, `isInsert_Replace: ${sql}`);
+  }
+});
+
 test('rename.sql statements', () => {
   const statements = readSqlFile('rename.sql');
   for (const sql of statements) {
@@ -228,6 +296,15 @@ test('select.sql statements', () => {
   for (const sql of statements) {
     const ast = astify(sql);
     assertType(isSelect, ast, `isSelect: ${sql}`);
+  }
+});
+
+test('select-options-insert-priority.sql statements', () => {
+  const statements = readSqlFile('select-options-insert-priority.sql');
+  for (const sql of statements) {
+    const ast = astify(sql);
+    if (sql.startsWith('SELECT')) assertType(isSelect, ast, `isSelect: ${sql}`);
+    else assertType(isInsert_Replace, ast, `isInsert_Replace: ${sql}`);
   }
 });
 
@@ -328,5 +405,16 @@ test('use.sql statements', () => {
   for (const sql of statements) {
     const ast = astify(sql);
     assertType(isUse, ast, `isUse: ${sql}`);
+  }
+});
+
+test('version-comments.sql statements', () => {
+  const statements = readSqlFile('version-comments.sql');
+  for (const sql of statements) {
+    const ast = astify(sql);
+    const verb = sql.trim().split(/\s/)[0].toUpperCase();
+    if (verb === 'SELECT') assertType(isSelect, ast, `isSelect: ${sql}`);
+    else if (verb === 'CREATE') assertType(isCreate, ast, `isCreate: ${sql}`);
+    else assert.fail(`unexpected verb in ${sql}`);
   }
 });

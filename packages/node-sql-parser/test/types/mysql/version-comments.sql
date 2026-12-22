@@ -1,0 +1,13 @@
+SELECT /*!80000 1 */;
+SELECT 1 /*!80000 + 1 */;
+SELECT /*!80412 1 */ 2;
+SELECT /*!800001 1 */ 2;
+SELECT /*!800001*/;
+SELECT /*!SQL_NO_CACHE*/ 1 FROM vc_t;
+SELECT /*!80000SQL_NO_CACHE */ 1 FROM vc_t;
+SELECT /*!80000 1 /* c */ + 1 */;
+SELECT /*!80000 /*+ x */ 1 */;
+SELECT /*!50000 1 */ /*!90000 + 100 */;
+SELECT 'x/*!80000 1 */';
+SELECT a FROM vc_t /*!80000 WHERE a = 1 */;
+CREATE TABLE /*!32312 IF NOT EXISTS*/ vc_t (a INT);

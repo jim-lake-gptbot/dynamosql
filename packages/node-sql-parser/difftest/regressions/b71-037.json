@@ -1,0 +1,5 @@
+{
+  "sql": "select current_timestamp(6), current_date as a from t",
+  "kind": "parse-default",
+  "detail": "candidate public result differs from baseline"
+}

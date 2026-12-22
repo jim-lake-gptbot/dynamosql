@@ -97,7 +97,9 @@ export function defaultExprSql(expr: ExpressionValue): string {
   return g_parser.exprToSQL(
     'type' in expr && expr.type === 'binary_expr'
       ? expr
-      : { ...expr, parentheses: false }
+      : 'type' in expr && expr.type === 'assign'
+        ? { ...expr, parentheses: undefined }
+        : { ...expr, parentheses: false }
   );
 }
 

@@ -1,0 +1,65 @@
+{
+  "b1": {
+    "cases": 276,
+    "shapes": {
+      "table:backticks_quote_string": 177,
+      "db:backticks_quote_string": 106,
+      "0:select": 27,
+      "expr:double_quote_string": 9
+    },
+    "examples": {
+      "table:backticks_quote_string": "SELECT `a`.b",
+      "db:backticks_quote_string": "SELECT `a`.`b`.`c`",
+      "0:select": "SELECT a;",
+      "expr:double_quote_string": "SELECT \"q\", `a`.from.`a` x"
+    }
+  },
+  "b2": {
+    "cases": 35,
+    "shapes": {
+      "0:select": 6,
+      "where:number": 8,
+      "having:expr_list": 1,
+      "having:unary_expr": 4,
+      "(unclassified)": 7,
+      "where:expr_list": 1,
+      "value:single_quote_string": 1,
+      "expr:single_quote_string": 1,
+      "where:case": 1,
+      "having:bool": 3,
+      "having:column_ref": 1,
+      "having:function": 1
+    },
+    "examples": {
+      "0:select": "SELECT CASE WHEN a THEN 1 END;",
+      "where:number": "SELECT CAST(a AS CHAR) FROM t AS x WHERE 1",
+      "having:expr_list": "SELECT a FROM t HAVING a > 1, b < 2",
+      "having:unary_expr": "SELECT a FROM t HAVING NOT a",
+      "(unclassified)": "SELECT a FROM t LIMIT 1e3",
+      "where:expr_list": "SELECT a FROM t WHERE a = 1, b = 2",
+      "value:single_quote_string": "SELECT id, IF(1, EXTRACT(HOUR FROM dt), 'other') AS pick FROM fn_extract.probe ORDER BY id",
+      "expr:single_quote_string": "SELECT id, d - INTERVAL n DAY AS a, d - INTERVAL '1:30' MINUTE_SECOND AS b, d - INTERVAL 1.5 SECOND AS c FROM dt ORDER BY id",
+      "where:case": "SELECT id FROM js WHERE CASE WHEN doc IS NULL THEN 0 ELSE doc = alt END ORDER BY id",
+      "having:bool": "SELECT c, COUNT(*) AS cnt FROM having_mem.t GROUP BY c HAVING TRUE ORDER BY c",
+      "having:column_ref": "SELECT id FROM having_mem_err.s HAVING label ORDER BY id",
+      "having:function": "SELECT id FROM sub_mem.t HAVING EXISTS (SELECT 1 FROM sub_mem.u WHERE c = 5) ORDER BY id"
+    }
+  },
+  "slice1": {
+    "cases": 31,
+    "shapes": {
+      "0:select": 20,
+      "value:single_quote_string": 3,
+      "where:number": 4,
+      "expr:single_quote_string": 4,
+      "right:single_quote_string": 1
+    },
+    "examples": {
+      "0:select": "SELECT 007 y,\n007;",
+      "value:single_quote_string": "SELECT\nConcat(true, 'hi') / -0.0 XOR +.5,\t-0.0 zz;",
+      "where:number": "SELECT\n(col) WHERE 1",
+      "expr:single_quote_string": "SELECT\tNOT NOT 'a''b',\r\n'a' AS alias_1;",
+      "right:single_quote_string": "SELECT 0.0000001 name,\t-(NOT -0) < 'a''b' name;"
+    }
+  }
+}

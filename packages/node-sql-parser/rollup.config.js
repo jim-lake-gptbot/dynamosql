@@ -10,6 +10,9 @@ const { DIALECTS, GRAMMAR_DIR, renderGrammar } = require('./scripts/grammar')
 const root = __dirname
 const srcGlobs = [path.join(root, 'src/**'), path.join(root, 'index.js')]
 const UMD_NAME = 'NodeSQLParser'
+// Set by rollup.mysql-peggy.config.js. When '1', the MySQL bundle binds Peggy directly and
+// leaves out the fast-parser wrapper.
+const PEGGY_ONLY = process.env.NODE_SQL_PARSER_PEGGY_ONLY === '1'
 
 // Expands `@import 'fragment.pegjs';` lines so peggy receives one complete grammar.
 // Must run before rollup-plugin-peggy, which compiles the transformed source.
@@ -53,6 +56,14 @@ const parserVariant = (dialect) => {
     load(id) {
       if (id !== virtualId) return null
       const grammarFile = path.join(GRAMMAR_DIR, `${dialect}.pegjs`)
+      if (dialect === 'mysql' && !PEGGY_ONLY) {
+        const wrapperFile = path.join(root, 'src', 'mysql-fast.ts')
+        return [
+          `import grammar from ${JSON.stringify(grammarFile)}`,
+          `import wrapMysql from ${JSON.stringify(wrapperFile)}`,
+          `export default { mysql: wrapMysql(grammar.parse) }`,
+        ].join('\n')
+      }
       return [
         `import grammar from ${JSON.stringify(grammarFile)}`,
         `export default { ${dialect}: grammar.parse }`,
@@ -64,7 +75,7 @@ const parserVariant = (dialect) => {
 const isExternal = (id) => Object.keys(pkg.dependencies || {})
   .some(dep => id === dep || id.startsWith(`${dep}/`))
 
-const createPlugins = (dialect) => [
+const createPlugins = (dialect, target) => [
   replace({
     preventAssignment: true,
     include: srcGlobs,
@@ -73,11 +84,11 @@ const createPlugins = (dialect) => [
   ...(dialect ? [parserVariant(dialect)] : []),
   pegjsImports(),
   cachedPeggy(),
-  nodeResolve({ extensions: ['.js'] }),
+  nodeResolve({ extensions: ['.js', '.ts'] }),
   commonjs(),
   esbuild({
     include: srcGlobs,
-    target: 'es2017',
+    target,
   }),
 ]
 
@@ -85,7 +96,7 @@ const createPlugins = (dialect) => [
 const nodeConfig = (name, dialect) => ({
   input: 'index.js',
   external: isExternal,
-  plugins: createPlugins(dialect),
+  plugins: createPlugins(dialect, 'node24'),
   output: [
     { file: `build/${name}.js`, format: 'cjs', exports: 'named', sourcemap: true },
     { file: `build/${name}.mjs`, format: 'es', sourcemap: true },
@@ -95,7 +106,7 @@ const nodeConfig = (name, dialect) => ({
 // Browser bundles: UMD with dependencies inlined, exposed as a global.
 const umdConfig = (name, dialect) => ({
   input: 'index.js',
-  plugins: createPlugins(dialect),
+  plugins: createPlugins(dialect, 'es2017'),
   output: {
     file: `umd/${name}.umd.js`,
     format: 'umd',

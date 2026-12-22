@@ -1,0 +1,9 @@
+{
+  "sql": "SELECT a.id FROM a CROSS JOIN (SELECT id FROM b) x",
+  "messages": [
+    "parse-mismatch at $.ast.from.1.expr(keys): \"SELECT a.id FROM a CROSS JOIN (SELECT id FROM b) x\"",
+    "astify-mismatch at $.from.1.expr(keys): \"SELECT a.id FROM a CROSS JOIN (SELECT id FROM b) x\"",
+    "sequence-first-differs: \"SELECT a.id FROM a CROSS JOIN (SELECT id FROM b) x\"",
+    "reparse-after-mutation at $.ast.from.1.expr(keys): \"SELECT a.id FROM a CROSS JOIN (SELECT id FROM b) x\""
+  ]
+}

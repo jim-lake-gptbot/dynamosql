@@ -425,8 +425,6 @@ describe('select', () => {
       const ast = parser.astify('SELECT * FROM (SELECT id FROM t1) someAlias');
       expect(ast.from).to.eql([{
         expr: {
-          tableList: ['select::null::t1'],
-          columnList: ['select::null::(.*)', 'select::null::id'],
           ast: {
               with: null,
               type: 'select',
@@ -492,8 +490,6 @@ describe('select', () => {
           { db: null, table: 't1', as: null },
           {
             expr: {
-              tableList: ["select::null::t2"],
-              columnList: ["select::null::(.*)", "select::null::id",  "select::null::col1"],
               ast: {
                 with: null,
                 type: 'select',
@@ -661,8 +657,6 @@ describe('select', () => {
           type: 'unary_expr',
           operator: operator.toUpperCase(),
           expr: {
-            tableList: [],
-            columnList: ["select::null::(.*)"],
             ast: {
               with: null,
               type: 'select',

@@ -1,7 +1,7 @@
 import { tablesToSQL } from './tables'
 import { exprToSQL } from './expr'
 import { columnRefToSQL } from './column'
-import { identifierToSql, commonOptionConnector, hasVal, toUpper, returningToSQL, literalToSQL } from './util'
+import { identifierToSql, commonOptionConnector, hasVal, toUpper, returningToSQL, literalToSQL, optimizerHintsToSQL } from './util'
 import { unionToSQL } from './union'
 import { setToSQL } from './update'
 
@@ -75,12 +75,13 @@ function insertToSQL(stmt) {
     values,
     where,
     on_duplicate_update: onDuplicateUpdate,
+    optimizer_hints: optimizerHints,
     partition,
     returning,
     set,
   } = stmt
   const { keyword, set: duplicateSet, row_alias: rowAlias } = onDuplicateUpdate || {}
-  const clauses = [toUpper(type), orExpr.map(literalToSQL).join(' '), toUpper(prefix), tablesToSQL(table), partitionToSQL(partition)]
+  const clauses = [toUpper(type), optimizerHintsToSQL(optimizerHints), orExpr.map(literalToSQL).join(' '), toUpper(prefix), tablesToSQL(table), partitionToSQL(partition)]
   if (Array.isArray(columns)) clauses.push(`(${columns.map(literalToSQL).join(', ')})`)
   clauses.push(commonOptionConnector(values && values.type === 'values' ? 'VALUES' : '', valuesToSQL, values))
   clauses.push(commonOptionConnector('ON CONFLICT', conflictToSQL, conflict))

@@ -1,0 +1,36 @@
+{
+  "seed": 20260416,
+  "context": "projection",
+  "original": "SELECT\nFALSE$",
+  "sql": "SELECT\nFALSE$",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.columns.0.expr(keys)"
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "fast-astify-value",
+      "detail": "ast.columns.0.expr(keys)"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.columnList(keys)"
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.columnList(keys)"
+    }
+  ]
+}

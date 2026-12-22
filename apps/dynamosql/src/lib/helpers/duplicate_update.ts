@@ -81,7 +81,10 @@ function rewriteList(node: ExprList, resolve: ColumnResolver): ExprList {
     if (!('type' in item)) {
       return rewriteValue(item, resolve);
     }
-    if (item.type === 'datatype') {
+    if (item.type === 'datatype' ||
+      item.type === 'values' ||
+      item.type === 'interval'
+    ) {
       return item;
     }
     if (item.type === 'expr_list') {

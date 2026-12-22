@@ -2,7 +2,7 @@ import { tablesToSQL } from './tables'
 import { exprToSQL, orderOrPartitionByToSQL } from './expr'
 import { columnRefToSQL } from './column'
 import { limitToSQL } from './limit'
-import { hasVal, commonOptionConnector, returningToSQL, toUpper } from './util'
+import { hasVal, commonOptionConnector, optimizerHintsToSQL, returningToSQL, toUpper } from './util'
 import { withToSQL } from './with'
 
 /**
@@ -32,10 +32,11 @@ function setToSQL(sets) {
 }
 
 function updateToSQL(stmt) {
-  const { from, table, set, where, orderby, with: withInfo, limit, returning, ignore, priority } = stmt
+  const { from, table, set, where, orderby, with: withInfo, limit, returning, ignore, priority, optimizer_hints: optimizerHints } = stmt
   const clauses = [
     withToSQL(withInfo),
     'UPDATE',
+    optimizerHintsToSQL(optimizerHints),
     ...(priority || []).map(toUpper),
     ignore ? 'IGNORE' : '',
     tablesToSQL(table),

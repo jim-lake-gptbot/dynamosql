@@ -475,13 +475,14 @@ describe('Command SQL', () => {
   })
 
   describe('go', () => {
-    it(`should support go`, () => {
-      expect(getParsedSql('use abc go')).to.equal('USE `abc` GO');
-      expect(getParsedSql('use abc; select * from abc go update abc set id = 1')).to.equal('USE `abc` ; SELECT * FROM `abc` GO UPDATE `abc` SET `id` = 1');
-    });
+    it(`should reject go as a statement separator in mysql`, () => {
+      expect(() => getParsedSql('use abc go')).to.throw()
+      expect(() => getParsedSql('use abc; select * from abc go update abc set id = 1')).to.throw()
+      expect(() => getParsedSql('use abc; select * from abc go update abc set id = 1 go select id from abc')).to.throw()
+    })
 
-    it(`should support multiple go`, () => {
-      expect(getParsedSql('use abc; select * from abc go update abc set id = 1 go select id from abc')).to.equal('USE `abc` ; SELECT * FROM `abc` GO UPDATE `abc` SET `id` = 1 GO SELECT `id` FROM `abc`');
-    });
+    it(`should still accept go as an alias in mysql`, () => {
+      expect(getParsedSql('select a from t go')).to.equal('SELECT `a` FROM `t` AS `go`')
+    })
   })
 })

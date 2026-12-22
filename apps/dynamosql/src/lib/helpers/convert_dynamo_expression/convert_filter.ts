@@ -320,7 +320,7 @@ function convertFilter(
     };
   }
   if (node.type === 'bool' && 'value' in node) {
-    return { kind: 'const', value: node.value === true };
+    return { kind: 'const', value: node.value };
   }
   if (node.type === 'unary_expr' || node.type === 'binary_expr') {
     const folded = staticCell(node, state);
@@ -493,7 +493,11 @@ function convertFilter(
     }
     const items: SqlNode[] = [];
     for (const item of node.right.value) {
-      if (!('type' in item) || item.type === 'datatype') {
+      if (
+        !('type' in item) ||
+        item.type === 'datatype' ||
+        item.type === 'values'
+      ) {
         return UNSUPPORTED;
       }
       items.push(item);

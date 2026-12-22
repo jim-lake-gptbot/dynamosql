@@ -1,0 +1,20 @@
+{
+  "seed": 20260424,
+  "context": "window-frame",
+  "original": "SELECT MIN(X) OVER (PARTITION BY A ORDER BY ID ROWS 2 FOLLOWING) FROM T",
+  "sql": "SELECT MIN(X)OVER(PARTITION BY A ORDER BY D ROWS 2 FOLLOWING)",
+  "problems": [
+    {
+      "kind": "parse-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "astify-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "fast-handled-baseline-throws",
+      "detail": "tryFast returned a result"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "select-where-not",
+  "original": "SELECT a FROM t WHERE NOT `A` not regExp binARY 'a|b' IN (1)",
+  "sql": "SELECT a WHERE NOT`A`not regExp binARY''IN(1)",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.where.expr.left.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.where.expr.left.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.where.expr.left.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.where.expr.left.operator"
+    }
+  ]
+}

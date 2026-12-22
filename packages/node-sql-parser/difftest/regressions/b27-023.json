@@ -1,0 +1,36 @@
+{
+  "seed": 20260416,
+  "context": "select-from",
+  "original": "SELECT All$  FROM t",
+  "sql": "SELECT All$",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.columnList.0"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.distinct"
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.columnList.0"
+    },
+    {
+      "kind": "fast-astify-value",
+      "detail": "ast.distinct"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.columnList.0"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.columnList.0"
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.columnList.0"
+    }
+  ]
+}

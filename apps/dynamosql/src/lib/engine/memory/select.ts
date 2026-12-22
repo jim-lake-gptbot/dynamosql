@@ -8,6 +8,7 @@ import { countReads, tableIoFor } from '@/lib/perf';
 import { cellConvert } from '../helpers/cell_convert';
 import { ROW_KEY } from '../index';
 
+
 import * as Storage from './storage';
 
 import type {
@@ -20,8 +21,9 @@ import type {
   CellRow,
   CellValue,
 } from '..';
+import type { FromJoin } from '../index';
 import type { TableData, TableView } from './storage';
-import type { BaseFrom, ExpressionValue } from 'node-sql-parser/build/mysql';
+import type { ExpressionValue } from 'node-sql-parser/build/mysql';
 
 const BATCH_SIZE = 1000;
 const PROBE_COLUMN_TYPES = [
@@ -76,7 +78,7 @@ interface FromTable {
   order?: OrderBySpec;
 }
 
-function _getFromTable(params: RowListParams & { from: BaseFrom }): FromTable {
+function _getFromTable(params: RowListParams & { from: FromJoin }): FromTable {
   const { session, signal, from, list, where, orderBy, transaction } = params;
   const { db, table } = from;
   const view = Storage.getView(db ?? '', table, session, transaction);
@@ -92,7 +94,7 @@ function _getFromTable(params: RowListParams & { from: BaseFrom }): FromTable {
   const cells = new Map<string, CellValue>();
   if (list.length === 1 && where && 'type' in where) {
     const aliases = [table, from.as ?? table].map((name) => name.toLowerCase());
-    _collectEquals(where as ExpressionValue, {
+    _collectEquals(where, {
       data,
       aliases,
       state: { session, signal },

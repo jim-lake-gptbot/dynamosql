@@ -10,7 +10,7 @@ import type { RowKey } from './engine';
 import type { HandlerParams, AffectedResult } from './handler_types';
 import type { RequestInfo } from './helpers/column_ref_helper';
 import type { Transaction } from './transaction_manager';
-import type { From, Delete } from 'node-sql-parser/build/mysql';
+import type { From, Delete, DeleteTableRef } from 'node-sql-parser/build/mysql';
 
 // The actual runtime structure has a 'from' property, but the types say it's From & { addition?: boolean }
 // The types are incomplete/wrong, so we define the actual structure
@@ -25,7 +25,8 @@ export async function query(
   const { ast, session } = params;
   const current_database = session.getCurrentDatabase() ?? undefined;
   const requestInfo = resolveReferences(ast, current_database);
-  const firstFrom = ast.from[0];
+  const fromList: DeleteTableRef[] = Array.isArray(ast.from) ? ast.from : [];
+  const firstFrom: DeleteTableRef | undefined = fromList[0];
   const database =
     (firstFrom && 'db' in firstFrom ? firstFrom.db : null) ?? undefined;
   if (!database) {
@@ -38,11 +39,12 @@ async function _runDelete(
   params: HandlerParams<Delete> & RequestInfo & { transaction: Transaction }
 ): Promise<AffectedResult> {
   const { ast, session, signal, dynamodb, columnRefMap, transaction } = params;
-  const firstFrom = ast.from[0];
+  const fromList: DeleteTableRef[] = Array.isArray(ast.from) ? ast.from : [];
+  const firstFrom: DeleteTableRef | undefined = fromList[0];
   if (!firstFrom || !isBaseFrom(firstFrom)) {
     throw new SQLError('Invalid from clause');
   }
-  const writeList = ast.from.flatMap((from) =>
+  const writeList = fromList.flatMap((from) =>
     isBaseFrom(from)
       ? [
           {
@@ -63,7 +65,7 @@ async function _runDelete(
     signal,
   });
 
-  if (ast.from.length === 1) {
+  if (fromList.length === 1) {
     try {
       const opts = {
         dynamodb,

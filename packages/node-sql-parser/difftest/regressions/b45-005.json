@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "select-list-alias",
+  "original": "SELECT a, Id not regeXP BInARy '.*' REGEXP 'x' AS r FROM t",
+  "sql": "SELECT a regeXP BInARy''REGEXP''",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.columns.0.expr.left.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.columns.0.expr.left.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.columns.0.expr.left.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.columns.0.expr.left.operator"
+    }
+  ]
+}

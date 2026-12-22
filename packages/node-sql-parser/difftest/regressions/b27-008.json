@@ -1,0 +1,36 @@
+{
+  "seed": 20260416,
+  "context": "projection",
+  "original": "Select BINARY$",
+  "sql": "Select BINARY$",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.columnList.0"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.columns.0.expr(keys)"
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.columnList.0"
+    },
+    {
+      "kind": "fast-astify-value",
+      "detail": "ast.columns.0.expr(keys)"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.columnList.0"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.columnList.0"
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.columnList.0"
+    }
+  ]
+}

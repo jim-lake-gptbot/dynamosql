@@ -1,0 +1,36 @@
+{
+  "seed": 20260423,
+  "context": "create",
+  "original": "create TABLE t1 (b datetime(0) default 1.5 COllatE UTF8mB4_biN, a timestamp(2) UNIQUE KEY) AUTO_INCREMENT=5;",
+  "sql": "create TABLE t(b datetime(0)default 5 COllatE F,a timestamp(2)UNIQUE KEY)AUTO_INCREMENT=5",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.create_definitions.0(keys)"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.create_definitions.0(keys)"
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.ast.create_definitions.0(keys)"
+    },
+    {
+      "kind": "fast-astify-value",
+      "detail": "ast.create_definitions.0(keys)"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.create_definitions.0(keys)"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.create_definitions.0(keys)"
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.ast.create_definitions.0(keys)"
+    }
+  ]
+}

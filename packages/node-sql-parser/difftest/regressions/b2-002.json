@@ -1,0 +1,9 @@
+{
+  "sql": "SELECT a FROM in_err_outer WHERE a IN (SELECT a, b FROM in_err_src)",
+  "messages": [
+    "parse-mismatch at $.ast.where.right.value.0(keys): \"SELECT a FROM in_err_outer WHERE a IN (SELECT a, b FROM in_err_src)\"",
+    "astify-mismatch at $.where.right.value.0(keys): \"SELECT a FROM in_err_outer WHERE a IN (SELECT a, b FROM in_err_src)\"",
+    "sequence-first-differs: \"SELECT a FROM in_err_outer WHERE a IN (SELECT a, b FROM in_err_src)\"",
+    "reparse-after-mutation at $.ast.where.right.value.0(keys): \"SELECT a FROM in_err_outer WHERE a IN (SELECT a, b FROM in_err_src)\""
+  ]
+}

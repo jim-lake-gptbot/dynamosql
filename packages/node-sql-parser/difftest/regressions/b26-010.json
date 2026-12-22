@@ -1,0 +1,6 @@
+{
+  "sql": "SET @x = constructor.y",
+  "messages": [
+    "frozen: qualifier rewritten in columnList"
+  ]
+}

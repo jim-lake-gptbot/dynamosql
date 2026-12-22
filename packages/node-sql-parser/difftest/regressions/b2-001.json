@@ -1,0 +1,9 @@
+{
+  "sql": "SELECT * FROM (SELECT 'a') x",
+  "messages": [
+    "parse-mismatch at $.ast.from.0.expr(keys): \"SELECT * FROM (SELECT 'a') x\"",
+    "astify-mismatch at $.from.0.expr(keys): \"SELECT * FROM (SELECT 'a') x\"",
+    "sequence-first-differs: \"SELECT * FROM (SELECT 'a') x\"",
+    "reparse-after-mutation at $.ast.from.0.expr(keys): \"SELECT * FROM (SELECT 'a') x\""
+  ]
+}

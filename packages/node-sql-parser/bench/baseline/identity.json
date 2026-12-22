@@ -1,0 +1,19 @@
+{
+  "schema": "node-sql-parser-baseline-identity/v1",
+  "baseline": {
+    "file": "bench/baseline/mysql.mjs",
+    "sha256": "10816231fb57a3bcbe4b72d8c16e67dd63ff5b9691cb866e6024dd0fdcc94729",
+    "bytes": 1321160
+  },
+  "sourceRevision": "8764fcb",
+  "oracle": {
+    "file": "bench/baseline/oracle-baseline.jsonl.gz",
+    "gzipSha256": "fd7a20a363bcb1b313f4bfe57b3209e03dc7a5f3f09c334ae27547f95757e26e",
+    "sha256": "5caa22d28b478c7c3c1d75aa3431798eb76de38bedd76bd8179bac7d9cbb37b6",
+    "bodySha256": "698e6a29874007ab0a335017156ed840404148352789ffe32efa203bec65005c",
+    "bytes": 21556222,
+    "note": "sha256 is the decompressed oracle file, whose header embeds the build path of the recording checkout. bodySha256 covers the outcome lines after the header and is path-independent."
+  },
+  "manifestIdentitySha256": "bd3d81f3f1c316db3a54b7801eba2d86a441fc5e25c0b7af4538e077e5cc7e53",
+  "note": "Unmodified pre-fast-path build (source revision 8764fcb, before the TypeScript fast path)."
+}

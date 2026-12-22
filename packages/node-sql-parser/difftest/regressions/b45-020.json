@@ -1,0 +1,24 @@
+{
+  "seed": 20260420,
+  "context": "delete-where",
+  "original": "DELETE FROM t WHERE ai Regexp binary '^a' = ai meMBeR Of ('[1]') = 1",
+  "sql": "DELETE FROM t WHERE i Regexp binary''=i meMBeR Of('')=1",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.ast.where.left.left.left.operator"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.where.left.left.left.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.ast.where.left.left.left.operator"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.ast.where.left.left.left.operator"
+    }
+  ]
+}

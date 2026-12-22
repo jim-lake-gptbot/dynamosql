@@ -20,10 +20,6 @@ import type { Transaction } from '../transaction_manager';
 import type { MysqlType, MysqlValue } from '../types/value_type';
 import type {
   Join,
-  Binary,
-  Function,
-  Unary,
-  FulltextSearch,
   ColumnRef,
   BaseFrom,
   From,
@@ -101,7 +97,7 @@ export interface TableInfo {
   rowCount: bigint;
   tableSize: bigint;
 }
-export type FromJoin = BaseFrom & Partial<Join>;
+export type FromJoin = Omit<BaseFrom, 'join'> & Partial<Join>;
 export interface ColumnDirection {
   column: string;
   direction: 'ASC' | 'DESC';
@@ -113,7 +109,7 @@ export interface RowListParams {
   signal: AbortSignal;
   transaction: Transaction | null;
   list: FromJoin[];
-  where?: Binary | Function | Unary | FulltextSearch | ColumnRef | null;
+  where?: ExpressionValue | null;
   requestSets: Map<From, Set<string>>;
   requestAll: Map<From, boolean>;
   columnRefMap: Map<ColumnRef, ColumnRefInfo>;
@@ -241,7 +237,7 @@ export interface DeleteParams {
   signal: AbortSignal;
   transaction: Transaction;
   from: BaseFrom;
-  where: Binary | Function | Unary | FulltextSearch | null;
+  where: ExpressionValue | null;
   columnRefMap: Map<ColumnRef, ColumnRefInfo>;
 }
 export interface MultiDeleteParams {
@@ -271,7 +267,7 @@ export interface UpdateParams {
   transaction: Transaction;
   set: SetList[];
   from: BaseFrom;
-  where: Binary | Function | Unary | FulltextSearch | null;
+  where: ExpressionValue | null;
   columnRefMap: Map<ColumnRef, ColumnRefInfo>;
   ignore?: boolean;
 }

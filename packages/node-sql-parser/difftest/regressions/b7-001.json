@@ -1,0 +1,9 @@
+{
+  "sql": "Create  table `t` SELECT d.a FROM (SELECT a from a) t1",
+  "messages": [
+    "parse-mismatch at $.ast.query_expr.from.0.expr(keys): \"Create  table `t` SELECT d.a FROM (SELECT a from a) t1\"",
+    "astify-mismatch at $.query_expr.from.0.expr(keys): \"Create  table `t` SELECT d.a FROM (SELECT a from a) t1\"",
+    "sequence-first-differs: \"Create  table `t` SELECT d.a FROM (SELECT a from a) t1\"",
+    "reparse-after-mutation at $.ast.query_expr.from.0.expr(keys): \"Create  table `t` SELECT d.a FROM (SELECT a from a) t1\""
+  ]
+}

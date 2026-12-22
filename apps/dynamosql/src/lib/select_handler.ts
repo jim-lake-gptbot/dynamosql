@@ -70,6 +70,7 @@ import type {
   ConvertDataType,
   From,
   Select,
+  Values,
 } from 'node-sql-parser/build/mysql';
 
 const INNER_JOIN_KEYWORDS = ['INNER JOIN', 'CROSS JOIN', 'NATURAL JOIN'];
@@ -245,7 +246,13 @@ export async function internalQuery(
   return { rows, columns, queryColumns, row_list, state };
 }
 export async function collectScalarSubqueries(
-  expr: Binary['left'] | Column['expr'] | ConvertDataType | null | undefined,
+  expr:
+    | Binary['left']
+    | Column['expr']
+    | ConvertDataType
+    | Values
+    | null
+    | undefined,
   params: Pick<
     InternalQueryParams,
     'dynamodb' | 'session' | 'signal' | 'transaction' | 'lockLedger'

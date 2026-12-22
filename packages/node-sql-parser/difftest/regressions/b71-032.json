@@ -1,0 +1,5 @@
+{
+  "sql": "select current_date = curdate() as r",
+  "kind": "parse-default",
+  "detail": "candidate public result differs from baseline"
+}

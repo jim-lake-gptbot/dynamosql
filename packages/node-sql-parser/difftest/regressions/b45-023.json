@@ -1,0 +1,36 @@
+{
+  "seed": 20260420,
+  "context": "join-on",
+  "original": "SELECT a.id FROM ga a JOIN gb b ON J ReGexp biNArY b.c = (1)",
+  "sql": "SELECT a FROM a JOIN b ON J ReGexp biNArYb=(1)",
+  "problems": [
+    {
+      "kind": "parse-value",
+      "detail": "$.columnList.2"
+    },
+    {
+      "kind": "astify-value",
+      "detail": "$.from.1.on.left.operator"
+    },
+    {
+      "kind": "fast-parse-value",
+      "detail": "$.columnList.2"
+    },
+    {
+      "kind": "fast-astify-value",
+      "detail": "ast.from.1.on.left.operator"
+    },
+    {
+      "kind": "sequence-first-value",
+      "detail": "$.columnList.2"
+    },
+    {
+      "kind": "mutation-reparse-value",
+      "detail": "$.columnList.2"
+    },
+    {
+      "kind": "fast-mutation-reparse-value",
+      "detail": "$.columnList.2"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "sql": "select localtime as a",
+  "kind": "parse-default",
+  "detail": "candidate public result differs from baseline"
+}

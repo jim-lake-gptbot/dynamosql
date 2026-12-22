@@ -88,7 +88,7 @@ export async function loadFromSources(
   let iterOrder: OrderBySpec | undefined;
   const tableInfoMap: TableInfoMap = new Map();
   const laterals = new Map<From, LateralSource>();
-  if (!Array.isArray(from) || !from[0]) {
+  if (!Array.isArray(from) || from.length === 0) {
     return { sourceMap, tableInfoMap, iterOrder, laterals };
   }
   if (
@@ -109,7 +109,7 @@ export async function loadFromSources(
     ast.type === 'select' &&
     ast.orderby &&
     from.length === 1 &&
-    isBaseFrom(first) &&
+    first && isBaseFrom(first) &&
     !ast.groupby &&
     !ast.having &&
     !containsNode(ast.columns, isAggregateNode) &&
@@ -277,10 +277,15 @@ export async function loadFromSources(
   }
 
   from.forEach((item, index) => {
-    const joined = item as Join;
-    if (index === 0 || !String(joined.join).includes('NATURAL')) {
+    if (
+      index === 0 ||
+      !('join' in item) ||
+      typeof item.join !== 'string' ||
+      !item.join.includes('NATURAL')
+    ) {
       return;
     }
+    const joined = item;
     const groupLeader = from
       .slice(0, index)
       .find(
@@ -368,10 +373,10 @@ export async function loadFromSources(
     item.outerGroup.coalesced = coalesced;
   });
   from.forEach((item, index) => {
-    const joined = item as Join;
-    if (index === 0 || !('using' in joined) || !Array.isArray(joined.using)) {
+    if (index === 0 || !('using' in item) || !Array.isArray(item.using)) {
       return;
     }
+    const joined = item;
     const leftInfos = from
       .slice(0, index)
       .map((left) => tableInfoMap.get(left));
@@ -390,7 +395,7 @@ export async function loadFromSources(
     const rightNames = new Set(
       rightInfo?.columns.map((c) => c.name.toLowerCase())
     );
-    for (const { value: column } of joined.using) {
+    for (const { value: column } of item.using) {
       const name_lc = column.toLowerCase();
       if (!leftNames.has(name_lc) || !rightNames.has(name_lc)) {
         throw new SQLError({ err: 'column_not_found', args: [column] });

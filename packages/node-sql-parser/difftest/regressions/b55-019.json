@@ -1,0 +1,20 @@
+{
+  "seed": 20260424,
+  "context": "window-frame",
+  "original": "SELECT COUNT(*) OVER (ORDER BY ID RANGE UNBOUNDED FOLLOWING) FROM T",
+  "sql": "SELECT COUNT(*)OVER(ORDER BY D RANGE UNBOUNDED FOLLOWING)",
+  "problems": [
+    {
+      "kind": "parse-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "astify-outcome",
+      "detail": "baseline ok=false candidate ok=true"
+    },
+    {
+      "kind": "fast-handled-baseline-throws",
+      "detail": "tryFast returned a result"
+    }
+  ]
+}

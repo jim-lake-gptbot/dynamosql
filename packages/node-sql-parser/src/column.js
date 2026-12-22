@@ -50,7 +50,8 @@ function columnRefToSQL(expr) {
     array_index, as, column, collate, db, isDual, notations = [], options, schema, table, parentheses,
     suffix, order_by, subFields = [],
   } = expr
-  let str = column === '*' ? '*' : columnOffsetToSQL(column, isDual)
+  let str = columnOffsetToSQL(column, isDual)
+  if (column === '*') str = expr.quoted_star ? '`*`' : '*'
   const prefix = [db, schema, table].filter(hasVal).map(val => `${typeof val === 'string' ? identifierToSql(val) : exprToSQL(val)}`)
   let prefixStr = prefix[0]
   if (prefixStr) {
@@ -198,8 +199,7 @@ function fullTextSearchToSQL(expr) {
 function columnToSQL(column, isDual) {
   const { expr, type } = column
   if (type === 'cast') return castToSQL(column)
-  if (isDual) expr.isDual = isDual
-  let str = exprToSQL(expr)
+  let str = exprToSQL(isDual ? { ...expr, isDual } : expr)
   const { expr_list: exprList } = column
   if (exprList) {
     const result = [str]
