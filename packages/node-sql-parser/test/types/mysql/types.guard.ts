@@ -2,7 +2,7 @@
  * Generated type guards for "mysql.d.ts".
  * WARNING: Do not manually change this file.
  */
-import { With, Location, LocationRange, ParseOptions, Option, TableColumnAst, NestedQueryAst, IndexHint, BaseFrom, Join, Values, TableExpr, JoinGroup, LeftmostJoinGroup, OdbcOuterJoinGroup, Dual, From, LimitValue, Limit, OrderBy, LikeEscape, ValueExprCommon, StringValueExpr, NumberValueExpr, BoolValueExpr, NullValueExpr, ValueExpr, StringValue, OriginValue, DefaultValue, QuotedName, NamePart, NumberValue, IntervalExprValue, SeparatorValue, SortDirection, ColumnRefItem, ColumnRef, IndexKeyPart, SetList, InsertReplaceValue, Star, Case, CastTarget, CastCharsetSuffix, Cast, AggrFunc, FunctionNameValue, FunctionName, Function, JsonOnClause, JsonTable, JsonTableColumn, FulltextSearch, Column, Interval, Var, Assign, Binary, Unary, Expr, ExtractFunc, ParamMarker, ExpressionValue, PredicateExpr, ExprList, DateIntervalArgs, PartitionBy, WindowSpec, WindowFrameBound, WindowFrameBetween, WindowFrameClause, AsWindowSpec, NamedWindowExpr, WindowExpr, OptimizerHintTable, OptimizerHintValue, OptimizerHint, Select, Insert_Replace, Update, DeleteTableRef, DeleteTableRefList, DeleteTargetNameList, DeleteImplicitTargetList, DeleteSingleFrom, DeleteSingleFromAliased, DeleteSingleFromPartitioned, DeleteSingleFromList, DeleteUsingFromList, DeleteLimitValueList, DeleteTargetNamePairList, DeletePriority, DeleteTargetName, DeleteImplicitTarget, DeleteSingleTableNoUsing, DeleteSingleTableAliased, DeleteSingleTableUsing, DeleteSingleTable, DeleteLimit, DeleteTargets, DeleteFromTargets, Delete, Alter, AlterIndexVisibility, AlterExpr, AlterSetColumnDefault, AlterSetDefault, AlterDropColumnDefault, AlterDropDefault, AlterAddColumnList, AlterKeysSwitch, AlterOrderBy, AlterForce, AlterTablespace, AlterColumnPosition, AlterAddColumn, AlterDropColumn, AlterModifyColumn, AlterChangeColumn, AlterRenameTable, AlterRenameIndex, AlterColumnVisibility, AlterRenameColumn, AlterAddIndex, AlterDropIndex, AlterDropKey, AlterAddConstraint, AlterDropConstraint, AlterEnforcedConstraint, AlterAddPartition, AlterDropPartition, PartitionAll, PartitionItem, AlterOperatePartition, AlterCoalescePartition, TablePartitionBy, TablePartitionByHash, TablePartitionByKey, TablePartitionByRange, TablePartitionByList, PartitionInDefinition, PartitionDefinition, AlterPartitionBy, AlterRemovePartitioning, AlterReorganizePartition, AlterExchangePartition, AlterAddPartitionCount, AlterAlgorithm, AlterLock, AlterCharsetValue, AlterConvertCharset, AlterTableOption, StatsPersistentValue, StatsAutoRecalcValue, PackKeysValue, Use, KeywordComment, CollateExpr, MysqlType, ConvertDataType, DataType, OnUpdateCurrentTimestamp, LiteralNotNull, LiteralNull, ColumnConstraint, ColumnDefinitionOptList, ReferenceDefinition, OnReference, ReferenceOptionValue, CreateColumnDefinition, IndexType, IndexOption, CreateIndexDefinition, FulltextSpatialIndexOption, CreateFulltextSpatialIndexDefinition, ConstraintName, CreateConstraintPrimary, CreateConstraintUnique, CreateConstraintForeign, CreateConstraintCheck, CreateConstraintDefinition, CreateDefinition, CreateTable, DatabaseOption, CreateDatabase, CreateSchema, CreateIndex, CreateView, CreateTrigger, AlterUser, AlterUserAuthOption, AlterUserAuth, CreateUser, Create, TriggerEvent, UserAuthOption, RequireTlsString, RequireTlsList, RequireTlsOrigin, RequireOption, ResourceOption, PasswordOption, TableOption, TableCharsetValue, DropTable, DropDatabase, DropView, DropIndex, DropTrigger, Drop, ShowLogs, ShowStatus, ShowTables, ShowVariables, ShowSimple, ShowProfile, ShowWarningsErrors, ShowProcedureFunctionStatus, ShowBinlogEvents, ShowCharacterSet, ShowCollationDatabases, ShowColumnsIndexes, ShowCreateTable, ShowCreateView, ShowCreateEvent, ShowCreateTrigger, ShowCreateProcedure, ShowCreateDatabase, ShowGrants, Show, Desc, Explain, Call, SetAssign, SetStatement, SetNames, SetCharset, SetTransaction, SetPassword, SetPasswordValue, Lock, LockTable, Unlock, GrantUser, Grant, LoadData, LoadDataField, LoadDataLine, Truncate, Optimize, Rename, Transaction, AST } from "./mysql";
+import { With, Location, LocationRange, ParseOptions, Option, TableColumnAst, NestedQueryAst, IndexHint, BaseFrom, Join, Values, TableExpr, JoinGroup, LeftmostJoinGroup, OdbcOuterJoinGroup, Dual, From, LimitValue, Limit, OrderBy, LikeEscape, ValueExprCommon, StringValueExpr, NumberValueExpr, BoolValueExpr, NullValueExpr, ValueExpr, StringValue, OriginValue, DefaultValue, QuotedName, NamePart, NumberValue, IntervalExprValue, SeparatorValue, SortDirection, ColumnRefItem, ColumnRef, IndexKeyPart, SetList, InsertReplaceValue, Star, Case, CastTarget, CastCharsetSuffix, Cast, AggrFunc, FunctionNameValue, FunctionName, Function, JsonOnClause, JsonTable, JsonTableColumn, FulltextSearch, Column, Interval, Var, Assign, Binary, Unary, Expr, ExtractFunc, ParamMarker, ExpressionValue, PredicateExpr, ExprList, DateIntervalArgs, PartitionBy, WindowSpec, WindowFrameBound, WindowFrameBetween, WindowFrameClause, AsWindowSpec, NamedWindowExpr, WindowExpr, OptimizerHintTable, OptimizerHintValue, OptimizerHint, Select, Insert_Replace, Update, DeleteTableRef, DeleteTableRefList, DeleteTargetNameList, DeleteImplicitTargetList, DeleteSingleFrom, DeleteSingleFromAliased, DeleteSingleFromPartitioned, DeleteSingleFromList, DeleteUsingFromList, DeleteLimitValueList, DeleteTargetNamePairList, DeletePriority, DeleteTargetName, DeleteImplicitTarget, DeleteSingleTableNoUsing, DeleteSingleTableAliased, DeleteSingleTableUsing, DeleteSingleTable, DeleteLimit, DeleteTargets, DeleteFromTargets, Delete, Alter, AlterIndexVisibility, AlterExpr, AlterSetColumnDefault, AlterSetDefault, AlterDropColumnDefault, AlterDropDefault, AlterAddColumnList, AlterKeysSwitch, AlterOrderBy, AlterForce, AlterTablespace, AlterColumnPosition, AlterAddColumn, AlterDropColumn, AlterModifyColumn, AlterChangeColumn, AlterRenameTable, AlterRenameIndex, AlterColumnVisibility, AlterRenameColumn, AlterAddIndex, AlterDropIndex, AlterDropKey, AlterAddConstraint, AlterDropConstraint, AlterEnforcedConstraint, AlterAddPartition, AlterDropPartition, PartitionAll, PartitionItem, AlterOperatePartition, AlterCoalescePartition, TablePartitionBy, TablePartitionByHash, TablePartitionByKey, TablePartitionByRange, TablePartitionByList, PartitionInDefinition, PartitionDefinition, AlterPartitionBy, AlterRemovePartitioning, AlterReorganizePartition, AlterExchangePartition, AlterAddPartitionCount, AlterAlgorithm, AlterLock, AlterCharsetValue, AlterConvertCharset, AlterTableOption, StatsPersistentValue, StatsAutoRecalcValue, PackKeysValue, Use, KeywordComment, CollateExpr, MysqlType, ConvertDataType, DataType, OnUpdateCurrentTimestamp, LiteralNotNull, LiteralNull, ColumnConstraint, ColumnDefinitionOptList, ReferenceDefinition, OnReference, ReferenceOptionValue, CreateColumnDefinition, IndexType, IndexOption, CreateIndexDefinition, FulltextSpatialIndexOption, CreateFulltextSpatialIndexDefinition, ConstraintName, CreateConstraintPrimary, CreateConstraintUnique, CreateConstraintForeign, CreateConstraintCheck, CreateConstraintDefinition, CreateDefinition, CreateTable, DatabaseOption, CreateDatabase, CreateSchema, CreateIndex, CreateView, CreateTrigger, AlterUser, AlterUserAuthOption, AlterUserAuth, CreateUser, Create, TriggerEvent, UserAuthOption, RequireTlsString, RequireTlsList, RequireTlsOrigin, RequireOption, ResourceOption, PasswordOption, TableOption, TableCharsetValue, DropTable, DropDatabase, DropView, DropIndex, DropTrigger, Drop, ShowLogs, ShowStatus, ShowFilter, ShowLike, ShowTables, ShowVariables, ShowSimple, ShowProfile, ShowWarningsErrors, ShowProcedureFunctionStatus, ShowBinlogEvents, ShowCharacterSet, ShowCollationDatabases, ShowColumnsIndexes, ShowCreateTable, ShowCreateView, ShowCreateEvent, ShowCreateTrigger, ShowCreateProcedure, ShowCreateDatabase, ShowGrants, Show, Desc, Explain, Call, SetAssign, SetStatement, SetNames, SetCharset, SetTransaction, SetPassword, SetPasswordValue, Lock, LockTable, Unlock, GrantUser, Grant, LoadData, LoadDataField, LoadDataLine, Truncate, Optimize, Rename, Transaction, AST } from "./mysql";
 
 export function isWith(obj: unknown): obj is With {
     const typedObj = obj as With
@@ -99,7 +99,8 @@ export function isTableColumnAst(obj: unknown): obj is TableColumnAst {
         typedObj["columnList"].every((e: any) =>
             typeof e === "string"
         ) &&
-        (isSelect(typedObj["ast"]) as boolean ||
+        (isValues(typedObj["ast"]) as boolean ||
+            isSelect(typedObj["ast"]) as boolean ||
             isInsert_Replace(typedObj["ast"]) as boolean ||
             isUpdate(typedObj["ast"]) as boolean ||
             isDeleteSingleTableNoUsing(typedObj["ast"]) as boolean ||
@@ -1260,20 +1261,17 @@ export function isCastTarget(obj: unknown): obj is CastTarget {
 export function isCastCharsetSuffix(obj: unknown): obj is CastCharsetSuffix {
     const typedObj = obj as CastCharsetSuffix
     return (
-        ((typedObj !== null &&
-            typeof typedObj === "object" ||
-            typeof typedObj === "function") &&
+        (isStringValue(typedObj) as boolean ||
+            isDefaultValue(typedObj) as boolean ||
+            (typedObj !== null &&
+                typeof typedObj === "object" ||
+                typeof typedObj === "function") &&
             typedObj["type"] === "origin" &&
             (typedObj["value"] === "BINARY" ||
                 typedObj["value"] === "CHARACTER SET" ||
                 typedObj["value"] === "CHARSET" ||
                 typedObj["value"] === "ASCII" ||
-                typedObj["value"] === "UNICODE") ||
-            (typedObj !== null &&
-                typeof typedObj === "object" ||
-                typeof typedObj === "function") &&
-            typedObj["type"] === "default" &&
-            typeof typedObj["value"] === "string")
+                typedObj["value"] === "UNICODE"))
     )
 }
 
@@ -2417,6 +2415,7 @@ export function isUpdate(obj: unknown): obj is Update {
                 isOptimizerHint(e) as boolean
             )) &&
         (typedObj["table"] === null ||
+            isLeftmostJoinGroup(typedObj["table"]) as boolean ||
             Array.isArray(typedObj["table"]) &&
             typedObj["table"].every((e: any) =>
                 isFrom(e) as boolean
@@ -6525,6 +6524,42 @@ export function isShowStatus(obj: unknown): obj is ShowStatus {
     )
 }
 
+export function isShowFilter(obj: unknown): obj is ShowFilter {
+    const typedObj = obj as ShowFilter
+    return (
+        (isNestedQueryAst(typedObj) as boolean ||
+            isStringValueExpr(typedObj) as boolean ||
+            isNumberValueExpr(typedObj) as boolean ||
+            isBoolValueExpr(typedObj) as boolean ||
+            isNullValueExpr(typedObj) as boolean ||
+            isColumnRefItem(typedObj) as boolean ||
+            isVar(typedObj) as boolean ||
+            isFunction(typedObj) as boolean ||
+            isCase(typedObj) as boolean ||
+            isAggrFunc(typedObj) as boolean ||
+            isBinary(typedObj) as boolean ||
+            isUnary(typedObj) as boolean ||
+            isCast(typedObj) as boolean ||
+            isExtractFunc(typedObj) as boolean ||
+            isAssign(typedObj) as boolean ||
+            isFulltextSearch(typedObj) as boolean ||
+            isParamMarker(typedObj) as boolean ||
+            isShowLike(typedObj) as boolean)
+    )
+}
+
+export function isShowLike(obj: unknown): obj is ShowLike {
+    const typedObj = obj as ShowLike
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        (typedObj["op"] === "LIKE" ||
+            typedObj["op"] === "NOT LIKE") &&
+        isIntervalExprValue(typedObj["right"]) as boolean
+    )
+}
+
 export function isShowTables(obj: unknown): obj is ShowTables {
     const typedObj = obj as ShowTables
     return (
@@ -6540,13 +6575,24 @@ export function isShowTables(obj: unknown): obj is ShowTables {
             typeof typedObj["from"] === "string") &&
         (typeof typedObj["expr"] === "undefined" ||
             typedObj["expr"] === null ||
+            isNestedQueryAst(typedObj["expr"]) as boolean ||
+            isStringValueExpr(typedObj["expr"]) as boolean ||
+            isNumberValueExpr(typedObj["expr"]) as boolean ||
+            isBoolValueExpr(typedObj["expr"]) as boolean ||
+            isNullValueExpr(typedObj["expr"]) as boolean ||
+            isColumnRefItem(typedObj["expr"]) as boolean ||
+            isVar(typedObj["expr"]) as boolean ||
+            isFunction(typedObj["expr"]) as boolean ||
+            isCase(typedObj["expr"]) as boolean ||
+            isAggrFunc(typedObj["expr"]) as boolean ||
             isBinary(typedObj["expr"]) as boolean ||
-            (typedObj["expr"] !== null &&
-                typeof typedObj["expr"] === "object" ||
-                typeof typedObj["expr"] === "function") &&
-            (typedObj["expr"]["op"] === "LIKE" ||
-                typedObj["expr"]["op"] === "NOT LIKE") &&
-            isIntervalExprValue(typedObj["expr"]["right"]) as boolean) &&
+            isUnary(typedObj["expr"]) as boolean ||
+            isCast(typedObj["expr"]) as boolean ||
+            isExtractFunc(typedObj["expr"]) as boolean ||
+            isAssign(typedObj["expr"]) as boolean ||
+            isFulltextSearch(typedObj["expr"]) as boolean ||
+            isParamMarker(typedObj["expr"]) as boolean ||
+            isShowLike(typedObj["expr"]) as boolean) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -6564,13 +6610,24 @@ export function isShowVariables(obj: unknown): obj is ShowVariables {
             typedObj["scope"] === "global" ||
             typedObj["scope"] === "session") &&
         (typedObj["expr"] === null ||
+            isNestedQueryAst(typedObj["expr"]) as boolean ||
+            isStringValueExpr(typedObj["expr"]) as boolean ||
+            isNumberValueExpr(typedObj["expr"]) as boolean ||
+            isBoolValueExpr(typedObj["expr"]) as boolean ||
+            isNullValueExpr(typedObj["expr"]) as boolean ||
+            isColumnRefItem(typedObj["expr"]) as boolean ||
+            isVar(typedObj["expr"]) as boolean ||
+            isFunction(typedObj["expr"]) as boolean ||
+            isCase(typedObj["expr"]) as boolean ||
+            isAggrFunc(typedObj["expr"]) as boolean ||
             isBinary(typedObj["expr"]) as boolean ||
-            (typedObj["expr"] !== null &&
-                typeof typedObj["expr"] === "object" ||
-                typeof typedObj["expr"] === "function") &&
-            (typedObj["expr"]["op"] === "LIKE" ||
-                typedObj["expr"]["op"] === "NOT LIKE") &&
-            isIntervalExprValue(typedObj["expr"]["right"]) as boolean) &&
+            isUnary(typedObj["expr"]) as boolean ||
+            isCast(typedObj["expr"]) as boolean ||
+            isExtractFunc(typedObj["expr"]) as boolean ||
+            isAssign(typedObj["expr"]) as boolean ||
+            isFulltextSearch(typedObj["expr"]) as boolean ||
+            isParamMarker(typedObj["expr"]) as boolean ||
+            isShowLike(typedObj["expr"]) as boolean) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -6699,13 +6756,24 @@ export function isShowCharacterSet(obj: unknown): obj is ShowCharacterSet {
         (typeof typedObj["suffix"] === "undefined" ||
             typedObj["suffix"] === "set") &&
         (typedObj["expr"] === null ||
+            isNestedQueryAst(typedObj["expr"]) as boolean ||
+            isStringValueExpr(typedObj["expr"]) as boolean ||
+            isNumberValueExpr(typedObj["expr"]) as boolean ||
+            isBoolValueExpr(typedObj["expr"]) as boolean ||
+            isNullValueExpr(typedObj["expr"]) as boolean ||
+            isColumnRefItem(typedObj["expr"]) as boolean ||
+            isVar(typedObj["expr"]) as boolean ||
+            isFunction(typedObj["expr"]) as boolean ||
+            isCase(typedObj["expr"]) as boolean ||
+            isAggrFunc(typedObj["expr"]) as boolean ||
             isBinary(typedObj["expr"]) as boolean ||
-            (typedObj["expr"] !== null &&
-                typeof typedObj["expr"] === "object" ||
-                typeof typedObj["expr"] === "function") &&
-            (typedObj["expr"]["op"] === "LIKE" ||
-                typedObj["expr"]["op"] === "NOT LIKE") &&
-            isIntervalExprValue(typedObj["expr"]["right"]) as boolean) &&
+            isUnary(typedObj["expr"]) as boolean ||
+            isCast(typedObj["expr"]) as boolean ||
+            isExtractFunc(typedObj["expr"]) as boolean ||
+            isAssign(typedObj["expr"]) as boolean ||
+            isFulltextSearch(typedObj["expr"]) as boolean ||
+            isParamMarker(typedObj["expr"]) as boolean ||
+            isShowLike(typedObj["expr"]) as boolean) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -6722,13 +6790,24 @@ export function isShowCollationDatabases(obj: unknown): obj is ShowCollationData
             typedObj["keyword"] === "databases" ||
             typedObj["keyword"] === "schemas") &&
         (typedObj["expr"] === null ||
+            isNestedQueryAst(typedObj["expr"]) as boolean ||
+            isStringValueExpr(typedObj["expr"]) as boolean ||
+            isNumberValueExpr(typedObj["expr"]) as boolean ||
+            isBoolValueExpr(typedObj["expr"]) as boolean ||
+            isNullValueExpr(typedObj["expr"]) as boolean ||
+            isColumnRefItem(typedObj["expr"]) as boolean ||
+            isVar(typedObj["expr"]) as boolean ||
+            isFunction(typedObj["expr"]) as boolean ||
+            isCase(typedObj["expr"]) as boolean ||
+            isAggrFunc(typedObj["expr"]) as boolean ||
             isBinary(typedObj["expr"]) as boolean ||
-            (typedObj["expr"] !== null &&
-                typeof typedObj["expr"] === "object" ||
-                typeof typedObj["expr"] === "function") &&
-            (typedObj["expr"]["op"] === "LIKE" ||
-                typedObj["expr"]["op"] === "NOT LIKE") &&
-            isIntervalExprValue(typedObj["expr"]["right"]) as boolean) &&
+            isUnary(typedObj["expr"]) as boolean ||
+            isCast(typedObj["expr"]) as boolean ||
+            isExtractFunc(typedObj["expr"]) as boolean ||
+            isAssign(typedObj["expr"]) as boolean ||
+            isFulltextSearch(typedObj["expr"]) as boolean ||
+            isParamMarker(typedObj["expr"]) as boolean ||
+            isShowLike(typedObj["expr"]) as boolean) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -6752,13 +6831,24 @@ export function isShowColumnsIndexes(obj: unknown): obj is ShowColumnsIndexes {
         ) &&
         (typeof typedObj["expr"] === "undefined" ||
             typedObj["expr"] === null ||
+            isNestedQueryAst(typedObj["expr"]) as boolean ||
+            isStringValueExpr(typedObj["expr"]) as boolean ||
+            isNumberValueExpr(typedObj["expr"]) as boolean ||
+            isBoolValueExpr(typedObj["expr"]) as boolean ||
+            isNullValueExpr(typedObj["expr"]) as boolean ||
+            isColumnRefItem(typedObj["expr"]) as boolean ||
+            isVar(typedObj["expr"]) as boolean ||
+            isFunction(typedObj["expr"]) as boolean ||
+            isCase(typedObj["expr"]) as boolean ||
+            isAggrFunc(typedObj["expr"]) as boolean ||
             isBinary(typedObj["expr"]) as boolean ||
-            (typedObj["expr"] !== null &&
-                typeof typedObj["expr"] === "object" ||
-                typeof typedObj["expr"] === "function") &&
-            (typedObj["expr"]["op"] === "LIKE" ||
-                typedObj["expr"]["op"] === "NOT LIKE") &&
-            isIntervalExprValue(typedObj["expr"]["right"]) as boolean) &&
+            isUnary(typedObj["expr"]) as boolean ||
+            isCast(typedObj["expr"]) as boolean ||
+            isExtractFunc(typedObj["expr"]) as boolean ||
+            isAssign(typedObj["expr"]) as boolean ||
+            isFulltextSearch(typedObj["expr"]) as boolean ||
+            isParamMarker(typedObj["expr"]) as boolean ||
+            isShowLike(typedObj["expr"]) as boolean) &&
         (typeof typedObj["loc"] === "undefined" ||
             isLocationRange(typedObj["loc"]) as boolean)
     )
@@ -7516,7 +7606,8 @@ export function isTransaction(obj: unknown): obj is Transaction {
 export function isAST(obj: unknown): obj is AST {
     const typedObj = obj as AST
     return (
-        (isSelect(typedObj) as boolean ||
+        (isValues(typedObj) as boolean ||
+            isSelect(typedObj) as boolean ||
             isInsert_Replace(typedObj) as boolean ||
             isUpdate(typedObj) as boolean ||
             isDeleteSingleTableNoUsing(typedObj) as boolean ||

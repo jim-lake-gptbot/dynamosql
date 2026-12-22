@@ -1,29 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { execFileSync } from 'node:child_process';
+import { runChild } from './guarded-child.ts';
 
 const FAST_BUILD = new URL('../../../build/mysql.js', import.meta.url).pathname;
 const PEGGY_BUILD = new URL('../../../bench-results/peggy-build/mysql.js', import.meta.url).pathname;
-
-// Runs astify and parse in a child process and prints the JSON for each SQL string.
-function runChild(build: string, sqls: string[], fastOnly: boolean): string {
-  const script = `
-    const { Parser } = require(process.env.BUILD_PATH);
-    const p = new Parser();
-    const out = [];
-    for (const sql of ${JSON.stringify(sqls)}) {
-      const ast = p.astify(sql, { database: 'MySQL' });
-      const parsed = p.parse(sql, { database: 'MySQL' });
-      out.push({ ast, tableList: parsed.tableList, columnList: parsed.columnList });
-    }
-    console.log(JSON.stringify(out));
-  `;
-  return execFileSync(process.execPath, ['-e', script], {
-    env: { ...process.env, BUILD_PATH: build, MYSQL_FAST_ONLY_TRAP: fastOnly ? '1' : '' },
-    encoding: 'utf8',
-    timeout: 120000,
-  });
-}
 
 // Introducer strings and COLLATE after a function or subquery. Each form is accepted by MySQL 8.4
 // and stays on the fast path.

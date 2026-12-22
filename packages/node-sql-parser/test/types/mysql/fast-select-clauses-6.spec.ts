@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { execFileSync } from 'node:child_process';
+import { runChildResults as runChild, type ChildResult } from './guarded-child.ts';
 
 // NODE_SQL_PARSER_BUILD selects the build under test. The default is the fast build, and the second
 // run points it at the Peggy build to check the same expectations against the reference.
@@ -9,39 +9,6 @@ const FAST_BUILD = process.env.NODE_SQL_PARSER_BUILD
   ? new URL(process.env.NODE_SQL_PARSER_BUILD, import.meta.url).pathname
   : new URL('../../../build/mysql.js', import.meta.url).pathname;
 const PEGGY_BUILD = new URL('../../../bench-results/peggy-build/mysql.js', import.meta.url).pathname;
-
-interface ChildResult {
-  ast?: unknown;
-  tableList?: unknown;
-  columnList?: unknown;
-  error?: string;
-}
-
-// Runs astify and parse for each SQL string in one child process. A statement that throws is
-// reported by error name instead of stopping the run, so later statements still reuse the parser.
-function runChild(build: string, sqls: string[], fastOnly: boolean): ChildResult[] {
-  const script = `
-    const { Parser } = require(process.env.BUILD_PATH);
-    const p = new Parser();
-    const out = [];
-    for (const sql of ${JSON.stringify(sqls)}) {
-      try {
-        const ast = p.astify(sql, { database: 'MySQL' });
-        const parsed = p.parse(sql, { database: 'MySQL' });
-        out.push({ ast, tableList: parsed.tableList, columnList: parsed.columnList });
-      } catch (e) {
-        out.push({ error: e.name });
-      }
-    }
-    console.log(JSON.stringify(out));
-  `;
-  const stdout = execFileSync(process.execPath, ['-e', script], {
-    env: { ...process.env, BUILD_PATH: build, MYSQL_FAST_ONLY_TRAP: fastOnly ? '1' : '' },
-    encoding: 'utf8',
-    timeout: 120000,
-  });
-  return JSON.parse(stdout) as ChildResult[];
-}
 
 // Set operators with a plain DISTINCT-free operand. Each form is accepted by MySQL 8.4 and stays on
 // the fast path. The chains mix INTERSECT, EXCEPT and UNION, and some carry an outer ORDER BY or LIMIT.

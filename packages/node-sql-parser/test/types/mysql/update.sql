@@ -207,3 +207,4 @@ UPDATE users PARTITION (p0) SET status = 'x' WHERE id = 99;
 UPDATE users PARTITION (p0, p1) SET status = 'x' WHERE id = 99;
 UPDATE users PARTITION (p0) AS u SET u.status = 'x' WHERE u.id = 99;
 UPDATE users PARTITION (p0) u SET u.status = 'x' WHERE u.id = 99;
+UPDATE t SET a = (SELECT COUNT(*) FROM u) WHERE id IN (SELECT id FROM u);

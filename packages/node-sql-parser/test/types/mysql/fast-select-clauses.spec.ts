@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { execFileSync } from 'node:child_process';
+import { runChild } from './guarded-child.ts';
 import { assertType } from './assert-type';
 import { Parser } from './parser-loader.mjs';
 import { isSelect } from './types.guard.ts';
@@ -22,26 +22,6 @@ const CTE_FORMS = [
 ];
 
 const RECURSIVE_FORM = 'WITH RECURSIVE cte AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM cte WHERE n < 5) SELECT * FROM cte';
-
-// Runs astify and parse for each SQL string in a child process and prints the JSON result.
-function runChild(build: string, sqls: string[], fastOnly: boolean): string {
-  const script = `
-    const { Parser } = require(process.env.BUILD_PATH);
-    const p = new Parser();
-    const out = [];
-    for (const sql of ${JSON.stringify(sqls)}) {
-      const ast = p.astify(sql, { database: 'MySQL' });
-      const parsed = p.parse(sql, { database: 'MySQL' });
-      out.push({ ast, tableList: parsed.tableList, columnList: parsed.columnList });
-    }
-    console.log(JSON.stringify(out));
-  `;
-  return execFileSync(process.execPath, ['-e', script], {
-    env: { ...process.env, BUILD_PATH: build, MYSQL_FAST_ONLY_TRAP: fastOnly ? '1' : '' },
-    encoding: 'utf8',
-    timeout: 120000,
-  });
-}
 
 test('simple CTE forms stay on the fast path and match the Peggy output', () => {
   const fast = runChild(FAST_BUILD, CTE_FORMS, true);
