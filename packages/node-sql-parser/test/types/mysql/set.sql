@@ -211,3 +211,5 @@ SET @@session.autocommit = off;
 SET @@autocommit = ON;
 SET autocommit = off, sql_safe_updates = on;
 SET autocommit := on;
+SET CHARACTER SET utf8mb4;
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE;

@@ -365,7 +365,8 @@ export type CastTarget =
 /** Charset clause on a CAST target: an origin keyword, then the charset name or ASCII/UNICODE/BINARY. */
 export type CastCharsetSuffix =
   | { type: "origin"; value: "CHARACTER SET" | "CHARSET" | "ASCII" | "UNICODE" | "BINARY" }
-  | { type: "default"; value: string };
+  | DefaultValue
+  | StringValue;
 
 export interface Cast {
   type: "cast";
@@ -726,7 +727,7 @@ export interface Update {
   ignore?: "ignore" | null;
   /** Hints from the `/*+ ... *\/` comment right after UPDATE. Absent when there is none. */
   optimizer_hints?: OptimizerHint[];
-  table: Array<From | Dual> | null;
+  table: From[] | LeftmostJoinGroup | null;
   set: SetList[];
   where: PredicateExpr | FulltextSearch | null;
   orderby: OrderBy[] | null;
@@ -2012,6 +2013,14 @@ export interface ShowStatus {
   loc?: LocationRange;
 }
 
+/** SHOW accepts the same WHERE predicates as SELECT, or a LIKE pattern without a left operand. */
+export type ShowFilter = ShowLike | PredicateExpr;
+
+export interface ShowLike {
+  op: "LIKE" | "NOT LIKE";
+  right: ExpressionValue;
+}
+
 /** `SHOW [FULL] TABLES` or `SHOW TABLE STATUS`. */
 export interface ShowTables {
   type: "show";
@@ -2021,7 +2030,7 @@ export interface ShowTables {
   /** `FROM db` or `IN db`. */
   from?: string;
   /** `LIKE 'p'` or `WHERE expr`. */
-  expr?: { op: "LIKE" | "NOT LIKE"; right: ExpressionValue } | Binary | null;
+  expr?: ShowFilter | null;
   loc?: LocationRange;
 }
 
@@ -2030,7 +2039,7 @@ export interface ShowVariables {
   type: "show";
   keyword: "variables";
   scope?: "global" | "session";
-  expr: { op: "LIKE" | "NOT LIKE"; right: ExpressionValue } | Binary | null;
+  expr: ShowFilter | null;
   loc?: LocationRange;
 }
 
@@ -2082,14 +2091,14 @@ export interface ShowCharacterSet {
   keyword: "character" | "charset";
   /** "set" for `SHOW CHARACTER SET`, absent for the `SHOW CHARSET` synonym. */
   suffix?: "set";
-  expr: { op: "LIKE" | "NOT LIKE"; right: ExpressionValue } | Binary | null;
+  expr: ShowFilter | null;
   loc?: LocationRange;
 }
 
 export interface ShowCollationDatabases {
   type: "show";
   keyword: "collation" | "databases" | "schemas";
-  expr: { op: "LIKE" | "NOT LIKE"; right: ExpressionValue } | Binary | null;
+  expr: ShowFilter | null;
   loc?: LocationRange;
 }
 
@@ -2100,7 +2109,7 @@ export interface ShowColumnsIndexes {
   full?: "full";
   from: From[];
   /** `SHOW COLUMNS ... LIKE 'p'` or `WHERE expr`. Only set for COLUMNS. */
-  expr?: { op: "LIKE" | "NOT LIKE"; right: ExpressionValue } | Binary | null;
+  expr?: ShowFilter | null;
   loc?: LocationRange;
 }
 
@@ -2373,6 +2382,7 @@ export interface Transaction {
 export type AST =
   | Use
   | Select
+  | Values
   | Insert_Replace
   | Update
   | Delete

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { execFileSync } from 'node:child_process';
+import { runChild } from './guarded-child.ts';
 
 const FAST_BUILD = new URL('../../../build/mysql.js', import.meta.url).pathname;
 const PEGGY_BUILD = new URL('../../../bench-results/peggy-build/mysql.js', import.meta.url).pathname;
@@ -22,26 +22,6 @@ const WINDOW_DECLINED = [
   'SELECT ROW_NUMBER() OVER w2 FROM users WINDOW w1 AS (ORDER BY id)',
   'SELECT * FROM users WINDOW w AS (ORDER BY id) UNION SELECT * FROM users',
 ];
-
-// Runs astify and parse in a child process and prints the JSON for each SQL string.
-function runChild(build: string, sqls: string[], fastOnly: boolean): string {
-  const script = `
-    const { Parser } = require(process.env.BUILD_PATH);
-    const p = new Parser();
-    const out = [];
-    for (const sql of ${JSON.stringify(sqls)}) {
-      const ast = p.astify(sql, { database: 'MySQL' });
-      const parsed = p.parse(sql, { database: 'MySQL' });
-      out.push({ ast, tableList: parsed.tableList, columnList: parsed.columnList });
-    }
-    console.log(JSON.stringify(out));
-  `;
-  return execFileSync(process.execPath, ['-e', script], {
-    env: { ...process.env, BUILD_PATH: build, MYSQL_FAST_ONLY_TRAP: fastOnly ? '1' : '' },
-    encoding: 'utf8',
-    timeout: 120000,
-  });
-}
 
 test('named WINDOW forms stay on the fast path and match the Peggy output', () => {
   const fast = runChild(FAST_BUILD, WINDOW_FORMS, true);
