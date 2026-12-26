@@ -15,7 +15,11 @@ interface EngineGroup<T> {
   list: T[];
 }
 export async function makeEngineGroups<T extends DatabaseTableObject>(
-  params: { dynamodb: DynamoDBClient; session: Session; signal: AbortSignal },
+  params: {
+    dynamodb: DynamoDBClient | null;
+    session: Session;
+    signal: AbortSignal;
+  },
   list: T[]
 ): Promise<EngineGroup<T>[]> {
   const ret: EngineGroup<T>[] = [];
@@ -38,7 +42,7 @@ export async function makeEngineGroups<T extends DatabaseTableObject>(
 }
 export async function beginWriteTables(
   params: {
-    dynamodb: DynamoDBClient;
+    dynamodb: DynamoDBClient | null;
     session: Session;
     transaction: Transaction;
     signal: AbortSignal;

@@ -3,10 +3,14 @@ import * as DynamoSQL from '../src/callbacks';
 import { testNamespace } from './test_namespace';
 
 const dbConfig = {
+  socketPath: process.env.DB_SOCKET,
   host: process.env.DB_HOST ?? 'localhost',
   port: parseInt(process.env.DB_PORT ?? '3306'),
   user: process.env.DB_USER ?? 'root',
   password: process.env.DB_PASSWORD ?? '',
+  maxAttempts: process.env.DYNAMO_MAX_ATTEMPTS
+    ? parseInt(process.env.DYNAMO_MAX_ATTEMPTS)
+    : undefined,
 };
 
 export function addUnitTest(
@@ -22,6 +26,7 @@ export function addUnitTest(
       return this.skip();
     }
     const mysql_opts = {
+      socketPath: dbConfig.socketPath,
       host: dbConfig.host,
       port: dbConfig.port,
       user: dbConfig.user,
@@ -48,6 +53,7 @@ export function addUnitTest(
     await testFunction(DynamoSQL, {
       namespace: testNamespace(),
       decimalNumbers: true,
+      dynamoDBClientConfig: process.env.DYNAMO_NULL === '1' ? null : undefined,
     });
   });
 }

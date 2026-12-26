@@ -36,7 +36,7 @@ export interface SourceRowResultGroup {
 
 export interface HandlerParams<T> {
   ast: T;
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   session: Session;
   signal: AbortSignal;
 }

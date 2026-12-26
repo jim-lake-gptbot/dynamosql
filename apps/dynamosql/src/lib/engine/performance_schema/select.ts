@@ -30,20 +30,20 @@ export async function getRowList(
     if (!isPerformanceSchemaTable(table)) {
       throw new SQLError({ err: 'table_not_found', args: [from.table] });
     }
-    const ctx = { session, dynamodb, signal };
     let rows: Row[];
+    const ctx = dynamodb ? { session, dynamodb, signal } : null;
     switch (table) {
       case 'mvcc_state':
-        rows = await mvccStateRows(ctx);
+        rows = ctx ? await mvccStateRows(ctx) : [];
         break;
       case 'mvcc_transactions':
-        rows = await mvccTransactionRows(ctx);
+        rows = ctx ? await mvccTransactionRows(ctx) : [];
         break;
       case 'mvcc_reader_leases':
-        rows = await mvccReaderLeaseRows(ctx);
+        rows = ctx ? await mvccReaderLeaseRows(ctx) : [];
         break;
       case 'mvcc_tables':
-        rows = await mvccTableRows(ctx);
+        rows = ctx ? await mvccTableRows(ctx) : [];
         break;
       case 'sessions':
         rows = _sessionRows();

@@ -19,7 +19,7 @@ import { SQLMode } from './lib/helpers/sql_mode';
 import { offsetAtTime } from './lib/helpers/timezone';
 import * as Lock from './lib/lock';
 import { createCounters, sessionRegistry } from './lib/perf';
-import { getSchemaCatalog } from './lib/schema_catalog';
+import { getSchemaCatalog, MEMORY_SCHEMA_KEY } from './lib/schema_catalog';
 import * as TransactionManager from './lib/transaction_manager';
 import { Query } from './query';
 
@@ -44,6 +44,7 @@ import type {
   QueryCallback,
   Query as MysqlQuery,
 } from './types';
+import type { DynamoDBClientConfig } from '@aws-sdk/client-dynamodb';
 
 let g_threadId = 1;
 
@@ -55,6 +56,7 @@ export interface TypeCastOptions {
 }
 
 export interface SessionConfig extends DynamoDBWithCacheConstructorParams {
+  dynamoDBClientConfig?: Partial<DynamoDBClientConfig> | null;
   database?: string | undefined;
   multipleStatements?: boolean | undefined;
   resultObjects?: boolean | undefined;
@@ -85,8 +87,9 @@ export class Session extends SQLMode implements PoolConnection {
   public readonly lockOwner: string;
   public readonly heldLocks = new Map<string, HeldLease>();
 
-  public readonly dynamodb: DynamoDBWithCache;
+  public readonly dynamodb: DynamoDBWithCache | null;
   public readonly schemaCatalog: SchemaCatalog;
+  public readonly activeEngines: readonly string[];
   public readonly typeCastOptions: TypeCastOptions = { bigNumType: 'number' };
   public readonly typeCast: TypeCast;
   public readonly resultObjects: boolean;
@@ -201,15 +204,36 @@ export class Session extends SQLMode implements PoolConnection {
   constructor(params?: SessionConfig) {
     super(GlobalSettings.sqlMode);
     this.config = params ?? {};
-    const dynamodb = DynamoDB.createDynamoDB(params);
-    this.dynamodb = dynamodb;
     this.multipleStatements = Boolean(params?.multipleStatements ?? false);
     this.resultObjects = Boolean(params?.resultObjects ?? true);
     this.transactionDomain = params?.transactionDomain ?? '__dynamosql_default';
-    this.schemaCatalog = getSchemaCatalog(
-      DynamoDB.dynamoDBKey(params),
-      this.transactionDomain
-    );
+    if (params?.dynamoDBClientConfig === null) {
+      this.dynamodb = null;
+      this.activeEngines = [
+        'information_schema',
+        'performance_schema',
+        'memory',
+      ];
+      this.schemaCatalog = getSchemaCatalog(
+        MEMORY_SCHEMA_KEY,
+        this.transactionDomain,
+        false
+      );
+    } else {
+      const dynamodb = DynamoDB.createDynamoDB(params);
+      this.dynamodb = dynamodb;
+      this.activeEngines = [
+        'raw',
+        'information_schema',
+        'performance_schema',
+        'memory',
+        'mvcc',
+      ];
+      this.schemaCatalog = getSchemaCatalog(
+        DynamoDB.dynamoDBKey(params),
+        this.transactionDomain
+      );
+    }
     this.lockOwner = `${hostname()}-${GlobalSettings.serverUUID}-${this.threadId}`;
     this.typeCast = params?.typeCast ?? true;
     this._collationConnection = GlobalSettings.collationConnection;
@@ -253,16 +277,20 @@ export class Session extends SQLMode implements PoolConnection {
     this.emit('release');
     const workerSettled = this.workerSettled ?? Promise.resolve();
     void workerSettled
-      .then(() =>
-        Promise.allSettled([
-          Lock.releaseAll(this, NEVER_ABORT),
+      .then(() => {
+        const promises: Promise<unknown>[] = [];
+        if (this.heldLocks.size > 0) {
+          promises.push(Lock.releaseAll(this, NEVER_ABORT));
+        }
+        promises.push(
           TransactionManager.rollback({
             dynamodb: this.dynamodb,
             session: this,
             signal: NEVER_ABORT,
-          }),
-        ])
-      )
+          })
+        );
+        return Promise.allSettled(promises);
+      })
       .then((results) => {
         for (const result of results) {
           if (result.status === 'rejected') {

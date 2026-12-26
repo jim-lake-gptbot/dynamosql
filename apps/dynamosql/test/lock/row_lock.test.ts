@@ -1444,7 +1444,11 @@ describe('Record locks on primary key and unique equality', function () {
   });
 });
 
-const RULE_CONFIG = { namespace: testNamespace(), decimalNumbers: true };
+const RULE_CONFIG = {
+  namespace: testNamespace(),
+  decimalNumbers: true,
+  dynamoDBClientConfig: process.env.DYNAMO_NULL === '1' ? null : undefined,
+};
 
 async function ruleSetup(db: string): Promise<PoolConnection> {
   const admin = await openSession(DynamoSQL, RULE_CONFIG);

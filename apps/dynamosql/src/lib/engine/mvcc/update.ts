@@ -1,4 +1,5 @@
 import { NoSingleOperationError } from '@/error';
+import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import type { EvaluationState } from '@/lib/expression/evaluate';
 import type { SourceRow } from '@/lib/handler_types';
 import { isDefaultValue, isSelectSubquery } from '@/lib/helpers/ast_helper';
@@ -44,6 +45,7 @@ export const UNRESOLVED_MESSAGE =
 export async function singleUpdate(
   params: UpdateParams
 ): Promise<ChangedResult> {
+  ensureDynamodb(params);
   const {
     dynamodb,
     session,

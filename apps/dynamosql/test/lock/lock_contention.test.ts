@@ -181,7 +181,7 @@ describe('Lock contention between sessions', () => {
       await scalar(a, "SELECT GET_LOCK('ct_warmup', 0) AS g", 'g');
       await run(a, "SELECT RELEASE_LOCK('ct_warmup') AS r");
       const stale = Math.floor(Date.now() / 1000) - 1;
-      await (a as Session).dynamodb.updateItem(
+      await (a as Session).dynamodb!.updateItem(
         {
           table: LOCK_TABLE,
           key: {

@@ -199,7 +199,7 @@ export class Query extends EventEmitter {
         this._session.setTransaction(null);
         void (workerSettled ?? Promise.resolve())
           .then(() => {
-            if (!transaction.isEnded()) {
+            if (!transaction.isEnded() && this._session.dynamodb) {
               return TransactionManager.rollback({
                 dynamodb: this._session.dynamodb,
                 session: this._session,

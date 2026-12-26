@@ -104,7 +104,7 @@ export interface ColumnDirection {
 }
 export type OrderBySpec = ColumnDirection[];
 export interface RowListParams {
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   session: Session;
   signal: AbortSignal;
   transaction: Transaction | null;
@@ -145,7 +145,7 @@ export interface TableData<T = Row> {
   data: { row_map: Map<string, T> };
 }
 export interface BeginWriteParams {
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   session: Session;
   transaction: Transaction;
   list: { database: string; table: string }[];
@@ -153,14 +153,14 @@ export interface BeginWriteParams {
 }
 export interface CommitParams<T = Row> {
   engine: Engine;
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   session: Session;
   transaction: Transaction;
   data: Record<string, TableData<T>>;
   signal: AbortSignal;
 }
 export interface TableListParams {
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   session: Session;
   signal: AbortSignal;
 }
@@ -173,14 +173,14 @@ export interface TableList {
   list: TableListEntry[];
 }
 export interface TableInfoParams {
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   database: string;
   table: string;
   session: Session;
   signal: AbortSignal;
 }
 export interface CreateTableParams {
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   table: string;
   collation: COLLATIONS;
   primary_key: string[];
@@ -201,7 +201,7 @@ export interface UniqueDefParam {
   type: IndexType;
 }
 export interface DropTablesParams {
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   tables: { database: string; table: string }[];
   session: Session;
   signal: AbortSignal;
@@ -232,7 +232,7 @@ export interface DeleteChange {
   delete_list: RowKey[];
 }
 export interface DeleteParams {
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   session: Session;
   signal: AbortSignal;
   transaction: Transaction;
@@ -241,7 +241,7 @@ export interface DeleteParams {
   columnRefMap: Map<ColumnRef, ColumnRefInfo>;
 }
 export interface MultiDeleteParams {
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   session: Session;
   transaction: Transaction;
   list: DeleteChange[];
@@ -261,7 +261,7 @@ export interface UpdateChange {
   update_list: UpdateItem[];
 }
 export interface UpdateParams {
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   session: Session;
   signal: AbortSignal;
   transaction: Transaction;
@@ -272,7 +272,7 @@ export interface UpdateParams {
   ignore?: boolean;
 }
 export interface MultiUpdateParams {
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   session: Session;
   transaction: Transaction;
   list: UpdateChange[];
@@ -280,7 +280,7 @@ export interface MultiUpdateParams {
   signal: AbortSignal;
 }
 export interface InsertParams {
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   database: string;
   table: string;
   session: Session;
@@ -294,7 +294,7 @@ export interface InsertParams {
 }
 
 export interface OptimizeTableParams {
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   session: Session;
   database: string;
   table: string;

@@ -157,7 +157,7 @@ export function startTransaction(params: StartTransactionParams): Transaction {
   return tx;
 }
 interface InternalCommitParams {
-  dynamodb: DynamoDBWithCache;
+  dynamodb: DynamoDBWithCache | null;
   session: Session;
   signal: AbortSignal;
   transaction?: Transaction | null;

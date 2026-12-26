@@ -95,6 +95,7 @@ export function runTests(
 
   const mysql_opts = Object.assign(
     {
+      socketPath: process.env.DB_SOCKET,
       host: process.env.DB_HOST ?? 'localhost',
       port: parseInt(process.env.DB_PORT ?? '3306'),
       user: process.env.DB_USER ?? 'root',
@@ -347,6 +348,10 @@ export function sessionOptions(overrides?: Record<string, unknown>) {
     {
       namespace: testNamespace(),
       region: process.env.AWS_REGION,
+      dynamoDBClientConfig: process.env.DYNAMO_NULL === '1' ? null : undefined,
+      maxAttempts: process.env.DYNAMO_MAX_ATTEMPTS
+        ? parseInt(process.env.DYNAMO_MAX_ATTEMPTS)
+        : undefined,
       resultObjects: false,
       dateStrings: true,
       decimalNumbers: true,

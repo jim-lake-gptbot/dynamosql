@@ -1,6 +1,7 @@
 import { logger } from '@dynamosql/shared';
 
 import { NoSingleOperationError } from '@/error';
+import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import { createExpressionBuilder } from '@/lib/helpers/convert_dynamo_expression/builder';
 import { convertConjuncts } from '@/lib/helpers/convert_dynamo_expression/convert_condition';
 import { extractKey } from '@/lib/helpers/convert_dynamo_expression/extract_key';
@@ -15,6 +16,7 @@ import type { DeleteParams, MultiDeleteParams, AffectedResult } from '../index';
 export async function singleDelete(
   params: DeleteParams
 ): Promise<AffectedResult> {
+  ensureDynamodb(params);
   const { dynamodb, session, signal, from, where, columnRefMap } = params;
 
   const table_info = (await dynamodb.getTableCached(from.table, signal)).Table;
@@ -78,6 +80,7 @@ export async function singleDelete(
 export async function multipleDelete(
   params: MultiDeleteParams
 ): Promise<AffectedResult> {
+  ensureDynamodb(params);
   const { dynamodb, list, signal } = params;
   let affectedRows = 0;
   for (const object of list) {

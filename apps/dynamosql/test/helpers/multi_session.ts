@@ -32,6 +32,7 @@ interface LogEntry {
 }
 
 const dbConfig = {
+  socketPath: process.env.DB_SOCKET,
   host: process.env.DB_HOST ?? 'localhost',
   port: parseInt(process.env.DB_PORT ?? '3306'),
   user: process.env.DB_USER ?? 'root',
@@ -42,6 +43,7 @@ const mysqlDriver: Driver = {
   engine: 'InnoDB',
   connect() {
     const opts = {
+      socketPath: dbConfig.socketPath,
       host: dbConfig.host,
       port: dbConfig.port,
       user: dbConfig.user,
@@ -69,6 +71,7 @@ const dynamoDriver: Driver = {
     const conn = DynamoSQL.createConnection({
       namespace: testNamespace(),
       decimalNumbers: true,
+      dynamoDBClientConfig: process.env.DYNAMO_NULL === '1' ? null : undefined,
     });
     return {
       query(sql, callback) {

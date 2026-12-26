@@ -4,6 +4,7 @@ import { setTimeout as sleepMs } from 'node:timers/promises';
 import { logger } from '@dynamosql/shared';
 
 import { DdlConflict, SQLError } from '@/error';
+import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import { ddlCommitsByDomain, dropTableIo } from '@/lib/perf';
 import { backoffDelayMs } from '@/tools/backoff';
 import type { KeyDefinition } from '@/tools/dynamodb';
@@ -67,6 +68,7 @@ const UNRESOLVED_MESSAGE =
   'mvcc DDL commit outcome is unresolved; the table may still be published';
 
 export async function createTable(params: CreateTableParams): Promise<void> {
+  ensureDynamodb(params);
   if (params.primaryType === 'btree') {
     throw new SQLError({
       err: 'ER_PK_INDEX_TYPE_UNSUPPORTED',
@@ -94,6 +96,7 @@ export async function createTable(params: CreateTableParams): Promise<void> {
 }
 
 export async function dropTables(params: DropTablesParams): Promise<void> {
+  ensureDynamodb(params);
   const snapshot = await readSnapshot(params);
   if (snapshot === undefined) {
     throw new SQLError({
@@ -142,6 +145,7 @@ export async function dropTables(params: DropTablesParams): Promise<void> {
 export async function getTableList(
   params: TableListParams
 ): Promise<TableList> {
+  ensureDynamodb(params);
   const snapshot = await readSnapshot(params);
   if (snapshot === undefined) {
     return { version: 0, list: [] };
@@ -158,11 +162,8 @@ export async function getTableList(
 export async function getTableInfo(
   params: TableInfoParams
 ): Promise<TableInfo> {
-  const cached = cachedSnapshot({
-    dynamodb: params.dynamodb,
-    session: params.session,
-    signal: params.signal,
-  });
+  ensureDynamodb(params);
+  const cached = cachedSnapshot(params);
   let table =
     cached && findTable(cached.catalog, params.database, params.table);
   if (table === undefined) {

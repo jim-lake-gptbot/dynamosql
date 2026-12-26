@@ -1,4 +1,5 @@
 import { NoSingleOperationError, SQLError } from '@/error';
+import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import type { BoundValueNode } from '@/lib/expression/value/leaf_values';
 import { getFunctionName, walkColumnRefs } from '@/lib/helpers/ast_helper';
 import type { ColumnRefInfo } from '@/lib/helpers/column_ref_helper';
@@ -73,6 +74,7 @@ interface SingleCallSet {
 export async function insertRowList(
   input: InsertParams
 ): Promise<AffectedResult> {
+  ensureDynamodb(input);
   const params = { ...input };
   if (params.list.length > 0) {
     const table_info = await params.dynamodb.getTableCached(
@@ -265,6 +267,7 @@ export async function insertRowList(
 }
 
 async function _insertRowList(params: InsertParams): Promise<AffectedResult> {
+  ensureDynamodb(params);
   if (params.list.length === 0) {
     return { affectedRows: 0 };
   }
@@ -587,6 +590,7 @@ async function _insertIgnoreReplace(
   key_names: string[],
   key_attr: string
 ): Promise<AffectedResult> {
+  ensureDynamodb(params);
   const { dynamodb, duplicate_mode, table, signal } = params;
   let list = params.list;
   let affectedRows: number;
@@ -718,6 +722,7 @@ async function _insertNoIgnore(
   key_names: string[],
   key_attr: string
 ): Promise<AffectedResult> {
+  ensureDynamodb(params);
   const { dynamodb, table, list, signal } = params;
   _checkRowLimit(list);
   const items: TransactWriteEntry[] = list.map((row) => {

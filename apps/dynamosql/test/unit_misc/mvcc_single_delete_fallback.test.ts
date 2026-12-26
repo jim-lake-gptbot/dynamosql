@@ -56,7 +56,7 @@ function deleteParams(session: Session, sql: string): DeleteParams {
     throw new Error(`no FROM table: ${sql}`);
   }
   return {
-    dynamodb: session.dynamodb,
+    dynamodb: session.dynamodb!,
     session,
     signal: new AbortController().signal,
     transaction: new Transaction(false, false),

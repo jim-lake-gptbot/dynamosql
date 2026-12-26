@@ -3,6 +3,7 @@ import { logger } from '@dynamosql/shared';
 import { COLLATIONS } from '@/constants/mysql';
 import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
 import { SQLError } from '@/error';
+import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import type { MysqlType } from '@/lib/types/value_type';
 import { NEVER_ABORT } from '@/tools/never_abort';
 
@@ -80,6 +81,7 @@ export function getKeyColumns(table: TableDescription): ColumnDef[] {
 export async function getTableInfo(
   params: TableInfoParams
 ): Promise<TableInfo> {
+  ensureDynamodb(params);
   const { dynamodb, table, signal } = params;
   try {
     const data = await dynamodb.getTableCached(table, signal);
@@ -124,6 +126,7 @@ export async function getTableInfo(
 export async function getTableList(
   params: TableListParams
 ): Promise<TableList> {
+  ensureDynamodb(params);
   const { dynamodb, signal } = params;
   const version = ++g_schemaVersion;
   try {
@@ -138,6 +141,7 @@ export async function getTableList(
   }
 }
 export async function createTable(params: CreateTableParams): Promise<void> {
+  ensureDynamodb(params);
   const { dynamodb, table, signal, ...other } = params;
   if (params.primary_key.length === 0) {
     throw new SQLError('ER_REQUIRES_PRIMARY_KEY');
@@ -164,6 +168,7 @@ export async function createTable(params: CreateTableParams): Promise<void> {
 }
 
 export async function dropTables(params: DropTablesParams): Promise<void> {
+  ensureDynamodb(params);
   const { dynamodb, tables, signal } = params;
 
   const results = await Promise.allSettled(
@@ -217,6 +222,7 @@ export async function dropTables(params: DropTablesParams): Promise<void> {
 export async function modifyTable(
   params: ModifyTableParams
 ): Promise<ModifyTableResult> {
+  ensureDynamodb(params);
   const { dynamodb, session, database, table, signal } = params;
   const info = await getTableInfo({
     dynamodb,

@@ -1,6 +1,7 @@
 import { logger } from '@dynamosql/shared';
 
 import { NoSingleOperationError } from '@/error';
+import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import { createExpressionBuilder } from '@/lib/helpers/convert_dynamo_expression/builder';
 import { convertConjuncts } from '@/lib/helpers/convert_dynamo_expression/convert_condition';
 import { convertUpdate } from '@/lib/helpers/convert_dynamo_expression/convert_update';
@@ -19,6 +20,7 @@ import type { MultiUpdateParams, UpdateParams, ChangedResult } from '../index';
 export async function singleUpdate(
   params: UpdateParams
 ): Promise<ChangedResult> {
+  ensureDynamodb(params);
   const { dynamodb, session, signal, set, from, where, columnRefMap } = params;
 
   const table_info = (await dynamodb.getTableCached(from.table, signal)).Table;
@@ -98,6 +100,7 @@ export async function singleUpdate(
 export async function multipleUpdate(
   params: MultiUpdateParams
 ): Promise<ChangedResult> {
+  ensureDynamodb(params);
   const { dynamodb, list, signal } = params;
 
   let affectedRows = 0;

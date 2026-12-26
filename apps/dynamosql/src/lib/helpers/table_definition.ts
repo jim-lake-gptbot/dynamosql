@@ -33,7 +33,7 @@ export interface TableDefinitionCheck {
 }
 
 export interface LoadTableDefinitionParams {
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   session: Session;
   database: string;
   table: string;

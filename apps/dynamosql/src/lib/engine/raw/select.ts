@@ -2,6 +2,7 @@ import { logger } from '@dynamosql/shared';
 
 import { COLLATIONS } from '@/constants/mysql';
 import { SQLError } from '@/error';
+import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import { planNativeRead } from '@/lib/helpers/convert_dynamo_expression/convert_filter';
 import { countReads, tableIoFor } from '@/lib/perf';
 import { SQLJson } from '@/lib/types/sql_json';
@@ -28,6 +29,7 @@ const RAW_COLLATION = COLLATIONS.UTF8MB4_0900_BIN;
 export async function getRowList(
   params: RowListParams
 ): Promise<RowListResult> {
+  ensureDynamodb(params);
   const sourceMap: RowListResult['sourceMap'] = new Map();
   const tableInfoMap: RowListResult['tableInfoMap'] = new Map();
   const tasks = params.list.map(async (from) => {
@@ -50,6 +52,7 @@ interface InteralGetResult {
 async function _getFromTable(
   params: RowListParams & { from: FromJoin }
 ): Promise<InteralGetResult> {
+  ensureDynamodb(params);
   const {
     dynamodb,
     session,

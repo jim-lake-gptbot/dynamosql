@@ -49,7 +49,7 @@ export interface FromSourcesParams {
   signal: AbortSignal;
   ast: SelectModifyAST;
   session: Session;
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   transaction: Transaction | null;
   requestSets: Map<From, Set<string>>;
   requestAll: Map<From, boolean>;

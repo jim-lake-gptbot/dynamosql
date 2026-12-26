@@ -1,4 +1,5 @@
 import { SQLError } from '@/error';
+import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import { tableIoFor } from '@/lib/perf';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 
@@ -44,6 +45,7 @@ interface Counts {
 export async function multipleUpdate(
   params: MultiUpdateParams
 ): Promise<ChangedResult> {
+  ensureDynamodb(params);
   const { dynamodb, session, signal, transaction, list, ignore } = params;
   const ctx: MvccContext = { dynamodb, session, signal };
   let perChange = new Map<UpdateChange, Counts>();

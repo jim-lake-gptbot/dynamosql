@@ -1,4 +1,5 @@
 import { SQLError } from '@/error';
+import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import { statementTimeCell } from '@/lib/helpers/column_default';
 import { evaluateDuplicateUpdate } from '@/lib/helpers/duplicate_update';
 import { tableIoFor } from '@/lib/perf';
@@ -130,6 +131,7 @@ function duplicateError(conflict: Conflict): SQLError {
 export async function insertRowList(
   params: InsertParams
 ): Promise<AffectedResult> {
+  ensureDynamodb(params);
   if (params.list.length === 0) {
     return { affectedRows: 0 };
   }
@@ -177,7 +179,7 @@ export async function insertRowList(
         }
         signal.throwIfAborted();
         const increment = Math.max(count - rowIds.length, ROW_ID_RESERVE);
-        const counter = await params.dynamodb.updateItem(
+        const counter = await ctx.dynamodb.updateItem(
           {
             table: MVCC_TABLES.autoIncrement,
             key: { table_uuid: { S: table.table_uuid } },

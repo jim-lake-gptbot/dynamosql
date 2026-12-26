@@ -1,3 +1,4 @@
+import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import { tableIoFor } from '@/lib/perf';
 
 import * as ddl from './ddl';
@@ -40,6 +41,7 @@ import type {
 export { lockRows, unlockRows } from './transaction';
 
 export async function commit(params: CommitParams): Promise<void> {
+  ensureDynamodb(params);
   await commitTransaction(
     {
       dynamodb: params.dynamodb,
@@ -51,6 +53,7 @@ export async function commit(params: CommitParams): Promise<void> {
 }
 
 export async function rollback(params: CommitParams): Promise<void> {
+  ensureDynamodb(params);
   await rollbackTransaction(
     {
       dynamodb: params.dynamodb,
@@ -62,6 +65,7 @@ export async function rollback(params: CommitParams): Promise<void> {
 }
 
 export async function beginWrite(params: BeginWriteParams): Promise<void> {
+  ensureDynamodb(params);
   if (params.transaction.autoCommit) {
     return;
   }
@@ -86,6 +90,7 @@ export async function getTableList(
 }
 
 export async function createTable(params: CreateTableParams): Promise<void> {
+  ensureDynamodb(params);
   await bootstrap(params);
   await ddl.createTable(params);
 }
@@ -152,6 +157,7 @@ export async function insertRowList(
 export async function optimizeTable(
   params: OptimizeTableParams
 ): Promise<{ msgType: string; msgText: string }[]> {
+  ensureDynamodb(params);
   await vacuum(params);
   return [{ msgType: 'status', msgText: 'OK' }];
 }

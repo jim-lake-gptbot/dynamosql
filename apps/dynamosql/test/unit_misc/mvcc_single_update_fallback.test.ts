@@ -52,7 +52,7 @@ function updateParams(session: Session, sql: string): UpdateParams {
     throw new Error(`no table: ${sql}`);
   }
   return {
-    dynamodb: session.dynamodb,
+    dynamodb: session.dynamodb!,
     session,
     signal: new AbortController().signal,
     transaction: new Transaction(false, false),
@@ -96,7 +96,7 @@ describe('mvcc_single_update_fallback', () => {
       "UPDATE mvcc_boot.pair SET c = 1 WHERE (a, b) IN ((1, 'x'), (1, 'y'), (2, 'z'))";
     const params = updateParams(session, sql);
     const snapshot = await readSnapshot({
-      dynamodb: session.dynamodb,
+      dynamodb: session.dynamodb!,
       session,
       signal: params.signal,
     });

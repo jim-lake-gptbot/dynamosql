@@ -208,7 +208,7 @@ function _transformBatch(batch: SourceRowResult[]): MysqlValue[][] {
 export interface InternalQueryParams {
   ast: SelectModifyAST;
   session: Session;
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   signal: AbortSignal;
   transaction: Transaction | null;
   skip_resolve?: boolean;
@@ -560,7 +560,7 @@ interface EvaluateReturnParams {
   signal: AbortSignal;
   ast: SelectModifyAST;
   session: Session;
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   sourceMap: SourceMap;
   tableInfoMap: TableInfoMap;
   laterals: Map<From, LateralSource>;

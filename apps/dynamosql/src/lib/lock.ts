@@ -70,6 +70,9 @@ async function writeLease(
   key: string,
   signal: AbortSignal
 ): Promise<boolean> {
+  if (!session.dynamodb) {
+    return false;
+  }
   const nowS = Math.floor(Date.now() / 1000);
   try {
     await session.dynamodb.updateItem(
@@ -102,6 +105,9 @@ export async function acquire(
   timeout_s: number,
   signal: AbortSignal
 ): Promise<boolean> {
+  if (!session.dynamodb) {
+    throw new SQLError('ER_UNKNOWN_ERROR', 'Locks require DynamoDB');
+  }
   await ensureLockTable(session.dynamodb, signal);
   const key = `${session.transactionDomain}_${name}`;
   const deadline = Date.now() + timeout_s * 1000;
@@ -184,6 +190,9 @@ async function _releaseLease(
   signal: AbortSignal
 ): Promise<void> {
   _drop(session, key);
+  if (!session.dynamodb) {
+    return;
+  }
   try {
     await session.dynamodb.updateItem(
       {
@@ -219,6 +228,9 @@ export async function holder(
   name: string,
   signal: AbortSignal
 ): Promise<string | null> {
+  if (!session.dynamodb) {
+    return null;
+  }
   const key = `${session.transactionDomain}_${name}`;
   const row = await session.dynamodb.getItem(
     { table: LOCK_TABLE, key: { lock_key: { S: key } }, consistent: true },

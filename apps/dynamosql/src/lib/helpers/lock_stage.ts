@@ -70,7 +70,7 @@ export async function lockedQuery(params: {
   ast: SelectModifyAST;
   lockSpecs: Map<From, LockSpec> | undefined;
   session: Session;
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
   signal: AbortSignal;
   transaction: Transaction | null;
   rowKeyFroms: Set<From> | undefined;

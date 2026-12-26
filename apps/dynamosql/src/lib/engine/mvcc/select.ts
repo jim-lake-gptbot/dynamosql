@@ -3,6 +3,7 @@ import { zstdDecompressSync } from 'node:zlib';
 import { INDEX_TX_ID_BYTES } from '@dynamosql/mvcc-index-encode';
 
 import { SQLError } from '@/error';
+import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import { isColumnRef } from '@/lib/helpers/ast_helper';
 import { countReads, tableIoFor } from '@/lib/perf';
 import { SQLDate } from '@/lib/types/sql_date';
@@ -78,6 +79,7 @@ const NO_NULL_PRIMARY_KEY = 0;
 export async function getRowList(
   params: RowListParams
 ): Promise<RowListResult> {
+  ensureDynamodb(params);
   const { transaction } = params;
   const pinsAutocommit =
     transaction !== null &&
@@ -182,6 +184,7 @@ async function openRowList(
   pinned: Snapshot | undefined,
   promised: Map<FromJoin, OrderPromise> | undefined
 ): Promise<RowListResult & { promises: Map<FromJoin, OrderPromise> }> {
+  ensureDynamodb(params);
   const ctx: MvccContext = {
     dynamodb: params.dynamodb,
     session: params.session,

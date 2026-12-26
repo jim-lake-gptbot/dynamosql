@@ -31,7 +31,7 @@ export interface FormJoinParams {
   runQuery: (params: InternalQueryParams) => Promise<IterQueryResults>;
   session: Session;
   signal: AbortSignal;
-  dynamodb: DynamoDBClient;
+  dynamodb: DynamoDBClient | null;
 }
 export async function* formJoin(
   params: FormJoinParams

@@ -1,4 +1,5 @@
 import { NoSingleOperationError } from '@/error';
+import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import { tableIoFor } from '@/lib/perf';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 
@@ -79,6 +80,7 @@ export function deleteRowWrites(
 export async function singleDelete(
   params: DeleteParams
 ): Promise<AffectedResult> {
+  ensureDynamodb(params);
   const { dynamodb, session, signal, from, where, columnRefMap } = params;
   const database = from.db;
   if (!database || where === null) {
@@ -163,6 +165,7 @@ export async function singleDelete(
 export async function multipleDelete(
   params: MultiDeleteParams
 ): Promise<AffectedResult> {
+  ensureDynamodb(params);
   const { dynamodb, session, signal, transaction, list } = params;
   const first = list[0];
   if (first === undefined) {
