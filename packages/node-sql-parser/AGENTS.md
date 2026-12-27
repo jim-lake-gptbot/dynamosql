@@ -33,6 +33,11 @@ You ALWAYS have unlimited access to a local MySQL 8.4 server (plain `mysql` with
 - Do the checks in a scratch database with a distinctive name (for example `zz_parser_chk`). Drop it when you finish. Do not touch databases you did not create.
 - A parser success is not evidence that MySQL accepts the statement. Only the server's answer counts.
 
+## Fast parser handoff
+
+- During an implementation run, follow `TODO.md` and create or update `TODO_STATUS.md` with measured results.
+- When preparing the next handoff PR, review the completed report, carry the actionable findings into a fresh `TODO.md` and remove `TODO_STATUS.md`. The next implementation run creates its own report.
+
 ## Primary workflow
 
 Most changes follow this order:
@@ -74,7 +79,7 @@ Notes on these commands:
 - `test:types:mysql` runs `ts-auto-guard` on `types/mysql.d.ts`. It writes the guards to `test/types/mysql/types.guard.ts`, then runs `tsx --test` on `test/types/mysql/*.spec.ts`. Run it after every change to `types/mysql.d.ts`.
 - The type tests load `build/mysql.js` through `parser-loader.mjs`. After a grammar change, run `npx rollup -c` before the tests, or they check the old parser.
 - `npx rollup -c` builds every dialect. There is no MySQL-only build option in `rollup.config.js`.
-- You may run `npm run build` (lint, `typecheck:src`, `typegen.js`, then `rollup -c`). It is the full release build and the final verification in `FAST_PARSER.md` uses it. For quick MySQL iteration, `npm run build:mysql` is faster.
+- You may run `npm run build` (lint, `typecheck:src`, `typegen.js`, then `rollup -c`). It is the full release build and the final verification in `TODO.md` uses it. For quick MySQL iteration, `npm run build:mysql` is faster.
 - To run a single type-test file, use `npx tsx --test test/types/mysql/<file>.spec.ts`. The guard file must already be generated.
 
 ## Validation checklist
