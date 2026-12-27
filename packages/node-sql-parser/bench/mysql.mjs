@@ -114,7 +114,7 @@ const PROTOCOL = {
   samples: 3,
   passesPerSample: 1,
   minSampleMs: 500,
-  targetSpeedup: 10.0,
+  targetSpeedup: 100.0,
   driftThresholdPct: 5,
 };
 

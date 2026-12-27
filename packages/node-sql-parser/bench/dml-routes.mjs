@@ -55,4 +55,4 @@ function astType(stmt, sql) {
 }
 
 console.log(JSON.stringify({ counts, misses, differences }, null, 2))
-if (differences.length) process.exitCode = 1
+if (differences.length || (process.argv.includes('--require-native') && misses.length)) process.exitCode = 1
