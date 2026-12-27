@@ -1,6 +1,6 @@
 import { QSEP, escData } from './ast'
 import { NO_MATCH } from './ast'
-import type { Expr, ExprResult, NoMatch } from './ast'
+import type { CollateNode, Expr, ExprResult, NoMatch } from './ast'
 import type { ParseContext } from './context'
 import { isWord, isOp } from './tokens'
 import RESERVED_WORDS from './reserved-words'
@@ -277,16 +277,49 @@ export function parseAggregate(p: ParseContext, nameToken: WordToken): ExprResul
       over: starOver,
     } as unknown as Expr
   }
+  // count_only_arg. DISTINCT takes a comma list; `COUNT(a, b)` without it is a grammar error.
+  // ALL is a COUNT-only form: `COUNT(ALL *)` lands on the plain star node without a distinct key,
+  // and `COUNT(ALL expr)` keeps `distinct: null`. The plain-expression alternative (which may read
+  // `ALL (...)` as the generic function call of that name) is tried first, so an ALL directly
+  // before a parenthesis is left to the expression path instead of being consumed here.
   let distinct: 'DISTINCT' | null = null
   if (isWord(p.current(), 'DISTINCT')) {
     distinct = 'DISTINCT'
     p.index += 1
+  } else if (name === 'COUNT' && isWord(p.current(), 'ALL') && !isOp(p.peekAt(1), '(')) {
+    p.index += 1
+    if (isOp(p.current(), '*')) {
+      p.index += 1
+      if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+      p.index += 1
+      const allStarOver = parseOverClause(p)
+      if (allStarOver === NO_MATCH) return NO_MATCH
+      return {
+        type: 'aggr_func',
+        name,
+        args: { expr: { type: 'star', value: '*' } },
+        over: allStarOver,
+      } as unknown as Expr
+    }
   }
-  const expr = p.parseExpr()
+  let expr = p.parseExpr()
   if (expr === NO_MATCH) return NO_MATCH
   // A bare or qualified unquoted * never reaches this point, because parseColumnRef needs a word or
   // backtick part. A backtick `*` column is valid in COUNT, so only a wildcard node declines here.
   if (expr.type === 'column_ref' && expr.column === '*' && expr.quoted_star !== true) return NO_MATCH
+  // DISTINCT takes a comma list (the COUNT rule drops the plain-list guard when DISTINCT is set).
+  // SUM, AVG, MIN and MAX take one expression, and `COUNT(a, b)` without DISTINCT is a grammar
+  // error, so the comma declines there.
+  if (name === 'COUNT' && distinct !== null && isOp(p.current(), ',')) {
+    const value: Expr[] = [expr]
+    while (isOp(p.current(), ',')) {
+      p.index += 1
+      const next = p.parseExpr()
+      if (next === NO_MATCH) return NO_MATCH
+      value.push(next)
+    }
+    expr = { type: 'expr_list', value } as unknown as Expr
+  }
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
   const over = parseOverClause(p)
@@ -450,47 +483,51 @@ function parseCastBody(p: ParseContext): ExprResult {
     textSuffix = suffixWord.upper
     p.index += 1
   }
-  if (charset === null && (isWord(p.current(), 'CHARACTER') || isWord(p.current(), 'CHARSET') || isWord(p.current(), 'ARRAY')
+  // CHAR BYTE and CHAR(n) BYTE mean BINARY (cast_char_byte_target), any length allowed.
+  let byteForm = false
+  if (charset === null && textSuffix === null && dataType === 'CHAR' && isWord(p.current(), 'BYTE')) {
+    byteForm = true
+    p.index += 1
+  }
+  if (charset === null && (isWord(p.current(), 'CHARACTER') || isWord(p.current(), 'CHARSET')
     || isWord(p.current(), 'BINARY') || isWord(p.current(), 'ASCII') || isWord(p.current(), 'UNICODE'))) {
     return p.fail('cast-target', p.current())
   }
+  // cast_target: any base target takes a trailing ARRAY (the multi-valued index cast). CONVERT
+  // does not: it uses cast_target_base directly, so the ARRAY check lives here only.
+  const arraySuffix = isWord(p.current(), 'ARRAY')
+  if (arraySuffix) p.index += 1
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
   // DECIMAL and DEC take a precision up to 65 and a scale up to 30 and at most the precision. MySQL rejects the rest.
   if ((dataType === 'DECIMAL' || dataType === 'DEC') && length !== null && !convertSizeInRange('DECIMAL', length, scale)) {
     return p.fail('cast-target', typeToken)
   }
-  if (charset !== null) return castNode(expr, [{ dataType: length === null ? 'CHAR' : `CHAR(${length})`, suffix: charset }])
-  if (textSuffix !== null) {
-    return castNode(expr, [{ dataType: length === null ? 'CHAR' : `CHAR(${length})`, suffix: [{ type: 'origin', value: textSuffix }] }])
-  }
-  if (dataType === 'DOUBLE') return castNode(expr, [{ dataType, suffix: [] }])
-  if (dataType === 'DECIMAL' || dataType === 'DEC') {
+  let target: Record<string, unknown>
+  if (charset !== null) target = { dataType: length === null ? 'CHAR' : `CHAR(${length})`, suffix: charset }
+  else if (textSuffix !== null) target = { dataType: length === null ? 'CHAR' : `CHAR(${length})`, suffix: [{ type: 'origin', value: textSuffix }] }
+  else if (byteForm) target = { dataType: 'BINARY', length: length === null ? 1 : length, parentheses: true, suffix: [] }
+  else if (dataType === 'DOUBLE') target = { dataType, suffix: [] }
+  else if (dataType === 'DECIMAL' || dataType === 'DEC') {
     // DECIMAL's grammar node always has a suffix key, empty when there is no suffix.
-    if (length === null) return castNode(expr, [{ dataType, suffix: [] }])
-    return castNode(expr, [{ dataType, length, scale, parentheses: true, suffix: [] }])
-  }
-  // TIME's grammar node always has a suffix key, null in both forms.
-  if (dataType === 'TIME') {
-    if (length === null) return castNode(expr, [{ dataType, suffix: null }])
-    return castNode(expr, [{ dataType, length, parentheses: true, suffix: null }])
-  }
-  if (dataType === 'DATETIME' && length !== null) {
-    return castNode(expr, [{ dataType, length, parentheses: true, suffix: [] }])
-  }
-  // BINARY, FLOAT and REAL take a suffix key in Peggy's node; bare BINARY and YEAR do not.
-  if (dataType === 'REAL') return castNode(expr, [{ dataType, suffix: [] }])
-  if (dataType === 'FLOAT') {
-    if (length === null) return castNode(expr, [{ dataType, suffix: [] }])
-    return castNode(expr, [{ dataType, length, scale: null, parentheses: true, suffix: [] }])
-  }
-  if (dataType === 'BINARY' && length !== null) {
-    return castNode(expr, [{ dataType, length, parentheses: true, suffix: [] }])
-  }
-  if ((dataType === 'CHAR' || dataType === 'NCHAR') && length !== null) {
-    return castNode(expr, [{ dataType, length, parentheses: true, suffix: null }])
-  }
-  return castNode(expr, [{ dataType }])
+    target = length === null ? { dataType, suffix: [] } : { dataType, length, scale, parentheses: true, suffix: [] }
+  } else if (dataType === 'TIME') {
+    // TIME's grammar node always has a suffix key, null in both forms.
+    target = length === null ? { dataType, suffix: null } : { dataType, length, parentheses: true, suffix: null }
+  } else if (dataType === 'DATETIME' && length !== null) {
+    target = { dataType, length, parentheses: true, suffix: [] }
+  } else if (dataType === 'REAL') {
+    // BINARY, FLOAT and REAL take a suffix key in Peggy's node; bare BINARY and YEAR do not.
+    target = { dataType, suffix: [] }
+  } else if (dataType === 'FLOAT') {
+    target = length === null ? { dataType, suffix: [] } : { dataType, length, scale: null, parentheses: true, suffix: [] }
+  } else if (dataType === 'BINARY' && length !== null) {
+    target = { dataType, length, parentheses: true, suffix: [] }
+  } else if ((dataType === 'CHAR' || dataType === 'NCHAR') && length !== null) {
+    target = { dataType, length, parentheses: true, suffix: null }
+  } else target = { dataType }
+  if (arraySuffix) target.array_suffix = true
+  return castNode(expr, [target])
 }
 
 // Unsigned integer token of digits only, with no sign, dot or exponent. Leading zeros are
@@ -560,7 +597,14 @@ export function parseMatch(p: ParseContext): ExprResult {
   }
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
-  return { against: 'against', columns, expr, match: 'match', mode, type: 'fulltext_search', as: null } as unknown as Expr
+  // A COLLATE suffix lands on the fulltext node, as jsonb_expr attaches it. A bare MATCH column
+  // in the select list is different: the grammar's column_list_item commits to the fulltext branch
+  // there, so the tail collate belongs to the statement slot, not the node. parseItem in select.ts
+  // rewinds this suffix when it is exactly that bare form.
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  const node = { against: 'against', columns, expr, match: 'match', mode, type: 'fulltext_search', as: null } as unknown as Expr
+  return suffix === null ? node : ({ ...node, collate: suffix } as unknown as Expr)
 }
 
 // A charset name: a bare word, a single-quoted or a double-quoted string.
@@ -747,12 +791,16 @@ export function parsePosition(p: ParseContext): ExprResult {
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
   if (startsWithOver(p.current())) return p.fail('window', p.current())
+  // A COLLATE suffix lands on the position node, as jsonb_expr attaches it.
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
   return {
     type : 'function',
     name : { name: [{ type: 'origin', value: 'position' }] },
     args : { type: 'expr_list', value: [sub, str] },
     over : null,
     separator : ' IN ',
+    ...(suffix === null ? {} : { collate: suffix }),
   } as unknown as Expr
 }
 
@@ -797,6 +845,74 @@ export function parseExtract(p: ParseContext): ExprResult {
   return { type: 'extract', args } as unknown as Expr
 }
 
+// The generic func_call branch for a schema-qualified name: `db.f(args)`. proc_func_name takes a
+// bare or backticked ident in both positions with no reserved-word check, so the schema part may
+// be a reserved word (`schema.f(x)`). The name node lists the function first and gains a `schema`
+// key after it, as the rule's action builds it. Bases the dedicated rules claim or that
+// reservedFunctionName rejects decline; the caller keeps its old decline for them.
+export function parseQualifiedCall(p: ParseContext, parts: Array<{ text: string, quoted: boolean }>): ExprResult {
+  const base = parts[1]
+  const upper = base.text.toUpperCase()
+  if (RESERVED_FUNCTION_NAMES.has(upper) || DATE_ADD_INTERVAL_NAMES.has(upper)
+    || upper === 'TIMESTAMPDIFF' || upper === 'TIMESTAMPADD') return p.fail('function', p.current())
+  const name: Record<string, unknown> = {
+    name: [{ type: base.quoted ? 'backticks_quote_string' : 'default', value: base.text }],
+    schema: { type: parts[0].quoted ? 'backticks_quote_string' : 'default', value: parts[0].text },
+  }
+  p.index += 1
+  const args = parseArgList(p)
+  if (args === NO_MATCH) return NO_MATCH
+  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  p.index += 1
+  const over = parseOverClause(p)
+  if (over === NO_MATCH) return NO_MATCH
+  // jsonb_expr reads the COLLATE suffix into the function node, as for a plain call.
+  const collate = parseCollateSuffix(p)
+  if (collate === NO_MATCH) return NO_MATCH
+  if (collate !== null && over !== null) return p.fail('collate', p.current())
+  return {
+    type: 'function',
+    name,
+    args: { type: 'expr_list', value: args },
+    over,
+    ...(collate === null ? {} : { collate }),
+  } as unknown as Expr
+}
+
+// date_trunc, an alternative of extract_func: DATE_TRUNC(expr, unit). The name node is an origin
+// with the lowercase text, the unit keeps its input spelling as an origin, and over is null. Any
+// other shape (a different argument count, a quoted or non-unit second argument) declines here;
+// Peggy then tries the generic function branch, which the fast whitelist declines the same way.
+export function parseDateTrunc(p: ParseContext, nameToken: WordToken): ExprResult {
+  const start = p.index
+  p.index += 2
+  const first = p.parseExpr()
+  if (first === NO_MATCH) { p.index = start; return p.fail('function', nameToken) }
+  if (!isOp(p.current(), ',')) { p.index = start; return p.fail('function', nameToken) }
+  p.index += 1
+  const field = p.current()
+  if (field?.kind !== 'word' || !EXTRACT_FIELDS.has(field.upper)) { p.index = start; return p.fail('function', nameToken) }
+  p.index += 1
+  if (!isOp(p.current(), ')')) { p.index = start; return p.fail('function', nameToken) }
+  p.index += 1
+  return {
+    type: 'function',
+    name: { name: [{ type: 'origin', value: 'date_trunc' }] },
+    args: { type: 'expr_list', value: [first, { type: 'origin', value: field.text }] },
+    over: null,
+  } as unknown as Expr
+}
+
+// Names the grammar's generic proc_func_call branch rejects (reservedFunctionName) or that a
+// dedicated rule claims. A qualified call `db.f(...)` whose base is listed here declines; so do
+// the DATE_ADD and DATE_SUB forms, which the date_interval rule claims.
+export const RESERVED_FUNCTION_NAMES: ReadonlySet<string> = new Set([
+  'AVG', 'SUM', 'COUNT', 'CONVERT', 'JSON_ARRAYAGG', 'JSON_OBJECTAGG', 'MAX', 'MIN', 'GROUP_CONCAT',
+  'STD', 'VARIANCE', 'CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP', 'CURRENT_USER', 'USER',
+  'SESSION_USER', 'SYSTEM_USER', 'PASSWORD',
+])
+export const DATE_ADD_INTERVAL_NAMES: ReadonlySet<string> = new Set(['DATE_ADD', 'DATE_SUB'])
+
 // convert_args: CONVERT(operand USING charset) and CONVERT(additive_expr, type). The USING form
 // puts the charset on the operand as a string suffix, "USING " plus the uppercase name. The
 // operand must be a string, number, NULL or column. Other operands decline, because Peggy
@@ -828,8 +944,10 @@ export function parseConvert(p: ParseContext): ExprResult {
     p.index += 1
     if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
     p.index += 1
+    const collate = parseCollateSuffix(p)
+    if (collate === NO_MATCH) return NO_MATCH
     const suffixed = { ...(operand as object), suffix: `USING ${charTok.upper}` } as unknown as Expr
-    return convertNode([suffixed])
+    return convertNode([suffixed], collate)
   }
   if (!isOp(p.current(), ',')) return p.fail('unexpected-token', p.current())
   p.index += 1
@@ -837,14 +955,19 @@ export function parseConvert(p: ParseContext): ExprResult {
   if (target === NO_MATCH) return NO_MATCH
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
-  return convertNode([operand, target as unknown as Expr])
+  const collate = parseCollateSuffix(p)
+  if (collate === NO_MATCH) return NO_MATCH
+  return convertNode([operand, target as unknown as Expr], collate)
 }
 
-function convertNode(args: Expr[]): Expr {
+// A COLLATE directly after the closing parenthesis lands on the function node (jsonb_expr's ce),
+// one slot only: a second COLLATE belongs to the statement tail, so this reader declines it.
+function convertNode(args: Expr[], collate: CollateNode | null): Expr {
   return {
     type: 'function',
     name: { name: [{ type: 'origin', value: 'convert' }] },
     args: { type: 'expr_list', value: args },
+    ...(collate === null ? {} : { collate }),
   } as unknown as Expr
 }
 
@@ -880,6 +1003,31 @@ function parseConvertTarget(p: ParseContext): Record<string, unknown> | NoMatch 
   }
   if (length !== null && !convertSizeInRange(dataType, length, scale)) return p.fail('convert-target', tok)
   const datatype = (rest: Record<string, unknown>) => ({ type: 'datatype', dataType, ...rest })
+  // CHAR suffixes. The convert_args action turns a target that carries a non-empty suffix list
+  // into an origin node: CHARACTER SET keeps the name as `value` with a `prefix`-tagged suffix
+  // object, and the CHARSET / ASCII / UNICODE / BINARY forms join the clause words into `value`.
+  // CHAR BYTE folds to the plain BINARY datatype node because its suffix list is empty.
+  if (dataType === 'CHAR') {
+    const dataTypeStr = length === null ? 'CHAR' : `CHAR(${length})`
+    if (isWord(p.current(), 'CHARSET') || (isWord(p.current(), 'CHARACTER') && isWord(p.peekAt(1), 'SET'))) {
+      const cs = parseCastCharset(p)
+      if (cs === NO_MATCH) return NO_MATCH
+      if (cs[0].value === 'CHARACTER SET') {
+        return { type: 'origin', value: dataTypeStr, suffix: { prefix: 'CHARACTER SET', ...(cs[1] as Record<string, unknown>) } }
+      }
+      return { type: 'origin', value: [dataTypeStr, ...cs.map((s) => s.value)].join(' ') }
+    }
+    const suffixWord = p.current()
+    if (suffixWord?.kind === 'word'
+      && (suffixWord.upper === 'ASCII' || suffixWord.upper === 'UNICODE' || suffixWord.upper === 'BINARY')) {
+      p.index += 1
+      return { type: 'origin', value: `${dataTypeStr} ${suffixWord.upper}` }
+    }
+    if (isWord(p.current(), 'BYTE')) {
+      p.index += 1
+      return { type: 'datatype', dataType: 'BINARY', length: length === null ? 1 : length, parentheses: true, suffix: [] }
+    }
+  }
   switch (dataType) {
     case 'SIGNED':
     case 'UNSIGNED':
@@ -980,11 +1128,15 @@ export function parseArgFunction(p: ParseContext, nameToken: WordToken): ExprRes
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
   if (startsWithOver(p.current())) return p.fail('window', p.current())
+  // A COLLATE suffix lands on the call node, as jsonb_expr attaches it (INTERVAL( and INSERT().
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
   return {
     type : 'function',
     name : { name: [{ type: 'default', value: nameToken.text }] },
     args : { type: 'expr_list', value: args },
     over : null,
+    ...(suffix === null ? {} : { collate: suffix }),
   } as unknown as Expr
 }
 

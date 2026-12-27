@@ -8,6 +8,7 @@ const PEGGY_BUILD = new URL('../../../bench-results/peggy-build/mysql.js', impor
 // Introducer strings and COLLATE after a function or subquery. Each form is accepted by MySQL 8.4
 // and stays on the fast path.
 const COLLATE_AND_INTRODUCER_FORMS = [
+  "SELECT _binary'test' COLLATE utf8mb4_bin",
   "SELECT N'x'",
   "SELECT n'abc'",
   "SELECT _binary'x'",
@@ -32,8 +33,9 @@ const COLLATE_AND_INTRODUCER_FORMS = [
 
 // Forms MySQL 8.4 rejects with error 1253 (COLLATION is not valid for the CHARACTER SET). The fast
 // build must decline them.
+// _binary takes any COLLATE in Peggy (fixture select.sql#571), so it moved to the equality list;
+// N'x' and the introducer-charset mismatch pairs still decline.
 const COLLATE_REJECTED = [
-  "SELECT _binary'test' COLLATE utf8mb4_bin",
   "SELECT N'x' COLLATE utf8mb4_bin",
   "SELECT _utf8mb4'x' COLLATE utf8mb3_bin",
   "SELECT _utf8'x' COLLATE utf8mb4_bin",

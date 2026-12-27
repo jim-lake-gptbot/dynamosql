@@ -33,6 +33,16 @@ export abstract class ParseContext {
   outerQualifiedEntries: number
   // True while a subquery's columnList entries are merged into this one.
   mergingSubquery: boolean
+  // Alias names the subquery operands registered (name or alias to real table). Peggy's
+  // tableAlias map is global: a name registered inside a `( SELECT ... )` operand rewrites the
+  // qualifier of every entry the statement reads later. A name that would map to two different
+  // tables declines at the merge (see parseSubqueryOperand in select.ts).
+  subqueryAliases: Map<string, string>
+  // Names registered before the current statement's own refs: the CTE bodies of a WITH clause and
+  // the operands merged by earlier branches of a UNION chain. These registrations always come
+  // first, so the statement's own names simply win over them (Peggy's later tableAlias assignment
+  // overwrites; entries already rewritten by an earlier refresh keep their new text).
+  bodyAliases: Map<string, string>
 
   constructor(stream: TokenStream) {
     this.stream = stream
@@ -47,6 +57,8 @@ export abstract class ParseContext {
     this.outerColumnEntries = 0
     this.outerQualifiedEntries = 0
     this.mergingSubquery = false
+    this.subqueryAliases = new Map()
+    this.bodyAliases = new Map()
   }
 
   abstract parseExpr(): ExprResult

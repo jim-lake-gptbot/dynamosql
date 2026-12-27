@@ -1,5 +1,5 @@
-import { NO_MATCH } from './ast'
-import type { Expr, ExprResult, NoMatch } from './ast'
+import { NO_MATCH, varNode } from './ast'
+import type { Expr, ExprResult, NoMatch, VarNode } from './ast'
 import { ParseContext } from './context'
 import { TokenStream, isOp, isWord } from './tokens'
 import type { StreamMode } from './tokens'
@@ -22,7 +22,8 @@ import { parseDmlSubquery } from './select'
 // A `@name` or `@@name` target is a var token, and its left side has the var node shape that
 // Peggy builds. `@@scope.name` takes the scope word as the name and the rest as members, as Peggy does.
 //
-// Declines: `:` and `:=` (the scanner rejects them), ON and OFF and DEFAULT values, a dotted or
+// Declines: `:=` after a SET target (Peggy accepts it with symbol ':='; the scanner lexes the
+// token, parseSetAssign declines it), ON and OFF and DEFAULT values, a dotted or
 // quoted plain SET name, the SET forms NAMES, CHARACTER SET, TRANSACTION, PASSWORD and ROLE, a
 // trailing `;`, and a READ ONLY mixed with a READ WRITE.
 
@@ -34,13 +35,9 @@ export interface UseParse {
 
 export type SetScope = 'GLOBAL' | 'SESSION' | 'LOCAL' | 'PERSIST' | 'PERSIST_ONLY'
 
-// A SET target. A bare name has prefix null, and a @ or @@ target has the var prefix.
-export interface SetVar {
-  type: 'var'
-  name: string
-  members: string[]
-  prefix: '@' | '@@' | null
-}
+// A SET target: a var node. A bare name has prefix null, and a @ or @@ target has the var prefix.
+// A digit-initial var target carries Peggy's `quoted: null` key, so the shape is the shared VarNode.
+export type SetVar = VarNode
 
 export interface SetAssign {
   type: 'assign'
@@ -67,6 +64,9 @@ export type TransactionExpr =
   | { action: { type: 'origin', value: 'start' }, keyword: string, modes: TransactionMode[] | null }
   | { action: { type: 'origin', value: 'begin' }, keyword: string | null }
   | { action: { type: 'origin', value: string }, keyword: string | null, savepoint: string | null }
+  // Standalone SAVEPOINT / RELEASE SAVEPOINT. This node has no `keyword` key at all (the grammar
+  // returns a two-key object for these two alternatives).
+  | { action: { type: 'origin', value: 'savepoint' | 'release' }, savepoint: string }
 
 export interface TransactionParse {
   tableList: never[]
@@ -167,7 +167,8 @@ function parseSetValue(p: MiscParser, userVariable: boolean): ExprResult {
   return { type: 'bool', value: token.upper === 'ON' }
 }
 
-// `name = expr` or `@name = expr`. The scanner rejects `:=`, so only the `=` symbol reaches this code.
+// `name = expr` or `@name = expr`. A `:=` symbol reaches the isOp('=') check and declines with
+// set-form; Peggy accepts it as symbol ':=' there, so the fallback answers those statements.
 // MySQL rejects a `@` or `@@` target after a scope keyword, and an `@@` target that the
 // expression parser also declines.
 function parseSetAssign(p: MiscParser, scope: SetScope | null): SetAssign | NoMatch {
@@ -177,7 +178,7 @@ function parseSetAssign(p: MiscParser, scope: SetScope | null): SetAssign | NoMa
     if (scope !== null) return p.fail('set-scope-variable', token)
     if (isRejectedSystemVariable(token)) return p.fail('system-variable-form', token)
     p.index += 1
-    left = { type: 'var', name: token.name, members: token.members, prefix: token.prefix }
+    left = varNode(token.prefix, token.name, token.members, token.varForm, token.quote)
   } else {
     const name = parseSetName(p)
     if (name === NO_MATCH) return NO_MATCH
@@ -329,10 +330,46 @@ function parseEnd(p: MiscParser, action: Token): TransactionParse | NoMatch {
   }
 }
 
+// Standalone `SAVEPOINT name` and `RELEASE SAVEPOINT name` (wave 2i). The node omits the `keyword`
+// key the COMMIT/ROLLBACK form always writes. The name is transaction_stmt's `ident`: a bare
+// non-reserved word, a backtick name, or a single/double-quoted name with no quote character and no
+// escape inside (Peggy's [^"]+/[^']+ content classes). `SAVEPOINT 1` and `RELEASE x` decline here
+// and fail in the grammar too.
+function parseSavepoint(p: MiscParser, release: boolean): TransactionParse | NoMatch {
+  p.index += 1
+  if (release) {
+    if (!isWord(p.current(), 'SAVEPOINT')) return p.fail('release-form', p.current())
+    p.index += 1
+  }
+  const token = p.current()
+  let name: string | NoMatch
+  if (token?.kind === 'string') {
+    name = token.text === `'${token.value}'` && token.value.length > 0 && !token.value.includes("'")
+      ? token.value
+      : p.fail('savepoint-name', token)
+  } else if (token?.kind === 'dq') {
+    name = token.text === `"${token.value}"` && token.value.length > 0 && !token.value.includes('"')
+      ? token.value
+      : p.fail('savepoint-name', token)
+  } else {
+    name = identAt(p, token)
+  }
+  if (name === NO_MATCH) return NO_MATCH
+  p.index += 1
+  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  return {
+    tableList: [],
+    columnList: [],
+    ast: { type: 'transaction', expr: { action: { type: 'origin', value: release ? 'release' : 'savepoint' }, savepoint: name } },
+  }
+}
+
 function parseTransactionStatement(p: MiscParser): TransactionParse | NoMatch {
   const token = p.current()
   if (isWord(token, 'BEGIN')) return parseBegin(p)
   if ((isWord(token, 'COMMIT') || isWord(token, 'ROLLBACK')) && token) return parseEnd(p, token)
+  if (isWord(token, 'SAVEPOINT')) return parseSavepoint(p, false)
+  if (isWord(token, 'RELEASE')) return parseSavepoint(p, true)
   if (isWord(token, 'START')) {
     p.index += 1
     return parseStartTransaction(p)

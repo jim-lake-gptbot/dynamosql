@@ -11,11 +11,12 @@
 //   The release path passes undefined.
 // - The default export wrapMysql(peggyParse) keeps the public parse signature.
 
-import { parseSelectWithoutFrom, parseSelectAstOnly, parseParenUnion, startsWithParen, RESTART,parseDropTable, parseInsertTable, parseUpdateTable, parseDeleteTable, parseCreateTable, parseShow, parseUseText, parseSetText, parseTransactionText, selectAst } from './mysql-fast/parser'
+import { parseSelectWithoutFrom, parseSelectAstOnly, parseParenUnion, parseSetOpChain, parseSetOpChainAt, startsWithParen, RESTART,parseDropTable, parseInsertTable, parseUpdateTable, parseUpdateWithSeed, parseDeleteTable, parseDeleteWithSeed, parseCreateTable, parseShow, parseUseText, parseSetText, parseTransactionText, selectAst, parseWithSeed, parseSelectFromSeed, parseCallText, parseTableText, parseValuesText, parseLoadDataText } from './mysql-fast/parser'
 import { parseAlterTable, parseOptimizeTable, parseDescTable } from './mysql-fast/alter'
 import { publicColumnList } from './mysql-fast/ast'
+import { expandVersionComments } from './version-comments.js'
 import type { AlterTableParse, OptimizeParse, DescParse } from './mysql-fast/alter'
-import type { CreateParse, DeleteParse, DropDatabaseParse, DropParse, InsertParse, SetParse, ShowParse, TransactionParse, UpdateParse, UseParse } from './mysql-fast/parser'
+import type { CallParse, CreateParse, DeleteParse, DropDatabaseParse, DropParse, InsertParse, LoadDataParse, SetParse, ShowParse, TableParse, TransactionParse, UpdateParse, UseParse, ValuesParse } from './mysql-fast/parser'
 
 import type { Expr, FromNode, SelectAst, SelectDecline, SelectParse } from './mysql-fast/parser'
 
@@ -115,6 +116,30 @@ export interface TransactionResult {
   ast: TransactionParse['ast']
 }
 
+export interface CallResult {
+  tableList: string[]
+  columnList: string[]
+  ast: CallParse['ast']
+}
+
+export interface TableResult {
+  tableList: string[]
+  columnList: string[]
+  ast: TableParse['ast']
+}
+
+export interface ValuesResult {
+  tableList: string[]
+  columnList: string[]
+  ast: ValuesParse['ast']
+}
+
+export interface LoadDataResult {
+  tableList: string[]
+  columnList: string[]
+  ast: LoadDataParse['ast']
+}
+
 export type { Expr, SelectParse }
 
 function isDefaultOptions(parseOptions: unknown): boolean {
@@ -125,10 +150,10 @@ function isDefaultOptions(parseOptions: unknown): boolean {
 }
 
 // O(1) statement-kind check. Reads at most the leading whitespace and the first keyword, with
-// no allocation and no whole-input work. Returns the leading keyword (SELECT, DROP, INSERT, UPDATE, DELETE, CREATE, SHOW, USE, SET, START, BEGIN, COMMIT or ROLLBACK) when the input
+// no allocation and no whole-input work. Returns the leading keyword (SELECT, DROP, INSERT, UPDATE, DELETE, CREATE, SHOW, USE, SET, START, BEGIN, COMMIT, ROLLBACK, CALL, TABLE, VALUES, VALUE or LOAD) when the input
 // starts with that keyword followed by whitespace, '(' (SELECT only), a hint comment `/*+` (hintable verbs only), or the end of input.
 // Otherwise null.
-type LeadKeyword = 'SELECT' | 'WITH' | 'EXPLAIN' | 'DROP' | 'ALTER' | 'OPTIMIZE' | 'DESC' | 'DESCRIBE' | 'INSERT' | 'REPLACE' | 'UPDATE' | 'DELETE' | 'CREATE' | 'SHOW' | 'USE' | 'SET' | 'START' | 'BEGIN' | 'COMMIT' | 'ROLLBACK'
+type LeadKeyword = 'SELECT' | 'WITH' | 'EXPLAIN' | 'DROP' | 'ALTER' | 'OPTIMIZE' | 'DESC' | 'DESCRIBE' | 'INSERT' | 'REPLACE' | 'UPDATE' | 'DELETE' | 'CREATE' | 'SHOW' | 'USE' | 'SET' | 'START' | 'BEGIN' | 'COMMIT' | 'ROLLBACK' | 'SAVEPOINT' | 'RELEASE' | 'CALL' | 'TABLE' | 'VALUES' | 'VALUE' | 'LOAD'
 
 function leadingKeyword(input: string): LeadKeyword | null {
   let pos = 0
@@ -153,6 +178,13 @@ function leadingKeyword(input: string): LeadKeyword | null {
     : matchesKeyword(input, pos, 'BEGIN') ? 'BEGIN'
     : matchesKeyword(input, pos, 'COMMIT') ? 'COMMIT'
     : matchesKeyword(input, pos, 'ROLLBACK') ? 'ROLLBACK'
+    : matchesKeyword(input, pos, 'SAVEPOINT') ? 'SAVEPOINT'
+    : matchesKeyword(input, pos, 'RELEASE') ? 'RELEASE'
+    : matchesKeyword(input, pos, 'CALL') ? 'CALL'
+    : matchesKeyword(input, pos, 'TABLE') ? 'TABLE'
+    : matchesKeyword(input, pos, 'VALUES') ? 'VALUES'
+    : matchesKeyword(input, pos, 'VALUE') ? 'VALUE'
+    : matchesKeyword(input, pos, 'LOAD') ? 'LOAD'
     : null
   if (kind === null) return null
   const after = pos + kind.length
@@ -205,7 +237,7 @@ export interface ExplainResult {
   }
 }
 
-type FastResult = SelectResult | ExplainResult | DropResult | DropDatabaseResult | InsertResult | UpdateResult | DeleteResult | CreateResult | ShowResult | UseResult | SetResult | TransactionResult | AlterTableParse | OptimizeParse | DescParse
+type FastResult = SelectResult | ExplainResult | DropResult | DropDatabaseResult | InsertResult | UpdateResult | DeleteResult | CreateResult | ShowResult | UseResult | SetResult | TransactionResult | CallResult | TableResult | ValuesResult | LoadDataResult | AlterTableParse | OptimizeParse | DescParse
 
 // A statement ended by `;`. Peggy wraps its ast in a one-element array, so `ast` becomes A[].
 type Wrap<T> = T extends { ast: infer A } ? Omit<T, 'ast'> & { ast: A[] } : never
@@ -219,11 +251,13 @@ interface Stripped {
 }
 
 // Removes leading `/* ... */` comments and one `;` that is the last non-whitespace character.
-// A leading `/*!` (version comment) is left in place, so it still declines. A leading `/*+` comes
-// before the verb, outside any hint window, so it is an ordinary comment and is removed like one.
-// A comment with no closing `*/` returns null. Nothing else is removed. A `;` that ends the text
-// inside a string or comment is not the last character of a complete statement, so the statement
-// parser declines the stripped text. Peggy ends a comment at the first `*/`, as this does.
+// A leading `/*!` (version comment) survives expansion only when the expansion stopped early on an
+// unterminated comment; it is left in place, so that statement still declines to the grammar. A
+// leading `/*+` comes before the verb, outside any hint window, so it is an ordinary comment and is
+// removed like one. A comment with no closing `*/` returns null. Nothing else is removed. A `;`
+// that ends the text inside a string or comment is not the last character of a complete statement,
+// so the statement parser declines the stripped text. Peggy ends a comment at the first `*/`, as
+// this does.
 function stripClientWrapping(input: string): Stripped | null {
   let start = 0
   const len = input.length
@@ -254,7 +288,11 @@ export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): Fa
 function tryFastRoute(input: unknown, parseOptions: unknown, diag: Diag | undefined, publicLists: boolean): FastResult | TerminatedResult | Unsupported {
   if (typeof input !== 'string') return declineWith(diag, 'not-string', null, null)
   if (!isDefaultOptions(parseOptions)) return declineWith(diag, 'options', null, null)
-  const stripped = stripClientWrapping(input)
+  // The same length-preserving version-comment expansion the Peggy grammar applies in its
+  // initializer (shared module, inlined there by scripts/grammar.js). Without `/*!` it returns the
+  // input unchanged; every position in the result is a position in the original statement.
+  const expanded = expandVersionComments(input)
+  const stripped = stripClientWrapping(expanded)
   if (stripped === null) return declineWith(diag, 'comment', null, null)
   const result = tryFastStatement(stripped.text, diag, publicLists)
   if (result === UNSUPPORTED || !stripped.terminated) return result
@@ -284,20 +322,35 @@ function tryFastStatementInner(input: string, diag?: Diag): FastResult | Unsuppo
   if (lead === 'SHOW') return tryShow(input, diag)
   if (lead === 'USE') return tryUse(input, diag)
   if (lead === 'SET') return trySet(input, diag)
-  if (lead === 'START' || lead === 'BEGIN' || lead === 'COMMIT' || lead === 'ROLLBACK') return tryTransaction(input, diag)
+  if (lead === 'START' || lead === 'BEGIN' || lead === 'COMMIT' || lead === 'ROLLBACK' || lead === 'SAVEPOINT' || lead === 'RELEASE') return tryTransaction(input, diag)
+  if (lead === 'CALL') return tryCall(input, diag)
+  if (lead === 'TABLE') return tryTable(input, diag)
+  if (lead === 'VALUES' || lead === 'VALUE') return tryValues(input, diag)
+  if (lead === 'LOAD') return tryLoadData(input, diag)
   if (lead === null && startsWithParen(input)) {
     const paren = parseParenUnion(input)
     if ('decline' in paren) {
-      const { reason, pos, token } = paren.decline ?? { reason: 'unknown', pos: null, token: null }
-      return declineWith(diag, reason, pos, token)
+      // Wave 2i: the generalized chain engine accepts the paren-start shapes the two-branch
+      // route declines. If it declines too, the original decline reason and position stand.
+      const chain = parseSetOpChain(input)
+      if ('decline' in chain) {
+        const { reason, pos, token } = paren.decline ?? { reason: 'unknown', pos: null, token: null }
+        return declineWith(diag, reason, pos, token)
+      }
+      return { tableList: chain.tableList, columnList: chain.columnList, ast: chain.ast }
     }
     return { tableList: paren.tableList, columnList: paren.columnList, ast: paren.ast }
   }
-  if (lead !== 'SELECT' && lead !== 'WITH') return declineWith(diag, 'not-select', null, null)
+  if (lead === 'WITH') return tryWithStatement(input, diag)
+  if (lead !== 'SELECT') return declineWith(diag, 'not-select', null, null)
   const parsed: SelectParse | SelectDecline = parseSelectWithoutFrom(input)
   if ('decline' in parsed) {
-    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
-    return declineWith(diag, reason, pos, token)
+    const chain = parseSetOpChain(input)
+    if ('decline' in chain) {
+      const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+      return declineWith(diag, reason, pos, token)
+    }
+    return { tableList: chain.tableList, columnList: chain.columnList, ast: chain.ast }
   }
   return {
     tableList  : parsed.tableList,
@@ -306,9 +359,54 @@ function tryFastStatementInner(input: string, diag?: Diag): FastResult | Unsuppo
   }
 }
 
-// EXPLAIN [FORMAT=JSON|TREE|TRADITIONAL] SELECT. The SELECT reader parses the child. Any other
-// shape declines, so Peggy parses the original statement once. A UNION child declines too, because
-// Peggy rejects EXPLAIN of a UNION.
+// `WITH ... <verb> ...`. The CTE list is read first, then the outer verb dispatches: DELETE and
+// UPDATE run their DML routes with the seed, and anything else goes to the select route unchanged
+// (its own `not-select` decline at the verb token reproduces the old behavior for the rest). The
+// grammar's with_clause only precedes SELECT, DELETE and UPDATE — WITH plus INSERT or REPLACE is
+// rejected by Peggy itself, so those verbs need no route here.
+function tryWithStatement(input: string, diag?: Diag): FastResult | Unsupported {
+  const seeded = parseWithSeed(input)
+  if ('decline' in seeded) {
+    const { reason, pos, token } = seeded.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  const verb = seeded.stream.at(seeded.index)
+  if (verb !== undefined && verb.kind === 'word' && (verb.upper === 'DELETE' || verb.upper === 'UPDATE')) {
+    const parsed = verb.upper === 'DELETE'
+      ? parseDeleteWithSeed(seeded.stream, seeded.seed, seeded.index)
+      : parseUpdateWithSeed(seeded.stream, seeded.seed, seeded.index)
+    if ('decline' in parsed) {
+      const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+      return declineWith(diag, reason, pos, token)
+    }
+    return parsed
+  }
+  const parsed: SelectParse | SelectDecline = parseSelectFromSeed(seeded.stream, seeded.seed, seeded.index)
+  if ('decline' in parsed) {
+    // Wave 2i: the engine reads the seed entries and CTE-body aliases like the select route.
+    const chain = parseSetOpChainAt(seeded.stream, seeded.index, { seedEntries: seeded.seed.entries, aliases: seeded.seed.aliases })
+    if ('decline' in chain) {
+      const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+      return declineWith(diag, reason, pos, token)
+    }
+    const tableList = Array.from(new Set([...seeded.seed.tables, ...chain.tableList]))
+    return {
+      tableList  : tableList,
+      columnList : chain.columnList,
+      ast        : { ...chain.ast, with: seeded.seed.nodes },
+    }
+  }
+  return {
+    tableList  : parsed.tableList,
+    columnList : parsed.columnList,
+    ast        : selectAst(parsed),
+  }
+}
+
+// EXPLAIN [FORMAT=JSON|TREE|TRADITIONAL] of a select or write child. The SELECT readers parse the
+// child, including a set-operation chain (`explain_child = t:set_op_stmt`; the grammar accepts it —
+// an earlier comment here claimed the opposite, corrected in wave 2i). The `EXPLAIN <table>` desc
+// form and any other shape decline, so Peggy parses the original statement once.
 function tryExplain(input: string, diag?: Diag): ExplainResult | Unsupported {
   let pos = skipSpaceCodes(input, 'EXPLAIN'.length)
   let format: ExplainFormat | undefined
@@ -347,12 +445,61 @@ function tryExplain(input: string, diag?: Diag): ExplainResult | Unsupported {
         : { type: 'explain', expr: inner.ast, format },
     }
   }
+  // A select child of any kind the select route parses: a plain select, a set-operation chain, a
+  // chain that starts with a parenthesized operand, or a WITH statement (explain_child is
+  // set_op_stmt, whose head select_stmt_nake carries the with_clause). Wave 2i converted the chain
+  // forms; an earlier decline here rested on a wrong belief about the grammar.
+  if (child === 'WITH') {
+    const seeded = tryWithStatement(rest, diag)
+    if (seeded === UNSUPPORTED) return UNSUPPORTED
+    const childAst = seeded.ast as unknown as ExplainResult['ast']['expr']
+    return {
+      tableList  : seeded.tableList,
+      columnList : seeded.columnList,
+      ast        : format === undefined
+        ? { type: 'explain', expr: childAst }
+        : { type: 'explain', expr: childAst, format },
+    }
+  }
+  if (child === null && startsWithParen(rest)) {
+    const paren = parseParenUnion(rest)
+    if ('decline' in paren) {
+      const chain = parseSetOpChain(rest)
+      if ('decline' in chain) {
+        const { reason, pos: declinePos, token } = paren.decline ?? { reason: 'unknown', pos: null, token: null }
+        return declineWith(diag, reason, declinePos, token)
+      }
+      return {
+        tableList  : chain.tableList,
+        columnList : chain.columnList,
+        ast        : format === undefined
+          ? { type: 'explain', expr: chain.ast }
+          : { type: 'explain', expr: chain.ast, format },
+      }
+    }
+    return {
+      tableList  : paren.tableList,
+      columnList : paren.columnList,
+      ast        : format === undefined
+        ? { type: 'explain', expr: paren.ast }
+        : { type: 'explain', expr: paren.ast, format },
+    }
+  }
   const parsed: SelectParse | SelectDecline = parseSelectWithoutFrom(rest)
   if ('decline' in parsed) {
-    const { reason, pos: declinePos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
-    return declineWith(diag, reason, declinePos, token)
+    const chain = parseSetOpChain(rest)
+    if ('decline' in chain) {
+      const { reason, pos: declinePos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+      return declineWith(diag, reason, declinePos, token)
+    }
+    return {
+      tableList  : chain.tableList,
+      columnList : chain.columnList,
+      ast        : format === undefined
+        ? { type: 'explain', expr: chain.ast }
+        : { type: 'explain', expr: chain.ast, format },
+    }
   }
-  if (parsed.next !== undefined) return declineWith(diag, 'explain-union', null, null)
   return {
     tableList  : parsed.tableList,
     columnList : parsed.columnList,
@@ -519,13 +666,54 @@ function tryTransaction(input: string, diag?: Diag): TransactionResult | Unsuppo
   return parsed
 }
 
+// CALL. Declines are handled in other-dml.ts.
+function tryCall(input: string, diag?: Diag): CallResult | Unsupported {
+  const parsed: CallParse | SelectDecline = parseCallText(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// TABLE name. Declines are handled in other-dml.ts.
+function tryTable(input: string, diag?: Diag): TableResult | Unsupported {
+  const parsed: TableParse | SelectDecline = parseTableText(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// Standalone VALUES/VALUE rows. Declines are handled in other-dml.ts.
+function tryValues(input: string, diag?: Diag): ValuesResult | Unsupported {
+  const parsed: ValuesParse | SelectDecline = parseValuesText(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
+// LOAD DATA. Declines are handled in other-dml.ts.
+function tryLoadData(input: string, diag?: Diag): LoadDataResult | Unsupported {
+  const parsed: LoadDataParse | SelectDecline = parseLoadDataText(input)
+  if ('decline' in parsed) {
+    const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
+    return declineWith(diag, reason, pos, token)
+  }
+  return parsed
+}
+
 // The AST of `parse(input, parseOptions)`, for `astify`. A flat top-level SELECT is parsed
 // without building the column and table lists, which astify discards. Anything else, including
 // every input the AST-only route cannot finish, goes through the full `parse` unchanged, so the
 // result is always the `ast` that `parse` would return.
 function astOnly(input: unknown, parseOptions: unknown, peggyParse: PeggyParser['parse']): unknown {
   if (typeof input === 'string' && isDefaultOptions(parseOptions)) {
-    const stripped = stripClientWrapping(input)
+    const expanded = expandVersionComments(input)
+    const stripped = stripClientWrapping(expanded)
     if (stripped !== null && leadingKeyword(stripped.text) === 'SELECT') {
       const body = parseSelectAstOnly(stripped.text)
       if (body !== RESTART) {

@@ -148,7 +148,12 @@ function tableToSQL(tableInfo) {
         const { parentheses, values, prefix } = expr
         const valueSQL = [parentheses && '(', '', parentheses && ')']
         let valuesExpr = valuesToSQL(values)
-        if (prefix) valuesExpr = valuesExpr.split('(').slice(1).map(val => `${toUpper(prefix)}(${val}`).join('')
+        // The wrapper prefix applies only when the rows do not carry their own ROW prefix (the
+        // unparenthesized table_base VALUES wrapper keeps `prefix: 'row'` even when each row
+        // already prints ROW; re-prefixing that text doubles it).
+        const rows = Array.isArray(values) ? values : (values && values.values)
+        const rowPrefixed = Array.isArray(rows) && rows.some(row => row && row.prefix)
+        if (prefix && !rowPrefixed) valuesExpr = valuesExpr.split('(').slice(1).map(val => `${toUpper(prefix)}(${val}`).join('')
         valueSQL[1] = `VALUES ${valuesExpr}`
         tableName = valueSQL.filter(hasVal).join('')
         break

@@ -12,6 +12,9 @@
 //   Same call and option normalization as bench/mysql.mjs workerMode: astify(sql, { database: 'MySQL' }),
 //   array results wrapped in an array. Each process runs 3 warm-up passes, then 5 samples. A sample
 //   repeats whole passes over the subset until 500 ms has elapsed and reports ms per pass.
+//   --engine astify|parse chooses the public API (both need --build); fast-attempt stays src-only.
+//   --corpus <dir> is accepted by the driver and forwarded to every worker (same meaning as in
+//   bench/mysql.mjs runWorker: default = working-tree corpus, identity assertion still applies).
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -23,7 +26,7 @@ import { BASELINE_BUILD, PKG_DIR, buildFastBundle } from './build-candidate.mts'
 
 interface ManifestModule {
   readFrozenIdentity: () => { identitySha256: string };
-  assertManifestIdentity: (sha: string) => { identitySha256: string, inputs: { id: string, sql: string }[] };
+  assertManifestIdentity: (sha: string, corpusDir?: string) => { identitySha256: string, inputs: { id: string, sql: string }[] };
 }
 
 const SELF = fileURLToPath(import.meta.url);
@@ -52,6 +55,14 @@ const argValue = (name: string): string | null => {
   return at === -1 || at + 1 >= process.argv.length ? null : process.argv[at + 1];
 };
 
+// Optional corpus override (--corpus <dir>, same meaning as in bench/mysql.mjs corpusDirArg and
+// bench/manifest.mjs). Defaults to the working-tree corpus; assertManifestIdentity still ties the
+// tree to the frozen identity, so a wrong tree fails loudly.
+const corpusDirArg = (): string | undefined => {
+  const raw = argValue('--corpus');
+  return raw === null ? undefined : path.resolve(raw);
+};
+
 // ID list for one named subset in an explicit IDs file (e.g. bench-results/route/subsets.json).
 function idsForSubset(idsPath: string, subset: string, manifestIdentitySha256: string): string[] {
   const doc = JSON.parse(readFileSync(idsPath, 'utf8')) as Record<string, unknown>;
@@ -75,13 +86,13 @@ async function workerMain(): Promise<void> {
   const subset = argAfter('--subset');
   const idsPath = argValue('--ids');
   const engine = argValue('--engine') ?? 'astify';
-  if (engine !== 'astify' && engine !== 'fast-attempt') throw new Error(`bad engine ${engine}`);
-  // fast-attempt runs tryFast from src/, so it needs no --build. astify needs one.
-  const build = engine === 'astify' ? argAfter('--build') : (argValue('--build') ?? '(src fast attempt)');
+  if (engine !== 'astify' && engine !== 'parse' && engine !== 'fast-attempt') throw new Error(`bad engine ${engine}`);
+  // fast-attempt runs tryFast from src/, so it needs no --build. astify and parse need one.
+  const build = engine === 'fast-attempt' ? (argValue('--build') ?? '(src fast attempt)') : argAfter('--build');
 
   const manifestMod = await loadManifest();
   const frozen = manifestMod.readFrozenIdentity();
-  const manifest = manifestMod.assertManifestIdentity(frozen.identitySha256);
+  const manifest = manifestMod.assertManifestIdentity(frozen.identitySha256, corpusDirArg());
 
   let ids: string[];
   if (subset === 'all') {
@@ -129,10 +140,12 @@ async function workerMain(): Promise<void> {
       return { ok, errors, elements: 0 };
     };
   } else {
-    const mod = (await import(pathToFileURL(build).href)) as { Parser: new () => { astify(sql: string, opts: object): unknown } };
+    const mod = (await import(pathToFileURL(build).href)) as {
+      Parser: new () => { astify(sql: string, opts: object): unknown, parse(sql: string, opts: object): unknown },
+    };
     const parser = new mod.Parser();
     const parseQuery = (sql: string): unknown[] => {
-      const result = parser.astify(sql, { ...OPTIONS });
+      const result = engine === 'parse' ? parser.parse(sql, { ...OPTIONS }) : parser.astify(sql, { ...OPTIONS });
       return Array.isArray(result) ? result : [result];
     };
     outcomeOf = (sql: string): string => {
@@ -209,7 +222,7 @@ async function workerMain(): Promise<void> {
     subset,
     engine,
     build,
-    buildSha256: engine === 'astify' ? sha256File(build) : null,
+    buildSha256: engine === 'fast-attempt' ? null : sha256File(build),
     calls: sqls.length,
     outcomeSha256,
     warmupPasses: WARMUP_PASSES,
@@ -229,20 +242,24 @@ async function explicitDriver(): Promise<void> {
   const role = argValue('--role') ?? 'explicit';
   const outPath = argValue('--out');
   if (idsPath === null || subsetsArg === null) throw new Error('explicit mode needs --ids <json> and --subsets <a,b,...>');
-  if (engine === 'astify' && build === null) throw new Error('--engine astify needs --build <mjs>');
+  if ((engine === 'astify' || engine === 'parse') && build === null) throw new Error(`--engine ${engine} needs --build <mjs>`);
   const subsetNames = subsetsArg.split(',').map((s) => s.trim()).filter(Boolean);
   if (subsetNames.length === 0) throw new Error('--subsets is empty');
 
   const manifestMod = await loadManifest();
   const frozen = manifestMod.readFrozenIdentity();
-  const manifest = manifestMod.assertManifestIdentity(frozen.identitySha256);
+  const manifest = manifestMod.assertManifestIdentity(frozen.identitySha256, corpusDirArg());
   const buildSha = build === null ? null : sha256File(path.resolve(build));
   const runs: (WorkerResult & { key: string })[] = [];
   const outcomeDir = outPath === null ? null : `${path.resolve(outPath)}.outcomes`;
   if (outcomeDir !== null) mkdirSync(outcomeDir, { recursive: true });
+  // Mirror bench/mysql.mjs runWorker: a driver --corpus override is forwarded so driver and worker
+  // see the same tree.
+  const rawCorpus = argValue('--corpus');
   for (const [index, subset] of subsetNames.entries()) {
     const args = ['--import', 'tsx', SELF, '--worker', '--role', role, '--subset', subset, '--engine', engine, '--ids', path.resolve(idsPath)];
     if (build !== null) args.push('--build', path.resolve(build));
+    if (rawCorpus !== null) args.push('--corpus', path.resolve(rawCorpus));
     if (outcomeDir !== null) args.push('--outcomes', path.join(outcomeDir, `${index}-${subset}.tsv`));
     const out = execFileSync(process.execPath, args, { cwd: PKG_DIR, encoding: 'utf8', timeout: WORKER_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
     const result = JSON.parse(out) as WorkerResult;
@@ -308,7 +325,7 @@ async function driverMain(): Promise<void> {
   }
   const manifestMod = await loadManifest();
   const frozen = manifestMod.readFrozenIdentity();
-  const manifest = manifestMod.assertManifestIdentity(frozen.identitySha256);
+  const manifest = manifestMod.assertManifestIdentity(frozen.identitySha256, corpusDirArg());
 
   const controlSha = sha256File(CONTROL_BUILD);
   if (controlSha !== CONTROL_SHA256) throw new Error(`control sha256 ${controlSha} != expected ${CONTROL_SHA256}`);
@@ -353,11 +370,14 @@ async function driverMain(): Promise<void> {
     { key: 'e', role: 'baseline', subset: 'hits' },
   ];
   const runs: (WorkerResult & { key: string })[] = [];
+  const rawCorpusDefault = argValue('--corpus');
   for (const step of plan) {
     const build = step.role === 'control' ? CONTROL_BUILD : BASELINE_BUILD;
+    const workerArgs = ['--import', 'tsx', SELF, '--worker', '--role', step.role, '--subset', step.subset, '--build', build];
+    if (rawCorpusDefault !== null) workerArgs.push('--corpus', path.resolve(rawCorpusDefault));
     const out = execFileSync(
       process.execPath,
-      ['--import', 'tsx', SELF, '--worker', '--role', step.role, '--subset', step.subset, '--build', build],
+      workerArgs,
       { cwd: PKG_DIR, encoding: 'utf8', timeout: WORKER_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 },
     );
     const result = JSON.parse(out) as WorkerResult;

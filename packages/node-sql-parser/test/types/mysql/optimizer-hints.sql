@@ -23,3 +23,19 @@ SELECT /*+ NO_RANGE_OPTIMIZATION(`t` PRIMARY) */ 1 FROM t;
 SELECT /*+ SET_VAR(sql_mode='a,b (c') */ 1;
 SELECT /*+ JOIN_ORDER(@qb a,b) */ 1 FROM a JOIN b ON a.id=b.id;
 SELECT 1 FROM (SELECT /*+ QB_NAME(i) */ 1) d;
+SELECT DISTINCT /*+ QB_NAME(y) */ id, name FROM t;
+SELECT id FROM /*+ QB_NAME(z) */ t WHERE id = 1;
+INSERT /*+ SET_VAR(sort_buffer_size=262144) */ INTO t VALUES /* ordinary */ (1);
+SELECT 1 /* c */ + /* d */ 2;
+SELECT a /* c */ FROM /* d */ t /* e */ WHERE b = /* f */ 1;
+UPDATE /* c */ t /* d */ SET a = /* e */ 1 /* f */ WHERE b = /* g */ 2;
+DELETE FROM t WHERE a = /* c */ 1;
+SELECT -- trailing line comment
+1;
+SELECT /*+ QB_NAME(x) */ /* c */ 1;
+SELECT 1 -- c
++ /* d */ 2;
+SELECT # pound
+3;
+SELECT @1 /* c */ + 1;
+SELECT /*+ QB_NAME(w) */ /*+ QB_NAME(v) */ /*+ QB_NAME(u) */ 1;

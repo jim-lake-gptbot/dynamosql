@@ -201,11 +201,19 @@ export function parseWindowClause(p: ParseContext): WindowClause | NoMatch {
   return { keyword: 'window', type: 'window', expr }
 }
 
+// OVER tokens are lexed from the stream's own text, so a token whose upper is 'OVER' is impossible
+// when the text contains no case-insensitive `over` substring. windowReferencesMatch then finds no
+// reference: an empty refs passes both early checks and the definition loop runs zero times, so the
+// result is true whatever the window clause is. This gate is exact, not a heuristic: quoted
+// identifiers, comments and hint bodies that spell the letters still match it and take the scan.
+const OVER_TEXT_RE = /over/i
+
 // Checks that the OVER references of the statement match its WINDOW clause. Every OVER name, and
 // every base name inside OVER (...), must be defined, and every defined name must be used. The scan
 // covers the tokens from the SELECT keyword to the current position. A second SELECT in that range
 // declines, so an OVER inside a subquery cannot count for this select.
 export function windowReferencesMatch(p: ParseContext, selectStart: number, window: WindowClause | null): boolean {
+  if (!OVER_TEXT_RE.test(p.stream.source)) return true
   // Collect the window names this select refers to. An inline OVER (...) with no base name has
   // nothing to match, so a select without a WINDOW clause and without named references passes.
   const refs = new Set<string>()

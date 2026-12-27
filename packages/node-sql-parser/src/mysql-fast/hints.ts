@@ -1,7 +1,9 @@
 // Optimizer hints (`/*+ ... */`) right after a hintable opening keyword. The fast readers call this
 // at the verb position only. The body is decoded by the shared reader in src/optimizer-hints.js, the
 // same code the Peggy grammar inlines, so both parsers accept the same comments and produce the same
-// hints. The lexer fails on every other comment as before (the fast path declines it).
+// hints. Every other comment — a version comment (declined by the scanner), an unterminated block
+// comment (declined), and `/*+` outside a hint slot or with no decodable body — is an ordinary
+// comment: the lexer skips it like whitespace, and the grammar keeps it nowhere, as this path does.
 // TokenStream.readHints consumes an eligible comment, so the lexer itself has no hint check.
 
 import type { Token } from './scanner'

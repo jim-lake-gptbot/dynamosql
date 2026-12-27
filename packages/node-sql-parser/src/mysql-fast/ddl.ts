@@ -59,7 +59,7 @@ function parseDropName(p: ParseContext): FromNode | NoMatch {
   p.index = index
   const table = names[names.length - 1].text
   const db = names.length === 2 ? names[0].text : null
-  const alias = parseAlias(p)
+  const alias = parseAlias(p, { allowGo: true })
   if (alias === NO_MATCH) return NO_MATCH
   return { db, table, as: alias }
 }

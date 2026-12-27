@@ -79,15 +79,28 @@ const LIKE_ESCAPE_FORMS = [
   "SELECT b NOT LIKE c ESCAPE NULL FROM t",
   "SELECT b LIKE c ESCAPE '' FROM t",
   "SELECT b LIKE c ESCAPE '|' AND id = 1 FROM t",
+  // Step 2f conversions: parenthesized and function-call patterns, double-quoted patterns with an
+  // escape, and the longer escape string that only MySQL (not Peggy) rejects.
+  "SELECT b LIKE (c) ESCAPE '|' FROM t",
+  "SELECT b LIKE MAX(c) ESCAPE '|' FROM t",
+  "SELECT b LIKE (a, b) ESCAPE '|' FROM t",
+  'SELECT b LIKE "p" ESCAPE "c" FROM t',
+  "SELECT b LIKE 'p' ESCAPE \"c\" FROM t",
+  "SELECT b LIKE c ESCAPE 'ab' FROM t",
+  "SELECT b NOT LIKE 'p' ESCAPE '\\\\' FROM t",
+  "SELECT b LIKE (c) = 1 FROM t",
+  // Step 2h conversions: the FROM-less scalar subquery pattern now merges its lists, so the
+  // LIKE operand (select.sql#956) and the plain parenthesized subquery pattern run here.
+  "SELECT b LIKE (SELECT 'x') ESCAPE '|' FROM t",
+  "SELECT b LIKE (SELECT 'x') FROM t",
+  "SELECT b LIKE (SELECT 'x' FROM q) ESCAPE '|' FROM t",
 ];
 
-// Operands that Peggy also accepts, but the fast path keeps declining, and a longer ESCAPE that
-// MySQL 8.4 rejects with ERROR 1210.
+// Escapes and operands that Peggy keeps outside the fast subset, or rejects outright: an ESCAPE
+// operand that is a subquery is a syntax error in Peggy, and the fast path declines it at the
+// ESCAPE clause (like-escape).
 const LIKE_ESCAPE_DECLINED = [
-  "SELECT b LIKE (c) ESCAPE '|' FROM t",
-  "SELECT b LIKE (SELECT 'x') ESCAPE '|' FROM t",
-  "SELECT b LIKE MAX(c) ESCAPE '|' FROM t",
-  "SELECT b LIKE c ESCAPE 'ab' FROM t",
+  "SELECT b LIKE c ESCAPE (SELECT '|') FROM t",
 ];
 
 test('LIKE with a non-literal pattern and ESCAPE stays on the fast path and matches Peggy', () => {

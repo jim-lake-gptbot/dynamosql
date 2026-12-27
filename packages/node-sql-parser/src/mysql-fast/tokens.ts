@@ -2,6 +2,7 @@ import { lexToken, lexError, LEX_END, LEX_FAIL } from './scanner'
 import type { DeclineInfo, SplitSlot, Token, WordToken, OperatorToken } from './scanner'
 import { readOptimizerHints } from './hints'
 import type { OptimizerHintItem } from './hints'
+import { versionMarkBetween } from '../version-comments.js'
 
 export function isWord(token: Token | undefined, upper: string): token is WordToken {
   if (!token) return false
@@ -76,43 +77,48 @@ export class TokenStream {
     return this.buffer[index]
   }
 
+  // Direct-cursor support for the INSERT VALUES row loop (see insert.ts). The row loop keeps a
+  // proven watermark: while a row is scanned, every parser read is at or after the row's `(`
+  // token, and lexToken's only use of the buffered `prev` token is the word-split context, for
+  // which the kept last token is the true token before the next read. Dropping the earlier
+  // entries therefore changes no lex result; it only bounds retention. Returns the number of
+  // dropped tokens so the parser shifts its own index by the same amount. Behavior of every
+  // other route is untouched — only the VALUES loop calls this.
+  compactKeepLast(): number {
+    const drop = this.buffer.length - 1
+    if (drop > 0) this.buffer.splice(0, drop)
+    return drop > 0 ? drop : 0
+  }
+
+  // Resume ordinary token reading at the raw position `pos` after the direct cursor consumed
+  // text up to it without tokenizing. `index` is the parser's current token index; buffered
+  // tokens at or after it fall inside the cursor-consumed span and are discarded. `pos` must
+  // be the start of the next token; the kept buffer tail stays the lexer's prev context.
+  seekTo(index: number, pos: number): void {
+    if (this.buffer.length > index) this.buffer.length = index
+    this.scanPos = pos
+  }
+
+  // The statement text the cursor scans directly.
+  get source(): string { return this.input }
+
   // Optimizer hints of the verb token at `index` (SELECT, INSERT, REPLACE, UPDATE or DELETE), or null.
-  // The hint window is the first non-whitespace position after the verb. When the token after the verb
-  // is already buffered, it is not a comment (the lexer fails on every comment), so there is no hint.
-  // Otherwise the lexer either has not reached that position or stopped there on the comment. A valid
-  // hint comment is then consumed and scanning resumes after it. Unhinted SQL allocates nothing here.
+  // The hint window is the first non-whitespace position after the verb, and only [ \t\n\r] may sit
+  // between, as in Peggy. When the scanner has not reached the comment it is consumed here and
+  // scanning resumes after it. When an earlier buffered lookahead already passed it, the scanner
+  // skipped the comment as an ordinary comment — the same bytes leave the scan — and only the hint
+  // value is reported. Any other comment at the window start (an ordinary comment closing the window,
+  // a `/*!`, or a `/*+` with no decodable body) yields null and the ordinary path decides. A
+  // blanked version-comment delimiter between the verb and the `/*+` closes the window, as Peggy's
+  // versionMarkBetween check does on the expanded text.
+  // Unhinted SQL allocates nothing here.
   readHints(index: number): OptimizerHintItem[] | null {
-    if (index !== this.buffer.length - 1) return null
-    if (this.done && this.failed === null) return null
     const verb = this.buffer[index]
+    if (verb === undefined) return null
     const hinted = readOptimizerHints(this.input, verb.end)
     if (hinted === null) return null
-    if (this.failed !== null) {
-      if (this.failed.pos !== hinted.start) return null
-      this.failed = null
-      this.done = false
-    }
-    this.scanPos = skipCommentsAfterHint(this.input, hinted.end)
+    if (versionMarkBetween(verb.end, hinted.start)) return null
+    if (this.scanPos <= hinted.start) this.scanPos = hinted.end
     return hinted.hints
   }
-}
-
-// Peggy's `__` after the hint slot skips any further block comments, including a second `/*+`, which
-// is then an ordinary comment. They are skipped here too, so the hinted statement stays on the fast
-// path. A version comment `/*!` or an unterminated comment stays in place, and the lexer declines it
-// as before. This runs only after a consumed hint, so unhinted SQL never reaches it.
-function skipCommentsAfterHint(input: string, from: number): number {
-  let pos = from
-  for (;;) {
-    let i = pos
-    while (i < input.length && isSpaceCode(input.charCodeAt(i))) i += 1
-    if (input.charCodeAt(i) !== 0x2f || input.charCodeAt(i + 1) !== 0x2a || input.charCodeAt(i + 2) === 0x21) return pos
-    const close = input.indexOf('*/', i + 2)
-    if (close < 0) return pos
-    pos = close + 2
-  }
-}
-
-function isSpaceCode(code: number): boolean {
-  return code === 32 || code === 9 || code === 10 || code === 13
 }

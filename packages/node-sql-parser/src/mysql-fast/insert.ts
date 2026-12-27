@@ -1,31 +1,38 @@
 import { QSEP } from './ast'
-import { NO_MATCH, isDerived, isDual, isGroup, isJsonTable, escData, unescData } from './ast'
+import { NO_MATCH, isDerived, isDual, isGroup, isJsonTable, escData, unescData, unaryNode } from './ast'
 import type { ColumnListEntry, Expr, ExprResult, FromItem, FromNode, NoMatch, SelectAst } from './ast'
 import { selectAst } from './ast'
 import type { OptimizerHintItem } from './hints'
 import { ParseContext } from './context'
 import { parseDmlSubquery, parseSelectBeforeOnDuplicate } from './select'
+import { parsePartitionList } from './partition'
 import { TokenStream, isOp, isWord } from './tokens'
 import RESERVED_WORDS from './reserved-words'
 import { OBJECT_PROTOTYPE_NAMES } from './constants'
 import { parseExpression } from './expressions'
+import { numericLiteral } from './number'
+import { isDigit, isIdentPart, isIdentStart, scanNumber, scanQuoted, skipSpace } from './scanner'
 import type { DeclineInfo, Token } from './scanner'
 import { isHintVerbToken } from './hints'
 
 // INSERT and REPLACE for the subset:
-//   INSERT [LOW_PRIORITY | HIGH_PRIORITY | DELAYED]* [IGNORE] [INTO] tbl
-//     [(col [, col]*)] VALUES row [, row]*  [ON DUPLICATE KEY UPDATE assignment [, assignment]*]
-//   INSERT [modifiers] [INTO] tbl SET assignment [, assignment]* [ON DUPLICATE KEY UPDATE ...]
-//   REPLACE [LOW_PRIORITY | DELAYED] [INTO] tbl [(col [, col]*)] VALUES row [, row]*
-//   REPLACE [LOW_PRIORITY | DELAYED] [INTO] tbl SET assignment [, assignment]*
-// A row is `(expr [, expr]*)` or `()`. Every name is a bare non-reserved word or a backtick
-// identifier. An assignment is `col = expr`. VALUES(col) is a function call only in an ODKU or
-// SET value. The statement must end after the last row or assignment.
+//   INSERT [LOW_PRIORITY | HIGH_PRIORITY | DELAYED]* [IGNORE] [INTO] tbl [PARTITION (name [, name]*)]
+//     [(col [, col]*)] VALUES row [, row]*  [AS alias [(col [, col]*)]] [ON DUPLICATE KEY UPDATE assignment [, assignment]*]
+//   INSERT [modifiers] [INTO] tbl [PARTITION (...)] SET assignment [, assignment]* [AS alias] [ON DUPLICATE KEY UPDATE ...]
+//   REPLACE [LOW_PRIORITY | DELAYED] [INTO] tbl [PARTITION (...)] [(col [, col]*)] VALUES row [, row]*
+//   REPLACE [LOW_PRIORITY | DELAYED] [INTO] tbl [PARTITION (...)] SET assignment [, assignment]*
+// INSERT/REPLACE ... SELECT is handled through the select route below the same clause list.
+// VALUE (singular) is a VALUES synonym and produces the identical node. A row is
+// `[ROW] (expr [, expr]*)` or `[ROW] ()`; an ROW prefix sets the expr_list `prefix` key to the
+// lowercased 'row'. Every name is a bare non-reserved word or a backtick identifier. An assignment
+// is `col = expr`. VALUES(col) is a function call only in an ODKU or SET value. The statement must
+// end after the last row or assignment.
 //
-// Declines: INSERT ... SELECT, PARTITION, VALUE (singular), ROW(...) rows, a table alias, an
-// AS row alias, a qualified column in an assignment or a value, a trailing `;`, a modifier
-// combination outside the allowed prefixes, and ON DUPLICATE KEY UPDATE on REPLACE. Peggy throws
-// on a width mismatch, so the error must come from Peggy.
+// Declines: a table alias, a qualified column in an assignment, an ODKU assignment target qualified
+// by the row alias (`new.a = 1`; Peggy accepts it, but the shape is unmodeled), a backtick or
+// reserved-word row-alias name, a reserved-word or digit-initial PARTITION name, a trailing `;`, a
+// modifier combination outside the allowed prefixes, and ON DUPLICATE KEY UPDATE (or a row alias)
+// on REPLACE. Peggy throws on a width mismatch, so the error must come from Peggy.
 
 // QUICK is not an INSERT modifier in MySQL 8.4 (1064), so it is absent here and declines.
 const PRIORITY_WORDS: ReadonlySet<string> = new Set(['LOW_PRIORITY', 'HIGH_PRIORITY', 'DELAYED'])
@@ -48,7 +55,8 @@ const REPLACE_PREFIXES: ReadonlySet<string> = new Set([
 export interface ExprListNode {
   type: 'expr_list'
   value: Expr[]
-  prefix: null
+  // 'row' when the row carried the ROW keyword; Peggy lowercases whatever spelling matched.
+  prefix: 'row' | null
 }
 
 export interface InsertSetItem {
@@ -69,7 +77,7 @@ export interface InsertValuesAst {
   table: FromNode[]
   columns: string[] | null
   values: { type: 'values', values: ExprListNode[] }
-  partition: null
+  partition: string[] | null
   prefix: string
   on_duplicate_update: OnDuplicateUpdate | null
   // Set only when the statement has optimizer hints. Absent otherwise.
@@ -80,7 +88,7 @@ export interface InsertSetAst {
   type: 'insert'
   table: FromNode[]
   columns: null
-  partition: null
+  partition: string[] | null
   prefix: string
   set: InsertSetItem[]
   on_duplicate_update: OnDuplicateUpdate | null
@@ -92,7 +100,7 @@ export interface ReplaceValuesAst {
   type: 'replace'
   table: FromNode[]
   columns: string[] | null
-  partition: null
+  partition: string[] | null
   prefix: string
   on_duplicate_update: null
   values: { type: 'values', values: ExprListNode[] }
@@ -104,7 +112,7 @@ export interface ReplaceSetAst {
   type: 'replace'
   table: FromNode[]
   columns: null
-  partition: null
+  partition: string[] | null
   prefix: string
   on_duplicate_update: null
   set: InsertSetItem[]
@@ -118,7 +126,7 @@ export interface InsertSelectAst {
   table: FromNode[]
   columns: string[] | null
   values: SelectAst
-  partition: null
+  partition: string[] | null
   prefix: string
   on_duplicate_update: OnDuplicateUpdate | null
   // Set only when the statement has optimizer hints. Absent otherwise.
@@ -129,7 +137,7 @@ export interface ReplaceSelectAst {
   type: 'replace'
   table: FromNode[]
   columns: string[] | null
-  partition: null
+  partition: string[] | null
   prefix: string
   on_duplicate_update: null
   values: SelectAst
@@ -174,14 +182,17 @@ export function isDualPrefix(token: Token | undefined): boolean {
   return token?.kind === 'word' && token.upper.startsWith('DUAL')
 }
 
-// `tbl` or `db.tbl`. Peggy also accepts a variable here, which declines.
+// `tbl` or `db.tbl`. Peggy also accepts a variable here, which declines. The dotted part uses
+// table_ident_without_dq, which has no reserved-word check (`db.table` is legal); the leading
+// part keeps the reserved-word rule of table_ident.
 export function parseTableName(p: ParseContext): { db: string | null, table: string } | NoMatch {
   const first = identAt(p, p.current())
   if (first === NO_MATCH) return NO_MATCH
   p.index += 1
   if (!isOp(p.current(), '.')) return { db: null, table: first }
   p.index += 1
-  const second = identAt(p, p.current())
+  const secondTok = p.current()
+  const second = secondTok?.kind === 'word' ? secondTok.text : identAt(p, secondTok)
   if (second === NO_MATCH) return NO_MATCH
   p.index += 1
   if (isOp(p.current(), '.')) return p.fail('table-ref', p.current())
@@ -209,12 +220,196 @@ function parseColumnList(p: ParseContext): string[] | NoMatch {
   return columns
 }
 
-// One row: `( expr [, expr]* )` or `()`. A leading ROW keyword declines.
-function parseRow(p: ParseContext): ExprListNode | NoMatch {
-  if (!isOp(p.current(), '(')) return p.fail('row', p.current())
+// A bare unsigned integer digit run scanned by the direct cursor: { node, end } where end is the
+// run's end, or null when the run is not a qualifying int (it touches `.`, `e`/`E` or an
+// identifier character, which scanNumber would fold into the token or reject, so the general
+// path keeps those). The value accumulates in the same pass that finds the run's end: at most 15
+// significant digits is below Number.MAX_SAFE_INTEGER, so the accumulated double is exact and
+// equals parseFloat of the typed run (leading zeros contribute nothing, so `007` yields 7). At
+// least 17 significant digits exceeds it and becomes the typed text as bigint, matching
+// number.ts:78-79; an exactly-16-significant-digit run needs the MAX_SAFE_INTEGER boundary
+// decision and delegates to numericLiteral itself, keeping number.ts as the single source of the
+// semantics for that one case.
+function cursorIntRun(input: string, pos: number): { node: Expr, end: number } | null {
+  const len = input.length
+  let end = pos
+  let significant = 0
+  let value = 0
+  while (end < len) {
+    const code = input.charCodeAt(end)
+    if (code < 48 || code > 57) break
+    if (code !== 48 || significant > 0) {
+      if (significant < 16) value = value * 10 + (code - 48)
+      significant += 1
+    }
+    end += 1
+  }
+  const next = input.charCodeAt(end)
+  if (end === pos || end === len || next === 46 || next === 101 || next === 69 || isIdentPart(next)) return null
+  if (significant < 16) return { node: { type: 'number', value }, end }
+  const digits = input.slice(pos, end)
+  if (significant > 16) return { node: { type: 'bigint', value: digits }, end }
+  return { node: numericLiteral('', { intDigits: digits, dot: false, fracDigits: '', exp: null }), end }
+}
+
+// A signed or leading-dot numeric cell (step C). At `pos`: an optional single adjacent `+`/`-`,
+// then the exact span the lexer's own scanNumber accepts — a digit run, an optional `.` with a
+// second run, and an optional exponent — or a leading `.` with a digit run. The node is built by
+// the same calls the general path makes on the same parts, so it is identical by construction
+// (expressions.ts):
+//   - `12.5`, `1e5`, `.5`   → numericLiteral('', parts)            (parsePrimary number branch)
+//   - `-12.5`, `+7`, `1.e5` → numericLiteral(sign, parts)           (parseUnary folds an adjacent
+//                             sign whenever the run has integer digits, which the scan enforces)
+//   - `-.5`, `+.5e1`        → unaryNode(sign, numericLiteral(...))  (parseUnary: the fold needs
+//                             intDigits, so a signed leading dot is always the unary wrapper)
+// Returns null, having consumed nothing, for every form the general path must keep: a space
+// between the sign and the run or two signs (`--7.25`), a sign before `(`/NULL/hex (wrapper
+// shapes), a dot not followed by a digit, and every span scanNumber rejects (`1e`, `1x`, `7..1`
+// tails, `.-1`, `1.e`) — those reach the general path so their lex-fail declines and `1x`-style
+// column reads are unchanged. A bare unsigned integer run with no dot or exponent keeps the
+// allocation-free cursorIntRun fast path above.
+function cursorNumber(input: string, pos: number): { node: Expr, end: number } | null {
+  let at = pos
+  let sign = ''
+  const head = input.charCodeAt(at)
+  if (head === 43 || head === 45) {
+    sign = head === 43 ? '+' : '-'
+    at += 1
+  }
+  const first = input.charCodeAt(at)
+  if (isDigit(first)) {
+    if (sign === '') {
+      const bare = cursorIntRun(input, at)
+      if (bare !== null) return bare
+    }
+  } else if (first !== 46 || !isDigit(input.charCodeAt(at + 1))) {
+    return null
+  }
+  const scanned = scanNumber(input, at)
+  if (scanned === null) return null
+  const { parts, end } = scanned
+  if (sign === '') return { node: numericLiteral('', parts), end }
+  if (parts.intDigits !== '') return { node: numericLiteral(sign, parts), end }
+  return { node: unaryNode(sign, numericLiteral('', parts)), end }
+}
+
+// One direct-cursor VALUES cell: the final node scanned straight from the statement text at `pos`,
+// plus the position after the row comma that ends it (`comma`) or the position of the row's closing
+// paren (`close`, -1 when the cell is not the row's last; exactly one is valid). Returns null when
+// the text at `pos` is not one qualifying literal cell followed by `,` or `)`, having consumed
+// nothing: the ordinary token reader then resumes at `pos` and sees exactly what it saw before.
+//
+// The forms mirror the token path's literal gate (step 1A, widened for decimals in step C): `?`, a
+// single- or double-quoted string decoded by the scanner's own scanQuoted, NULL, DEFAULT, and the
+// numeric cells of cursorNumber (unsigned ints, signed and leading-dot decimals, `1.` tails, and
+// exponents — every form scanNumber and parseUnary fold into a plain literal node). Anything
+// scanNumber rejects or parseUnary wraps in an expression shape the cursor does not build falls
+// through to the general path with its existing decline positions. The introducer forms
+// (`_utf8mb4'x'`, `N'x'`) start with a word that is not NULL/DEFAULT and never qualify, as before.
+// The gate reads the next significant character directly: a `,` or `)` character always lexes as
+// that operator token, so it matches the token peek exactly, and everything else falls through.
+function cursorCell(input: string, pos: number): { node: Expr, comma: number, close: number } | null {
+  const code = input.charCodeAt(pos)
+  if (code === 63) return cursorTail(input, pos + 1, { type: 'origin', value: '?' })
+  if (code === 39 || code === 34) {
+    const quoted = scanQuoted(input, pos, code)
+    if (quoted === null) return null
+    return cursorTail(input, quoted.end, code === 39
+      ? { type: 'single_quote_string', value: quoted.value }
+      : { type: 'double_quote_string', value: quoted.value })
+  }
+  if (isDigit(code) || code === 43 || code === 45 || (code === 46 && isDigit(input.charCodeAt(pos + 1)))) {
+    const scanned = cursorNumber(input, pos)
+    if (scanned === null) return null
+    return cursorTail(input, scanned.end, scanned.node)
+  }
+  if (isIdentStart(code)) {
+    let end = pos + 1
+    while (end < input.length && isIdentPart(input.charCodeAt(end))) end += 1
+    const upper = input.slice(pos, end).toUpperCase()
+    if (upper === 'NULL') return cursorTail(input, end, { type: 'null', value: null })
+    if (upper === 'DEFAULT') return cursorTail(input, end, { type: 'origin', value: 'default' })
+  }
+  return null
+}
+
+// The `,`/`)` gate after a scanned cell body.
+function cursorTail(input: string, end: number, node: Expr): { node: Expr, comma: number, close: number } | null {
+  const pos = skipSpace(input, end)
+  const code = input.charCodeAt(pos)
+  if (code === 44) return { node, comma: pos + 1, close: -1 }
+  if (code === 41) return { node, comma: -1, close: pos }
+  return null
+}
+
+// One row: `( expr [, expr]* )` or `()`. A ROW keyword before the `(` is consumed by the caller
+// (VALUES/VALUE row loop) and stamped onto the returned node as `prefix: 'row'`.
+//
+// Direct cursor (step 1B; shared with REPLACE through parseRow): qualifying literal cells are
+// scanned from the statement text, emitting the same final nodes as the token path, and no token
+// is read or retained for them. The cursor starts at the end of the consumed `(` — after the
+// per-row compaction that is also the stream's scan position and last buffered token, so the
+// anchor accounts for the header's buffered lookahead exactly. The ordinary reader resumes at
+// the first cell that does not qualify, and at each closed row exactly one character is re-read:
+//
+//   - Abandon: stream.seekTo(p.index, cell start). The cursor consumed nothing at the stopping
+//     position, and no token is buffered past p.index (invariant: at parseRow entry and after
+//     every cursor step, buffer.length == p.index), so the next read lexes exactly the token the
+//     token path would produce there. The kept `(` serves as lexToken's prev; for every prev use
+//     a `(` is indistinguishable from the `,` the cursor consumed before a later cell — both are
+//     operators other than `)` (endsOperand false) and both are words for neither MODE exemption.
+//   - Row close: stream.seekTo(p.index, position of `)`). The closing paren is re-read through
+//     the stream as the current token, so every following token keeps its true prev. In
+//     particular `(1) DIVx` still fails the lex with ambiguous-word from the drain, and a real
+//     `)` is the prev the word-split rule needs.
+//
+// The cursor never rewinds: every stream position is ≥ the last consumed token, so a late bad
+// row costs no re-lex of the prefix (the `late` bench shape). Declines keep their exact
+// positions because every decline is recorded from a token or from the untouched stream failure,
+// and the original statement text is unmodified, so Peggy still parses the whole statement.
+//
+// Retention: compactKeepLast drops all tokens before the row's `(` at each parseRow entry. The
+// watermark proof: every read the parser makes after that point is at or after p.index (peekAt
+// uses non-negative offsets only), and the only index rewinds reachable from a VALUES cell set
+// p.index back to a position captured when the enclosing expression construct began — the
+// function-name token of a call inside this row (functions.ts parseDateIntervalFunction), a
+// sub-parse's own start in a fresh parser (select.ts inner.index), or a forward scan position
+// (expressions.ts parseColumnRef, select.ts table-ref lists). All are ≥ this row's `(`. Top-level
+// routes that assign absolute indices (parseWithClause, parseParenUnion) run on their own streams
+// and never appear inside a VALUES row. Declines store {pos, text} values, never token objects.
+// So no read ever reaches a dropped index, and a long statement retains O(one row) of tokens.
+export function parseRow(p: ParseContext): ExprListNode | NoMatch {
+  const open = p.current()
+  if (!isOp(open, '(')) return p.fail('row', open)
   p.index += 1
+  p.index -= p.stream.compactKeepLast()
+  const input = p.stream.source
   const values: Expr[] = []
-  if (!isOp(p.current(), ')')) {
+  let pos = open.end
+  let started = false
+  let closed = false
+  for (;;) {
+    const at = skipSpace(input, pos)
+    const step = cursorCell(input, at)
+    if (step === null) {
+      p.stream.seekTo(p.index, at)
+      break
+    }
+    values.push(step.node)
+    started = true
+    if (step.close >= 0) {
+      p.stream.seekTo(p.index, step.close)
+      closed = true
+      break
+    }
+    pos = step.comma
+  }
+  // closed: the cursor already matched the row's `)`, so the general loop is skipped and the
+  // `)` check below re-reads exactly that one character. started: the cursor consumed leading
+  // cells of this row; the general loop must continue from the abandoned cell even when it is a
+  // bare `)` (`(1,)` stays a decline, as before). !started keeps the original empty-row guard:
+  // `()` skips the general loop with no cell attempted.
+  if (!closed && (started || !isOp(p.current(), ')'))) {
     for (;;) {
       // A bare DEFAULT item is the baseline's origin node. Other DEFAULT uses decline in parseExpr.
       const next = p.peekAt(1)
@@ -235,7 +430,8 @@ function parseRow(p: ParseContext): ExprListNode | NoMatch {
   return { type: 'expr_list', value: values, prefix: null }
 }
 
-// The `AS alias [(col, ...)]` row alias of a VALUES insert. Its name is kept as written.
+// The `AS alias [(col, ...)]` row alias, the first part of an ON DUPLICATE KEY UPDATE tail after
+// a VALUES/VALUE insert or a SET insert. Its name is kept as written.
 export interface RowAlias {
   name: string
   columns: string[] | null
@@ -296,10 +492,12 @@ function parseAssignmentList(p: ParseContext, rowAlias: string | null, selectQua
   return items
 }
 
-// `alias [(col [, col]*)]` after AS in a VALUES insert. An empty column list declines, because
-// Peggy throws on `AS alias ()`.
+// `alias [(col [, col]*)]` after AS before the ODKU tail (VALUES/VALUE and SET inserts). An empty
+// column list declines, because Peggy throws on `AS alias ()`.
 function parseRowAlias(p: ParseContext): RowAlias | NoMatch {
-  // Peggy rejects a backtick alias name, so only a bare word is accepted here.
+  // Peggy's alias name is `ident_name / quoted_ident`, so it also accepts backtick/double-quoted
+  // and digit-initial names. The fast path keeps the conservative subset: a bare non-reserved
+  // word, matching the names the fixtures exercise. Anything else declines to Peggy.
   if (p.current()?.kind !== 'word') return p.fail('row-alias-name', p.current())
   const name = identAt(p, p.current())
   if (name === NO_MATCH) return NO_MATCH
@@ -315,8 +513,8 @@ function parseRowAlias(p: ParseContext): RowAlias | NoMatch {
 }
 
 // `ON DUPLICATE KEY UPDATE assignment-list`. The current token must be ON. Any other form
-// after ON declines. REPLACE takes no ODKU, and Peggy throws on it. `rowAlias` is the VALUES
-// insert's `AS alias`, or null.
+// after ON declines. REPLACE takes no ODKU, and Peggy throws on it. `rowAlias` is the insert's
+// `AS alias` — read before ON in both the VALUES/VALUE and SET forms — or null.
 function parseOnDuplicate(p: ParseContext, isReplace: boolean, rowAlias: RowAlias | null, selectQualifiers: readonly string[]): OnDuplicateUpdate | NoMatch {
   if (isReplace) return p.fail('replace-on-duplicate', p.current())
   p.index += 1
@@ -363,6 +561,10 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
   if (!(isReplace ? REPLACE_PREFIXES : ALLOWED_PREFIXES).has(prefix)) return p.fail('modifier-form', p.current())
   const name = parseTableName(p)
   if (name === NO_MATCH) return NO_MATCH
+  // `PARTITION (name, ...)` sits between the table name and the column list, SET, VALUE/VALUES or
+  // SELECT, on every insert form (grammar `insert_partition`, identical to the FROM reference's).
+  const partition = parsePartitionList(p)
+  if (partition === NO_MATCH) return NO_MATCH
   let columns: string[] | null = null
   if (isOp(p.current(), '(')) {
     const list = parseColumnList(p)
@@ -375,19 +577,32 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
     p.index += 1
     const set = parseAssignmentList(p, null, [])
     if (set === NO_MATCH) return NO_MATCH
+    // `AS alias` sits between the SET list and ON DUPLICATE, inside the ODKU node, as in the
+    // VALUES path. Peggy throws on REPLACE with an alias and on an alias without the ODKU tail.
+    let rowAlias: RowAlias | null = null
+    if (isWord(p.current(), 'AS')) {
+      if (isReplace) return p.fail('replace-row-alias', p.current())
+      p.index += 1
+      const alias = parseRowAlias(p)
+      if (alias === NO_MATCH) return NO_MATCH
+      rowAlias = alias
+    }
+    const hasTail = isWord(p.current(), 'ON')
+    if (rowAlias !== null && !hasTail) return p.fail('row-alias-without-odku', p.current())
+    if (!hasTail && !p.atEnd()) return p.fail('trailing-token', p.current())
     let onDuplicate: OnDuplicateUpdate | null = null
-    if (isWord(p.current(), 'ON')) {
-      const tail = parseOnDuplicate(p, isReplace, null, [])
+    if (hasTail) {
+      const tail = parseOnDuplicate(p, isReplace, rowAlias, [])
       if (tail === NO_MATCH) return NO_MATCH
       onDuplicate = tail
+      if (!p.atEnd()) return p.fail('trailing-token', p.current())
     }
-    if (!p.atEnd()) return p.fail('trailing-token', p.current())
     if (OBJECT_PROTOTYPE_NAMES.has(table)) return p.fail('prototype-name', null)
     p.addColumnEntry(`insert${QSEP}${escData(table)}${QSEP}(.*)`)
     const from: FromNode[] = [{ db: name.db, table, as: null }]
     const ast: InsertSetAst | ReplaceSetAst = isReplace
-      ? { type: 'replace', ...(hints ? { optimizer_hints: hints } : {}), table: from, columns: null, partition: null, prefix, on_duplicate_update: null, set }
-      : { type: 'insert', ...(hints ? { optimizer_hints: hints } : {}), table: from, columns: null, partition: null, prefix, set, on_duplicate_update: onDuplicate }
+      ? { type: 'replace', ...(hints ? { optimizer_hints: hints } : {}), table: from, columns: null, partition, prefix, on_duplicate_update: null, set }
+      : { type: 'insert', ...(hints ? { optimizer_hints: hints } : {}), table: from, columns: null, partition, prefix, set, on_duplicate_update: onDuplicate }
     return {
       tableList: [...p.dmlSubqueryTables, `insert::${name.db}::${table}`],
       columnList: p.columnList,
@@ -428,26 +643,34 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
     }
     const values: SelectAst = selectAst(body)
     const ast: InsertSelectAst | ReplaceSelectAst = isReplace
-      ? { type: 'replace', ...(hints ? { optimizer_hints: hints } : {}), table: [{ db: name.db, table, as: null }], columns, partition: null, prefix, on_duplicate_update: null, values }
-      : { type: 'insert', ...(hints ? { optimizer_hints: hints } : {}), table: [{ db: name.db, table, as: null }], columns, values, partition: null, prefix, on_duplicate_update: onDuplicate }
+      ? { type: 'replace', ...(hints ? { optimizer_hints: hints } : {}), table: [{ db: name.db, table, as: null }], columns, partition, prefix, on_duplicate_update: null, values }
+      : { type: 'insert', ...(hints ? { optimizer_hints: hints } : {}), table: [{ db: name.db, table, as: null }], columns, values, partition, prefix, on_duplicate_update: onDuplicate }
     return {
       tableList: [...body.tableList, `insert::${name.db}::${table}`],
       columnList: p.columnList,
       ast,
     }
   }
-  if (!isWord(p.current(), 'VALUES')) return p.fail('insert-form', p.current())
+  // VALUE (singular) is a VALUES synonym (grammar `insert_value_clause`), same node.
+  if (!isWord(p.current(), 'VALUES') && !isWord(p.current(), 'VALUE')) return p.fail('insert-form', p.current())
   p.index += 1
   const rows: ExprListNode[] = []
   for (;;) {
+    // Each row's `(` may carry a ROW keyword (grammar `insert_value_item` → `value_item`).
+    // Peggy lowercases the matched text, so the prefix is always `row`. The word is consumed
+    // through the ordinary stream, which keeps the direct cursor's `(` anchor and the
+    // compactKeepLast token retention exactly as before (the word is one more dropped token).
+    const rowPrefix = isWord(p.current(), 'ROW') ? 'row' as const : null
+    if (rowPrefix !== null) p.index += 1
     const row = parseRow(p)
     if (row === NO_MATCH) return NO_MATCH
+    if (rowPrefix !== null) row.prefix = rowPrefix
     rows.push(row)
     if (!isOp(p.current(), ',')) break
     p.index += 1
   }
-  // `AS alias` is read only for a VALUES insert, and it must be followed by ON DUPLICATE KEY UPDATE.
-  // Peggy throws on an alias with no ON, and on an alias after REPLACE.
+  // `AS alias` sits before ON DUPLICATE KEY UPDATE (grammar `on_duplicate_update_stmt`), and only
+  // INSERT takes it. Peggy throws on an alias with no ON, and on an alias after REPLACE.
   let rowAlias: RowAlias | null = null
   if (isWord(p.current(), 'AS')) {
     if (isReplace) return p.fail('replace-row-alias', p.current())
@@ -484,8 +707,8 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
   }
   const values = { type: 'values' as const, values: rows }
   const ast: InsertValuesAst | ReplaceValuesAst = isReplace
-    ? { type: 'replace', ...(hints ? { optimizer_hints: hints } : {}), table: [{ db: name.db, table, as: null }], columns, partition: null, prefix, on_duplicate_update: null, values }
-    : { type: 'insert', ...(hints ? { optimizer_hints: hints } : {}), table: [{ db: name.db, table, as: null }], columns, values, partition: null, prefix, on_duplicate_update: onDuplicate }
+    ? { type: 'replace', ...(hints ? { optimizer_hints: hints } : {}), table: [{ db: name.db, table, as: null }], columns, partition, prefix, on_duplicate_update: null, values }
+    : { type: 'insert', ...(hints ? { optimizer_hints: hints } : {}), table: [{ db: name.db, table, as: null }], columns, values, partition, prefix, on_duplicate_update: onDuplicate }
   return {
     tableList: [...p.dmlSubqueryTables, `insert::${name.db}::${table}`],
     columnList: p.columnList,

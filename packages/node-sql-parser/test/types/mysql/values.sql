@@ -1,1 +1,9 @@
 VALUES ROW(1, 'a'), ROW(2, NULL);
+VALUES ROW(1);
+VALUES (1, 2), (3, 4);
+VALUE ROW(1);
+VALUES ROW('a', NULL, 3.5);
+VALUES ROW(col_a, tbl_b.col_c);
+VALUES ROW(1 + 2);
+VALUES ROW((SELECT c FROM t));
+VALUES ROW(1, 'a'), (2, DEFAULT);

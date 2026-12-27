@@ -1,21 +1,25 @@
-import { NO_MATCH, QSEP, escData, isDerived, isDual, isGroup, isJsonTable, selectAst, unescData } from './ast'
+import { NO_MATCH, QSEP, assignNode, escData, isDerived, isDual, isGroup, isJsonTable, selectAst, unescData, varNode } from './ast'
 import type { SelectInto, WindowClause } from './ast'
 import type {
-  ColumnNode, ColumnRefNode, CteNode, DerivedNode, ExprResult, Expr, FromItem, FromNode, GroupByModifier, GroupByNode, GroupNode, JoinKeyword,
+  CollateNode, ColumnNode, ColumnRefNode, CteNode, DerivedNode, ExprResult, Expr, FromItem, FromNode, GroupByModifier, GroupByNode, GroupNode, JoinKeyword,
   JsonOnClause, JsonPath, JsonTableColumn, JsonTableNode,
   LimitNode, LimitSeparator, NoMatch, SelectAst, SelectBody, SelectDecline, SelectDistinct, SelectParse,
-  ColumnListEntry, IndexHint, SetOp, UsingColumn,
+  ColumnListEntry, IndexHint, SetOp, StringNode, DoubleQuoteStringNode, UsingColumn, ValuesSource,
 } from './ast'
 import { ParseContext } from './context'
 import { RESTART } from './ast'
 import { TokenStream, isWord, isOp } from './tokens'
 import RESERVED_WORDS from './reserved-words'
-import { isDualPrefix } from './insert'
+import { isDualPrefix, parseRow, parseTableName } from './insert'
+import type { ExprListNode } from './insert'
+import type { DeclineInfo } from './scanner'
 import { parseTypeKeyword } from './create-table'
 import { numericLiteral } from './number'
 import { startsWithSelectOption, isSelectOptionWord, OBJECT_PROTOTYPE_NAMES } from './constants'
 import type { SelectOptionWord } from './constants'
-import { parseExpression, parseAdditive } from './expressions'
+import { parseExpression, parseAdditive, isRejectedSystemVariable } from './expressions'
+import { isVarNamePart, skipSpaceComments } from './scanner'
+import { parsePartitionList } from './partition'
 import { parseOrderByClause } from './orderby'
 import { parseWindowClause, windowReferencesMatch } from './window'
 import type { StringToken, Token, WordToken } from './scanner'
@@ -40,8 +44,9 @@ const SELECT_QUANTIFIERS: ReadonlySet<string> = new Set(['DISTINCT', 'DISTINCTRO
 // Per-call parser for one SELECT statement. The expression grammar lives in expressions.ts
 // and functions.ts, and reaches this class only through the abstract parseExpr. A derived
 // table's inner select uses a second instance on the same stream, with the outer column list
-// copied in as its starting list.
-class FastSelectParser extends ParseContext {
+// copied in as its starting list. The DELETE readers (delete.ts) extend this class so the shared
+// table_ref_list machinery below runs on the same instance fields.
+export class FastSelectParser extends ParseContext {
   // Count of derived JOIN operands seen in this select's FROM list (per instance, not shared).
   derivedJoinCount = 0
   // tableList of the leading derived FROM item, set when a derived JOIN operand may follow it.
@@ -77,6 +82,17 @@ class FastSelectParser extends ParseContext {
   sawJsonTable = false
   // FROM items of the UNION branches parsed before the current one, in order.
   chainFrom: FromItem[] = []
+  // Set by the parenthesized-union route's chain: its last branch ends at the closing
+  // parenthesis, and Peggy's set_op_chain accepts a locking clause on such a node (it has
+  // `_close_parens`), unlike a branch followed by an unparenthesized operand.
+  parenLockOk = false
+  // True while the DML table_ref_list reader (parseDmlFromList) runs. It enables the `{ OJ }`
+  // escape in DML lists and join operands (wave 2i); the SELECT group members keep declining it.
+  dmlFrom = false
+  // True for the body reader of a `( SELECT ... )` subquery operand. The wave-2h merge applies the
+  // operand's alias map to the shared column list, so the inner FROM subset widens (joined and
+  // aliased items are modeled there); every other inDerived reader keeps the narrower list shape.
+  scalarSubquery = false
 
   parseExpr(): ExprResult {
     return parseExpression(this)
@@ -220,20 +236,31 @@ function lockingName(token: Token | undefined): string | null {
   return null
 }
 
-// A locking clause is accepted only in a plain top-level select. A UNION branch, a derived table,
-// a subquery, a CREATE TABLE body and an INSERT ... SELECT before ON DUPLICATE KEY UPDATE all
-// decline, because Peggy attaches the clause to a different node in those positions.
+// A locking clause is accepted on the LAST operand of every query expression, at any nesting
+// level (top-level select, UNION chain tail, derived body, CTE body, subquery operand). The
+// grammar's set_op_chain throws 'A locking clause cannot be used with a set operation operand'
+// only for a non-parenthesized operand that a set operator FOLLOWS, and that case declines here
+// through isSetOpWord (Peggy then produces the throw). A non-last select must end at the `)` of
+// its enclosing operand, which is the second check. The INSERT ... SELECT body before ON DUPLICATE
+// KEY UPDATE keeps declining (2h boundary: the tail node of that reader is not pinned there), and
+// so do CREATE ... (SELECT ...) bodies.
 function lockingAllowed(p: FastSelectParser, inDerived: boolean, parenClose: boolean): boolean {
-  // A branch of a UNION chain, or a chain's first branch followed by UNION, declines. A single
-  // select that runs through the chain parser has no UNION and is accepted.
-  if (p.unionMember && (p.unionIndex > 0 || isSetOpWord(p.current()))) return false
-  return !inDerived && !parenClose && p.derivedDepth === 0 && !p.joinOperand &&
-    p.subqueryDepth === 0 && !p.inCreateParen && !p.stopAtOnDuplicate
+  if (p.unionMember && isSetOpWord(p.current())) return false
+  if (inDerived || parenClose) return isOp(p.current(), ')')
+  return p.derivedDepth === 0 && !p.joinOperand && p.subqueryDepth === 0 && !p.inCreateParen &&
+    !p.stopAtOnDuplicate
 }
 
-// alias_clause. Returns NO_MATCH when the alias is outside the subset, null when
-// there is no alias, and the alias text otherwise.
-export function parseAlias(p: ParseContext): AliasResult {
+// alias_clause / table_alias_clause. Returns NO_MATCH when the alias is outside the subset, null
+// when there is no alias, and the alias text otherwise. `allowGo` mirrors go_alias_ident, the
+// rule both clauses run before their reserved-word-checking branches, so bare or AS `GO` is a
+// legal alias there (the rest of the reserved words still throw in Peggy). `allowDq` mirrors the
+// quoted_ident part of alias_clause only: a double-quoted name is not a table alias (without
+// ANSI_QUOTES it is a string), so table_alias_clause never takes it.
+export function parseAlias(
+  p: ParseContext,
+  opts: { allowGo?: boolean, allowDq?: boolean } = {},
+): AliasResult {
   const token = p.current()
   if (token?.kind === 'word' && token.upper === 'AS') {
     const name = p.peekAt(1)
@@ -242,9 +269,15 @@ export function parseAlias(p: ParseContext): AliasResult {
       p.index += 2
       return name.value
     }
+    if (name?.kind === 'dq') {
+      // double_quoted_ident is `"..."` with [^"]+ inside: no quote chars in the value and at least
+      // one character, so `AS ""` and a doubled-quote run are not aliases.
+      if (!opts.allowDq || name.value.length === 0 || name.value.includes('"')) return p.fail('alias', token)
+      p.index += 2
+      return name.value
+    }
     if (!name || name.kind !== 'word') return p.fail('alias', token)
-    // The grammar throws on a reserved word after AS, so that input must fall back.
-    if (RESERVED_WORDS.has(name.upper)) return p.fail('reserved-alias', name)
+    if (!(opts.allowGo && name.upper === 'GO') && RESERVED_WORDS.has(name.upper)) return p.fail('reserved-alias', name)
     if (OBJECT_PROTOTYPE_NAMES.has(name.text)) return p.fail('prototype-name', name)
     p.index += 2
     return name.text
@@ -255,7 +288,7 @@ export function parseAlias(p: ParseContext): AliasResult {
     return token.value
   }
   if (token && token.kind === 'word') {
-    if (RESERVED_WORDS.has(token.upper)) return null
+    if (RESERVED_WORDS.has(token.upper) && !(opts.allowGo && token.upper === 'GO')) return null
     if (OBJECT_PROTOTYPE_NAMES.has(token.text)) return p.fail('prototype-name', token)
     p.index += 1
     return token.text
@@ -266,11 +299,14 @@ export function parseAlias(p: ParseContext): AliasResult {
 // Star item: `*`, `tbl.*`, `db.tbl.*`. Returns null when the item is not a star.
 // The column list entry is `select::<table>::(.*)` with the table or db and table as
 // written. A star with no table records `select::null::(.*)`.
-function parseStarItem(p: ParseContext): ColumnNode | NoMatch | null {
+// `headBare` marks the bare star as the first item of a select-list column clause. The grammar's
+// column_clause head alternative adds the star entry in its own action, after every tail item was
+// parsed, so the caller defers that entry (parseSelectBlock) and this call skips it.
+function parseStarItem(p: ParseContext, headBare = false): ColumnNode | NoMatch | null {
   const first = p.current()
   if (first?.kind === 'op' && first.text === '*') {
     p.index += 1
-    p.addColumnEntry(`select${QSEP}null${QSEP}(.*)`)
+    if (!headBare) p.addColumnEntry(`select${QSEP}null${QSEP}(.*)`)
     return { expr: { type: 'column_ref', table: null, column: '*' } as ColumnRefNode, as: null }
   }
   if (!first || (first.kind !== 'word' && first.kind !== 'qident')) return null
@@ -310,32 +346,160 @@ function parseStarItem(p: ParseContext): ColumnNode | NoMatch | null {
 }
 
 // column_list_item: a star item, or an expr followed by an optional alias.
-function parseItem(p: ParseContext): ColumnNode | NoMatch {
-  const star = parseStarItem(p)
+// Scratch for skipSpaceComments in the select-item assign scan (module-level: one parse runs at
+// a time, and the value is read immediately after a -1 return).
+const ASSIGN_SCAN = { pos: 0 }
+
+// `select_assign_stmt` at the head of a column_list_item (Peggy tries it after the star forms and
+// before the expression form): a variable or a bare name, `__` (whitespace and comments), `:=`,
+// then a full expr. The bare-name target follows without_prefix_var_decl exactly: ident_name plus
+// a mem_chain of non-empty ident_part runs (`a`, `a.b`, `a.1`, `a.1.5`), or a digit-initial run
+// (`1`, `1.5`, the digits of a hex or bit literal). Returns null having consumed nothing when the
+// text at the item head is not this shape; then the ordinary item path runs unchanged. A var token
+// that the expression parser also declines (isRejectedSystemVariable) is a decline, as elsewhere.
+//
+// The token path is used for a var target (peekAt sees the `:=` directly). The raw forms seek the
+// stream past `:=` like the INSERT VALUES cursor: the target token stays the lexer's prev, which
+// is at worst an over-strict DIV/MOD split of the first right-hand token (a decline, not a wrong
+// accept), and the decline positions of any later failure are unchanged because the `:=` operator
+// token is the only one skipped. A `:=` never reaches an expression chain: the loops stop on it,
+// so a bare `x := y` inside an expression declines with a trailing-token-style reason, as Peggy
+// rejects it there too.
+function parseItemAssign(p: ParseContext): ExprResult | null {
+  const token = p.current()
+  if (!token) return null
+  if (token.kind === 'var') {
+    if (isRejectedSystemVariable(token)) return p.fail('system-variable-form', token)
+    if (!isOp(p.peekAt(1), ':=')) return null
+    p.index += 2
+    const right = p.parseExpr()
+    if (right === NO_MATCH) return NO_MATCH
+    return assignNode(varNode(token.prefix, token.name, token.members, token.varForm, token.quote), ':=', right)
+  }
+  if (token.kind !== 'word' && token.kind !== 'number' && token.kind !== 'lit') return null
+  const input = p.stream.source
+  const len = input.length
+  const first = input.charCodeAt(token.pos)
+  let name: string
+  let members: string[]
+  let pos: number
+  let numeric = false
+  if (first >= 48 && first <= 57) {
+    // var_numeric_name: a digit then the whole run of name characters and dots.
+    let end = token.pos + 1
+    while (end < len && (isVarNamePart(input.charCodeAt(end)) || input.charCodeAt(end) === 46)) end += 1
+    name = input.slice(token.pos, end)
+    members = []
+    numeric = true
+    pos = end
+  } else if (token.kind === 'word') {
+    // ident_name plus mem_chain: every member a non-empty ident_part run, directly on the dot.
+    name = token.text
+    members = []
+    pos = token.end
+    while (input.charCodeAt(pos) === 46) {
+      let end = pos + 1
+      while (end < len && isVarNamePart(input.charCodeAt(end))) end += 1
+      if (end === pos + 1) return null
+      members.push(input.slice(pos + 1, end))
+      pos = end
+    }
+  } else {
+    return null
+  }
+  const at = skipSpaceComments(input, pos, ASSIGN_SCAN)
+  if (at === -1) return null
+  if (input.charCodeAt(at) !== 58 || input.charCodeAt(at + 1) !== 61) return null
+  p.stream.seekTo(p.index + 1, at + 2)
+  p.index += 1
+  const left = varNode(null, name, members, numeric ? 'numeric' : 'name', '')
+  const right = p.parseExpr()
+  if (right === NO_MATCH) return NO_MATCH
+  return assignNode(left, ':=', right)
+}
+
+// column_list_item: a star item, or an expr followed by an optional alias.
+// `head` marks the first item of a select-list column_clause. A bare `*` there is the
+// column_clause head alternative: its `select::null::(.*)` entry is recorded by the clause action
+// after every tail item was parsed, so parseStarItem skips it and parseSelectBlock appends it
+// after the loop. Every other star keeps its source position.
+export interface ColumnItemOpts {
+  head?: boolean
+}
+
+export function parseItem(p: ParseContext, opts: ColumnItemOpts = {}): ColumnNode | NoMatch {
+  const star = parseStarItem(p, opts.head === true)
   if (star !== null) return star
+  const assign = parseItemAssign(p)
+  if (assign === NO_MATCH) return NO_MATCH
+  if (assign !== null) {
+    const alias = parseAlias(p, { allowGo: true, allowDq: true })
+    if (alias === NO_MATCH) return NO_MATCH
+    return { expr: assign, as: alias }
+  }
   const expr = p.parseExpr()
   if (expr === NO_MATCH) return NO_MATCH
-  const alias = parseAlias(p)
+  // column_clause head check (also applies to the CREATE-body and LOAD-column callers, where a
+  // subquery item is not valid input and Peggy rejects it): the grammar throws when the item's
+  // head expression is a select node that projects more than one column. A select node wrapped in
+  // an operator is not the head, so it passes, as in Peggy.
+  {
+    const sub = expr as { ast?: { type?: string, columns?: unknown[] } }
+    if (sub.ast !== undefined && sub.ast.type === 'select' && sub.ast.columns !== undefined && sub.ast.columns.length !== 1) {
+      return p.fail('scalar-subquery-columns', p.current())
+    }
+  }
+  const alias = parseAlias(p, { allowGo: true, allowDq: true })
   if (alias === NO_MATCH) return NO_MATCH
   if (p.collectMeta && (expr.type === 'single_quote_string' || expr.type === 'double_quote_string')) {
     p.addColumnEntry(`select${QSEP}null${QSEP}${escData(expr.value)}`)
   }
   // Peggy's select-column rule strips the `as` key that its fulltext_search rule sets, so a top-level
   // MATCH column has no `as` on the node itself. A MATCH in WHERE or in a larger expression keeps it.
+  //
+  // A bare MATCH column is also where the grammar commits to column_list_item's fulltext branch,
+  // which ends at AGAINST(...) or its alias: a COLLATE written right after that point is not the
+  // node's jsonb suffix but the statement-tail collate_expr (wave 2i). parseMatch attaches it as
+  // the jsonb suffix everywhere; when the item is exactly that bare form, remove it again and
+  // rewind the two tokens so parseStatementCollate reads it at its true position. Anything read
+  // after the suffix (an alias, or an operator folded around the node) is not the bare form and
+  // is invalid there, so the item declines and Peggy rejects it.
+  const bare = expr as { type: string, as?: unknown, parentheses?: boolean, collate?: unknown }
+  if (bare.type === 'fulltext_search' && bare.collate != null && bare.parentheses !== true) {
+    if (alias !== null) return p.fail('fulltext-collate-tail', p.current())
+    delete bare.collate
+    p.index -= 2
+  } else if (bare.type === 'binary_expr') {
+    let node: { type?: string, collate?: unknown, parentheses?: boolean, left?: unknown } | undefined = bare
+    while (node !== undefined && node.type === 'binary_expr') node = node.left as typeof node
+    if (node !== undefined && node.type === 'fulltext_search' && node.collate != null && node.parentheses !== true) {
+      return p.fail('fulltext-collate-tail', p.current())
+    }
+  }
   const fulltext = expr as { type: string, as?: unknown }
   if (fulltext.type === 'fulltext_search') delete fulltext.as
   return { expr, as: alias }
 }
 
-// Words that join two select branches. INTERSECT and EXCEPT chain like UNION, left to right.
+// Words that join two select branches. MINUS, INTERSECT and EXCEPT chain like UNION, left to
+// right. MINUS is a reserved word everywhere else (it can never be an alias), as in the grammar.
 function isSetOpWord(token: Token | undefined): boolean {
-  return isWord(token, 'UNION') || isWord(token, 'INTERSECT') || isWord(token, 'EXCEPT')
+  return isWord(token, 'UNION') || isWord(token, 'MINUS') || isWord(token, 'INTERSECT') || isWord(token, 'EXCEPT')
+}
+
+// The branch's set_op label for a joiner token: 'union' 'minus' 'intersect' 'except'. The ALL and
+// DISTINCT quantifier only follows UNION in the grammar (`set_op_rhs` and set_op_chain otherwise).
+function setOpFromWord(token: Token | undefined): SetOp {
+  if (isWord(token, 'UNION')) return 'union'
+  if (isWord(token, 'MINUS')) return 'minus'
+  return isWord(token, 'INTERSECT') ? 'intersect' : 'except'
 }
 
 // Keywords that may follow the FROM list. Each one starts a clause that parseSelect handles.
+// COLLATE is the statement-level collate_expr (read after ORDER BY, wave 2i).
 function isSelectTail(token: Token | undefined): boolean {
   return isWord(token, 'GROUP') || isWord(token, 'HAVING') || isWord(token, 'WINDOW') || isWord(token, 'ORDER') || isWord(token, 'LIMIT') || isWord(token, 'INTO') ||
-    isWord(token, 'FOR') || isWord(token, 'LOCK')
+    isWord(token, 'FOR') || isWord(token, 'LOCK') || isWord(token, 'COLLATE')
 }
 
 // True when the current token starts a top-level ON DUPLICATE KEY UPDATE tail that the caller of
@@ -358,7 +522,9 @@ function parseTableRef(p: ParseContext): FromNode | NoMatch {
     const part = p.tokenAt(index)
     if (!part) return p.fail('unexpected-end', null)
     if (part.kind === 'word') {
-      if (RESERVED_WORDS.has(part.upper)) return p.fail('reserved-word', part)
+      // table_name checks the first part against reservedMap (table_ident) but the dotted part
+      // with table_ident_without_dq, which has no reserved-word check: `db.table` is legal.
+      if (names.length === 0 && RESERVED_WORDS.has(part.upper)) return p.fail('reserved-word', part)
       names.push({ text: part.text, quoted: false })
     } else if (part.kind === 'qident') {
       names.push({ text: part.value, quoted: true })
@@ -378,7 +544,7 @@ function parseTableRef(p: ParseContext): FromNode | NoMatch {
   const partition = parsePartitionList(p)
   if (partition === NO_MATCH) return NO_MATCH
   // The alias follows the same rules as a select-list alias.
-  const alias = parseAlias(p)
+  const alias = parseAlias(p, { allowGo: true })
   if (alias === NO_MATCH) return NO_MATCH
   if (alias !== null) p.tableAliases.push(alias)
   const hints = parseIndexHints(p)
@@ -389,27 +555,7 @@ function parseTableRef(p: ParseContext): FromNode | NoMatch {
   return node
 }
 
-// `PARTITION (name [, name]...)` after a table name, or null when the clause is absent. A name is a
-// bare word or a quoted identifier. Anything else in the list declines.
-function parsePartitionList(p: ParseContext): string[] | null | NoMatch {
-  if (!isWord(p.current(), 'PARTITION')) return null
-  if (!isOp(p.peekAt(1), '(')) return p.fail('partition-syntax', p.peekAt(1) ?? null)
-  p.index += 2
-  const names: string[] = []
-  for (;;) {
-    const token = p.current()
-    if (token?.kind === 'word' && !RESERVED_WORDS.has(token.upper)) names.push(token.text)
-    else if (token?.kind === 'qident') names.push(token.value)
-    else return p.fail('partition-name', token ?? null)
-    p.index += 1
-    if (isOp(p.current(), ')')) {
-      p.index += 1
-      return names
-    }
-    if (!isOp(p.current(), ',')) return p.fail('partition-name', p.current() ?? null)
-    p.index += 1
-  }
-}
+// parsePartitionList lives in ./partition.ts, shared with the INSERT/REPLACE partition clause.
 
 // Peggy's index-name check rejects the fast reserved words except these three, which it
 // accepts as bare index names.
@@ -795,7 +941,7 @@ function parseJsonTable(p: FastSelectParser): JsonTableNode['expr'] | NoMatch {
 function parseJsonFromItem(p: FastSelectParser, join: JoinKeyword | null): JsonTableNode | NoMatch {
   const expr = parseJsonTable(p)
   if (expr === NO_MATCH) return NO_MATCH
-  const alias = parseAlias(p)
+  const alias = parseAlias(p, { allowGo: true })
   if (alias === NO_MATCH) return NO_MATCH
   if (alias === null) return p.fail('json-alias', p.current())
   p.tableAliases.push(alias)
@@ -814,8 +960,352 @@ function parseJsonFromItem(p: FastSelectParser, join: JoinKeyword | null): JsonT
 // One joined table: `join_op table_ref [ON expr | USING (cols)]`. The grammar produces the
 // table's `{ db, table, as }` with `join` and either `on` or `using`.
 // A derived operand `(SELECT ...) alias` takes the same ON rules, but declines with USING.
-// A parenthesized group is a join group (see parseJoinGroup).
+// A parenthesized group is a join group. The DML table_ref_list tail (dmlRefTail) reads joins
+// through this entry, which keeps the pre-2g1 group subset: no nested-ON absorption, no derived
+// or LATERAL group members, no count-matched parenthesis run inside an operand group.
 function parseJoin(p: FastSelectParser, join: JoinKeyword): FromItem | NoMatch {
+  return gTableJoin(p, { inDerived: false, parenClose: false }, join, true)
+}
+
+// ---- wave 2g1: the full `table_ref_list` mirror for the SELECT FROM list ----
+//
+// The grammar reads FROM in three branches:
+//   1. `head:(odbc_outer_join_ref / table_base) tail:table_ref*` — a flat list. The head may be an
+//      ODBC escape or any table_base, which includes the parenthesized single table
+//      `( name [alias] )`, a derived `( SELECT ... )` with an optional alias, the `( VALUES ROW(...) )`
+//      source and the `LATERAL (...)` form.
+//   2. `LPAREN+ head:table_base tail:table_ref* RPAREN+ &{ equal counts } jt:table_ref*` — the whole
+//      list is one group object; the trailing items go into its `joins`.
+//   3. `table_group_nested jt:table_ref*` — the same group object for the single-parenthesized form.
+// `table_ref` is a comma item (`odbc / table_base / table_group_nested`, never followed by ON) or a
+// `table_join`. The join alternatives run in grammar order: NATURAL (no condition), USING, the
+// nested-ON forms `JOIN table_join_group ON` and `JOIN table_group_operand jt+ ON` (the operand
+// absorbs the trailing joins when another ON closes the outer join), the plain operand with an
+// optional condition, and the parenthesized set operand of a derived table.
+//
+// The engine below mirrors that ordered choice with explicit backtracking: a speculative attempt
+// restores index, decline, the column entries and the list bookkeeping through engineSave/
+// engineRestore, so an unprovable shape falls through to the decline path it took before.
+
+interface FromCtx {
+  inDerived: boolean
+  parenClose: boolean
+}
+
+interface EngineSave {
+  index: number
+  decline: DeclineInfo | null
+  entries: number
+  derivedJoinCount: number
+  leadingDerivedTables: string[] | null
+  leadingDerivedAlias: string | null
+  sawSubquery: boolean
+  sawJsonTable: boolean
+  subqueryTables: number
+  tableAliases: number
+}
+
+function engineSave(p: FastSelectParser): EngineSave {
+  return {
+    index: p.index,
+    decline: p.decline,
+    entries: p.columnList.length,
+    derivedJoinCount: p.derivedJoinCount,
+    leadingDerivedTables: p.leadingDerivedTables,
+    leadingDerivedAlias: p.leadingDerivedAlias,
+    sawSubquery: p.sawSubquery,
+    sawJsonTable: p.sawJsonTable,
+    subqueryTables: p.subqueryTables.length,
+    tableAliases: p.tableAliases.length,
+  }
+}
+
+// Restoring the entries is safe because a committed replay of the same source region re-adds the
+// same values in the same order (the column list is a set), and a region the final path never
+// reaches would otherwise leak entries it does not own.
+function engineRestore(p: FastSelectParser, s: EngineSave): void {
+  p.index = s.index
+  p.decline = s.decline
+  p.columnList.length = s.entries
+  p.derivedJoinCount = s.derivedJoinCount
+  p.leadingDerivedTables = s.leadingDerivedTables
+  p.leadingDerivedAlias = s.leadingDerivedAlias
+  p.sawSubquery = s.sawSubquery
+  p.sawJsonTable = s.sawJsonTable
+  p.subqueryTables.length = s.subqueryTables
+  p.tableAliases.length = s.tableAliases
+}
+
+// Groups and ODBC escapes only in the list positions the pre-2g1 reader allowed (the old
+// isLeadingGroup context), which is also where their lists are pinned.
+function listStructuresAllowed(p: FastSelectParser, ctx: FromCtx): boolean {
+  return !ctx.inDerived && !ctx.parenClose && !p.joinOperand && p.derivedDepth === 0 &&
+    p.subqueryDepth === 0 && !p.inCreateParen
+}
+
+// table_base's `LPAREN table_name [alias] RPAREN` alternative. The single parenthesized table is a
+// plain ref with `parentheses: true`, not a group. Returns null (index and decline restored) when
+// the content is not that shape, so the caller tries the derived, values and group alts.
+function readParenName(p: FastSelectParser): FromNode | NoMatch | null {
+  const save = engineSave(p)
+  p.index += 1
+  const name = parseTableName(p)
+  if (name !== NO_MATCH) {
+    const alias = parseAlias(p, { allowGo: true })
+    if (alias !== NO_MATCH && isOp(p.current(), ')')) {
+      p.index += 1
+      if (OBJECT_PROTOTYPE_NAMES.has(name.table)) return p.fail('prototype-name', null)
+      return { db: name.db, table: name.table, as: alias, parentheses: true } as FromNode
+    }
+  }
+  engineRestore(p, save)
+  return null
+}
+
+// Classify what an operand parenthesis opens: a (possibly fold-wrapped) SELECT source, a
+// `( VALUES ... )` source, or neither. A run of left parentheses counts as the fold; the content
+// after the run decides.
+function parenSourceKind(p: FastSelectParser): 'select' | 'values' | null {
+  let k = p.index + 1
+  while (isOp(p.tokenAt(k), '(')) k += 1
+  const tok = p.tokenAt(k)
+  if (tok === undefined || tok.kind !== 'word') return null
+  if (tok.upper === 'SELECT') return 'select'
+  if (tok.upper === 'VALUES' || tok.upper === 'VALUE') return 'values'
+  return null
+}
+
+// A value_list: `[ROW] (expr, ...) [, ...]` rows, read through the shared INSERT row reader. The
+// grammar's value_item takes a non-empty list, so an empty row declines.
+function readValueRows(p: FastSelectParser): ExprListNode[] | NoMatch {
+  const rows: ExprListNode[] = []
+  for (;;) {
+    const rowPrefix = isWord(p.current(), 'ROW') ? 'row' as const : null
+    if (rowPrefix !== null) p.index += 1
+    const row = parseRow(p)
+    if (row === NO_MATCH) return NO_MATCH
+    if (row.value.length === 0) return p.fail('values-empty-row', p.current())
+    if (rowPrefix !== null) row.prefix = rowPrefix
+    rows.push(row)
+    if (!isOp(p.current(), ',')) break
+    p.index += 1
+  }
+  return rows
+}
+
+// table_base's parenthesized VALUES alternative: `( VALUES ROW(...) [, ROW(...)]* ) [alias]`.
+// The values node carries no `prefix` (the `row` prefix is per row).
+function readValuesDerived(p: FastSelectParser): FromItem | NoMatch {
+  p.index += 1
+  if (!isWord(p.current(), 'VALUES') && !isWord(p.current(), 'VALUE')) return p.fail('derived-not-select', p.current())
+  p.index += 1
+  const rows = readValueRows(p)
+  if (rows === NO_MATCH) return NO_MATCH
+  if (!isOp(p.current(), ')')) return p.fail('values-close', p.current())
+  p.index += 1
+  const alias = parseAlias(p, { allowGo: true })
+  if (alias === NO_MATCH) return NO_MATCH
+  // A column alias list on a VALUES source is not modeled, so it declines.
+  if (isOp(p.current(), '(')) return p.fail('values-alias-list', p.current())
+  return { expr: { type: 'values', values: rows, parentheses: true }, as: alias } as unknown as DerivedNode
+}
+
+// table_base's unparenthesized VALUES source (wave 2i): `VALUES ROW(...) [, ROW(...)]* [alias]`.
+// The table_base action nests the value_clause node inside a wrapper carrying a fixed
+// `prefix: 'row'`. The grammar only reads the PLURAL keyword in this position (`SELECT * FROM
+// VALUE ROW(1)` is a syntax error there, though the parenthesized form takes the singular), so
+// only VALUES fires here; the singular word keeps the reserved-word decline, which is what Peggy
+// also produces.
+function readValuesSourceUnparen(p: FastSelectParser): FromItem | NoMatch {
+  p.index += 1
+  const rows: ExprListNode[] = []
+  for (;;) {
+    const rowPrefix = isWord(p.current(), 'ROW') ? 'row' as const : null
+    if (rowPrefix !== null) p.index += 1
+    const row = parseRow(p)
+    if (row === NO_MATCH) return NO_MATCH
+    if (row.value.length === 0) return p.fail('values-empty-row', p.current())
+    if (rowPrefix !== null) row.prefix = rowPrefix
+    rows.push(row)
+    // A comma before something that is not a row ends the value_clause; table_ref_list then reads
+    // the next FROM item (a second `VALUES` list continues as its own item, wave 2i).
+    if (!isOp(p.current(), ',')) break
+    const nxt = p.peekAt(1)
+    if (nxt === undefined || (!isOp(nxt, '(') && !(isWord(nxt, 'ROW') && isOp(p.tokenAt(p.index + 2), '(')))) break
+    p.index += 1
+  }
+  const alias = parseAlias(p, { allowGo: true })
+  if (alias === NO_MATCH) return NO_MATCH
+  const wrapper = { type: 'values', values: { type: 'values', values: rows }, prefix: 'row' }
+  return { expr: wrapper, as: alias } as unknown as DerivedNode
+}
+
+// table_base's derived alternative: `[(LATERAL)] ( SELECT ... ) [alias] [cols]`, with the fold
+// form `((SELECT ...))` whose inner parentheses belong to the statement (Peggy marks the folded
+// select with `parentheses_symbol`, and a folded chain with `_open_parens` and `_close_parens`).
+// The alias is optional in the grammar; the caller decides whether a missing one declines.
+function readDerivedItem(p: FastSelectParser, lateral: boolean, requireAlias: boolean, allowFold = false): FromItem | NoMatch {
+  if (lateral) {
+    if ((p.current() as WordToken).text !== 'LATERAL') return p.fail('lateral-case', p.current())
+    p.index += 1
+    if (!isOp(p.current(), '(')) return p.fail('lateral-table', p.current())
+  }
+  const operand = parseDerivedOperand(p, false, allowFold)
+  if (operand === NO_MATCH) return NO_MATCH
+  const alias = parseAlias(p, { allowGo: true })
+  if (alias === NO_MATCH) return NO_MATCH
+  if (alias === null) {
+    if (requireAlias) return p.fail('derived-alias', p.current())
+    // `(stmt) (cols)` without an alias: the grammar drops the column list, but that shape has no
+    // pinned list, so it declines.
+    if (isOp(p.current(), '(')) return p.fail('derived-alias', p.current())
+    return lateral
+      ? { expr: operand.expr, as: null, prefix: 'LATERAL' }
+      : { expr: operand.expr, as: null }
+  }
+  if (!isOp(p.current(), '(')) {
+    return lateral
+      ? { expr: operand.expr, as: alias, prefix: 'LATERAL' }
+      : { expr: operand.expr, as: alias }
+  }
+  if (operand.chained) return p.fail('derived-union-alias-list', p.current())
+  if (!('ast' in operand.expr)) return p.fail('derived-alias', p.current())
+  const columnAliases = parseDerivedColumnAliases(p, operand.expr.ast)
+  if (columnAliases === NO_MATCH) return NO_MATCH
+  return lateral
+    ? { expr: operand.expr, as: alias, prefix: 'LATERAL', column_aliases: columnAliases }
+    : { expr: operand.expr, as: alias, column_aliases: columnAliases }
+}
+
+// table_base minus the ODBC escape and DUAL, as the list head, a comma item, a join operand and a
+// group member read it. `member` is the inside-a-group context, where a derived, LATERAL or VALUES
+// item is not modeled (its tableList merge is not pinned) and the position backtracks instead.
+// null = not a table_base (the caller backtracks), NO_MATCH = hard decline.
+function gTableBase(p: FastSelectParser, ctx: FromCtx, member: boolean, atHead = false): FromItem | NoMatch | null {
+  const token = p.current()
+  if (token === undefined) return null
+  if (isOp(token, '(')) {
+    const name = readParenName(p)
+    if (name !== null) return name
+    if (name === NO_MATCH) return NO_MATCH
+    if (member) return null
+    const kind = parenSourceKind(p)
+    if (kind === 'select') {
+      // A derived source at the head is refused only where its tableList merge is not pinned:
+      // the count-paren context (parenClose) and nesting beyond MAX_DERIVED_DEPTH. Inside a
+      // subquery operand (joinOperand) it merges through collectTables at the operand merge
+      // (wave 2h; pinned for the DELETE/UPDATE IN-subquery and SELECT IN-subquery shapes).
+      if (atHead && (ctx.parenClose || p.derivedDepth + 1 > MAX_DERIVED_DEPTH)) {
+        return p.fail('derived-nested', token)
+      }
+      return readDerivedItem(p, false, false, true)
+    }
+    if (kind === 'values') return readValuesDerived(p)
+    return null
+  }
+  if (token.kind === 'word' && token.upper === 'LATERAL') {
+    if (member || !isOp(p.peekAt(1), '(')) return null
+    if (!lateralAllowed(p)) return p.fail('lateral-context', token)
+    return readDerivedItem(p, true, false, true)
+  }
+  // The unparenthesized VALUES source (wave 2i). Group members keep declining it (the member merge
+  // is unpinned, as for a derived item), and the head `(`-group branch is tried by the caller.
+  if (token.kind === 'word' && token.upper === 'VALUES' && !member) {
+    const after = p.peekAt(1)
+    const opensRow = after !== undefined && (isOp(after, '(') || (isWord(after, 'ROW') && isOp(p.tokenAt(p.index + 2), '(')))
+    if (!opensRow) return null
+    return readValuesSourceUnparen(p)
+  }
+  if (isOp(token, '{')) return null
+  if (isJsonTableStart(p)) return null
+  return parseTableRef(p)
+}
+
+// Deepest join-group nesting the fast path handles. Each level is one more pair of parentheses.
+const MAX_GROUP_DEPTH = 4
+
+// table_group_nested: `LPAREN (table_base / table_group_nested) {table_ref} RPAREN`. The single
+// parenthesized group. Returns null (restored) when the shape is not a nested group, so the caller
+// falls through. The result carries no join keys; the caller adds them, as the grammar does.
+function gGroupNested(p: FastSelectParser, ctx: FromCtx, depth: number): GroupNode | NoMatch | null {
+  if (depth > MAX_GROUP_DEPTH) return p.fail('group-deep', p.current())
+  if (!isOp(p.current(), '(')) return null
+  const save = engineSave(p)
+  p.index += 1
+  let head = gTableBase(p, ctx, true)
+  if (head === null) head = gGroupNested(p, ctx, depth + 1)
+  if (head === null) { engineRestore(p, save); return null }
+  if (head === NO_MATCH) return NO_MATCH
+  const items: FromItem[] = [head]
+  if (gTableRefTail(p, ctx, items, true) === NO_MATCH) return NO_MATCH
+  if (!isOp(p.current(), ')')) { engineRestore(p, save); return null }
+  p.index += 1
+  return { expr: items, parentheses: { length: 1 }, joins: [] }
+}
+
+// table_ref_list branch 2: `LPAREN+ head:table_base tail:table_ref* RPAREN+ &{ equal counts }
+// jt:table_ref*`. The run is tried from the longest count down, as the PEG's `LPAREN+` backtracks.
+// Returns null (restored) when no count matches, so branch 3 runs.
+function gCountGroup(p: FastSelectParser, ctx: FromCtx): GroupNode | NoMatch | null {
+  if (!isOp(p.current(), '(')) return null
+  let depth = 0
+  while (isOp(p.tokenAt(p.index + depth), '(')) depth += 1
+  if (depth > MAX_GROUP_DEPTH) return null
+  for (let d = depth; d >= 1; d -= 1) {
+    const save = engineSave(p)
+    p.index += d
+    const head = gTableBase(p, ctx, true)
+    if (head === null) { engineRestore(p, save); continue }
+    if (head === NO_MATCH) return NO_MATCH
+    const items: FromItem[] = [head]
+    if (gTableRefTail(p, ctx, items, true) === NO_MATCH) return NO_MATCH
+    let closes = 0
+    while (isOp(p.tokenAt(p.index + closes), ')')) closes += 1
+    if (closes !== d) { engineRestore(p, save); continue }
+    p.index += d
+    const joins: FromItem[] = []
+    if (gTableRefTail(p, ctx, joins, false) === NO_MATCH) return NO_MATCH
+    // The group's tableList merge through `joins` does not carry a derived item's inner names.
+    if (joins.some((item) => isDerived(item))) return p.fail('derived-after-group', p.current())
+    return { expr: items, parentheses: { length: d }, joins }
+  }
+  return null
+}
+
+// table_group_operand, the parenthesized group used as a join operand: the count-matched
+// `LPAREN+ table_base {table_ref} RPAREN+` form with no trailing joins, or table_group_nested.
+function gGroupOperand(p: FastSelectParser, ctx: FromCtx): GroupNode | NoMatch | null {
+  if (!isOp(p.current(), '(')) return null
+  let depth = 0
+  while (isOp(p.tokenAt(p.index + depth), '(')) depth += 1
+  if (depth > MAX_GROUP_DEPTH) return null
+  for (let d = depth; d >= 1; d -= 1) {
+    const save = engineSave(p)
+    p.index += d
+    const head = gTableBase(p, ctx, true)
+    if (head === null) { engineRestore(p, save); continue }
+    if (head === NO_MATCH) return NO_MATCH
+    const items: FromItem[] = [head]
+    if (gTableRefTail(p, ctx, items, true) === NO_MATCH) return NO_MATCH
+    let closes = 0
+    while (isOp(p.tokenAt(p.index + closes), ')')) closes += 1
+    if (closes !== d) { engineRestore(p, save); continue }
+    p.index += d
+    return { expr: items, parentheses: { length: d }, joins: [] }
+  }
+  return gGroupNested(p, ctx, 1)
+}
+
+// One table_join alternative set, as the SELECT list tail reads it. `member` marks a join inside a
+// group, where the nested-ON operand forms are not pinned and the plain alternative runs alone
+// (the pre-2g1 behavior).
+function gTableJoin(p: FastSelectParser, ctx: FromCtx, join: JoinKeyword, member: boolean): FromItem | NoMatch {
+  if (member && (isJsonTableStart(p) || isWord(p.current(), 'LATERAL') || (isOp(p.current(), '{') && !p.dmlFrom))) {
+    // Group members stay in the plain base/nested set; JSON_TABLE and LATERAL inside a group are
+    // not pinned against the baseline. The DML list's reader (dmlFrom) models its own { OJ }
+    // operands (wave 2i).
+    return p.fail('table-ref', p.current())
+  }
   if (isJsonTableStart(p)) return parseJsonFromItem(p, join)
   if (isWord(p.current(), 'LATERAL')) {
     // Peggy copies the source spelling into `prefix`, and the type admits only 'LATERAL', so other casings decline.
@@ -826,69 +1316,187 @@ function parseJoin(p: FastSelectParser, join: JoinKeyword): FromItem | NoMatch {
     if (!lateralAllowed(p)) return p.fail('lateral-context', p.current())
     return parseJoinDerived(p, join, true)
   }
-  if (isOp(p.current(), '(')) {
-    // A derived operand takes no NATURAL or STRAIGHT_JOIN here. A join group takes NATURAL, and
-    // STRAIGHT_JOIN declines.
-    if (isWord(p.peekAt(1), 'SELECT')) {
-      if (isNaturalJoin(join) || join === 'STRAIGHT_JOIN') return p.fail('join-kind-paren', p.current())
-      return parseJoinDerived(p, join)
-    }
-    if (join === 'STRAIGHT_JOIN') return p.fail('join-kind-paren', p.current())
-    return parseJoinGroup(p, join)
-  }
   if (isOp(p.current(), '{')) {
     if (isNaturalJoin(join) || join === 'STRAIGHT_JOIN') return p.fail('join-kind-odbc', p.current())
     return parseOdbcGroup(p, join)
   }
-  const ref = parseTableRef(p)
-  if (ref === NO_MATCH) return NO_MATCH
-  return attachJoinCondition(p, { ...ref, join }, join)
+  if (isOp(p.current(), '(')) {
+    if (isWord(p.peekAt(1), 'SELECT') || isWord(p.peekAt(1), 'VALUES') || isWord(p.peekAt(1), 'VALUE')) {
+      if (isNaturalJoin(join) || join === 'STRAIGHT_JOIN') return p.fail('join-kind-paren', p.current())
+      return parseJoinDerived(p, join)
+    }
+    // A parenthesized table is a table_base operand. The plain operand and the group operand both
+    // reach the nested-ON attempt below (table_join alternatives 3 and 4).
+    const parenName = readParenName(p)
+    if (parenName === NO_MATCH) return NO_MATCH
+    let operand: FromItem | null = parenName
+    if (operand === null) {
+      if (join === 'STRAIGHT_JOIN') return p.fail('join-kind-paren', p.current())
+      const group = gGroupOperand(p, ctx)
+      if (group === NO_MATCH) return NO_MATCH
+      if (group === null) return p.fail('table-ref', p.current())
+      operand = group
+    }
+    // Alternative 4: `join_op table_group_operand jt+ ON`. The trailing joins belong to the group
+    // only when the next ON closes this join.
+    if (isGroup(operand) && !member && joinOperatorAt(p) !== null) {
+      const save = engineSave(p)
+      const joins: FromItem[] = []
+      if (gTableRefTail(p, ctx, joins, true) === NO_MATCH) return NO_MATCH
+      if (isWord(p.current(), 'ON')) {
+        p.index += 1
+        const on = p.parseExpr()
+        if (on === NO_MATCH) return NO_MATCH
+        const nested = operand as GroupNode
+        nested.joins = joins
+        nested.join = join
+        nested.on = on
+        return nested
+      }
+      engineRestore(p, save)
+    }
+    // Alternative 3 for a parenthesized base: the same absorption with a table_base head.
+    if (!isGroup(operand) && !isNaturalJoin(join) && !member && joinOperatorAt(p) !== null) {
+      const absorbed = tryJoinGroupAbsorb(p, ctx, operand, join)
+      if (absorbed !== null) return absorbed
+    }
+    return attachJoinCondition(p, { ...operand, join } as unknown as GroupNode, join) as FromItem | NoMatch
+  }
+  const base = gTableBase(p, ctx, member)
+  if (base === null) return p.fail('table-ref', p.current())
+  if (base === NO_MATCH) return NO_MATCH
+  // Alternative 3: `join_op table_join_group ON` — `JOIN b JOIN c ON x ON y` reads as one join
+  // whose operand is the group `b JOIN c ON x`, wrapped as `parentheses: {length: 1}`.
+  if (!member && !isNaturalJoin(join) && joinOperatorAt(p) !== null) {
+    const absorbed = tryJoinGroupAbsorb(p, ctx, base, join)
+    if (absorbed !== null) return absorbed
+  }
+  return attachJoinCondition(p, { ...base, join } as unknown as FromNode, join) as FromItem | NoMatch
 }
 
-// One plain table inside a join group. The group's tables take no alias, so an alias declines.
-function parseGroupTable(p: ParseContext): FromNode | NoMatch {
-  const ref = parseTableRef(p)
-  if (ref === NO_MATCH) return NO_MATCH
-  if (ref.as !== null) return p.fail('group-alias', p.current())
-  return ref
+// The table_join_group attempt for plain and parenthesized operands: absorb the following join
+// tail into a group when an ON closes the outer join. Returns null (state restored) when the shape
+// does not nest, so the caller runs the plain alternative.
+function tryJoinGroupAbsorb(p: FastSelectParser, ctx: FromCtx, head: FromItem, join: JoinKeyword): GroupNode | NoMatch | null {
+  const save = engineSave(p)
+  const items: FromItem[] = [head]
+  if (gTableRefTail(p, ctx, items, true) === NO_MATCH) return NO_MATCH
+  if (isWord(p.current(), 'ON')) {
+    p.index += 1
+    const on = p.parseExpr()
+    if (on === NO_MATCH) return NO_MATCH
+    const group: GroupNode = { expr: items, parentheses: { length: 1 }, joins: [], join, on }
+    return group
+  }
+  engineRestore(p, save)
+  return null
 }
 
-// A parenthesized join group as a JOIN operand: `join_op (tbl [join_op tbl [ON | USING]] ...) [ON | USING]`.
-// The group holds at least two plain tables, joined in source order by commas or join operators.
-// A comma after a join without ON declines, as at the top level. Nested groups, derived tables
-// inside the group, and a single table in parentheses decline. The group's own join keyword and
-// ON or USING come after the closing parenthesis.
-function parseJoinGroup(p: ParseContext, join: JoinKeyword): FromNode | GroupNode | NoMatch {
-  const body = parseGroupBody(p, 1)
-  if (body === NO_MATCH) return NO_MATCH
-  const group: GroupNode = { ...body, join }
-  return attachJoinCondition(p, group, join) as GroupNode | NoMatch
+// The `table_ref*` tail: comma items and joins, pushing onto `items`. `member` marks the tail
+// inside a group, where comma items stay in the group's base/nested set and a comma that cannot
+// start an item just ends the tail (the RPAREN check then backtracks, as the PEG's repetition
+// stops without consuming the comma).
+function gTableRefTail(p: FastSelectParser, ctx: FromCtx, items: FromItem[], member: boolean): boolean | NoMatch {
+  for (;;) {
+    const operator = joinOperatorAt(p)
+    if (operator !== null) {
+      p.index += operator.width
+      const joined = gTableJoin(p, ctx, operator.join, member)
+      if (joined === NO_MATCH) return NO_MATCH
+      // A JSON_TABLE may only be the left operand of a single join, and nothing may follow it.
+      if (items.some(isJsonTable) && items.length > 1) return p.fail('json-not-last', p.current())
+      if (isJsonTable(joined) && !(items.length === 1 && (isPlainItem(items[0]) || isJsonTable(items[0])))) {
+        return p.fail('json-join-context', p.current())
+      }
+      // A derived JOIN operand with column aliases is not pinned against a later item.
+      if (isDerived(joined) && joined.column_aliases !== undefined && (joinOperatorAt(p) !== null || isOp(p.current(), ','))) {
+        return p.fail('derived-not-last', p.current())
+      }
+      // A derived operand after a join group is not pinned against the baseline.
+      if (isDerived(joined) && isGroup(items[items.length - 1])) return p.fail('derived-after-group', p.current())
+      items.push(joined)
+      continue
+    }
+    if (!isOp(p.current(), ',')) return true
+    const save = engineSave(p)
+    p.index += 1
+    let item: FromItem | null = null
+    if (!member && isOp(p.current(), '{')) {
+      const odbc = parseOdbcGroup(p, null)
+      if (odbc === NO_MATCH) return NO_MATCH
+      item = odbc
+    } else if (!member && isWord(p.current(), 'LATERAL')) {
+      // `t, LATERAL (SELECT ...) alias [(cols)]` keeps the pre-2g1 guards: the only earlier item
+      // is one plain table, and the LATERAL item is the last one.
+      if ((p.current() as WordToken).text !== 'LATERAL') return p.fail('lateral-case', p.current())
+      if (items.length !== 1 || !isPlainItem(items[0]) || !isOp(p.peekAt(1), '(')) return p.fail('lateral-comma', p.current())
+      if (!lateralAllowed(p)) return p.fail('lateral-context', p.current())
+      const lateral = parseCommaLateralItem(p)
+      if (lateral === NO_MATCH) return NO_MATCH
+      items.push(lateral)
+      if (joinOperatorAt(p) !== null || isOp(p.current(), ',')) return p.fail('lateral-not-last', p.current())
+      return true
+    } else if (isOp(p.current(), '(')) {
+      if (parenSourceKind(p) === 'select' && !member) {
+        // `(SELECT ...) alias` after a comma keeps the pre-2g1 pinning guards: every earlier item
+        // is a plain comma-separated table, the list has no derived JOIN operand yet, and this
+        // derived table is the last item.
+        if (p.derivedJoinCount > 0) return p.fail('derived-comma', p.current())
+        if (!items.every((it) => isPlainItem(it) && it.join === undefined)) return p.fail('derived-comma', p.current())
+        const derived = readDerivedItem(p, false, true)
+        if (derived === NO_MATCH) return NO_MATCH
+        if (joinOperatorAt(p) !== null || isOp(p.current(), ',')) return p.fail('derived-not-last', p.current())
+        p.derivedJoinCount += 1
+        items.push(derived)
+        return true
+      }
+      const baseItem = gTableBase(p, ctx, member)
+      if (baseItem === NO_MATCH) return NO_MATCH
+      item = baseItem
+      if (item === null) {
+        const nested = gGroupNested(p, ctx, 1)
+        if (nested === NO_MATCH) return NO_MATCH
+        item = nested
+      }
+    } else {
+      const baseItem = gTableBase(p, ctx, member)
+      if (baseItem === NO_MATCH) return NO_MATCH
+      item = baseItem
+      if (item === null && isJsonTableStart(p)) return p.fail('json-comma', p.current())
+    }
+    if (item === null) { engineRestore(p, save); return true }
+    // MySQL rejects a comma table followed by ON, and so does the grammar's negative lookahead.
+    if (isWord(p.current(), 'ON')) return p.fail('join-comma', p.current())
+    items.push(item)
+  }
 }
 
-// An ODBC outer join group, `{ OJ tbl [join_op tbl [ON | USING]] ... }`, as a FROM item or a JOIN
-// operand. The group holds one or more plain tables with no aliases. Its tables are joined in source
-// order, and a LEFT or RIGHT join needs ON, as elsewhere. Commas, nested groups, aliases, and a
-// group inside a derived table or a UNION branch decline. The group's keys are `expr` and
-// `odbc_outer_join`, with the outer join's `join` and `on` after them when it is a JOIN operand.
+// An ODBC outer join group, `{ OJ (ref / tbl) [(join_op (ref / tbl) [ON | USING])] ... }`, as a
+// FROM item or a JOIN operand. Its tables are joined in source order; STRAIGHT_JOIN and the NATURAL
+// joins follow the same rules as the plain grammar (`odbc_inner_join`), and a LEFT or RIGHT join
+// needs ON. Items inside the braces take aliases, but the grammar never registers those aliases
+// for the column-list rewrite (only table_ref_list branches do), so they stay out of the alias map.
+// A group inside a derived table, a JOIN-operand select body, a UNION branch or a comma list item
+// in those contexts declines. The group's keys are `expr` and `odbc_outer_join`, with a join
+// operand's `join` and `on` after them.
 function parseOdbcGroup(p: FastSelectParser, join: JoinKeyword | null): GroupNode | NoMatch {
   if (p.joinOperand || p.derivedDepth > 0) return p.fail('odbc-context', p.current())
   p.index += 1
   if (!isWord(p.current(), 'OJ')) return p.fail('odbc-oj', p.current())
   p.index += 1
-  const items: FromNode[] = []
-  const first = parseGroupTable(p)
+  const items: FromItem[] = []
+  const first = isOp(p.current(), '{') ? parseOdbcGroup(p, null) : parseTableRef(p)
   if (first === NO_MATCH) return NO_MATCH
   items.push(first)
   for (;;) {
     const operator = joinOperatorAt(p)
     if (operator === null) break
-    if (isNaturalJoin(operator.join) || operator.join === 'STRAIGHT_JOIN') return p.fail('odbc-join-kind', p.current())
     p.index += operator.width
-    const ref = parseGroupTable(p)
+    const ref = isOp(p.current(), '{') ? parseOdbcGroup(p, null) : parseTableRef(p)
     if (ref === NO_MATCH) return NO_MATCH
     const joined = attachJoinCondition(p, { ...ref, join: operator.join }, operator.join)
     if (joined === NO_MATCH) return NO_MATCH
-    items.push(joined as FromNode)
+    items.push(joined as FromItem)
   }
   if (!isOp(p.current(), '}')) return p.fail('odbc-close', p.current())
   p.index += 1
@@ -897,66 +1505,20 @@ function parseOdbcGroup(p: FastSelectParser, join: JoinKeyword | null): GroupNod
   return attachJoinCondition(p, { ...group, join }, join) as GroupNode | NoMatch
 }
 
-// Deepest join-group nesting the fast path handles. Each level is one more pair of parentheses.
-const MAX_GROUP_DEPTH = 4
-
-// A member of a join group: a plain table, or a parenthesized group nested inside. A group that
-// starts with `(SELECT` is a derived table, which declines here.
-function parseGroupMember(p: ParseContext, depth: number): FromNode | GroupNode | NoMatch {
-  if (isOp(p.current(), '(') && !isWord(p.peekAt(1), 'SELECT')) return parseGroupBody(p, depth + 1)
-  return parseGroupTable(p)
-}
-
-// The parenthesized part of a join group, `( member {join_op member [ON | USING]} ... )`. The
-// result has no join keyword or condition. The caller adds them for an operand. A group at the
-// start of a list has neither, as the grammar shapes it. A nested group after a comma declines.
-function parseGroupBody(p: ParseContext, depth: number): GroupNode | NoMatch {
-  if (depth > MAX_GROUP_DEPTH) return p.fail('group-deep', p.current())
-  p.index += 1
-  const items: Array<FromNode | GroupNode> = []
-  const first = parseGroupMember(p, depth)
-  if (first === NO_MATCH) return NO_MATCH
-  items.push(first)
-  for (;;) {
-    const operator = joinOperatorAt(p)
-    if (operator !== null) {
-      // STRAIGHT_JOIN inside a group is not modeled, so it declines. NATURAL takes no condition.
-      if (operator.join === 'STRAIGHT_JOIN') return p.fail('group-join-kind', p.current())
-      p.index += operator.width
-      const ref = parseGroupMember(p, depth)
-      if (ref === NO_MATCH) return NO_MATCH
-      const joined = attachJoinCondition(p, { ...ref, join: operator.join }, operator.join)
-      if (joined === NO_MATCH) return NO_MATCH
-      items.push(joined as FromNode | GroupNode)
-      continue
-    }
-    if (!isOp(p.current(), ',')) break
-    const previous = items[items.length - 1]
-    if (previous.join !== undefined && previous.on == null) return p.fail('join-comma', p.current())
-    if (isGroup(previous)) return p.fail('group-comma', p.current())
-    p.index += 1
-    const ref = parseGroupTable(p)
-    if (ref === NO_MATCH) return NO_MATCH
-    items.push(ref)
-  }
-  if (!isOp(p.current(), ')')) return p.fail('group-close', p.current())
-  // `(tb)` alone is a parenthesized table, which the grammar shapes differently. It declines.
-  if (items.length < 2) return p.fail('group-single', p.current())
-  p.index += 1
-  const group: GroupNode = { expr: items, parentheses: { length: 1 }, joins: [] }
-  return group
-}
-
 // The plain tables of a join group in source order, with nested groups flattened. Peggy's
-// tableList and alias map read the group's tables this way.
-function groupTables(group: GroupNode): FromNode[] {
+// tableList and alias map read the group's tables this way. Exported for the DELETE list merge.
+export function groupTables(group: GroupNode): FromNode[] {
   const tables: FromNode[] = []
   for (const member of group.expr) {
     if (isGroup(member)) tables.push(...groupTables(member))
-    else tables.push(member)
+    else if ('table' in member && typeof member.table === 'string') tables.push(member as FromNode)
   }
   // A leading group keeps its trailing joins in `joins`, which follow the group's own members.
-  for (const joined of group.joins ?? []) tables.push(joined)
+  // A DML group's trailing join may be a derived operand, which has no table name.
+  for (const joined of group.joins ?? []) {
+    if (!isGroup(joined) && 'table' in joined && typeof joined.table === 'string') tables.push(joined as FromNode)
+    else if (isGroup(joined)) tables.push(...groupTables(joined))
+  }
   return tables
 }
 
@@ -964,20 +1526,6 @@ function groupTables(group: GroupNode): FromNode[] {
 // subquery or a CREATE ... (SELECT ...) body, Peggy's lists are not pinned, so those decline.
 function lateralAllowed(p: FastSelectParser): boolean {
   return p.derivedDepth === 0 && !p.joinOperand && p.subqueryDepth === 0 && !p.inCreateParen
-}
-
-// The comma form `, LATERAL (SELECT ...) alias`, with no join keys. The alias is required, and
-// the caller allows it only as the last FROM item. It counts as the list's one derived operand.
-function parseCommaLateral(p: FastSelectParser): FromItem | NoMatch {
-  p.index += 1
-  const operand = parseDerivedOperand(p, true)
-  if (operand === NO_MATCH) return NO_MATCH
-  const alias = parseAlias(p)
-  if (alias === NO_MATCH) return NO_MATCH
-  if (alias === null) return p.fail('derived-alias', p.current())
-  if (p.derivedJoinCount > 0) return p.fail('derived-multiple', p.current())
-  p.derivedJoinCount += 1
-  return { expr: operand.expr, as: alias, prefix: 'LATERAL' }
 }
 
 // A derived JOIN operand: `join_op (SELECT ...) alias [ON expr]`. The alias is required.
@@ -988,7 +1536,7 @@ function parseJoinDerived(p: FastSelectParser, join: JoinKeyword, lateral = fals
   if (lateral) p.index += 1
   const operand = parseDerivedOperand(p, true)
   if (operand === NO_MATCH) return NO_MATCH
-  const alias = parseAlias(p)
+  const alias = parseAlias(p, { allowGo: true })
   if (alias === NO_MATCH) return NO_MATCH
   if (alias === null) return p.fail('derived-alias', p.current())
   // A column alias list on a derived JOIN operand is checked by parseDerivedColumnAliases. A LATERAL
@@ -996,6 +1544,7 @@ function parseJoinDerived(p: FastSelectParser, join: JoinKeyword, lateral = fals
   let columnAliases: string[] | undefined
   if (isOp(p.current(), '(')) {
     if (lateral) return p.fail('derived-alias-list-join', p.current())
+    if (!('ast' in operand.expr)) return p.fail('derived-alias-list', p.current())
     const names = parseDerivedColumnAliases(p, operand.expr.ast)
     if (names === NO_MATCH) return NO_MATCH
     columnAliases = names
@@ -1035,179 +1584,333 @@ function parseJoinDerived(p: FastSelectParser, join: JoinKeyword, lateral = fals
 }
 
 
-// A parenthesized join group that leads the top-level FROM list, `( tbl join_op tbl ... ) [join_op tbl ...]`.
-// It is not a derived table, so the next token must not be SELECT or WITH, and a nested group at the
-// start of the group declines. Peggy keeps trailing joins in the group's `joins`, not in the FROM list.
-function isLeadingGroup(p: FastSelectParser, inDerived: boolean, parenClose: boolean): boolean {
-  if (inDerived || parenClose || p.joinOperand || p.derivedDepth > 0 || p.subqueryDepth > 0 || p.inCreateParen) return false
-  const next = p.peekAt(1)
-  return next !== undefined && !isWord(next, 'SELECT') && !isWord(next, 'WITH') && !isOp(next, '(') && !isOp(next, '{')
-}
-
-// Parses a leading join group and any trailing plain-table joins. A comma after the group, or a
-// trailing join that is a group, derived table, LATERAL, JSON_TABLE or STRAIGHT_JOIN, declines.
-function parseLeadingGroup(p: FastSelectParser): FromItem[] | NoMatch {
-  const group = parseGroupBody(p, 1)
-  if (group === NO_MATCH) return NO_MATCH
-  const joins: FromNode[] = []
-  for (;;) {
-    const operator = joinOperatorAt(p)
-    if (operator === null) break
-    if (operator.join === 'STRAIGHT_JOIN') return p.fail('leading-group-join-kind', p.current())
-    p.index += operator.width
-    if (isOp(p.current(), '(') || isOp(p.current(), '{') || isWord(p.current(), 'LATERAL') || isJsonTableStart(p)) {
-      return p.fail('leading-group-join-operand', p.current())
-    }
-    const ref = parseTableRef(p)
-    if (ref === NO_MATCH) return NO_MATCH
-    const joined = attachJoinCondition(p, { ...ref, join: operator.join }, operator.join)
-    if (joined === NO_MATCH) return NO_MATCH
-    joins.push(joined as FromNode)
-  }
-  if (isOp(p.current(), ',')) return p.fail('leading-group-comma', p.current())
-  const after = p.current()
-  if (after !== undefined && !isWord(after, 'WHERE') && !isSelectTail(after) && !(p.unionMember && isSetOpWord(after)) && !atOnDuplicate(p)) {
-    return p.fail('table-ref', after)
-  }
-  group.joins = joins
-  return [group]
-}
-
-// FROM list: comma-separated table references and joins. A join must follow a table
-// reference directly. Anything else, including a comma after a join without ON, declines.
-// A derived table is the sole FROM item (see parseDerived), or a JOIN operand (see parseJoin).
-// A derived table after a comma, or first in a list with joins, declines.
-function parseFrom(p: FastSelectParser, inDerived = false, parenClose = false): FromItem[] | NoMatch {
-  // A derived table that leads a list with joins after it. Set below, and used as the first item.
-  let leadingDerived: FromItem | null = null
-  if (isOp(p.current(), '(') && isLeadingGroup(p, inDerived, parenClose)) {
-    return parseLeadingGroup(p)
-  }
+// The comma form `, LATERAL (SELECT ...) alias [(cols)]`, with no join keys. The alias is
+// required, and the caller allows it only as the last FROM item. It counts as the list's one
+// derived operand. The operand's inner select is a JOIN operand body (no nested derived).
+function parseCommaLateralItem(p: FastSelectParser): FromItem | NoMatch {
+  p.index += 1
+  const operand = parseDerivedOperand(p, true)
+  if (operand === NO_MATCH) return NO_MATCH
+  const alias = parseAlias(p, { allowGo: true })
+  if (alias === NO_MATCH) return NO_MATCH
+  if (alias === null) return p.fail('derived-alias', p.current())
+  let columnAliases: string[] | undefined
   if (isOp(p.current(), '(')) {
-    // A derived table as the sole FROM item may nest inside another derived table, up to
-    // MAX_DERIVED_DEPTH wrappers. It declines in a derived JOIN operand's inner select, in the
-    // CREATE ... (SELECT ...) paren form, and at any deeper level. A derived table as one of
-    // several FROM items declines (see the comma and join checks below).
+    if (!('ast' in operand.expr)) return p.fail('derived-alias-list', p.current())
+    const names = parseDerivedColumnAliases(p, operand.expr.ast)
+    if (names === NO_MATCH) return NO_MATCH
+    columnAliases = names
+  }
+  if (p.derivedJoinCount > 0) return p.fail('derived-multiple', p.current())
+  p.derivedJoinCount += 1
+  return columnAliases === undefined
+    ? { expr: operand.expr, as: alias, prefix: 'LATERAL' }
+    : { expr: operand.expr, as: alias, prefix: 'LATERAL', column_aliases: columnAliases }
+}
+
+// FROM list. The engine mirrors the grammar's `table_ref_list` ordered choice: a flat branch-1
+// list (head odbc/table_base, then comma items and joins), else the whole list is one group
+// object from the count-matched or nested parenthesized branch, with trailing items in `joins`.
+// Unprovable shapes fall back to the pre-2g1 decline paths at unchanged positions: `(` lists that
+// are not a group go through parseDerived, and a bad head token declines in parseTableRef.
+function parseFrom(p: FastSelectParser, inDerived = false, parenClose = false): FromItem[] | NoMatch {
+  const ctx: FromCtx = { inDerived, parenClose }
+  const closeAtParen = inDerived || parenClose
+  const head = gListHead(p, ctx)
+  if (head === NO_MATCH) return NO_MATCH
+  if (head !== null && !head.dual) {
+    const list: FromItem[] = [head.item]
+    if (isDerived(head.item)) {
+      // The leading derived table counts as the list's one derived operand. A later derived JOIN
+      // operand may follow it (see parseJoinDerived), and its tableList starts with these names.
+      if (joinOperatorAt(p) !== null || isOp(p.current(), ',')) {
+        p.derivedJoinCount += 1
+        p.leadingDerivedTables = operandTables.get(head.item.expr) ?? []
+        p.leadingDerivedAlias = head.item.as
+      }
+    }
+    if (gTableRefTail(p, ctx, list, false) === NO_MATCH) return NO_MATCH
+    const after = p.current()
+    if (after !== undefined && !isWord(after, 'WHERE') && !isSelectTail(after) && !(closeAtParen && isOp(after, ')')) && !(p.unionMember && isSetOpWord(after)) && !atOnDuplicate(p)) {
+      return p.fail('table-ref', after)
+    }
+    return list
+  }
+  if (head !== null) {
+    // A bare DUAL is the whole FROM list.
+    return [head.item]
+  }
+  // Branches 2 and 3: the whole list is one group object.
+  if (listStructuresAllowed(p, ctx) && isOp(p.current(), '(')) {
+    const group = gCountGroup(p, ctx) ?? gLeadingNested(p, ctx)
+    if (group === NO_MATCH) return NO_MATCH
+    if (group !== null) {
+      const after = p.current()
+      if (after !== undefined && !isWord(after, 'WHERE') && !isSelectTail(after) && !(p.unionMember && isSetOpWord(after)) && !atOnDuplicate(p)) {
+        return p.fail('table-ref', after)
+      }
+      return [group]
+    }
+  }
+  // Fallback: the pre-2g1 head decline positions.
+  if (isOp(p.current(), '(')) {
     if (parenClose || p.joinOperand || p.derivedDepth + 1 > MAX_DERIVED_DEPTH) {
       return p.fail('derived-nested', p.current())
     }
-    const derived = parseDerived(p)
-    if (derived === NO_MATCH) return NO_MATCH
-    // Inside a derived table, the closing parenthesis ends the enclosing select, so a join after
-    // the derived table declines there. At the top level, a join may follow it.
-    // A comma after a top-level leading derived table continues the list in the loop below.
-    if (inDerived || (joinOperatorAt(p) === null && !isOp(p.current(), ','))) {
-      if (!p.atEnd() && !isWord(p.current(), 'WHERE') && !isSelectTail(p.current()) && !(inDerived && isOp(p.current(), ')'))) {
-        return p.fail('table-ref', p.current())
-      }
-      return [derived]
-    }
-    leadingDerived = derived
-    // The leading derived table counts as the list's one derived operand. A later derived JOIN
-    // operand may follow it (see parseJoinDerived), and its tableList starts with these names.
-    p.derivedJoinCount += 1
-    if (isDerived(derived)) {
-      p.leadingDerivedTables = operandTables.get(derived.expr) ?? []
-      p.leadingDerivedAlias = derived.as
-    }
+    return p.fail('derived-not-select', p.tokenAt(p.index + 1))
   }
-  const closeAtParen = inDerived || parenClose
-  const list: FromItem[] = []
-  if (leadingDerived !== null) {
-    list.push(leadingDerived)
-  } else if (isOp(p.current(), '{')) {
+  return p.fail('table-ref', p.current())
+}
+
+// table_ref_list branch 3 at the list head: the nested group plus its trailing joins.
+function gLeadingNested(p: FastSelectParser, ctx: FromCtx): GroupNode | NoMatch | null {
+  const save = engineSave(p)
+  const nested = gGroupNested(p, ctx, 1)
+  if (nested === null) { engineRestore(p, save); return null }
+  if (nested === NO_MATCH) return NO_MATCH
+  const joins: FromItem[] = []
+  if (gTableRefTail(p, ctx, joins, false) === NO_MATCH) return NO_MATCH
+  // A derived or ODBC item after the group is not pinned in `joins`, as its tableList merge
+  // through the group is unmodeled there.
+  if (joins.some((item) => isDerived(item))) return p.fail('derived-after-group', p.current())
+  nested.joins = joins
+  return nested
+}
+
+// branch 1's head: ODBC, DUAL, JSON_TABLE or table_base. null means branch 1 does not match at
+// this position (the group branches run). `dual` marks the early-return list.
+function gListHead(p: FastSelectParser, ctx: FromCtx): { item: FromItem, dual: boolean } | null | NoMatch {
+  const token = p.current()
+  if (token === undefined) return null
+  if (isOp(token, '{')) {
     const odbc = parseOdbcGroup(p, null)
     if (odbc === NO_MATCH) return NO_MATCH
-    list.push(odbc)
-  } else if (isWord(p.current(), 'DUAL')) {
+    return { item: odbc, dual: false }
+  }
+  if (token.kind === 'word' && token.upper === 'DUAL') {
     // A bare DUAL is the whole FROM list. Peggy emits { type: 'dual' }. A DUAL with an alias, a
     // join, a comma or a qualifier declines, since its trailing tokens are not checked here.
     const next = p.peekAt(1)
-    const ends = next === undefined || isWord(next, 'WHERE') || isWord(next, 'UNION') || isSelectTail(next) ||
-      (isOp(next, ')') && closeAtParen)
+    const ends = next === undefined || isWord(next, 'WHERE') || isSetOpWord(next) || isSelectTail(next) ||
+      (isOp(next, ')') && (ctx.inDerived || ctx.parenClose))
     if (!ends) return p.fail('dual-context', next ?? null)
     p.index += 1
-    return [{ type: 'dual' }]
-  } else {
-    const first = isJsonTableStart(p) ? parseJsonFromItem(p, null) : parseTableRef(p)
-    if (first === NO_MATCH) return NO_MATCH
-    list.push(first)
+    return { item: { type: 'dual' }, dual: true }
   }
+  if (isJsonTableStart(p)) {
+    const json = parseJsonFromItem(p, null)
+    if (json === NO_MATCH) return NO_MATCH
+    return { item: json, dual: false }
+  }
+  const base = gTableBase(p, ctx, false, true)
+  if (base === null) return null
+  if (base === NO_MATCH) return NO_MATCH
+  return { item: base, dual: false }
+}
+
+// ---- table_ref_list for the multi-table DELETE FROM and USING clauses ----
+
+// One result of the DML table_ref_list reader. `value` is the list array, or the group object
+// when the whole list is a parenthesized join group (Peggy's `table_ref_list` second and third
+// branches return that object directly). Derived items push their inner table names into
+// p.dmlSubqueryTables as they are parsed, which is where Peggy's shared tableList has them.
+export interface DmlFromResult {
+  value: FromItem[] | GroupNode
+  hasDerived: boolean
+}
+
+// One list member in the DELETE subset: a plain reference with optional PARTITION, alias and
+// index hints, a parenthesized single table `( name [alias] )`, or a derived table. Returns null
+// (index and decline restored) when the head is not a base item, so the caller tries a group.
+function dmlBaseItem(p: FastSelectParser, track: { hasDerived: boolean }): FromItem | NoMatch | null {
+  const token = p.current()
+  if (token === undefined) return p.fail('unexpected-end', null)
+  // DUAL is an error in a DELETE source list, and any name starting with it fails the base rule.
+  if (isDualPrefix(token)) return p.fail('dual-prefix', token)
+  // The ODBC { OJ ... } escape in a DML table_ref_list (wave 2i). Its tables are never
+  // registered as aliases by table_ref_list, exactly like the SELECT route's group.
+  if (isOp(token, '{')) return parseOdbcGroup(p, null)
+  if (isOp(token, '(')) {
+    if (isWord(p.peekAt(1), 'SELECT')) {
+      const derived = parseDerived(p)
+      if (derived === NO_MATCH) return NO_MATCH
+      track.hasDerived = true
+      for (const name of operandTables.get((derived as DerivedNode).expr) ?? []) {
+        if (!p.dmlSubqueryTables.includes(name)) p.dmlSubqueryTables.push(name)
+      }
+      return derived
+    }
+    // The parenthesized single table of table_base: `LPAREN table_name [alias] RPAREN`.
+    const save = p.index
+    const saveDecline = p.decline
+    p.index += 1
+    const name = parseTableName(p)
+    if (name !== NO_MATCH) {
+      const alias = parseAlias(p, { allowGo: true })
+      if (alias !== NO_MATCH && isOp(p.current(), ')')) {
+        p.index += 1
+        if (OBJECT_PROTOTYPE_NAMES.has(name.table)) { p.decline = saveDecline; p.index = save; return p.fail('prototype-name', null) }
+        return { db: name.db, table: name.table, as: alias, parentheses: true } as FromNode
+      }
+    }
+    p.index = save
+    p.decline = saveDecline
+    return null
+  }
+  if (token.kind !== 'word' && token.kind !== 'qident') return null
+  return parseTableRef(p)
+}
+
+// The join/comma tail of a DML list, appending items to `items`. True when the tail completes at
+// a token that is not a join or comma. A group or a comma after a join that lacks its condition
+// declines, as elsewhere in this subset.
+function dmlRefTail(p: FastSelectParser, items: FromItem[], track: { hasDerived: boolean }): boolean | NoMatch {
   for (;;) {
     const operator = joinOperatorAt(p)
     if (operator !== null) {
       p.index += operator.width
       const joined = parseJoin(p, operator.join)
       if (joined === NO_MATCH) return NO_MATCH
-      // A JSON_TABLE may only be the left operand of a single join, and nothing may follow it.
-      if (list.some(isJsonTable) && list.length > 1) return p.fail('json-not-last', p.current())
-      // A JSON_TABLE operand joins only one table, a plain table or another JSON_TABLE.
-      if (isJsonTable(joined) && !(list.length === 1 && (isPlainItem(list[0]) || isJsonTable(list[0])))) return p.fail('json-join-context', p.current())
-      // A JSON_TABLE operand joins only one plain table, and nothing may follow it.
-      if (isJsonTable(joined) && !(list.length === 1 && (isPlainItem(list[0]) || isJsonTable(list[0])))) return p.fail('json-join-context', p.current())
-      // A derived JOIN operand must be the last item. Peggy's wrapper columnList differs when
-      // another join follows it, and that shape is not pinned.
-      if (isDerived(joined) && (joinOperatorAt(p) !== null || isOp(p.current(), ','))) {
-        return p.fail('derived-not-last', p.current())
+      if (isDerived(joined) || isJsonTable(joined)) track.hasDerived = true
+      if (isDerived(joined)) {
+        for (const name of operandTables.get((joined as DerivedNode).expr) ?? []) {
+          if (!p.dmlSubqueryTables.includes(name)) p.dmlSubqueryTables.push(name)
+        }
       }
-      // A derived operand after a join group is not pinned against the baseline.
-      if (isDerived(joined) && isGroup(list[list.length - 1])) {
-        return p.fail('derived-after-group', p.current())
-      }
-      list.push(joined)
+      items.push(joined)
       continue
     }
-    if (!isOp(p.current(), ',')) break
-    // The grammar nests a comma that follows a join without ON or with USING. Those cases
-    // decline. A comma after a join with ON stays flat, and the grammar matches it.
-    const previous = list[list.length - 1]
-    if (!isDual(previous) && previous.join !== undefined && previous.on == null) return p.fail('join-comma', p.current())
-    // A comma after an ODBC group is not pinned against the baseline, so it declines.
-    if (isGroup(previous) && previous.odbc_outer_join === true) return p.fail('odbc-comma', p.current())
+    if (!isOp(p.current(), ',')) return true
+    const previous = items[items.length - 1]
+    // A comma right after a group, or after a join whose ON or USING was skipped, is not modeled.
+    if (isGroup(previous)) return p.fail('leading-group-comma', p.current())
+    if (isPlainItem(previous) && previous.join !== undefined && previous.on == null) return p.fail('join-comma', p.current())
     p.index += 1
-    if (isWord(p.current(), 'LATERAL')) {
-      if ((p.current() as WordToken).text !== 'LATERAL') return p.fail('lateral-case', p.current())
-      // `t, LATERAL (SELECT ...) alias` is modeled only when the table is the sole plain item before the comma.
-      // The LATERAL derived table must then be the last FROM item.
-      if (list.length !== 1 || !isPlainItem(list[0]) || !isOp(p.peekAt(1), '(')) return p.fail('lateral-comma', p.current())
-      if (!lateralAllowed(p)) return p.fail('lateral-context', p.current())
-      const lateral = parseCommaLateral(p)
-      if (lateral === NO_MATCH) return NO_MATCH
-      list.push(lateral)
-      if (joinOperatorAt(p) !== null || isOp(p.current(), ',')) return p.fail('lateral-not-last', p.current())
-      break
-    }
-    if (isOp(p.current(), '(')) {
-      // `t1, t2, (SELECT ...) alias` is modeled when every earlier item is a plain comma-separated table.
-      // The derived table must be the last FROM item and the only derived operand of the list.
-      if (!isWord(p.peekAt(1), 'SELECT') || p.derivedJoinCount > 0) return p.fail('derived-comma', p.current())
-      if (!list.every((item) => isPlainItem(item) && item.join === undefined)) return p.fail('derived-comma', p.current())
-      const derived = parseDerived(p)
-      if (derived === NO_MATCH) return NO_MATCH
-      if (joinOperatorAt(p) !== null || isOp(p.current(), ',')) return p.fail('derived-not-last', p.current())
-      p.derivedJoinCount += 1
-      list.push(derived)
-      break
-    }
-    // A JSON_TABLE may only be followed by a comma and a second JSON_TABLE, and nothing else.
-    if (list.some(isJsonTable) || isJsonTableStart(p)) {
-      if (!(list.length === 1 && isJsonTable(list[0]) && isJsonTableStart(p))) return p.fail('json-comma', p.current())
-      const second = parseJsonFromItem(p, null)
-      if (second === NO_MATCH) return NO_MATCH
-      list.push(second)
-      continue
-    }
-    const ref = parseTableRef(p)
-    if (ref === NO_MATCH) return NO_MATCH
-    list.push(ref)
+    const item = dmlCommaItem(p, track)
+    if (item === NO_MATCH) return NO_MATCH
+    // MySQL rejects a comma table followed by ON, and so does the negative lookahead here.
+    if (isWord(p.current(), 'ON')) return p.fail('join-comma', p.current())
+    items.push(item)
   }
-  // After the list, only WHERE, a clause handled by parseSelect, or the end of the statement.
-  // Inside a derived table the statement also ends at the closing parenthesis.
-  const after = p.current()
-  if (after !== undefined && !isWord(after, 'WHERE') && !isSelectTail(after) && !(closeAtParen && isOp(after, ')')) && !(p.unionMember && isSetOpWord(after)) && !atOnDuplicate(p)) {
-    return p.fail('table-ref', after)
+}
+
+// One comma-list item: a base item, or a single-parenthesized nested group.
+function dmlCommaItem(p: FastSelectParser, track: { hasDerived: boolean }): FromItem | NoMatch {
+  if (isOp(p.current(), '(') && !isWord(p.peekAt(1), 'SELECT')) {
+    const nested = dmlNestedGroup(p, track)
+    if (nested !== null) return nested
   }
-  return list
+  const base = dmlBaseItem(p, track)
+  if (base === null) return p.fail('table-ref', p.current())
+  return base
+}
+
+// A single-parenthesized nested group, `LPAREN (base / nested) {ref} RPAREN`, as table_ref_list
+// branch 3 reads it. Returns null (index and decline restored) when the head is not a nested group.
+function dmlNestedGroup(p: FastSelectParser, track: { hasDerived: boolean }): GroupNode | NoMatch | null {
+  const save = p.index
+  const saveDecline = p.decline
+  if (!isOp(p.current(), '(')) return null
+  p.index += 1
+  const items: FromItem[] = []
+  const first = dmlNestedMember(p, track)
+  if (first === NO_MATCH) return NO_MATCH
+  if (first === null) { p.index = save; p.decline = saveDecline; return null }
+  items.push(first)
+  const tail = dmlRefTail(p, items, track)
+  if (tail === NO_MATCH) return NO_MATCH
+  if (!isOp(p.current(), ')')) { p.index = save; p.decline = saveDecline; return null }
+  p.index += 1
+  return { expr: items, parentheses: { length: 1 }, joins: [] }
+}
+
+// The head of a nested group: a base item, or a deeper nested group.
+function dmlNestedMember(p: FastSelectParser, track: { hasDerived: boolean }): FromItem | NoMatch | null {
+  if (isOp(p.current(), '(') && !isWord(p.peekAt(1), 'SELECT')) {
+    const nested = dmlNestedGroup(p, track)
+    if (nested !== null) return nested
+  }
+  const base = dmlBaseItem(p, track)
+  return base
+}
+
+// A group that covers the whole list: `LPAREN+ … RPAREN+` with equal counts and trailing joins,
+// as table_ref_list branch 2 reads it, or the nested single-paren form of branch 3 with trailing
+// joins. Returns null (fully restored) when the head parentheses are not a group.
+function dmlGroupAttempt(p: FastSelectParser, track: { hasDerived: boolean }): GroupNode | NoMatch | null {
+  if (!isOp(p.current(), '(')) return null
+  const save = p.index
+  const saveDecline = p.decline
+  let depth = 0
+  while (isOp(p.tokenAt(save + depth), '(')) depth += 1
+  for (let d = depth; d >= 1; d -= 1) {
+    p.index = save + d
+    const items: FromItem[] = []
+    const first = dmlGroupHead(p, track, d === 1)
+    if (first === NO_MATCH) return NO_MATCH
+    if (first !== null) {
+      items.push(first)
+      const tail = dmlRefTail(p, items, track)
+      if (tail === NO_MATCH) return NO_MATCH
+      let closed = 0
+      while (isOp(p.tokenAt(p.index + closed), ')')) closed += 1
+      if (closed === d) {
+        p.index += d
+        const joins: FromItem[] = []
+        const trailing = dmlRefTail(p, joins, track)
+        if (trailing === NO_MATCH) return NO_MATCH
+        return { expr: items, parentheses: { length: d }, joins }
+      }
+    }
+    p.index = save
+    p.decline = saveDecline
+  }
+  // The nested branch also opens with a single parenthesis; d=1 above already ran the base head.
+  // Only its nested-head case is left.
+  p.index = save
+  if (depth !== 1) return null
+  const nested = dmlNestedGroup(p, track)
+  if (nested === NO_MATCH) return NO_MATCH
+  if (nested === null) { p.index = save; p.decline = saveDecline; return null }
+  const joins: FromItem[] = []
+  const trailing = dmlRefTail(p, joins, track)
+  if (trailing === NO_MATCH) return NO_MATCH
+  return { expr: nested.expr, parentheses: nested.parentheses, joins }
+}
+
+// The head of a count-matched group: `table_base`, and the nested single-paren group where the
+// branch-3 shape reaches it (d === 1).
+function dmlGroupHead(p: FastSelectParser, track: { hasDerived: boolean }, allowNested: boolean): FromItem | NoMatch | null {
+  if (allowNested && isOp(p.current(), '(') && !isWord(p.peekAt(1), 'SELECT')) {
+    const nested = dmlNestedGroup(p, track)
+    if (nested !== null) return nested
+  }
+  return dmlBaseItem(p, track)
+}
+
+// table_ref_list as the multi-table DELETE FROM and USING clauses read it. The list keeps Peggy's
+// shape: a member array, or the bare group object when the whole list is a group.
+export function parseDmlFromList(p: FastSelectParser): DmlFromResult | NoMatch {
+  p.dmlFrom = true
+  const track = { hasDerived: false }
+  const save = p.index
+  const saveDecline = p.decline
+  const first = dmlBaseItem(p, track)
+  if (first === NO_MATCH) return NO_MATCH
+  if (first !== null) {
+    const items: FromItem[] = [first]
+    const tail = dmlRefTail(p, items, track)
+    if (tail === NO_MATCH) return NO_MATCH
+    return { value: items, hasDerived: track.hasDerived }
+  }
+  p.index = save
+  p.decline = saveDecline
+  const group = dmlGroupAttempt(p, track)
+  if (group === NO_MATCH) return NO_MATCH
+  if (group !== null) return { value: group, hasDerived: track.hasDerived }
+  p.index = save
+  p.decline = saveDecline
+  return p.fail('table-ref', p.current())
 }
 
 
@@ -1219,18 +1922,8 @@ function parseFrom(p: FastSelectParser, inDerived = false, parenClose = false): 
 // Entries that a later outer WHERE, ORDER BY or LIMIT adds stay out of the inner list.
 // Anything the inner select does not model declines.
 function parseDerived(p: FastSelectParser): FromItem | NoMatch {
-  const derived = parseDerivedOperand(p)
-  if (derived === NO_MATCH) return NO_MATCH
   // Peggy's alias is required here. A missing alias or a reserved-word alias declines.
-  const alias = parseAlias(p)
-  if (alias === NO_MATCH) return NO_MATCH
-  if (alias === null) return p.fail('derived-alias', p.current())
-  if (!isOp(p.current(), '(')) return { expr: derived.expr, as: alias }
-  // A column alias list would be checked against the first branch only. A chain declines.
-  if (derived.chained) return p.fail('derived-union-alias-list', p.current())
-  const columnAliases = parseDerivedColumnAliases(p, derived.expr.ast)
-  if (columnAliases === NO_MATCH) return NO_MATCH
-  return { expr: derived.expr, as: alias, column_aliases: columnAliases }
+  return readDerivedItem(p, false, true)
 }
 
 // The column alias list of a derived table, `AS alias (c1, ..., cn)`. MySQL 8.4 requires one name
@@ -1270,8 +1963,39 @@ function parseDerivedColumnAliases(p: FastSelectParser, inner: SelectAst): strin
 // The parenthesized inner select of a derived table, from `(` through `)`. The outer parser
 // is left on the token after `)`, where the alias starts. The inner select's table names are
 // kept in operandTables, not on the returned node.
-function parseDerivedOperand(p: FastSelectParser, joinOperand = false): { expr: DerivedNode['expr'], chained: boolean } | NoMatch {
+//
+// `allowFold` covers the grammar's recursive parenthesized statement: `((SELECT ...))` keeps the
+// extra parentheses on the statement — a single select folds into one `parentheses_symbol` node,
+// a parenthesized chain marks its head `_open_parens` and its last node `_close_parens`. A fold
+// that does not close in the same run restores the state and declines at the first inner
+// parenthesis, the token the pre-2g1 reader declined there.
+function parseDerivedOperand(p: FastSelectParser, joinOperand = false, allowFold = false): { expr: DerivedNode['expr'], chained: boolean } | NoMatch {
   p.index += 1
+  let fold = 0
+  let foldSave: EngineSave | null = null
+  let foldFail: Token | null = null
+  if (allowFold) {
+    while (isOp(p.tokenAt(p.index + fold), '(')) fold += 1
+    if (fold > 0) {
+      if (!isWord(p.tokenAt(p.index + fold), 'SELECT')) return p.fail('derived-not-select', p.current())
+      foldSave = engineSave(p)
+      foldFail = p.current() ?? null
+      p.index += fold
+    }
+  }
+  // The value_clause alternative of the parenthesized table_base statement (wave 2i): LATERAL or
+  // JOIN `( VALUES ROW(...) )`. The node is the value_clause object plus `parentheses`, with no
+  // fixed prefix, exactly like the plain `( VALUES ... )` source.
+  if (isWord(p.current(), 'VALUES') || isWord(p.current(), 'VALUE')) {
+    p.index += 1
+    const rows = readValueRows(p)
+    if (rows === NO_MATCH) return NO_MATCH
+    if (!isOp(p.current(), ')')) return p.fail('values-close', p.current())
+    p.index += 1
+    const valuesExpr: ValuesSource & { parentheses: true } = { type: 'values', values: rows, parentheses: true }
+    operandTables.set(valuesExpr, [])
+    return { expr: valuesExpr, chained: false }
+  }
   if (!isWord(p.current(), 'SELECT')) return p.fail('derived-not-select', p.current())
   // One chain of branches: `SELECT ... {UNION [ALL | DISTINCT] SELECT ...}`, closed by `)`. Each
   // branch stops at its UNION token, or at the `)` for the last branch. A single select gives a
@@ -1298,8 +2022,8 @@ function parseDerivedOperand(p: FastSelectParser, joinOperand = false): { expr: 
       return NO_MATCH
     }
     const stopsAtUnion = isSetOpWord(inner.current())
-    // A chain inside a JOIN operand is not modeled. Its tableList merge would need the chain's names.
-    if (stopsAtUnion && joinOperand) return p.fail('derived-union-join', inner.current())
+    // A chain inside a JOIN operand merges through collectTables of all its FROM items (wave 2i,
+    // proven on the a JOIN (SELECT ... UNION ...) d ON shapes).
     if (stopsAtUnion || branches.length > 0) {
       // Subqueries, JSON_TABLE, derived or join FROM items and ODBC groups inside a chain are not
       // modeled. Peggy's cumulative lists for them differ, so the chain declines.
@@ -1324,9 +2048,9 @@ function parseDerivedOperand(p: FastSelectParser, joinOperand = false): { expr: 
     // A branch that stopped at its UNION token. The quantifier follows the UNION.
     const joiner = inner.current()
     let next = inner.index + 1
-    let op: SetOp = isWord(joiner, 'UNION') ? 'union' : isWord(joiner, 'INTERSECT') ? 'intersect' : 'except'
+    let op: SetOp = setOpFromWord(joiner)
     if (isWord(p.stream.at(next), 'ALL') || isWord(p.stream.at(next), 'DISTINCT')) {
-      // Peggy takes ALL or DISTINCT only after UNION. INTERSECT and EXCEPT with one decline.
+      // Peggy takes ALL or DISTINCT only after UNION. The other operators with one decline.
       if (op !== 'union') return p.fail('set-op-quantifier', p.stream.at(next) ?? null)
       if (isWord(p.stream.at(next), 'ALL')) op = 'union all'
       else op = 'union distinct'
@@ -1340,18 +2064,39 @@ function parseDerivedOperand(p: FastSelectParser, joinOperand = false): { expr: 
   // caller reads the token after the derived table.
   if (!isOp(inner.current(), ')')) return p.fail('derived-close', inner.current())
   inner.index += 1
+  if (fold > 0 && foldSave !== null) {
+    // The folded parentheses must close in the same run. `(SELECT a) UNION (SELECT b)` inside the
+    // outer parentheses is a different shape and is not modeled, so the attempt is undone.
+    for (let i = 0; i < fold; i += 1) {
+      if (!isOp(inner.current(), ')')) {
+        engineRestore(p, foldSave)
+        return p.fail('derived-not-select', foldFail)
+      }
+      inner.index += 1
+    }
+  }
   p.index = inner.index
   // The outer list continues with the inner entries, in the same order Peggy's one set uses.
   for (const entry of inner.columnList) p.addColumnEntry(entry)
   if (branches.length === 1) {
-    const expr: DerivedNode['expr'] = { ast: selectAst(branches[0]), parentheses: true }
+    const ast = selectAst(branches[0])
+    if (fold > 0) (ast as unknown as { parentheses_symbol?: true }).parentheses_symbol = true
+    const expr: DerivedNode['expr'] = { ast, parentheses: true }
     operandTables.set(expr, collectTables(branches[0].from))
     return { expr, chained: false }
   }
   for (let i = 0; i < branches.length - 1; i += 1) {
     branches[i].next = { op: ops[i], body: branches[i + 1] }
   }
-  const expr: DerivedNode['expr'] = { ast: selectAst(branches[0]), parentheses: true }
+  const chainAst = selectAst(branches[0])
+  if (fold > 0) {
+    const marked = chainAst as unknown as Record<string, unknown>
+    marked._open_parens = 1
+    let last = marked
+    while (typeof last._next === 'object' && last._next !== null) last = last._next as Record<string, unknown>
+    last._close_parens = 1
+  }
+  const expr: DerivedNode['expr'] = { ast: chainAst, parentheses: true }
   operandTables.set(expr, collectTables(froms))
   return { expr, chained: true }
 }
@@ -1370,39 +2115,79 @@ export function parseDmlSubquery(p: ParseContext): ExprResult {
   p.index += 1
   if (!isWord(p.current(), 'SELECT')) return p.fail('subquery-not-select', p.current())
   if (isOp(p.peekAt(1), '(')) return p.fail('subquery-paren-first', p.peekAt(1))
+  const operandStart = p.index
   const inner = new FastSelectParser(p.stream)
   inner.collectMeta = true
   inner.index = p.index
   inner.subqueryDepth = 1
   inner.joinOperand = true
+  // The operand reader is the full set_op_stmt (wave 2i): the first branch stops at its set
+  // operator token and the chain reader takes the rest, like the SELECT operand route since 2h.
+  inner.unionMember = true
+  inner.unionIndex = 0
   for (const entry of p.columnList) inner.addColumnEntry(entry)
   const body = inner.parseSelect(true)
   if (body === NO_MATCH) {
     if (!p.decline) p.decline = inner.decline
     return NO_MATCH
   }
-  if (body.from === null) return p.fail('subquery-no-from', p.current())
-  if (body.columns.some((column) => column.expr.type === 'column_ref' && column.expr.column === '*')) {
-    return p.fail('subquery-star', p.current())
+  let operand: SelectBody = body
+  let closeIndex = inner.index
+  let chained = false
+  if (!isFullParse(body) && isSetOpWord(inner.current())) {
+    const end: { index: number, parser?: FastSelectParser } = { index: inner.index }
+    const seed: CteSeed = { nodes: [], tables: [], entries: p.columnList.slice(), aliases: new Map([...p.bodyAliases, ...p.subqueryAliases]) }
+    const chain = parseUnionChainAt(p.stream, operandStart, seed, true, end, { parser: inner, result: body }, false)
+    if ('decline' in chain) {
+      if (!p.decline) p.decline = chain.decline
+      return NO_MATCH
+    }
+    if (end.parser === undefined || !isOp(p.stream.at(end.index), ')')) return p.fail('derived-close', p.stream.at(end.index) ?? null)
+    operand = chain
+    closeIndex = end.index
+    chained = true
   }
-  inner.index += 1
-  p.index = inner.index
+  // A FROM-less operand merges with no table names (wave 2h, same as the SELECT operand route).
+  // The inner reader keeps the narrower derived-table body subset (no scalarSubquery flag), so an
+  // aliased or joined inner FROM still declines there.
+  let starCheck: SelectBody | undefined = operand
+  while (starCheck !== undefined) {
+    if (starCheck.columns.some((column) => column.expr.type === 'column_ref' && column.expr.column === '*')) {
+      return p.fail('subquery-star', p.stream.at(operandStart) ?? null)
+    }
+    starCheck = starCheck.next?.body
+  }
+  p.index = closeIndex + 1
   p.mergingSubquery = true
-  for (const entry of inner.columnList) p.addColumnEntry(entry)
-  p.mergingSubquery = false
-  for (const name of collectTables(body.from)) {
-    if (!p.dmlSubqueryTables.includes(name)) p.dmlSubqueryTables.push(name)
+  if (chained) {
+    // A chained operand carries the whole cumulative list (outer prefix first, same replay as the
+    // SELECT operand route); replacing keeps a branch's alias rewrite of an outer entry in place.
+    const chainParse = operand as SelectParse
+    p.columnList.length = 0
+    for (const entry of chainParse.columnList) p.addColumnEntry(entry)
+    p.mergingSubquery = false
+    for (const name of chainParse.tableList) {
+      if (!p.dmlSubqueryTables.includes(name)) p.dmlSubqueryTables.push(name)
+    }
+  } else {
+    for (const entry of inner.columnList) p.addColumnEntry(entry)
+    p.mergingSubquery = false
+    for (const name of collectTables(operand.from)) {
+      if (!p.dmlSubqueryTables.includes(name)) p.dmlSubqueryTables.push(name)
+    }
   }
   p.dmlSawSubquery = true
-  return { ast: selectAst(body) } as unknown as Expr
+  return { ast: selectAst(operand) } as unknown as Expr
 }
 
 function parseSubqueryOperand(p: FastSelectParser): ExprResult {
   if (p.inCreateParen) return p.fail('subquery-create', p.current())
   if (p.subqueryDepth > 0) return p.fail('subquery-nested', p.current())
-  // Peggy's tableList for a later subquery also carries the tables of earlier subqueries in the
-  // statement. That cumulative state is not modeled, so a second subquery declines.
-  if (p.collectMeta && (p.subqueryTables.length > 0 || p.sawSubquery)) return p.fail('subquery-second', p.current())
+  // Wave 2h: several subquery operands merge. The shared column list is rewritten by each
+  // operand's alias map when it merges (Peggy's refreshColumnList at the inner table_ref_list),
+  // and the operand tables collect in parse order. A derived table whose body saw a subquery is
+  // still not modeled end-to-end, so that case keeps the second-subquery decline.
+  if (p.collectMeta && p.sawSubquery) return p.fail('subquery-second', p.current())
   if (!isOp(p.current(), '(')) return p.fail('subquery', p.current())
   p.index += 1
   if (!isWord(p.current(), 'SELECT')) return p.fail('subquery-not-select', p.current())
@@ -1410,29 +2195,84 @@ function parseSubqueryOperand(p: FastSelectParser): ExprResult {
   // and EXISTS contexts its output keeps a parentheses_symbol that this path does not produce. Any
   // subquery whose first item starts with `(` declines in every context.
   if (isOp(p.peekAt(1), '(')) return p.fail('subquery-paren-first', p.peekAt(1))
+  const operandStart = p.index
   const inner = new FastSelectParser(p.stream)
   inner.collectMeta = p.collectMeta
   inner.index = p.index
   inner.subqueryDepth = p.subqueryDepth + 1
   // joinOperand makes the inner FROM decline a derived table.
   inner.joinOperand = true
+  // The operand reader is a full set_op_stmt (wave 2h): the first branch stops at its UNION
+  // token, and the chain parser reads the rest. scalarSubquery widens the inner FROM subset,
+  // because the merge applies the operand's alias map to the shared list.
+  inner.unionMember = true
+  inner.unionIndex = 0
+  inner.scalarSubquery = true
   for (const entry of p.columnList) inner.addColumnEntry(entry)
   const body = inner.parseSelect(true)
   if (body === NO_MATCH) {
     if (!p.decline) p.decline = inner.decline
     return NO_MATCH
   }
-  if (body.from === null) return p.fail('subquery-no-from', p.current())
+  if (isSetOpWord(inner.current())) {
+    // A UNION chain inside the operand. The chain parser carries the column list through the
+    // branches and runs the last branch's finishColumnList over the whole chain, which is the
+    // same cumulative-rewrite order Peggy registers in. The operand entries seed the carry so
+    // the outer list keeps its place ahead of the branches' own entries.
+    const end: { index: number, parser?: FastSelectParser } = { index: inner.index }
+    const seed: CteSeed = { nodes: [], tables: [], entries: p.collectMeta ? p.columnList.slice() : [], aliases: new Map([...p.bodyAliases, ...p.subqueryAliases]) }
+    const chain = parseUnionChainAt(p.stream, operandStart, seed, true, end, { parser: inner, result: body }, false)
+    if ('decline' in chain) {
+      if (!p.decline) p.decline = chain.decline
+      return NO_MATCH
+    }
+    if (end.parser === undefined || !isOp(p.stream.at(end.index), ')')) {
+      return p.fail('derived-close', p.stream.at(end.index) ?? null)
+    }
+    let node: SelectBody | undefined = chain
+    while (node !== undefined) {
+      if (node.columns.some((column) => column.expr.type === 'column_ref' && column.expr.column === '*')) {
+        return p.fail('subquery-star', p.stream.at(operandStart) ?? null)
+      }
+      node = node.next?.body
+    }
+    p.index = end.index + 1
+    if (p.collectMeta) {
+      const alias = buildAliasMap(p, chainFromItems(chain), true)
+      if (alias === NO_MATCH) return NO_MATCH
+      if (accumulateSubqueryAliases(p, alias) === NO_MATCH) return NO_MATCH
+      p.columnList.length = 0
+      for (const entry of chain.columnList) p.addColumnEntry(entry)
+      for (const name of chain.tableList) {
+        if (!p.subqueryTables.includes(name)) p.subqueryTables.push(name)
+      }
+    }
+    return { ast: selectAst(chain) } as unknown as Expr
+  }
+  // A FROM-less operand merges with no table names and no alias map (wave 2h); the FROM-required
+  // guard is gone. The star decline is kept at its old position.
   if (body.columns.some((column) => column.expr.type === 'column_ref' && column.expr.column === '*')) {
     return p.fail('subquery-star', p.current())
   }
-  // The inner select stopped on its closing parenthesis, which parseSelectStatement checked.
   inner.index += 1
   p.index = inner.index
-  for (const entry of inner.columnList) p.addColumnEntry(entry)
-  const tables = collectTables(body.from)
-  for (const name of tables) {
-    if (!p.subqueryTables.includes(name)) p.subqueryTables.push(name)
+  if (p.collectMeta) {
+    const alias = buildAliasMap(inner, body.from, true)
+    if (alias === NO_MATCH) return NO_MATCH
+    if (accumulateSubqueryAliases(p, alias) === NO_MATCH) return NO_MATCH
+    // The refresh at the operand's registration uses the whole map tableAlias holds at that
+    // moment: WITH-body names, earlier operands' names (same meaning or declined above), and the
+    // operand's own refs, which are registered last and win over a body's same name.
+    const refresh = new Map(p.bodyAliases)
+    for (const [key, table] of p.subqueryAliases) refresh.set(key, table)
+    for (const [key, table] of alias) refresh.set(key, table)
+    const refreshed = refreshEntries(p, inner.columnList, refresh)
+    if (refreshed === NO_MATCH) return NO_MATCH
+    p.columnList.length = 0
+    for (const entry of refreshed) p.addColumnEntry(entry)
+    for (const name of collectTables(body.from)) {
+      if (!p.subqueryTables.includes(name)) p.subqueryTables.push(name)
+    }
   }
   return { ast: selectAst(body) } as unknown as Expr
 }
@@ -1441,33 +2281,93 @@ function parseSubqueryOperand(p: FastSelectParser): ExprResult {
 // then end of input. When inDerived is true, the select ends at its closing parenthesis.
 // When parenClose is true, the select stops at a `)` that the caller reads, as in
 // CREATE TABLE t (SELECT ...). The select then keeps its full result, including the alias rewrite.
-// INTO @var [, @var ...] or INTO OUTFILE | DUMPFILE 'path' at the given position. Only user and
-// system variables and one quoted path with no escapes are read. A bare name (`INTO x`), a list
-// with a non-variable item, a path with an escape or any other INTO form decline.
+// INTO @var [, @var ...] or INTO OUTFILE | DUMPFILE path at the given position. User and system
+// variables, one quoted path (escapes decoded exactly as the grammar's escape_char does) and the
+// bare/quoted ident path are read. A list with a non-variable item, a prefixed literal path and any
+// other INTO form decline.
+// OUTFILE/DUMPFILE path: one literal_string or one ident (wave 2i). A plain quoted text keeps its
+// scanner value, which is the grammar's escape_char decode (the doubled-quote forms are raw in
+// both). A double-quoted text also needs Peggy's `!(DOT / LPAREN)` lookahead after it; a following
+// `.` or `(` would turn the read into an ident node, so that shape declines. The bare-ident form
+// takes a non-reserved word or a quoted name and yields the name text string, exactly as `ident`
+// does. Numbers, prefixed literals and dotted names decline to Peggy.
+function parseIntoFilePath(p: FastSelectParser, at: number): StringNode | DoubleQuoteStringNode | string | NoMatch {
+  const path = p.tokenAt(at)
+  if (!path) return p.fail('select-into', null)
+  if (path.kind === 'string') {
+    return { type: 'single_quote_string', value: path.value }
+  }
+  if (path.kind === 'dq') {
+    const after = p.tokenAt(at + 1)
+    if (after && (isOp(after, '.') || isOp(after, '('))) return p.fail('select-into', after)
+    return { type: 'double_quote_string', value: path.value }
+  }
+  if (path.kind === 'word') {
+    if (RESERVED_WORDS.has(path.upper) || !isBareIdentText(path.text)) return p.fail('select-into', path)
+    return path.text
+  }
+  if (path.kind === 'qident') {
+    if (path.value.length === 0 || /[\\]/.test(path.value) || path.text !== `\`${path.value}\``) return p.fail('select-into', path)
+    return path.value
+  }
+  return p.fail('select-into', path)
+}
+
 function parseSelectInto(p: FastSelectParser, position: SelectInto['position']): SelectInto | NoMatch {
   p.index += 1
   const file = p.current()
   if (isWord(file, 'OUTFILE') || isWord(file, 'DUMPFILE')) {
-    const path = p.peekAt(1)
-    const plain = path !== undefined && (path.kind === 'string' || path.kind === 'dq') &&
-      path.text === (path.kind === 'string' ? `'${path.value}'` : `"${path.value}"`) && !/[\\]/.test(path.value)
-    if (!plain) return p.fail('select-into', path ?? null)
+    const expr = parseIntoFilePath(p, p.index + 1)
+    if (expr === NO_MATCH) return NO_MATCH
     p.index += 2
-    const expr = path.kind === 'string'
-      ? { type: 'single_quote_string' as const, value: path.value }
-      : { type: 'double_quote_string' as const, value: path.value }
     return { keyword: file.upper === 'OUTFILE' ? 'OUTFILE' : 'DUMPFILE', type: 'into', expr, position }
   }
   const expr: Expr[] = []
   for (;;) {
     const token = p.current()
     if (!token || token.kind !== 'var') return p.fail('select-into', token ?? null)
-    expr.push({ type: 'var', name: token.name, members: token.members, prefix: token.prefix } as unknown as Expr)
+    expr.push(varNode(token.prefix, token.name, token.members, token.varForm, token.quote) as unknown as Expr)
     p.index += 1
     if (!isOp(p.current(), ',')) break
     p.index += 1
   }
   return { keyword: 'var', type: 'into', expr, position }
+}
+
+// The statement-level `collate_expr` of select_stmt_nake (`COLLATE ident`), read after ORDER BY and
+// before LIMIT. The name is a bare non-reserved word or a quoted ident (backtick, single or double
+// quote); `COLLATE =`, a reserved bare word, an empty quoted name and anything else decline, so
+// Peggy decides those exactly.
+function parseStatementCollate(p: FastSelectParser): CollateNode | null | NoMatch {
+  if (!isWord(p.current(), 'COLLATE')) return null
+  const name = p.peekAt(1)
+  if (!name) return p.fail('collate', p.current())
+  let value: string | null = null
+  if (name.kind === 'word') {
+    if (RESERVED_WORDS.has(name.upper) || !isBareIdentText(name.text)) value = null
+    else value = name.text
+  } else if (name.kind === 'qident') {
+    if (name.text === `\`${name.value}\`` && name.value.length > 0 && !/[\\]/.test(name.value)) value = name.value
+  } else if (name.kind === 'string') {
+    if (name.text === `'${name.value}'` && name.value.length > 0) value = name.value
+  } else if (name.kind === 'dq') {
+    if (name.text === `"${name.value}"` && name.value.length > 0) value = name.value
+  }
+  if (value === null) return p.fail('collate', name)
+  p.index += 2
+  return { type: 'collate', keyword: 'collate', collate: { name: value, symbol: null } }
+}
+
+// A bare identifier start plus ident parts, as Peggy's ident_name requires for a non-reserved name.
+function isBareIdentText(text: string): boolean {
+  const first = text.codePointAt(0) ?? 0
+  if (!((first >= 0x41 && first <= 0x5a) || (first >= 0x61 && first <= 0x7a) || first === 0x5f || first >= 0x80)) return false
+  for (let i = 1; i < text.length; i += 1) {
+    const code = text.codePointAt(i) ?? 0
+    if (!((code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || code === 0x5f || code === 0x24 || code >= 0x80)) return false
+    if (code > 0xffff) i += 1
+  }
+  return true
 }
 
 function parseSelectStatement(p: FastSelectParser, inDerived = false, parenClose = false): SelectBody | SelectParse | NoMatch {
@@ -1505,16 +2405,26 @@ function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: b
   if (headWord?.kind === 'word' && startsWithSelectOption(headWord.upper)) {
     return p.fail('select-option', headWord)
   }
-  // Options are only modeled for a top-level select and the first UNION branch. A derived table or a later branch declines.
-  if (options.length > 0 && (inDerived || (p.unionMember && p.unionIndex > 0))) return p.fail('select-option', null)
+  // Options are modeled for every query block: the select node keeps its own `options` list, and
+  // the column and table lists do not change (wave 2i).
   const columns: ColumnNode[] = []
+  // A bare star as the first column item is the column_clause head alternative: its entry is
+  // recorded by the clause action, after every tail item, so the entry is appended below the loop
+  // (see parseItem / parseStarItem). A star in any later position takes the column_list_item form
+  // and keeps its source position.
+  let headStarDeferred = false
   for (;;) {
-    const column = parseItem(p)
+    const column = parseItem(p, { head: columns.length === 0 })
     if (column === NO_MATCH) return NO_MATCH
+    if (columns.length === 0) {
+      const ref = column.expr as ColumnRefNode
+      headStarDeferred = ref.type === 'column_ref' && ref.column === '*' && ref.table === null && ref.db === undefined
+    }
     columns.push(column)
     if (!isOp(p.current(), ',')) break
     p.index += 1
   }
+  if (headStarDeferred) p.addColumnEntry(`select${QSEP}null${QSEP}(.*)`)
   // INTO @var sits after the columns, after FROM, or at the end of the statement. Peggy records
   // the position it was read at. Only the user-variable form is handled.
   let into: SelectInto | undefined
@@ -1579,6 +2489,9 @@ function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: b
   }
   const orderby = parseOrderByClause(p)
   if (orderby === NO_MATCH) return NO_MATCH
+  // The statement-level COLLATE sits between ORDER BY and LIMIT (select_stmt_nake's ce).
+  const stmtCollate = parseStatementCollate(p)
+  if (stmtCollate === NO_MATCH) return NO_MATCH
   const limit = parseLimitClause(p)
   if (limit === NO_MATCH) return NO_MATCH
   // The locking clause follows LIMIT. Peggy attaches it to a plain top-level select only.
@@ -1595,62 +2508,84 @@ function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: b
     if (intoParsed === NO_MATCH) return NO_MATCH
     into = intoParsed
   }
+  // set_op_stmt's tail clauses (wave 2i): when a statement-level COLLATE ended the nake early, a
+  // following ORDER BY / LIMIT / locking clause belongs to the query expression, not to this
+  // select. They go on the head node as `_orderby` / `_limit` / `_locking_read`; a chain route
+  // moves them from the last branch to the first (and the engine reads them itself after a
+  // parenthesized last operand, where parseParenTail-style code applies them).
+  let pendingTail: SelectBody['pendingTail']
+  if (stmtCollate !== null) {
+    const tailOrderby = parseOrderByClause(p)
+    if (tailOrderby === NO_MATCH) return NO_MATCH
+    if (tailOrderby !== null) {
+      const tailLimit = parseLimitClause(p)
+      if (tailLimit === NO_MATCH) return NO_MATCH
+      let tailLock: string | null = null
+      if (isWord(p.current(), 'FOR') || isWord(p.current(), 'LOCK')) {
+        const tailRead = parseLockingRead(p)
+        if (tailRead === NO_MATCH) return NO_MATCH
+        tailLock = tailRead
+      }
+      pendingTail = { orderby: tailOrderby, limit: tailLimit, lock: tailLock }
+    }
+  }
   // Every OVER name must be defined by the WINDOW clause, and every defined name must be used.
   // Peggy rejects both, so any mismatch declines.
   if (!windowReferencesMatch(p, selectStart, window)) return p.fail('window', p.current())
   // A UNION branch stops here. parseChainAt parses the next branch. Only the last branch of a
   // chain may own an ORDER BY or LIMIT, because Peggy attaches a trailing one to the last node.
-  if (p.unionMember && isSetOpWord(p.current())) {
+  if (p.unionMember && !pendingTail && isSetOpWord(p.current())) {
     if (orderby !== null || limit !== null) return p.fail('union-branch-tail', p.current())
     // A WINDOW on a branch followed by UNION is not verified against Peggy, so it declines.
     if (window !== null) return p.fail('window', p.current())
-    const branchStar = columns.some((column) => column.expr.type === 'column_ref' && column.expr.column === '*')
-    if (branchStar && columns.length > 1) return p.fail('star-with-items', null)
-    return { distinct, options, columns, from, where, groupby, having, orderby, limit, into, window, locking_read: lockingRead }
+    // A star-with-items branch is modeled like the top level since wave 2i (head-star deferral).
+    return { distinct, options, columns, from, where, groupby, having, orderby, limit, into, window, locking_read: lockingRead, collate: stmtCollate }
+  }
+  // A set-operation tail after a branch's COLLATE cannot be followed by another operand.
+  if (p.unionMember && pendingTail !== undefined && isSetOpWord(p.current())) {
+    return p.fail('trailing-token', p.current())
   }
   if (inDerived) {
     // The inner select ends at its closing parenthesis. The outer parser checks what follows.
     if (!isOp(p.current(), ')')) return p.fail('derived-close', p.current())
     // The inner FROM must be one table: a plain table with no alias and no join, or one derived
     // table (nested). No comma list. Peggy's inner tableList and columnList would differ otherwise.
-    if (p.collectMeta && from !== null) {
+    // A scalar `( SELECT ... )` operand is the exception (wave 2h): its reader applies the inner
+    // alias map to the shared column list at the merge (see parseSubqueryOperand), so a joined or
+    // aliased inner FROM is modeled there; any other derived body keeps the old decline.
+    if (p.collectMeta && from !== null && !p.scalarSubquery) {
       const only = from[0]
       if (from.length !== 1 || isGroup(only) || (!isDerived(only) && !isDual(only) && (only.as !== null || only.join !== undefined))) {
         return p.fail('derived-inner-from', null)
       }
     }
-    const hasStar = columns.some((column) => column.expr.type === 'column_ref' && column.expr.column === '*')
-    if (hasStar && columns.length > 1) return p.fail('star-with-items', null)
+    // Star-with-items is modeled like the top level: a bare `*` head item defers its `(.*)` entry
+    // to after the clause (column_clause's head action), and later stars keep source order (2i).
     // A derived table's tableList is a snapshot of its own tables. IN subqueries are not modeled there.
     if (p.collectMeta && p.subqueryTables.length > 0) return p.fail('subquery-derived', null)
-    return { distinct, columns, from, where, groupby, having, orderby, limit, into, locking_read: lockingRead }
+    return { distinct, options, columns, from, where, groupby, having, orderby, limit, into, locking_read: lockingRead, collate: stmtCollate, ...(pendingTail !== undefined ? { pendingTail } : {}) }
   }
   if (parenClose) {
     if (!isOp(p.current(), ')')) return p.fail('paren-close', p.current())
   } else if (!p.atEnd() && !atOnDuplicate(p)) {
     return p.fail('trailing-token', p.current())
   }
-  // Peggy places a bare star entry after the other entries in columnList (`SELECT *, a`), but
-  // keeps a qualified star (`t.*`, `db.t.*`) at its source position, as probed against the
-  // baseline. A bare star with other items declines. A qualified star with other items is kept.
-  const hasBareStar = columns.some((column) => column.expr.type === 'column_ref' && column.expr.column === '*' && column.expr.table === null)
-  if (hasBareStar && columns.length > 1) return p.fail('star-with-items', null)
-  // A subquery's column entries keep the qualifiers they were parsed with. An alias in the
-  // outer FROM would rewrite the outer entries only, so an aliased FROM with a subquery declines.
-  if (p.collectMeta && p.subqueryTables.length > 0 && from !== null && from.some((item) => isDerived(item) || (!isGroup(item) && !isDual(item) && item.as !== null))) {
-    return p.fail('subquery-alias', null)
-  }
+  // A bare star as the first column item has already been recorded after the other items of the
+  // clause above (the column_clause head action); every other star sits at its source position.
+  // A subquery operand's entries were rewritten by the operand's own alias map when they merged,
+  // and the map is accumulated in p.subqueryAliases, which finishColumnList applies to the whole
+  // list, so an outer alias beside a subquery no longer needs a decline here.
   // In a UNION chain, the earlier branches' FROM items come first, so the alias map and the
   // tableList cover the whole chain. Outside a chain, chainFrom is empty.
   // The AST-only route keeps no lists. It accepts only input whose lists cannot change a
   // decision here (see parseSelectAstOnly), so the empty lists are never read.
   if (!p.collectMeta) {
     // finishColumnList's alias-conflict decline depends only on the FROM items, so it runs here.
-    if (buildAliasMap(p, from) === NO_MATCH) return NO_MATCH
-    return { distinct, options, columns, from, where, groupby, having, orderby, limit, into, window, locking_read: lockingRead, columnList: [], tableList: [] }
+    if (buildAliasMap(p, from, true) === NO_MATCH) return NO_MATCH
+    return { distinct, options, columns, from, where, groupby, having, orderby, limit, into, window, locking_read: lockingRead, collate: stmtCollate, ...(pendingTail !== undefined ? { pendingTail } : {}), columnList: [], tableList: [] }
   }
   const allFrom: FromItem[] = [...p.chainFrom, ...(from ?? [])]
-  const finalList = finishColumnList(p, allFrom)
+  const finalList = finishColumnList(p, allFrom, true)
   if (finalList === NO_MATCH) return NO_MATCH
   return {
     distinct,
@@ -1665,6 +2600,8 @@ function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: b
     into,
     window,
     locking_read: lockingRead,
+    collate: stmtCollate,
+    ...(pendingTail !== undefined ? { pendingTail } : {}),
     columnList: finalList,
     tableList: collectTables(allFrom, p.subqueryTables),
   }
@@ -1672,22 +2609,26 @@ function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: b
 
 // The alias map of the FROM items: each table name and alias maps to its real table name. A name
 // that maps to two different tables declines (see finishColumnList). The AST-only route calls this
-// too, so it makes the same decline without the column entries.
-function buildAliasMap(p: ParseContext, from: FromItem[] | null): Map<string, string> | NoMatch {
+// too, so it makes the same decline without the column entries. Exported for the DELETE forms,
+// whose table_ref_list registers aliases with the same rule.
+export function buildAliasMap(p: ParseContext, from: FromItem[] | null, groupAliases = false): Map<string, string> | NoMatch {
   const alias = new Map<string, string>()
   for (const item of from ?? []) {
     // A derived operand has no table name. Its alias maps to itself, so an outer qualifier
     // `x.col` keeps `x`, as Peggy's output shows. Any other FROM name that matches the alias
     // is a conflict, and it declines, because Peggy's rewrite depends on the order there.
-    // A join group holds plain tables with no alias, and each maps to itself.
     // A JSON_TABLE alias is handled as a derived alias. A plain table that shares its name declines.
     const pairs: Array<[string, string]> = []
     if (isGroup(item)) {
-      for (const inner of groupTables(item)) pairs.push([inner.table, inner.table])
+      // `registerFromAliases` runs on the items of every plain (non-ODBC) group, so group-item
+      // aliases enter the map there. An ODBC escape registers nothing; its tables keep the
+      // identity entries the pre-2g1 map used.
+      if (groupAliases) collectGroupAliasItems(item, pairs)
+      else for (const inner of groupTables(item)) pairs.push([inner.table, inner.table])
     } else if (isDual(item)) {
       // DUAL is not a table, so it adds no alias entry.
     } else if (isDerived(item) || isJsonTable(item)) {
-      pairs.push([item.as, item.as])
+      if (item.as !== null) pairs.push([item.as, item.as])
     } else {
       pairs.push([item.table, item.table])
       if (item.as !== null) pairs.push([item.as, item.table])
@@ -1702,10 +2643,63 @@ function buildAliasMap(p: ParseContext, from: FromItem[] | null): Map<string, st
   return alias
 }
 
+// The alias-map entries of one group item, as the grammar's group actions register them: the
+// tables of a plain group (table to table, alias to table), skipping ODBC subtrees, which never
+// register anything.
+function collectGroupAliasItems(group: GroupNode, pairs: Array<[string, string]>): void {
+  const visit = (item: FromItem): void => {
+    if (isGroup(item)) {
+      if (item.odbc_outer_join === true) {
+        for (const inner of groupTables(item)) pairs.push([inner.table, inner.table])
+        return
+      }
+      for (const member of item.expr) visit(member)
+      for (const joined of item.joins ?? []) visit(joined)
+      return
+    }
+    if (isDerived(item) || isJsonTable(item) || isDual(item)) return
+    pairs.push([item.table, item.table])
+    if (item.as !== null) pairs.push([item.as, item.table])
+  }
+  visit(group)
+}
+
+// Replays the grammar's refreshColumnList on an entry array: each qualifier is rewritten through
+// the alias map, and a rewritten entry that equals an earlier one is dropped at the earlier
+// position (the shared Set's clear-and-re-add). An Object.prototype member qualifier declines,
+// exactly as finishColumnList does.
+function refreshEntries(p: ParseContext, entries: ColumnListEntry[], alias: Map<string, string>): ColumnListEntry[] | NoMatch {
+  const out: ColumnListEntry[] = []
+  for (const entry of entries) {
+    const parts = entry.split(QSEP)
+    const qualifier = unescData(parts[1])
+    if (qualifier !== '') {
+      if (OBJECT_PROTOTYPE_NAMES.has(qualifier)) return p.fail('prototype-name', null)
+      const real = alias.get(qualifier)
+      if (real !== undefined && real !== qualifier) parts[1] = escData(real)
+    }
+    const joined = parts.join(QSEP)
+    if (!out.includes(joined)) out.push(joined)
+  }
+  return out
+}
+
+// Folds a subquery operand's alias map into the statement-level map. Peggy's tableAlias registers
+// one name once per meaning: a name that would map to two different tables makes the per-ref
+// refresh order observable, so such input declines.
+function accumulateSubqueryAliases(p: ParseContext, alias: Map<string, string>): null | NoMatch {
+  for (const [key, table] of alias) {
+    const prior = p.subqueryAliases.get(key)
+    if (prior !== undefined && prior !== table) return p.fail('subquery-alias', null)
+    p.subqueryAliases.set(key, table)
+  }
+  return null
+}
+
 // Builds the final columnList the way the grammar does. Each FROM item records its real table
 // name and alias. Each entry `select::<q>::<rest>` has its qualifier replaced by the real table
 // name when q is an alias. The result keeps the first occurrence of each entry.
-function finishColumnList(p: ParseContext, from: FromItem[] | null): ColumnListEntry[] | NoMatch {
+function finishColumnList(p: ParseContext, from: FromItem[] | null, groupAliases = false): ColumnListEntry[] | NoMatch {
   // A derived table has no real table name, and its alias never rewrites a qualifier here.
   // Qualified outer entries decline before this point, so the map can skip derived items.
   // The grammar's alias map is built from the table refs, so the map is built over the rest.
@@ -1717,8 +2711,23 @@ function finishColumnList(p: ParseContext, from: FromItem[] | null): ColumnListE
   // at the table ref that registers the name, while later entries (WHERE, ...) see only the
   // final map. Only a map that never changes gives the same result either way, so such
   // input declines.
-  const alias = buildAliasMap(p, from)
+  const alias = buildAliasMap(p, from, groupAliases)
   if (alias === NO_MATCH) return NO_MATCH
+  // A subquery operand's names stay in Peggy's tableAlias for the whole statement, so the final
+  // rewrite covers entries parsed after the operand as well. Same-name same-meaning entries are
+  // already merged at the operand's own refresh; a conflicting name declined there, and one that
+  // this list's refs remap declines here.
+  for (const [key, table] of p.subqueryAliases) {
+    const prior = alias.get(key)
+    if (prior !== undefined && prior !== table) return p.fail('subquery-alias', null)
+    alias.set(key, table)
+  }
+  // WITH-body (and earlier-branch operand-seed) names are registered before this list's own refs,
+  // so a name registered here keeps this list's meaning; a body-only name rewrites remaining
+  // entries with the body's final value (last body wins), as Peggy's one tableAlias object does.
+  for (const [key, table] of p.bodyAliases) {
+    if (!alias.has(key)) alias.set(key, table)
+  }
 
   // Each entry is `action::qualifier::column`. Only the qualifier can change, so the entry is
   // reused as is unless the alias map rewrites it. entries stays free of duplicates, as the
@@ -1775,32 +2784,46 @@ export function parseSelectWithoutFrom(input: string): SelectParse | SelectDecli
   return parseUnionChain(stream, 0, null)
 }
 
-// The CTEs of a WITH clause that the outer select reads. Their column entries and table names
-// go ahead of the outer select's own entries, in Peggy's order.
-interface CteSeed {
+// The CTEs of a WITH clause that the outer statement reads. Their column entries and table names
+// go ahead of the outer statement's own entries, in Peggy's order. The WITH+DELETE route (step 2c)
+// uses the same seed, and wave 2d (UPDATE) reads it the same way. `aliases` is the alias map every
+// CTE body registered: Peggy's tableAlias is global and keeps those names for the outer statement's
+// final rewrite, so the SELECT route seeds its parsers with it (wave 2h). The DML routes do not
+// read it.
+export interface CteSeed {
   nodes: CteNode[]
   tables: string[]
   entries: ColumnListEntry[]
+  aliases: Map<string, string>
 }
 
 interface CteParse {
   node: CteNode
   tables: string[]
   entries: ColumnListEntry[]
+  aliases: Map<string, string>
 }
 
 // `WITH [RECURSIVE] name [(col, ...)] AS (SELECT ...) [, ...] SELECT ...`. Each CTE body is a
 // plain select that ends at its `)`. A UNION body, a derived table, a subquery, a qualified column
 // or a column list that does not match the body declines, and Peggy parses the statement.
 function parseWithClause(stream: TokenStream): SelectParse | SelectDecline {
+  const started = readCteSeed(stream)
+  if ('decline' in started) return started
+  return parseSelectFromSeed(stream, started.seed, started.index)
+}
+
+// The WITH keyword and its CTE list, read from a stream whose token 0 is WITH. Returns the token
+// index just after the CTE list, where the outer statement's verb starts.
+function readCteSeed(stream: TokenStream): { seed: CteSeed, index: number } | SelectDecline {
   const p = new FastSelectParser(stream)
   p.index = 1
   const recursive = isWord(p.current(), 'RECURSIVE')
   if (recursive) p.index += 1
-  const seed: CteSeed = { nodes: [], tables: [], entries: [] }
+  const seed: CteSeed = { nodes: [], tables: [], entries: [], aliases: new Map() }
   const names = new Set<string>()
   for (;;) {
-    const cte = parseCte(p, recursive && seed.nodes.length === 0)
+    const cte = parseCte(p, recursive && seed.nodes.length === 0, seed.aliases)
     if (cte === NO_MATCH) return { decline: p.decline ?? stream.failed }
     const key = cte.node.name.value.toLowerCase()
     if (names.has(key)) return { decline: { reason: 'cte-duplicate-name', pos: null, token: null } }
@@ -1808,10 +2831,29 @@ function parseWithClause(stream: TokenStream): SelectParse | SelectDecline {
     seed.nodes.push(cte.node)
     seed.tables.push(...cte.tables)
     seed.entries.push(...cte.entries)
+    // Body aliases accumulate with last-registration-wins, exactly like Peggy's one global
+    // tableAlias object: each body's entries were already rewritten by its own refresh when the
+    // body finished, so only the final value of a repeated name is ever observed afterwards.
+    for (const [aliasName, aliasTable] of cte.aliases) seed.aliases.set(aliasName, aliasTable)
     if (!isOp(p.current(), ',')) break
     p.index += 1
   }
-  const parsed = parseUnionChain(stream, p.index, seed)
+  return { seed, index: p.index }
+}
+
+// Reads a WITH clause from the statement text and hands back the seed with its token stream, so
+// the caller can dispatch on the outer verb (SELECT here, DELETE in the step 2c route).
+export function parseWithSeed(input: string): { stream: TokenStream, seed: CteSeed, index: number } | SelectDecline {
+  const stream = new TokenStream(input)
+  const started = readCteSeed(stream)
+  if ('decline' in started) return started
+  return { stream, ...started }
+}
+
+// The select route after a WITH clause: the union chain reads the seed entries as its starting
+// column list, and the seed tables lead the statement tableList, as Peggy's one shared set keeps.
+export function parseSelectFromSeed(stream: TokenStream, seed: CteSeed, index: number): SelectParse | SelectDecline {
+  const parsed = parseUnionChain(stream, index, seed)
   if ('decline' in parsed) return parsed
   const tableList = Array.from(new Set([...seed.tables, ...parsed.tableList]))
   return { ...parsed, with: seed.nodes, tableList }
@@ -1819,7 +2861,7 @@ function parseWithClause(stream: TokenStream): SelectParse | SelectDecline {
 
 // One `name [(col, ...)] AS (SELECT ...)` item. The body parser stops at the closing `)`. Only
 // plain word names are modeled. A quoted name declines, as Peggy's name value is not checked here.
-function parseCte(p: FastSelectParser, recursive: boolean): CteParse | NoMatch {
+function parseCte(p: FastSelectParser, recursive: boolean, prevAliases: Map<string, string>): CteParse | NoMatch {
   const nameToken = p.current()
   if (nameToken?.kind !== 'word' || RESERVED_WORDS.has(nameToken.upper)) return p.fail('cte-name', nameToken)
   p.index += 1
@@ -1842,12 +2884,91 @@ function parseCte(p: FastSelectParser, recursive: boolean): CteParse | NoMatch {
   p.index += 1
   if (!isOp(p.current(), '(')) return p.fail('cte-open', p.current())
   p.index += 1
+  // The value_clause alternative of cte_definition's body (wave 2i): `WITH c AS (VALUES ROW(1),
+  // ...)`. The stored stmt is the bare value_clause node — no { ast } wrapper, no parentheses,
+  // no fixed prefix — and the body registers no tables and no alias names.
+  if (isWord(p.current(), 'VALUES') || isWord(p.current(), 'VALUE')) {
+    p.index += 1
+    const listBefore = p.columnList.length
+    const rows = readValueRows(p)
+    if (rows === NO_MATCH) return NO_MATCH
+    const rowEntries = p.columnList.slice(listBefore)
+    if (!isOp(p.current(), ')')) return p.fail('cte-close', p.current())
+    p.index += 1
+    const stmt: ValuesSource = { type: 'values', values: rows }
+    let valuesColumns: CteNode['columns'] = null
+    const entries: ColumnListEntry[] = []
+    if (names !== null) {
+      const seenNames = new Set<string>()
+      for (const name of names) {
+        const key = name.toLowerCase()
+        if (seenNames.has(key)) return p.fail('cte-column-duplicate', null)
+        seenNames.add(key)
+      }
+      valuesColumns = names.map((name) => ({ type: 'column_ref', table: null, column: name, collate: null }))
+      for (const name of names) entries.push(`select${QSEP}null${QSEP}${escData(name)}`)
+    }
+    entries.push(...rowEntries)
+    const node: CteNode = { name: { type: 'default', value: nameToken.text }, stmt, columns: valuesColumns }
+    if (recursive) node.recursive = true
+    return { node, tables: [], entries, aliases: new Map(prevAliases) }
+  }
   const bodyStart = p.index
+  // A `(`-wrapped CTE body (wave 2i): `WITH c AS ((SELECT a FROM t) UNION (SELECT b)) SELECT ...`.
+  // The chain engine models the parenthesized operands; when it declines, the plain body parse
+  // below produces the original not-select decline at the body token, unchanged.
+  if (isOp(p.stream.at(bodyStart), '(')) {
+    const chain = parseSetOpChainAt(p.stream, bodyStart, { expectClose: true, aliases: prevAliases })
+    if (!('decline' in chain)) {
+      for (const parser of chain.parsers) {
+        if (parser.subqueryTables.length > 0 || parser.sawSubquery) return p.fail('cte-subquery', null)
+        if (parser.sawJsonTable) return p.fail('cte-json-table', null)
+      }
+      const chainResult = chain.body
+      if (chainResult.into !== undefined) return p.fail('cte-tail', p.stream.at(chain.end))
+      p.index = chain.end + 1
+      if (chainResult.from !== null && chainResult.from.some((item) => isDerived(item) || isGroup(item) || isJsonTable(item) || isDual(item))) {
+        return p.fail('cte-from', null)
+      }
+      const chainEntries: ColumnListEntry[] = []
+      let chainColumns: CteNode['columns'] = null
+      if (names !== null) {
+        if (chainResult.columns.some((column) => column.expr.type === 'column_ref' && column.expr.column === '*')) {
+          return p.fail('cte-column-star', null)
+        }
+        if (names.length !== chainResult.columns.length) return p.fail('cte-column-count', null)
+        const chainSeen = new Set<string>()
+        for (const name of names) {
+          const key = name.toLowerCase()
+          if (chainSeen.has(key)) return p.fail('cte-column-duplicate', null)
+          chainSeen.add(key)
+        }
+        chainColumns = names.map((name) => ({ type: 'column_ref', table: null, column: name, collate: null }))
+        for (const name of names) chainEntries.push(`select${QSEP}null${QSEP}${escData(name)}`)
+      }
+      chainEntries.push(...chain.columnList)
+      const chainRefs: FromItem[] = []
+      let chainNode: SelectBody | undefined = chainResult
+      while (chainNode !== undefined) {
+        if (chainNode.from !== null && chainNode.from.some((item) => isDerived(item) || isGroup(item) || isJsonTable(item) || isDual(item))) return p.fail('cte-from', null)
+        chainRefs.push(...(chainNode.from ?? []))
+        chainNode = chainNode.next?.body
+      }
+      const chainAlias = buildAliasMap(p, chainRefs, true)
+      if (chainAlias === NO_MATCH) return NO_MATCH
+      const chainNode2: CteNode = { name: { type: 'default', value: nameToken.text }, stmt: { ast: chain.ast }, columns: chainColumns }
+      if (recursive) chainNode2.recursive = true
+      return { node: chainNode2, tables: chain.tableList, entries: chainEntries, aliases: chainAlias }
+    }
+  }
   const body = new FastSelectParser(p.stream)
   body.index = bodyStart
   // A union member stops at its UNION token. The chain parser then takes over.
   body.unionMember = true
   body.unionIndex = 0
+  // Peggy's tableAlias is global across the WITH list: a name registered by an earlier CTE body
+  // rewrites the entries of a later body (wave 2h).
+  for (const [key, table] of prevAliases) body.bodyAliases.set(key, table)
   const single = body.parseSelect(false, true)
   if (single === NO_MATCH) {
     if (!p.decline) p.decline = body.decline
@@ -1861,10 +2982,11 @@ function parseCte(p: FastSelectParser, recursive: boolean): CteParse | NoMatch {
     result = single
     closeIndex = body.index
   } else {
-    // The body parser already read the first branch, so the chain continues from it. Parsing that
-    // branch again would read its hint from buffered tokens, where readHints returns nothing.
+    // The body parser already read the first branch, so the chain continues from it. Re-parsing
+    // the branch would consume its hint comment a second time from raw text after the scanner
+    // already passed it; the reuse path keeps the hints the body parser attached at its first pass.
     const end = { index: bodyStart }
-    const chain = parseUnionChainAt(p.stream, bodyStart, null, true, end, { parser: body, result: single })
+    const chain = parseUnionChainAt(p.stream, bodyStart, { nodes: [], tables: [], entries: [], aliases: new Map(prevAliases) }, true, end, { parser: body, result: single })
     if ('decline' in chain) {
       p.decline = chain.decline
       return NO_MATCH
@@ -1873,15 +2995,21 @@ function parseCte(p: FastSelectParser, recursive: boolean): CteParse | NoMatch {
     closeIndex = end.index
   }
   if (!isOp(p.stream.at(closeIndex), ')')) return p.fail('cte-close', p.stream.at(closeIndex))
-  if (result.into !== undefined || result.locking_read) return p.fail('cte-tail', p.stream.at(closeIndex))
+  // A locking clause on the last operand of the body is kept as written (wave 2i); an INTO clause
+  // in the body still declines (its node placement in this reader is not pinned).
+  if (result.into !== undefined) return p.fail('cte-tail', p.stream.at(closeIndex))
   p.index = closeIndex + 1
   if (body.subqueryTables.length > 0 || body.sawSubquery) return p.fail('cte-subquery', null)
   if (body.sawJsonTable) return p.fail('cte-json-table', null)
   if (result.from !== null && result.from.some((item) => isDerived(item) || isGroup(item) || isJsonTable(item) || isDual(item))) {
     return p.fail('cte-from', null)
   }
-  // A qualified entry would be rewritten by the outer alias map in Peggy's order, which is not modeled.
-  if (result.columnList.some((entry) => entry.split(QSEP)[1] !== 'null')) return p.fail('cte-qualified', null)
+  // Qualified entries are kept. The body's own finishColumnList already rewrote them through the
+  // body alias map (wave 2g1's replay), and the outer statement's finishColumnList re-runs the
+  // rewrite over the carried entries exactly where the grammar's per-ref refreshColumnList would:
+  // a self-reference `cte.n` keeps `cte` (the outer FROM registers it), and an outer alias of the
+  // same name rewrites it, as Peggy's global tableAlias does. A map that changes a name twice is
+  // the alias-conflict decline, unchanged here.
   const entries: ColumnListEntry[] = []
   let columns: CteNode['columns'] = null
   if (names !== null) {
@@ -1899,9 +3027,19 @@ function parseCte(p: FastSelectParser, recursive: boolean): CteParse | NoMatch {
     for (const name of names) entries.push(`select${QSEP}null${QSEP}${escData(name)}`)
   }
   entries.push(...result.columnList)
+  // The names this body registered (its own FROM refs and aliases, across chain branches). The
+  // outer statement's final rewrite applies them as well, from Peggy's one global tableAlias.
+  const bodyRefs: FromItem[] = []
+  let chainNode: SelectBody | undefined = result
+  while (chainNode !== undefined) {
+    bodyRefs.push(...(chainNode.from ?? []))
+    chainNode = chainNode.next?.body
+  }
+  const alias = buildAliasMap(p, bodyRefs, true)
+  if (alias === NO_MATCH) return NO_MATCH
   const node: CteNode = { name: { type: 'default', value: nameToken.text }, stmt: { ast: selectAst(result) }, columns }
   if (recursive) node.recursive = true
-  return { node, tables: result.tableList, entries }
+  return { node, tables: result.tableList, entries, aliases: alias }
 }
 
 // A top-level chain `SELECT ... {UNION [ALL | DISTINCT] SELECT ...}`. Each branch stops at its
@@ -1919,15 +3057,18 @@ function isFullParse(result: SelectBody | SelectParse): result is SelectParse {
 }
 
 // `parenClose` makes the last branch end at a `)`, as a CTE body does. `end` receives the token
-// index where the last branch stopped. `first` is a first branch the caller already parsed, with
-// the parser that parsed it. It stops at a UNION, so the chain continues from it without a re-parse.
+// index where the last branch stopped and the parser that stopped there (its raw column list is
+// the cumulative one). `first` is a first branch the caller already parsed, with the parser that
+// parsed it. It stops at a UNION, so the chain continues from it without a re-parse. `parenLock`
+// lets the last branch of a parenthesized chain keep a locking clause (see lockingAllowed).
 function parseUnionChainAt(
   stream: TokenStream,
   start: number,
   seed: CteSeed | null,
   parenClose: boolean,
-  end: { index: number } | null,
+  end: { index: number, parser?: FastSelectParser } | null,
   first: { parser: FastSelectParser, result: SelectBody | SelectParse } | null = null,
+  parenLock = false,
 ): SelectParse | SelectDecline {
   const branches: SelectBody[] = []
   const ops: SetOp[] = []
@@ -1942,11 +3083,18 @@ function parseUnionChainAt(
       parser.unionMember = true
       parser.unionIndex = branches.length
       parser.chainFrom = fromSoFar
+      parser.parenLockOk = parenLock
       for (const entry of carried) parser.addColumnEntry(entry)
+      // A WITH seed's CTE-body alias names stay in Peggy's global tableAlias for the whole
+      // statement; the chain branches' final rewrite must see them (wave 2h).
+      if (seed !== null) for (const [key, table] of seed.aliases) parser.bodyAliases.set(key, table)
     }
     const result = reuse ? first.result : parser.parseSelect(false, parenClose)
     if (result === NO_MATCH) return { decline: parser.decline ?? stream.failed }
-    if (end !== null) end.index = parser.index
+    if (end !== null) {
+      end.index = parser.index
+      end.parser = parser
+    }
     // Subqueries and derived tables inside a chain are not modeled. Their lists would need the
     // chain's cumulative state, so such input declines. A single select with no UNION is left
     // to the normal select path.
@@ -1973,9 +3121,9 @@ function parseUnionChainAt(
       carried = parser.columnList.slice()
       const joiner = parser.current()
       let next = parser.index + 1
-      let op: SetOp = isWord(joiner, 'UNION') ? 'union' : isWord(joiner, 'INTERSECT') ? 'intersect' : 'except'
+      let op: SetOp = setOpFromWord(joiner)
       if (isWord(stream.at(next), 'ALL') || isWord(stream.at(next), 'DISTINCT')) {
-        // Peggy takes an ALL or DISTINCT quantifier only after UNION. INTERSECT and EXCEPT with one
+        // Peggy takes an ALL or DISTINCT quantifier only after UNION. The other operators with one
         // decline, so Peggy parses and rejects the statement.
         if (op !== 'union') return { decline: { reason: 'set-op-quantifier', pos: null, token: null } }
         if (isWord(stream.at(next), 'ALL')) op = 'union all'
@@ -1992,6 +3140,11 @@ function parseUnionChainAt(
       return { decline: stream.failed }
     }
     if (branches.length === 0) return result
+    // A set_op_stmt tail read after the last branch's COLLATE goes on the head node.
+    if (result.pendingTail !== undefined) {
+      branches[0].pendingTail = result.pendingTail
+      delete result.pendingTail
+    }
     // Peggy rewrites a qualifier only for entries parsed after its alias is registered. A chain
     // that has an alias and a qualified entry may differ from that order, so it declines.
     const chainFrom = [...fromSoFar, ...(result.from ?? [])]
@@ -2020,38 +3173,99 @@ export interface ParenUnionParse {
   ast: SelectAst
 }
 
-// `(SELECT ...) <lock>`: a parenthesised select with a locking read after its `)`. Peggy keeps the
-// lock text on the top node as `_locking_read`, as written, and leaves `locking_read` null. The
-// ORDER BY and LIMIT inside the parentheses stay on the branch. Nothing may follow the lock except
-// an optional `;`. A LIMIT after the lock, or a second lock clause, declines.
-function parseParenLocked(stream: TokenStream, first: FastSelectParser, firstResult: SelectParse, start: number): ParenUnionParse | SelectDecline {
-  const lockParser = new FastSelectParser(stream)
-  lockParser.index = start
-  const lock = parseLockingRead(lockParser)
-  if (lock === NO_MATCH) return { decline: lockParser.decline ?? stream.failed }
-  if (lock === null) return { decline: { reason: 'locking-position', pos: null, token: null } }
-  if (!lockParser.atEnd() && !isOp(lockParser.current(), ';')) {
-    const token = lockParser.current()
+// True when the token starts the set_op_stmt tail clauses (ORDER BY, LIMIT or a locking clause)
+// that parseParenTail reads after a parenthesized operand's `)`.
+function isParenTailStart(token: Token | undefined): boolean {
+  return isWord(token, 'ORDER') || isWord(token, 'LIMIT') || isWord(token, 'FOR') || isWord(token, 'LOCK')
+}
+
+// The set_op_stmt tail after a single parenthesized operand or a parenthesized chain:
+// `(SELECT ... [ORDER BY ...] [LIMIT ...]) [ORDER BY ...] [LIMIT ...] [locking]`. The grammar
+// reads ORDER BY, LIMIT and the locking clause at the statement level in that order; the trailing
+// ORDER BY and LIMIT stay on the tail (the operand's own copies are untouched), and the lock text
+// goes on the top node as `_locking_read`, exactly as written. Nothing may follow the tail except
+// a `;`. The old `(SELECT ...) <lock>` shape is the all-but-lock-empty case of this reader.
+function parseParenTail(
+  stream: TokenStream,
+  branch: FastSelectParser,
+  inner: SelectParse,
+  innerRaw: ColumnListEntry[],
+  innerFroms: FromItem[],
+  innerChain: boolean,
+  start: number,
+): ParenUnionParse | SelectDecline {
+  const tail = new FastSelectParser(stream)
+  tail.index = start
+  for (const entry of innerRaw) tail.addColumnEntry(entry)
+  const orderby = parseOrderByClause(tail)
+  if (orderby === NO_MATCH) return { decline: tail.decline ?? stream.failed }
+  const limit = parseLimitClause(tail)
+  if (limit === NO_MATCH) return { decline: tail.decline ?? stream.failed }
+  let lock: string | null = null
+  if (isWord(tail.current(), 'FOR') || isWord(tail.current(), 'LOCK')) {
+    const read = parseLockingRead(tail)
+    if (read === NO_MATCH) return { decline: tail.decline ?? stream.failed }
+    lock = read
+  }
+  if (orderby === null && limit === null && lock === null) {
+    return { decline: { reason: 'locking-position', pos: null, token: null } }
+  }
+  if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) return { decline: stream.failed }
+  if (!tail.atEnd() && !isOp(tail.current(), ';')) {
+    const token = tail.current()
     return { decline: { reason: 'trailing-token', pos: token ? token.pos : null, token: token ? token.text : null } }
   }
-  if (first.subqueryTables.length > 0 || first.sawSubquery || first.sawJsonTable) {
+  if (branch.subqueryTables.length > 0 || branch.sawSubquery || branch.sawJsonTable) {
     return { decline: { reason: 'union-subquery', pos: null, token: null } }
   }
-  const from = firstResult.from ?? []
-  if (from.some((item) => isDerived(item))) return { decline: { reason: 'union-derived', pos: null, token: null } }
-  if (from.some((item) => !isGroup(item) && !isDerived(item) && !isDual(item) && item.as !== null)) {
+  if (innerFroms.some((item) => isDerived(item))) return { decline: { reason: 'union-derived', pos: null, token: null } }
+  if (innerFroms.some((item) => !isGroup(item) && !isDerived(item) && !isDual(item) && item.as !== null)) {
     return { decline: { reason: 'union-alias', pos: null, token: null } }
   }
-  if (firstResult.columnList.some((entry) => entry.split(QSEP)[1] !== 'null')) {
+  if (tail.columnList.some((entry) => entry.split(QSEP)[1] !== 'null')) {
     return { decline: { reason: 'union-qualifier', pos: null, token: null } }
   }
+  const head = parenHeadAst(inner, innerChain)
   const ast = {
-    ...selectAst(firstResult),
-    parentheses_symbol: true,
-    locking_read: null,
-    _locking_read: lock,
+    ...head.top,
+    ...(orderby !== null ? { _orderby: orderby } : {}),
+    ...(limit !== null ? { _limit: limit } : {}),
+    ...(lock !== null ? { _locking_read: lock } : {}),
   } as unknown as SelectAst
-  return { tableList: collectTables(from), columnList: firstResult.columnList, ast }
+  return { tableList: collectTables(innerFroms), columnList: tail.columnList, ast }
+}
+
+// The FROM items of a UNION chain result, walking the branch links.
+function chainFromItems(chain: SelectParse): FromItem[] {
+  const out: FromItem[] = []
+  let node: SelectBody | undefined = chain
+  let first = true
+  while (node !== undefined) {
+    if (!first) out.push(...(node.from ?? []))
+    else {
+      out.push(...(node.from ?? []))
+      first = false
+    }
+    node = node.next?.body
+  }
+  return out
+}
+
+// The first operand's AST for the parenthesized-union route. A single parenthesized select gets
+// `parentheses_symbol` on its top node (select_stmt's own parenthesis rule). A chain inside the
+// parentheses carries set_op_chain's markers instead: `_open_parens` on the head node and
+// `_close_parens` on the last one, which is also where the outer link is attached.
+function parenHeadAst(inner: SelectParse, innerChain: boolean): { top: Record<string, unknown>, link: Record<string, unknown> } {
+  const top = selectAst(inner) as unknown as Record<string, unknown>
+  if (!innerChain) {
+    top.parentheses_symbol = true
+    return { top, link: top }
+  }
+  top._open_parens = 1
+  let last = top
+  while (typeof last._next === 'object' && last._next !== null) last = last._next as Record<string, unknown>
+  last._close_parens = 1
+  return { top, link: last }
 }
 
 export function parseParenUnion(input: string): ParenUnionParse | SelectDecline {
@@ -2059,27 +3273,67 @@ export function parseParenUnion(input: string): ParenUnionParse | SelectDecline 
   if (!isOp(stream.at(0), '(')) return { decline: { reason: 'paren-union-start', pos: null, token: null } }
   const first = new FastSelectParser(stream)
   first.index = 1
+  first.unionMember = true
+  first.unionIndex = 0
+  // A parenthesized operand may keep its own locking clause (set_op_chain allows it on a node
+  // that carries parentheses_symbol or _close_parens), as does the last branch inside `( A UNION B )`.
+  first.parenLockOk = true
   const firstResult = first.parseSelect(false, true)
-  if (firstResult === NO_MATCH || !('columnList' in firstResult)) return { decline: first.decline ?? stream.failed }
-  // The first parser stops on its `)`. The UNION token and the second `(` follow it.
-  let next = first.index + 1
-  if (isWord(stream.at(next), 'FOR') || isWord(stream.at(next), 'LOCK')) return parseParenLocked(stream, first, firstResult, next)
-  if (!isWord(stream.at(next), 'UNION')) return { decline: { reason: 'paren-union-only', pos: null, token: null } }
+  if (firstResult === NO_MATCH) return { decline: first.decline ?? stream.failed }
+  // The first operand is a single select ending at its `)`, or a UNION chain whose last branch
+  // ends at the `)`. The chain form `(SELECT ... UNION SELECT ... [lock])` keeps a locking
+  // clause on its last branch node, as set_op_chain allows for `_close_parens` nodes.
+  let closeIndex: number
+  let inner: SelectParse
+  let innerRaw: ColumnListEntry[]
+  let innerFroms: FromItem[]
+  let innerChain: boolean
+  let innerParser: FastSelectParser
+  if ('columnList' in firstResult) {
+    closeIndex = first.index
+    inner = firstResult
+    innerRaw = first.columnList
+    innerFroms = firstResult.from ?? []
+    innerChain = false
+    innerParser = first
+  } else {
+    const end: { index: number, parser?: FastSelectParser } = { index: first.index }
+    const chain = parseUnionChainAt(stream, 1, null, true, end, { parser: first, result: firstResult }, true)
+    if ('decline' in chain) return chain
+    if (end.parser === undefined || !isOp(stream.at(end.index), ')')) {
+      const token = stream.at(end.index)
+      return { decline: { reason: 'paren-close', pos: token ? token.pos : null, token: token ? token.text : null } }
+    }
+    closeIndex = end.index
+    inner = chain
+    innerRaw = end.parser.columnList
+    innerFroms = chainFromItems(chain)
+    innerChain = true
+    innerParser = end.parser
+  }
+  // The parser stopped on its `)`. The UNION token, or the set_op_stmt tail (a trailing
+  // ORDER BY, LIMIT or locking clause), follows it.
+  let next = closeIndex + 1
+  if (isParenTailStart(stream.at(next))) {
+    return parseParenTail(stream, innerParser, inner, innerRaw, innerFroms, innerChain, next)
+  }
+  if (!isSetOpWord(stream.at(next))) return { decline: { reason: 'paren-union-only', pos: null, token: null } }
+  let op: SetOp = setOpFromWord(stream.at(next))
   next += 1
-  let op: SetOp = 'union'
-  if (isWord(stream.at(next), 'ALL')) {
-    op = 'union all'
-    next += 1
-  } else if (isWord(stream.at(next), 'DISTINCT')) {
-    op = 'union distinct'
+  if (isWord(stream.at(next), 'ALL') || isWord(stream.at(next), 'DISTINCT')) {
+    // The grammar takes a quantifier only after UNION; the others decline to Peggy, which rejects.
+    if (op !== 'union') return { decline: { reason: 'set-op-quantifier', pos: null, token: null } }
+    op = isWord(stream.at(next), 'ALL') ? 'union all' : 'union distinct'
     next += 1
   }
-  if (isWord(stream.at(next), 'SELECT')) return parseParenBareUnion(stream, first, firstResult, next, op)
+  if (isWord(stream.at(next), 'SELECT')) return parseParenBareUnion(stream, inner, innerRaw, innerFroms, innerChain, innerChain ? null : first, next, op)
   if (!isOp(stream.at(next), '(')) return { decline: { reason: 'paren-union-branch', pos: null, token: null } }
   const second = new FastSelectParser(stream)
   second.index = next + 1
-  second.chainFrom = firstResult.from ?? []
-  for (const entry of first.columnList) second.addColumnEntry(entry)
+  second.chainFrom = innerFroms
+  // The last parenthesized branch keeps a locking clause of its own, like the first (see above).
+  second.parenLockOk = true
+  for (const entry of innerRaw) second.addColumnEntry(entry)
   const secondResult = second.parseSelect(false, true)
   if (secondResult === NO_MATCH || !('columnList' in secondResult)) return { decline: second.decline ?? stream.failed }
   // Subqueries, derived tables, JSON_TABLE and ODBC groups in a branch are not modeled in a union.
@@ -2087,15 +3341,15 @@ export function parseParenUnion(input: string): ParenUnionParse | SelectDecline 
     if (branch.subqueryTables.length > 0 || branch.sawSubquery) return { decline: { reason: 'union-subquery', pos: null, token: null } }
     if (branch.sawJsonTable) return { decline: { reason: 'union-json-table', pos: null, token: null } }
   }
-  for (const from of [firstResult.from, secondResult.from]) {
-    if (from !== null && from.some((item) => isDerived(item))) return { decline: { reason: 'union-derived', pos: null, token: null } }
-    if (from !== null && from.some((item) => isGroup(item) && item.odbc_outer_join === true)) {
+  for (const from of [innerFroms, secondResult.from ?? []]) {
+    if (from.some((item) => isDerived(item))) return { decline: { reason: 'union-derived', pos: null, token: null } }
+    if (from.some((item) => isGroup(item) && item.odbc_outer_join === true)) {
       return { decline: { reason: 'union-odbc', pos: null, token: null } }
     }
   }
   // An alias or a qualified column in the union needs Peggy's alias rewrite, which this path does
   // not model. Any qualifier in either branch or in the outer clauses declines.
-  const chainFrom = [...(firstResult.from ?? []), ...(secondResult.from ?? [])]
+  const chainFrom = [...innerFroms, ...(secondResult.from ?? [])]
   const hasAlias = chainFrom.some((item) => !isGroup(item) && !isDerived(item) && !isDual(item) && item.as !== null)
   if (hasAlias) return { decline: { reason: 'union-alias', pos: null, token: null } }
   // The outer ORDER BY and LIMIT are read after the second branch's `)`, on a parser that starts
@@ -2108,6 +3362,21 @@ export function parseParenUnion(input: string): ParenUnionParse | SelectDecline 
   if (orderby === NO_MATCH) return { decline: tail.decline ?? stream.failed }
   const limit = parseLimitClause(tail)
   if (limit === NO_MATCH) return { decline: tail.decline ?? stream.failed }
+  // The statement-level locking clause (set_op_stmt's tail `locking_read?`) goes on the top node
+  // as `_locking_read`, exactly as written. A malformed clause restores the tail position so the
+  // old trailing-token decline at the clause start applies, as before this route read locks.
+  let lock: string | null = null
+  if (isWord(tail.current(), 'FOR') || isWord(tail.current(), 'LOCK')) {
+    const lockStart = tail.index
+    const savedDecline = tail.decline
+    const read = parseLockingRead(tail)
+    if (read === NO_MATCH) {
+      tail.index = lockStart
+      tail.decline = savedDecline
+    } else {
+      lock = read
+    }
+  }
   if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) return { decline: stream.failed }
   if (!tail.atEnd()) {
     const token = tail.current()
@@ -2117,13 +3386,14 @@ export function parseParenUnion(input: string): ParenUnionParse | SelectDecline 
     return { decline: { reason: 'union-qualifier', pos: null, token: null } }
   }
   const secondAst = { ...selectAst(secondResult), _open_parens: 1, _close_parens: 1 } as unknown as SelectAst
+  const head = parenHeadAst(inner, innerChain)
+  head.link._next = secondAst
+  head.link.set_op = op
   const ast = {
-    ...selectAst(firstResult),
-    parentheses_symbol: true,
-    _next: secondAst,
-    set_op: op,
+    ...head.top,
     ...(orderby !== null ? { _orderby: orderby } : {}),
     ...(limit !== null ? { _limit: limit } : {}),
+    ...(lock !== null ? { _locking_read: lock } : {}),
   } as unknown as SelectAst
   return { tableList: collectTables(chainFrom), columnList: tail.columnList, ast }
 }
@@ -2135,15 +3405,18 @@ export function parseParenUnion(input: string): ParenUnionParse | SelectDecline 
 // `_close_parens`.
 function parseParenBareUnion(
   stream: TokenStream,
-  first: FastSelectParser,
-  firstResult: SelectParse,
+  inner: SelectParse,
+  innerRaw: ColumnListEntry[],
+  innerFroms: FromItem[],
+  innerChain: boolean,
+  firstParser: FastSelectParser | null,
   next: number,
   op: SetOp,
 ): ParenUnionParse | SelectDecline {
   const second = new FastSelectParser(stream)
   second.index = next
-  second.chainFrom = firstResult.from ?? []
-  for (const entry of first.columnList) second.addColumnEntry(entry)
+  second.chainFrom = innerFroms
+  for (const entry of innerRaw) second.addColumnEntry(entry)
   const secondResult = second.parseSelect()
   if (secondResult === NO_MATCH) return { decline: second.decline ?? stream.failed }
   if (!('columnList' in secondResult)) return { decline: { reason: 'paren-union-chain', pos: null, token: null } }
@@ -2152,32 +3425,340 @@ function parseParenBareUnion(
     const token = second.current()
     return { decline: { reason: 'trailing-token', pos: token ? token.pos : null, token: token ? token.text : null } }
   }
-  for (const branch of [first, second]) {
-    if (branch.subqueryTables.length > 0 || branch.sawSubquery) return { decline: { reason: 'union-subquery', pos: null, token: null } }
-    if (branch.sawJsonTable) return { decline: { reason: 'union-json-table', pos: null, token: null } }
+  if (second.sawSubquery || second.subqueryTables.length > 0) return { decline: { reason: 'union-subquery', pos: null, token: null } }
+  if (second.sawJsonTable) return { decline: { reason: 'union-json-table', pos: null, token: null } }
+  if (firstParser !== null && (firstParser.sawSubquery || firstParser.subqueryTables.length > 0 || firstParser.sawJsonTable)) {
+    return { decline: { reason: 'union-subquery', pos: null, token: null } }
   }
-  for (const from of [firstResult.from, secondResult.from]) {
-    if (from !== null && from.some((item) => isDerived(item))) return { decline: { reason: 'union-derived', pos: null, token: null } }
-    if (from !== null && from.some((item) => isGroup(item) && item.odbc_outer_join === true)) {
+  for (const from of [innerFroms, secondResult.from ?? []]) {
+    if (from.some((item) => isDerived(item))) return { decline: { reason: 'union-derived', pos: null, token: null } }
+    if (from.some((item) => isGroup(item) && item.odbc_outer_join === true)) {
       return { decline: { reason: 'union-odbc', pos: null, token: null } }
     }
   }
-  const chainFrom = [...(firstResult.from ?? []), ...(secondResult.from ?? [])]
+  const chainFrom = [...innerFroms, ...(secondResult.from ?? [])]
   const hasAlias = chainFrom.some((item) => !isGroup(item) && !isDerived(item) && !isDual(item) && item.as !== null)
   if (hasAlias) return { decline: { reason: 'union-alias', pos: null, token: null } }
   if (secondResult.columnList.some((entry) => entry.split(QSEP)[1] !== 'null')) {
     return { decline: { reason: 'union-qualifier', pos: null, token: null } }
   }
   const { orderby, limit, ...lastBranch } = secondResult
+  const head = parenHeadAst(inner, innerChain)
+  head.link._next = selectAst({ ...lastBranch, orderby: null, limit: null })
+  head.link.set_op = op
   const ast = {
-    ...selectAst(firstResult),
-    parentheses_symbol: true,
-    _next: selectAst({ ...lastBranch, orderby: null, limit: null }),
-    set_op: op,
+    ...head.top,
     ...(orderby !== null ? { _orderby: orderby } : {}),
     ...(limit !== null ? { _limit: limit } : {}),
   } as unknown as SelectAst
   return { tableList: collectTables(chainFrom), columnList: secondResult.columnList, ast }
+}
+
+// ---------------------------------------------------------------------------
+// Wave 2i: the generalized set-operation chain engine.
+//
+// This models set_op_chain / set_op_operand / set_op_rhs / set_op_stmt in full: an operand is a
+// bare select (select_stmt), a single select wrapped in parentheses, or a nested parenthesized
+// chain, and set_op_stmt's trailing ORDER BY / LIMIT / locking clause moves to the head node as
+// `_orderby` / `_limit` / `_locking_read` (with the head-parenthesized move rule for a bare last
+// operand). It runs only as a FALLBACK after the existing narrower routes decline, so their
+// accepts and decline positions are untouched. Every shape accepted here was dumped from the
+// Peggy build first (step2i-ground.json) and is re-probed against it after every build.
+
+interface ChainOperand {
+  bodies: SelectBody[]
+  parsers: FastSelectParser[] // aligned with bodies
+  ops: SetOp[] // internal operators between the operand's own branches, length bodies.length - 1
+  lastParser: FastSelectParser // parser whose columnList is the operand's final one
+  end: number // token index after the operand
+  froms: FromItem[] // every FROM item of the operand, in order
+}
+
+interface ChainParts {
+  bodies: SelectBody[]
+  parsers: FastSelectParser[] // aligned with bodies
+  ops: SetOp[] // ops[i] joins bodies[i] to bodies[i + 1]
+  lastParser: FastSelectParser
+  end: number
+  froms: FromItem[]
+}
+
+// Per-branch guards of a chain (same checks and reasons as parseUnionChainAt). Applied whenever
+// more than one select node participates (chain members or a group's inner chain), which is the
+// context where Peggy's cumulative list model differs from a branch snapshot.
+function chainBranchGuard(parser: FastSelectParser, body: SelectBody): SelectDecline | null {
+  if (parser.subqueryTables.length > 0 || parser.sawSubquery) {
+    return { decline: { reason: 'union-subquery', pos: null, token: null } }
+  }
+  if (parser.sawJsonTable) {
+    return { decline: { reason: 'union-json-table', pos: null, token: null } }
+  }
+  if (body.from !== null && body.from.some((item) => isDerived(item))) {
+    return { decline: { reason: 'union-derived', pos: null, token: null } }
+  }
+  if (body.from !== null && body.from.some((item) => isGroup(item) && item.odbc_outer_join === true)) {
+    return { decline: { reason: 'union-odbc', pos: null, token: null } }
+  }
+  return null
+}
+
+// One bare select operand at token index i. `closeStop` makes it end at the group's `)`.
+function chainReadBare(
+  stream: TokenStream, i: number, carried: ColumnListEntry[], fromSoFar: FromItem[],
+  aliases: Map<string, string> | null, branchCount: number, closeStop: boolean,
+): { operand: ChainOperand, stoppedAtSetOp: boolean } | SelectDecline {
+  const parser = new FastSelectParser(stream)
+  parser.index = i
+  parser.unionMember = true
+  parser.unionIndex = branchCount
+  parser.chainFrom = [...fromSoFar]
+  parser.parenLockOk = closeStop
+  for (const entry of carried) parser.addColumnEntry(entry)
+  if (aliases !== null) for (const [key, table] of aliases) parser.bodyAliases.set(key, table)
+  const result = parser.parseSelect(false, closeStop)
+  if (result === NO_MATCH) return { decline: parser.decline ?? stream.failed }
+  const stoppedAtSetOp = !isFullParse(result)
+  if (stoppedAtSetOp || branchCount > 0) {
+    const guard = chainBranchGuard(parser, result)
+    if (guard !== null) return guard
+  }
+  return {
+    operand: { bodies: [result], parsers: [parser], ops: [], lastParser: parser, end: parser.index, froms: result.from !== null ? [...result.from] : [] },
+    stoppedAtSetOp,
+  }
+}
+
+// select_stmt at token index i: a bare select ending at `)`, or a `(`-wrapped select_stmt (the
+// grammar's own parenthesis rule, which sets `parentheses_symbol` on the node). Returns the
+// parsed body, its parser, and the index of the token after its text (the caller checks the
+// wrapping `)`).
+function chainReadSelectStmt(
+  stream: TokenStream, i: number, carried: ColumnListEntry[], fromSoFar: FromItem[],
+  aliases: Map<string, string> | null, branchCount: number, depth: number,
+): { body: SelectParse, parser: FastSelectParser, end: number } | null {
+  if (depth >= MAX_GROUP_DEPTH) return null
+  if (isOp(stream.at(i), '(')) {
+    const inner = chainReadSelectStmt(stream, i + 1, carried, fromSoFar, aliases, branchCount, depth + 1)
+    if (inner === null || !isOp(stream.at(inner.end), ')')) return null
+    inner.body.symbolMark = true
+    return { body: inner.body, parser: inner.parser, end: inner.end + 1 }
+  }
+  if (!isWord(stream.at(i), 'SELECT')) return null
+  const parser = new FastSelectParser(stream)
+  parser.index = i
+  parser.unionMember = true
+  parser.unionIndex = branchCount
+  parser.chainFrom = [...fromSoFar]
+  parser.parenLockOk = true
+  for (const entry of carried) parser.addColumnEntry(entry)
+  if (aliases !== null) for (const [key, table] of aliases) parser.bodyAliases.set(key, table)
+  const result = parser.parseSelect(false, true)
+  if (result === NO_MATCH || !isFullParse(result)) return null
+  return { body: result, parser, end: parser.index }
+}
+
+// One operand starting at `(`. `first` picks the grammar order: set_op_operand tries the wrapped
+// chain before the select alternative; set_op_rhs tries the wrapped single select first.
+function chainReadParen(
+  stream: TokenStream, i: number, first: boolean, carried: ColumnListEntry[], fromSoFar: FromItem[],
+  aliases: Map<string, string> | null, branchCount: number, depth: number,
+): ChainOperand | SelectDecline {
+  if (depth >= MAX_GROUP_DEPTH) return { decline: null }
+  const trySingle = (forHead: boolean): ChainOperand | null => {
+    const single = chainReadSelectStmt(stream, i + 1, carried, fromSoFar, aliases, branchCount, depth + 1)
+    if (single === null || !isOp(stream.at(single.end), ')')) return null
+    const body = single.body
+    if (forHead) {
+      body.symbolMark = true
+    } else {
+      body.openMark = (body.openMark ?? 0) + 1
+      body.closeMark = (body.closeMark ?? 0) + 1
+    }
+    return { bodies: [body], parsers: [single.parser], ops: [], lastParser: single.parser, end: single.end + 1, froms: body.from !== null ? [...body.from] : [] }
+  }
+  const tryChain = (): ChainOperand | null => {
+    const parts = chainOperands(stream, i + 1, true, carried, fromSoFar, aliases, branchCount, depth + 1)
+    if ('decline' in parts) return null
+    if (parts.bodies.length < 2 || !isOp(stream.at(parts.end), ')')) return null
+    parts.bodies[0].openMark = (parts.bodies[0].openMark ?? 0) + 1
+    const last = parts.bodies[parts.bodies.length - 1]
+    last.closeMark = (last.closeMark ?? 0) + 1
+    return { bodies: parts.bodies, parsers: parts.parsers, ops: parts.ops, lastParser: parts.lastParser, end: parts.end + 1, froms: parts.froms }
+  }
+  const attempts: Array<() => ChainOperand | null> = first
+    ? [tryChain, () => trySingle(true)]
+    : [() => trySingle(false), tryChain]
+  for (const attempt of attempts) {
+    const out = attempt()
+    if (out !== null) return out
+  }
+  return { decline: null }
+}
+
+// The operand list of one chain level. `closeStop` stops after an operand whose next token is
+// `)` (the group's closer); otherwise a bare last operand runs to the end of the statement.
+function chainOperands(
+  stream: TokenStream, start: number, closeStop: boolean,
+  seedEntries: ColumnListEntry[], seedFroms: FromItem[],
+  aliases: Map<string, string> | null, baseIndex: number, depth: number,
+): ChainParts | SelectDecline {
+  const bodies: SelectBody[] = []
+  const parsers: FastSelectParser[] = []
+  const ops: SetOp[] = []
+  let carried = seedEntries.slice()
+  let fromSoFar = seedFroms.slice()
+  let index = start
+  let lastParser: FastSelectParser | null = null
+  for (;;) {
+    const first = bodies.length === 0
+    const tok = stream.at(index)
+    let operand: ChainOperand
+    if (tok !== undefined && isOp(tok, '(')) {
+      const read = chainReadParen(stream, index, first, carried, fromSoFar, aliases, bodies.length + baseIndex, depth)
+      if ('decline' in read) return read
+      operand = read
+    } else {
+      const read = chainReadBare(stream, index, carried, fromSoFar, aliases, bodies.length + baseIndex, closeStop)
+      if ('decline' in read) return read
+      operand = read.operand
+      if (!read.stoppedAtSetOp && operand.bodies.length === 1) {
+        // A fully parsed bare operand ends the chain.
+        bodies.push(...operand.bodies)
+        parsers.push(...operand.parsers)
+        ops.push(...operand.ops)
+        fromSoFar = [...fromSoFar, ...operand.froms]
+        lastParser = operand.lastParser
+        index = operand.end
+        break
+      }
+    }
+    bodies.push(...operand.bodies)
+    parsers.push(...operand.parsers)
+    ops.push(...operand.ops)
+    carried = operand.lastParser.columnList.slice()
+    fromSoFar = [...fromSoFar, ...operand.froms]
+    lastParser = operand.lastParser
+    index = operand.end
+    const joiner = stream.at(index)
+    if (joiner === undefined || !isSetOpWord(joiner)) break
+    let next = index + 1
+    let op: SetOp = setOpFromWord(joiner)
+    if (isWord(stream.at(next), 'ALL') || isWord(stream.at(next), 'DISTINCT')) {
+      if (op !== 'union') return { decline: { reason: 'set-op-quantifier', pos: null, token: null } }
+      op = isWord(stream.at(next), 'ALL') ? 'union all' : 'union distinct'
+      next += 1
+    }
+    ops.push(op)
+    index = next
+  }
+  if (lastParser === null) return { decline: null }
+  return { bodies, parsers, ops, lastParser, end: index, froms: fromSoFar }
+}
+
+export interface SetChainParse {
+  tableList: string[]
+  columnList: ColumnListEntry[]
+  ast: SelectAst
+  // The head body with the branch links (the SelectParse parseUnionChainAt would return).
+  body: SelectParse
+  // Per-branch parsers (aligned with the linked branches), for the caller's own guards.
+  parsers: FastSelectParser[]
+  // Token index where the statement (or, with expectClose, the group) stopped.
+  end: number
+}
+
+// The full engine entry. `expectClose` models a CTE body: the chain stops at its `)` after the
+// tail clauses, and `end` is the index of that `)`. `seedEntries` / `seedFroms` carry a WITH
+// clause's CTE-list column entries and tables into the chain, like parseUnionChainAt's seed.
+export interface SetChainOpts {
+  expectClose?: boolean
+  aliases?: Map<string, string> | null
+  seedEntries?: ColumnListEntry[]
+  seedFroms?: FromItem[]
+}
+
+export function parseSetOpChain(input: string, opts: SetChainOpts = {}): SetChainParse | SelectDecline {
+  const stream = new TokenStream(input)
+  return parseSetOpChainAt(stream, 0, opts)
+}
+
+export function parseSetOpChainAt(stream: TokenStream, start: number, opts: SetChainOpts = {}): SetChainParse | SelectDecline {
+  const parts = chainOperands(stream, start, opts.expectClose === true, opts.seedEntries ?? [], opts.seedFroms ?? [], opts.aliases ?? null, 0, 0)
+  if ('decline' in parts) return parts
+  if (parts.bodies.length === 0) return { decline: null }
+  // A chain of more than one select node must keep the branch guards (subqueries, derived tables,
+  // JSON_TABLE and ODBC groups in a branch are not modeled against the cumulative lists).
+  if (parts.bodies.length > 1) {
+    for (let i = 0; i < parts.bodies.length; i += 1) {
+      const guard = chainBranchGuard(parts.parsers[i], parts.bodies[i])
+      if (guard !== null) return guard
+    }
+  }
+  // Link the operands into one branch chain.
+  for (let i = parts.bodies.length - 2; i >= 0; i -= 1) {
+    parts.bodies[i].next = { op: parts.ops[i], body: parts.bodies[i + 1] }
+  }
+  const head = parts.bodies[0]
+  const last = parts.bodies[parts.bodies.length - 1]
+  if (last.pendingTail !== undefined) {
+    if (head.pendingTail === undefined) head.pendingTail = last.pendingTail
+    delete last.pendingTail
+  }
+  // set_op_stmt tail: ORDER BY, LIMIT, locking, read on a parser seeded with the final lists.
+  const tail = new FastSelectParser(stream)
+  tail.index = parts.end
+  for (const entry of parts.lastParser.columnList) tail.addColumnEntry(entry)
+  const orderby = parseOrderByClause(tail)
+  if (orderby === NO_MATCH) return { decline: tail.decline ?? stream.failed }
+  const limit = parseLimitClause(tail)
+  if (limit === NO_MATCH) return { decline: tail.decline ?? stream.failed }
+  let lock: string | null = null
+  if (isWord(tail.current(), 'FOR') || isWord(tail.current(), 'LOCK')) {
+    const read = parseLockingRead(tail)
+    if (read === NO_MATCH) return { decline: tail.decline ?? stream.failed }
+    lock = read
+  }
+  // set_op_stmt's move rule: a head that is a parenthesized single select takes the bare last
+  // operand's own ORDER BY / LIMIT (the last node keeps neither).
+  let finalOrderby = orderby
+  let finalLimit = limit
+  if (head.symbolMark && last !== head && !last.symbolMark && last.closeMark === undefined) {
+    finalOrderby = last.orderby ?? orderby
+    finalLimit = last.limit ?? limit
+    last.orderby = null
+    last.limit = null
+  }
+  const hasTail = finalOrderby !== null || finalLimit !== null || lock !== null
+  const chainFrom = parts.froms
+  const hasAlias = chainFrom.some((item) => !isGroup(item) && !isDerived(item) && !isDual(item) && item.as !== null)
+  const allEntries = tail.columnList
+  const hasQualifier = allEntries.some((entry) => entry.split(QSEP)[1] !== 'null')
+  if (hasAlias && hasQualifier) return { decline: { reason: 'union-alias-qualifier', pos: null, token: null } }
+  if (hasTail && hasAlias) return { decline: { reason: 'union-alias', pos: null, token: null } }
+  if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) return { decline: stream.failed }
+  if (opts.expectClose === true) {
+    if (!isOp(stream.at(tail.index), ')')) return { decline: { reason: 'chain-close', pos: null, token: null } }
+  } else if (!tail.atEnd()) {
+    const token = tail.current()
+    return { decline: { reason: 'trailing-token', pos: token ? token.pos : null, token: token ? token.text : null } }
+  }
+  if (!isFullParse(last)) return { decline: null }
+  const tableList = [...last.tableList]
+  const baseAst = selectAst(head)
+  const ast = {
+    ...baseAst,
+    ...(finalOrderby !== null ? { _orderby: finalOrderby } : {}),
+    ...(finalLimit !== null ? { _limit: finalLimit } : {}),
+    ...(lock !== null ? { _locking_read: lock } : {}),
+  } as unknown as SelectAst
+  return {
+    tableList,
+    columnList: allEntries,
+    ast,
+    body: { ...head, columnList: allEntries, tableList },
+    parsers: parts.parsers,
+    end: tail.index,
+  }
 }
 
 // True when the first non-space character is `(`. Used to route a parenthesized union.

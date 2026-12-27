@@ -69,11 +69,14 @@ export interface DoubleQuoteStringNode {
 }
 
 // A user or system variable: `@name` or `@@name`, with the dotted members. Peggy's var node.
+// `quoted` follows Peggy's var_decl alternatives: absent for an ident or leading-dot name, null
+// for a digit-initial name, and the quote character for a quoted name.
 export interface VarNode {
   type: 'var'
   name: string
   members: string[]
-  prefix: '@' | '@@'
+  quoted?: '`' | "'" | '"' | null
+  prefix: '@' | '@@' | null
   parentheses?: boolean
 }
 
@@ -234,9 +237,20 @@ export interface SelectBody {
   into?: SelectInto
   // Leading query options (SQL_NO_CACHE, HIGH_PRIORITY, ...) in source order. Absent or empty means none.
   options?: SelectOptionWord[]
+  // The statement-level COLLATE clause (after ORDER BY, before LIMIT). Absent means none.
+  collate?: CollateNode | null
   // The `/*+ ... */` items after this block's SELECT. Absent when there are none.
   optimizer_hints?: OptimizerHintItem[]
   next?: SelectLink
+  // set_op_chain's parenthesis marks on a chain node (wave 2i engine). `symbolMark` is
+  // select_stmt's own parentheses (a boolean), `openMark` and `closeMark` are the accumulating
+  // `_open_parens` / `_close_parens` counters of the parenthesized operand forms.
+  symbolMark?: boolean
+  openMark?: number
+  closeMark?: number
+  // set_op_stmt's tail clauses read after a statement-level COLLATE (wave 2i). They are emitted
+  // as `_orderby` / `_limit` / `_locking_read` on the query expression's head node.
+  pendingTail?: { orderby: OrderByItem[]; limit: LimitNode | null; lock: string | null }
 }
 
 // SELECT ... INTO @var [, @var] or SELECT ... INTO OUTFILE | DUMPFILE 'path'. `position` is where the
@@ -250,16 +264,17 @@ export interface SelectIntoVars {
   position: 'column' | 'from' | 'end'
 }
 
-// The file form. The path is one quoted literal, as Peggy keeps it under `expr`.
+// The file form. The path is one quoted literal, as Peggy keeps it under `expr`, or a plain
+// `ident` (bare or quoted name), which the grammar returns as its text string.
 export interface SelectIntoFile {
   keyword: 'OUTFILE' | 'DUMPFILE'
   type: 'into'
-  expr: StringNode | DoubleQuoteStringNode
+  expr: StringNode | DoubleQuoteStringNode | string
   position: 'column' | 'from' | 'end'
 }
 
 // The set operator that joins a branch to the next one. The spelling is Peggy's set_op value.
-export type SetOp = 'union' | 'union all' | 'union distinct' | 'intersect' | 'except'
+export type SetOp = 'union' | 'union all' | 'union distinct' | 'minus' | 'intersect' | 'except'
 
 export interface SelectLink {
   op: SetOp
@@ -277,7 +292,9 @@ export interface SelectParse extends SelectBody {
 // name object, `stmt.ast` is the CTE's select, and `columns` is the column list or null.
 export interface CteNode {
   name: { type: 'default', value: string }
-  stmt: { ast: SelectAst }
+  // The body is a select chain (set_op_stmt's `{ ast }` wrapper) or a `VALUES ROW(...)` list, the
+  // bare value_clause node. The grammar's cte_definition allows both.
+  stmt: { ast: SelectAst } | ValuesSource
   columns: ColumnRefNode[] | null
   // Set only on the first CTE of a WITH RECURSIVE clause. Peggy adds it after columns.
   recursive?: true
@@ -300,7 +317,7 @@ export interface SelectAst {
   limit: LimitNode | null
   locking_read: string | null
   window: WindowClause | null
-  collate: null
+  collate: CollateNode | null
   // Set only when the block has optimizer hints. Peggy adds it after collate.
   optimizer_hints?: OptimizerHintItem[]
   // Set only on a select inside CREATE TABLE t (SELECT ...). Peggy adds it as the last key.
@@ -309,7 +326,14 @@ export interface SelectAst {
   // `set_op` joins this branch to it.
   _next?: SelectAst
   set_op?: SetOp
+  // Parenthesized set-operation group counters and the whole-union tail clauses of set_op_stmt.
+  _open_parens?: number
+  _close_parens?: number
+  _orderby?: OrderByItem[]
+  _limit?: LimitNode
+  _locking_read?: string
 }
+
 
 // A FROM list that is one parenthesized join group, with its trailing joins. The ODBC `{ OJ }` group
 // keeps the list form, as before. Peggy's `from` is the group object itself.
@@ -336,13 +360,25 @@ export function selectAst(parsed: SelectBody & { with?: CteNode[] }): SelectAst 
     limit        : parsed.limit,
     locking_read : parsed.locking_read ?? null,
     window       : parsed.window ?? null,
-    collate      : null,
+    collate      : parsed.collate ?? null,
   }
   // Added only when the block has hints. The key is absent otherwise.
   if (parsed.optimizer_hints !== undefined) ast.optimizer_hints = parsed.optimizer_hints
+  // select_stmt's own parentheses wrap the node before set_op_chain links it (key order matters
+  // to the JSON-comparing specs).
+  if (parsed.symbolMark) ast.parentheses_symbol = true
   if (parsed.next) {
     ast._next = selectAst(parsed.next.body)
     ast.set_op = parsed.next.op
+  }
+  // The group counters are written by set_op_operand / set_op_rhs after the chain has linked the
+  // node (wave 2i engine).
+  if (parsed.openMark !== undefined) ast._open_parens = parsed.openMark
+  if (parsed.closeMark !== undefined) ast._close_parens = parsed.closeMark
+  if (parsed.pendingTail !== undefined) {
+    ast._orderby = parsed.pendingTail.orderby
+    if (parsed.pendingTail.limit !== null) ast._limit = parsed.pendingTail.limit
+    if (parsed.pendingTail.lock !== null) ast._locking_read = parsed.pendingTail.lock
   }
   return ast
 }
@@ -350,12 +386,27 @@ export function selectAst(parsed: SelectBody & { with?: CteNode[] }): SelectAst 
 // Derived table `(SELECT ...) alias`. It is the sole FROM item, or a JOIN operand with `join`
 // and `on` set as for a base table. Peggy gives the inner select's AST and parentheses true, with
 // the alias in `as`. The inner select's table names are not on the node. select.ts keeps them.
+// The alias is optional in the grammar: `FROM (SELECT ...)` gives `as: null`. A `expr` of the
+// VALUES shape is the `( VALUES ROW(...), ... )` FROM source. A folded `((SELECT ...))` keeps the
+// extra parentheses on the inner statement instead: `parentheses_symbol` on a single select, or
+// `_open_parens` and `_close_parens` on the head and last node of a chain.
+// Peggy's `value_clause` node: `{ type: 'values', values: [row, ...] }`, each row an `expr_list`
+// with the lowercased `ROW` prefix (null when the row was written without it). The unparenthesized
+// table_base form nests this node inside another `values` node with a fixed `prefix: 'row'`, and
+// the CTE body keeps it bare.
+export interface ValuesSource {
+  type: 'values'
+  values: Array<{ type: 'expr_list', value: Expr[], prefix: string | null }>
+}
+
 export interface DerivedNode {
   expr: {
     ast: SelectAst
     parentheses: true
-  }
-  as: string
+  } | (ValuesSource & {
+    parentheses: true
+  })
+  as: string | null
   // Column alias list, `AS alias (c1, ..., cn)`. Set only on a sole derived FROM item that has one.
   column_aliases?: string[]
   // Set on a LATERAL derived table. Peggy keeps it after the alias and before the join keys.
@@ -370,13 +421,16 @@ export interface DerivedNode {
 // or a nested group. The plain tables have no aliases, and the group has no derived tables. A
 // nested group that opens the list has no `join` key, as the first table of a group has none.
 export interface GroupNode {
-  expr: Array<FromNode | GroupNode>
+  // The DML table_ref_list groups (multi-table DELETE FROM/USING) can hold a derived item inside,
+  // so the members widen to the full FROM item; SELECT groups keep plain tables and nested groups.
+  expr: FromItem[]
   // Set on an ODBC `{ OJ ... }` group in place of `parentheses` and `joins`. It is the only key
-  // that tells the two apart, and it follows `expr` in the baseline AST.
-  parentheses?: { length: 1 }
+  // that tells the two apart, and it follows `expr` in the baseline AST. A DML group keeps the
+  // matched parenthesis count of the grammar's `LPAREN+ … RPAREN+` branch here.
+  parentheses?: { length: number }
   odbc_outer_join?: true
-  // Trailing plain-table joins of a leading group, `(a JOIN b ...) JOIN c ...`. Empty when none follow.
-  joins?: FromNode[]
+  // Trailing joins of a leading group, `(a JOIN b ...) JOIN c ...`. Empty when none follow.
+  joins?: FromItem[]
   join?: JoinKeyword
   on?: Expr | null
   using?: UsingColumn[]
@@ -442,9 +496,10 @@ export function isJsonTable(item: FromItem): item is JsonTableNode {
   return 'expr' in item && !Array.isArray(item.expr) && 'type' in item.expr && item.expr.type === 'json_table'
 }
 
-// A derived table has an object `expr` with no `type`. A join group has an array `expr`.
+// A derived table has an object `expr` with no `type`, or the `values` source node. A join group
+// has an array `expr`.
 export function isDerived(item: FromItem): item is DerivedNode {
-  return 'expr' in item && !Array.isArray(item.expr) && !('type' in item.expr)
+  return 'expr' in item && !Array.isArray(item.expr) && (!('type' in item.expr) || item.expr.type === 'values')
 }
 
 export function isGroup(item: FromItem): item is GroupNode {
@@ -461,6 +516,9 @@ export interface FromNode {
   // Partition names from `PARTITION (p0, ...)`, set only when the clause is present. Peggy keeps
   // them as bare names, without backticks.
   partition?: string[]
+  // Set on a parenthesized single table `( name )`, the table_base paren branch the multi-table
+  // DELETE lists read. It follows the other keys, as Peggy's object literal sets it.
+  parentheses?: true
   index_hints?: IndexHint[]
   join?: JoinKeyword
   on?: Expr | null
@@ -497,4 +555,23 @@ export function binaryNode(operator: string, left: Expr, right: Expr): BinaryNod
 
 export function unaryNode(operator: string, expr: Expr): UnaryNode {
   return { type: 'unary_expr', operator, expr }
+}
+
+// A var node with Peggy's per-form `quoted` key: absent for an ident or leading-dot name, null for
+// a digit-initial name, and the quote character for `@'x'`, `@"x"` and `` @`x` ``. Mirrors which
+// var_decl alternatives include the key in pegjs/mysql.pegjs.
+export function varNode(prefix: '@' | '@@' | null, name: string, members: string[], varForm: 'name' | 'numeric' | 'quoted', quote: string): VarNode {
+  const node: Record<string, unknown> = { type: 'var', name, members }
+  if (varForm === 'numeric') node.quoted = null
+  if (varForm === 'quoted') node.quoted = quote
+  node.prefix = prefix
+  return node as unknown as VarNode
+}
+
+// Peggy's assign node: `{ type, left, symbol, right }`, with `parentheses: true` for the
+// parenthesized primary form.
+export function assignNode(left: VarNode, symbol: string, right: Expr, parentheses = false): Expr {
+  const node: Record<string, unknown> = { type: 'assign', left, symbol, right }
+  if (parentheses) node.parentheses = true
+  return node as unknown as Expr
 }

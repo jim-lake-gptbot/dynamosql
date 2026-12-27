@@ -210,21 +210,35 @@ test('fast-supported EXPLAIN write forms stay on the fast path with MYSQL_FAST_O
   assert.match(out, /fast-ok/)
 })
 
-// A UNION child is declined by the fast path (the fast EXPLAIN reader does not handle it), so
-// the trap run must fail. The Peggy build then parses it.
-test('EXPLAIN of a UNION declines the fast path and Peggy parses it', () => {
+// Wave 2i converted the EXPLAIN-of-UNION child (the grammar's explain_child includes set_op_stmt;
+// the old decline rested on a comment claiming the opposite). The child now stays on the fast
+// path: under the trap it must parse, and the deep-equal test below covers the result.
+const EXPLAIN_CHAIN_2I = [
+  'EXPLAIN SELECT 1 UNION ALL SELECT 2',
+  'EXPLAIN SELECT a FROM t UNION SELECT b FROM u ORDER BY a LIMIT 1',
+  'EXPLAIN (SELECT a FROM t) UNION (SELECT b FROM u)',
+  'EXPLAIN SELECT a FROM t UNION (SELECT b FROM u)',
+  'EXPLAIN SELECT a FROM t MINUS SELECT b FROM u',
+  'EXPLAIN WITH c AS (SELECT 1) SELECT * FROM c',
+]
+
+test('EXPLAIN of chain children stays on the fast path (wave 2i)', () => {
   const script = `
     const { Parser } = require(process.env.FAST_BUILD);
-    new Parser().astify('EXPLAIN SELECT 1 UNION ALL SELECT 2', { database: 'MySQL' });
+    for (const sql of ${JSON.stringify(EXPLAIN_CHAIN_2I)}) new Parser().astify(sql, { database: 'MySQL' });
     console.log('fast-ok');
   `
-  assert.throws(() => execFileSync(process.execPath, ['-e', script], {
+  const out = execFileSync(process.execPath, ['-e', script], {
     env: { ...process.env, MYSQL_FAST_ONLY_TRAP: '1', FAST_BUILD: new URL('../../../build/mysql.js', import.meta.url).pathname },
     encoding: 'utf8',
     timeout: 120000,
-    stdio: 'pipe',
-  }))
-  assert.strictEqual(new Parser().astify('EXPLAIN SELECT 1 UNION ALL SELECT 2', opts) !== null, true)
+  })
+  assert.match(out, /fast-ok/)
+  const peggy = new PeggyParser()
+  const fast = new Parser()
+  for (const sql of EXPLAIN_CHAIN_2I) {
+    assert.deepStrictEqual(fast.parse(sql, opts), peggy.parse(sql, opts), sql)
+  }
 })
 
 // Fast AST must deep-equal Peggy's, for every accepted input of this spec.

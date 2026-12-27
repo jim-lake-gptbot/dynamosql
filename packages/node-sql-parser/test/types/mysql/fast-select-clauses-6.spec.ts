@@ -33,8 +33,15 @@ const SET_OP_FORMS = [
 const SET_OP_DECLINED = [
   'SELECT id FROM users INTERSECT ALL SELECT id FROM customers',
   'SELECT id FROM users EXCEPT DISTINCT SELECT id FROM customers',
+];
+
+// Wave 2i converted these parenthesized set-op operand shapes (they were 2g1-era declines).
+const SET_OP_2I = [
   '(SELECT id FROM a) INTERSECT (SELECT id FROM b)',
   'SELECT id FROM a EXCEPT (SELECT id FROM b)',
+  'SELECT id FROM a UNION (SELECT id FROM b)',
+  'SELECT id FROM users MINUS SELECT id FROM customers',
+  '(SELECT id FROM a) MINUS (SELECT id FROM b)',
 ];
 
 test('set-op forms the fast build declines are routed to Peggy', () => {
@@ -42,6 +49,13 @@ test('set-op forms the fast build declines are routed to Peggy', () => {
   if (process.env.NODE_SQL_PARSER_BUILD) return;
   const trapped = runChild(FAST_BUILD, SET_OP_DECLINED, true);
   for (const result of trapped) assert.strictEqual(result.error, 'FastOnlyTrap');
+});
+
+test('parenthesized and MINUS set-op operands are modeled (wave 2i)', () => {
+  const fast = runChild(FAST_BUILD, SET_OP_2I, true);
+  const peggy = runChild(PEGGY_BUILD, SET_OP_2I, false);
+  assert.deepStrictEqual(fast, peggy);
+  for (const result of fast) assert.ok(result.error === undefined);
 });
 
 // Rejected by MySQL 8.4 as well as by Peggy. Both builds must fail on each one.
@@ -102,11 +116,16 @@ const INTO_FORMS = [
   'SELECT id, name INTO @a, @b FROM users',
   'SELECT id FROM users WHERE id = 1 INTO @v',
   'SELECT id FROM users LIMIT 1 INTO @v',
+  "SELECT id FROM users INTO OUTFILE 'C:\\\\tmp\\\\x.txt'",
+  "SELECT a INTO OUTFILE dump FROM users",
+  "SELECT a FROM users INTO OUTFILE '/tmp/line\\nbreak'",
 ];
 
 // INTO forms the fast build declines. Peggy parses them, so the trap is the route.
 const INTO_DECLINED = [
   "SELECT id FROM users INTO OUTFILE '/tmp/a' FIELDS TERMINATED BY ','",
+  // `INTO x` (no OUTFILE/DUMPFILE): the grammar's into_clause allows it (keyword null) but the
+  // fast reader declines; Peggy parses it (documented fallback).
   'SELECT id FROM users INTO x',
 ];
 

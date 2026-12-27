@@ -6,7 +6,8 @@
 
 export interface With {
   name: { type: 'default'; value: string };
-  stmt: NestedQueryAst;
+  /** A `WITH c AS (VALUES ROW(1))` body stores the bare value_clause node instead of `{ ast }`. */
+  stmt: NestedQueryAst | Values;
   columns: ColumnRef[] | null;
   /** Set only on the first entry of a WITH RECURSIVE clause. Absent otherwise. */
   recursive?: true;
@@ -98,7 +99,11 @@ export interface Join extends Omit<BaseFrom, "join"> {
 }
 export interface Values {
   type: "values";
-  values: ExprList[];
+  /**
+   * Row lists are ExprList[]. The unparenthesized `FROM VALUES ROW(1)` table source nests the
+   * whole `value_clause` node here instead (the table_base action wraps it with `prefix: 'row'`).
+   */
+  values: ExprList[] | Values;
   prefix?: string;
   /** Set when the VALUES form is wrapped in parentheses, as in `FROM (VALUES ROW(1)) AS v`. */
   parentheses?: true;
@@ -305,6 +310,8 @@ export interface SetList {
   column: string;
   value: ExpressionValue | ExtractFunc;
   table: string | null;
+  /** The database part of a `db.tbl.col` SET target. Present only for that form. */
+  db?: string | null;
   loc?: LocationRange;
 }
 export interface InsertReplaceValue {
@@ -662,9 +669,11 @@ export interface Select {
   optimizer_hints?: OptimizerHint[];
   columns: Column[];
   into: {
-    keyword?: string;
+    /** `INTO @var` writes "var"; OUTFILE/DUMPFILE writes the keyword as typed; bare `INTO x` has null. */
+    keyword?: string | null;
     type?: string;
-    expr?: Var[] | StringValue;
+    /** OUTFILE/DUMPFILE with a bare/quoted ident path is the ident's text string (`INTO OUTFILE f`). */
+    expr?: Var[] | StringValue | string;
     position: 'column' | 'from' | 'end' | null;
   };
   from: From[] | TableExpr | LeftmostJoinGroup | null;
@@ -2315,34 +2324,44 @@ export interface Grant {
   loc?: LocationRange;
 }
 
+/** A name or string read by the grammar's `ident_without_kw_type`: a bare name, a single- or
+ * double-quoted string, or a backtick-quoted name. The value is source text; quoted values keep
+ * backslashes as typed and are never decoded or filesystem-resolved. */
+export type BareOrQuotedName = DefaultValue | StringValue | QuotedName;
+
 export interface LoadData {
   type: "load_data";
+  /** The mode keyword `LOW_PRIORITY` or `CONCURRENT`, as typed. */
   mode?: string | null;
-  local?: 'local' | null;
-  file: StringValue;
-  replace_ignore?: 'replace' | 'ignore' | null;
+  /** The `LOCAL` keyword, as typed. */
+  local?: string | null;
+  file: BareOrQuotedName;
+  /** `insert` or `replace`, lowercased. The grammar takes no IGNORE here (it rejects it). */
+  replace_ignore?: "insert" | "replace" | null;
   table: { db: string | null; table: string };
   partition?: string[] | null;
-  character_set?: [string, string[], DefaultValue] | null;
+  character_set?: [string, string[], BareOrQuotedName] | null;
   fields?: LoadDataField | null;
   lines?: LoadDataLine | null;
-  ignore?: { count: NumberValue; suffix: string } | null;
+  ignore?: { count: NumberValue | { type: "bigint"; value: string }; suffix: string } | null;
   column?: Array<{ expr: ExpressionValue | Star | ExprList; as: string | null }> | null;
   set?: SetList[] | null;
   loc?: LocationRange;
 }
 
 export type LoadDataField = {
-  keyword: 'FIELDS';
-  terminated: StringValue & { prefix: string } | null;
-  enclosed: StringValue & { prefix: string } | null;
-  escaped: StringValue & { prefix: string } | null;
+  /** `FIELDS` or `COLUMNS`, as typed. */
+  keyword: string;
+  terminated: BareOrQuotedName & { prefix: string } | null;
+  enclosed: BareOrQuotedName & { prefix: string } | null;
+  escaped: BareOrQuotedName & { prefix: string } | null;
 };
 
 export type LoadDataLine = {
-  keyword: 'LINES';
-  starting?: StringValue & { prefix: string };
-  terminated: StringValue & { prefix: string } | null;
+  /** `LINES`, as typed. */
+  keyword: string;
+  starting?: BareOrQuotedName & { prefix: string };
+  terminated?: BareOrQuotedName & { prefix: string };
 };
 
 export interface Truncate {

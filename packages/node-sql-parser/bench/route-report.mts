@@ -1,7 +1,11 @@
 // Untimed route report over every manifest occurrence.
 //
-// Usage: npm run bench:routes -- [--build build/mysql.mjs] [--out <dir>]
+// Usage: npm run bench:routes -- [--build build/mysql.mjs] [--out <dir>] [--corpus <dir>]
 //        (default --out is bench-results/route; copy the outputs before the next run)
+//
+// The expected call count is derived, not hardcoded: the regenerated manifest must match
+// bench/manifest.identity.json on identitySha256 AND totals.inputCalls, or the run stops.
+// --corpus <dir> selects the corpus tree (default: the working-tree corpus, ../../apps/dynamosql/test).
 //
 // The report does not read src/. It copies the built bundle, applies small text patches to the
 // copy, and calls the public Parser.astify entry for every occurrence.
@@ -36,7 +40,6 @@ import { familyOf } from './corpus.mjs'
 
 const BENCH_DIR = path.dirname(fileURLToPath(import.meta.url))
 const PKG_DIR = path.resolve(BENCH_DIR, '..')
-const EXPECTED_CALLS = 25610
 const MIN_KIND_ROUTE_CALLS = 100
 const GROUP_ORDER = ['ast-only', 'full', 'peggy', 'exception', 'restarts'] as const
 
@@ -131,10 +134,24 @@ async function main(): Promise<void> {
   const buildText = readFileSync(BUILD, 'utf8')
   const buildSha = sha256(buildText)
 
+  const corpusArg = argValue(args, '--corpus')
+  const corpusDir = corpusArg ? path.resolve(corpusArg) : undefined
   const frozen = readFrozenIdentity()
-  const manifest = buildCorpusManifest()
-  if (manifest.identitySha256 !== frozen.identitySha256) throw new Error('manifest drift')
-  if (manifest.inputs.length !== EXPECTED_CALLS) throw new Error(`expected ${EXPECTED_CALLS} calls, got ${manifest.inputs.length}`)
+  const manifest = buildCorpusManifest(corpusDir)
+  if (manifest.identitySha256 !== frozen.identitySha256) {
+    throw new Error(`manifest drift: regenerated ${manifest.identitySha256} from ${corpusDir ?? 'working-tree corpus'}, frozen ${frozen.identitySha256}; use --corpus <dir> matching the frozen manifest or rerun node bench/manifest.mjs freeze`)
+  }
+  // Expected call count is derived from the verified manifest, not hardcoded: the regenerated
+  // input count must agree with bench/manifest.identity.json totals.inputCalls for the same
+  // identitySha256 (checked above). Any disagreement stops the run.
+  const pinnedCalls = (frozen.totals as { inputCalls?: unknown } | undefined)?.inputCalls
+  if (typeof pinnedCalls !== 'number' || !Number.isInteger(pinnedCalls) || pinnedCalls <= 0) {
+    throw new Error(`bench/manifest.identity.json has no usable totals.inputCalls (got ${JSON.stringify(pinnedCalls)}); rerun node bench/manifest.mjs freeze after verifying the corpus`)
+  }
+  if (manifest.inputs.length !== pinnedCalls) {
+    throw new Error(`manifest regenerated ${manifest.inputs.length} calls but bench/manifest.identity.json pins ${pinnedCalls} for identity ${frozen.identitySha256}`)
+  }
+  const EXPECTED_CALLS = manifest.inputs.length
 
   mkdirSync(OUT, { recursive: true })
   const instrumentedPath = path.join(OUT, 'instrumented.mjs')

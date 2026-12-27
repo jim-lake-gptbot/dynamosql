@@ -57,11 +57,16 @@ export interface DoubleQuoteToken {
 
 // User variable `@name` or system variable `@@name`, with the dotted members Peggy keeps.
 // The name and members are the typed text, and no whitespace is allowed inside the token.
+// `varForm` selects Peggy's `quoted` key for the node: absent for 'name' (an ident name or a
+// leading-dot name), null for 'numeric' (a digit-initial name), and the delimiter for 'quoted'
+// (`@`x``, `@'x'` or `@"x"`, where `name` is the raw text between the delimiters).
 export interface VariableToken {
   kind: 'var'
   prefix: '@' | '@@'
   name: string
   members: string[]
+  varForm: 'name' | 'numeric' | 'quoted'
+  quote: string
   text: string
   pos: number
   end: number
@@ -109,20 +114,29 @@ function lexFail(reason: string, pos: number, token: string): typeof LEX_FAIL {
   return LEX_FAIL
 }
 
-function isDigit(code: number): boolean {
+// Exported for the direct VALUES cursor in insert.ts, which scans cell text from a raw offset.
+// It must use the same character sets as lexToken, and these are the same predicates the lexer
+// itself applies.
+export function isDigit(code: number): boolean {
   return code >= 48 && code <= 57
 }
 
-function isIdentStart(code: number): boolean {
+export function isIdentStart(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95
 }
 
-function isIdentPart(code: number): boolean {
+export function isIdentPart(code: number): boolean {
   return isIdentStart(code) || isDigit(code) || code === 36
 }
 
-function isSpace(code: number): boolean {
+export function isSpace(code: number): boolean {
   return code === 32 || code === 9 || code === 10 || code === 13
+}
+
+// Raw-offset whitespace skip used by the direct cursor. Same four codes lexToken skips.
+export function skipSpace(input: string, pos: number): number {
+  while (pos < input.length && isSpace(input.charCodeAt(pos))) pos += 1
+  return pos
 }
 
 // `--` starts a comment only when the next character is whitespace, a control character or the
@@ -132,6 +146,50 @@ function isDashComment(input: string, pos: number): boolean {
   if (pos + 2 >= input.length) return true
   const after = input.charCodeAt(pos + 2)
   return after <= 32 || after === 127
+}
+
+// End of a line comment body started at or before `from`: the first line feed or carriage return,
+// or the end of input, matching the Peggy rule `(!EOL char)*` where EOL is `[\n\r]+`.
+function skipToLineEnd(input: string, from: number, len: number): number {
+  let pos = from
+  while (pos < len) {
+    const code = input.charCodeAt(pos)
+    if (code === 10 || code === 13) break
+    pos += 1
+  }
+  return pos
+}
+
+// Scratch for skipSpaceComments' decline position, so the hot lexToken path allocates nothing.
+// Single-threaded use only: the caller reads the value immediately after a -1 return.
+const DECLINE_POS = { pos: 0 }
+
+// Raw-offset whitespace-and-comment skip. It mirrors the Peggy `__` rule: whitespace, `--` line
+// comments (only where isDashComment holds), `#` line comments and block comments. A block comment
+// ends at the first `*/`, exactly like the grammar's `block_comment`, including `/*+ ... */`: a
+// hint is consumed by TokenStream.readHints at its verb slot before the lexer reaches it, and any
+// other hint comment is an ordinary comment the grammar keeps nowhere. A version comment `/*!` and
+// an unterminated block comment stop the skip and return -1, so the caller reports the same
+// `comment` decline the current build reports at the same position. The return is the position of
+// the first significant character, or -1 for a decline; `declinePos` receives that position.
+export function skipSpaceComments(input: string, from: number, declinePos: { pos: number }): number {
+  const len = input.length
+  let pos = from
+  for (;;) {
+    while (pos < len && isSpace(input.charCodeAt(pos))) pos += 1
+    if (pos >= len) return pos
+    const code = input.charCodeAt(pos)
+    if (code === 35) { pos = skipToLineEnd(input, pos + 1, len); continue }
+    if (code === 45 && isDashComment(input, pos)) { pos = skipToLineEnd(input, pos + 2, len); continue }
+    if (code === 47 && input.charCodeAt(pos + 1) === 42) {
+      if (input.charCodeAt(pos + 2) === 33) { declinePos.pos = pos; return -1 }
+      const close = input.indexOf('*/', pos + 2)
+      if (close < 0) { declinePos.pos = pos; return -1 }
+      pos = close + 2
+      continue
+    }
+    return pos
+  }
 }
 
 // Printable ASCII only. Used for backtick names, which keep the narrow rule.
@@ -200,20 +258,46 @@ function isVarNameStart(code: number): boolean {
 }
 
 // ident_part for a variable: ASCII letters, digits, `_` and `$`, and any code unit from U+0080
-// up, as the Peggy rule [A-Za-z0-9_$\u0080-\uffff] allows.
-function isVarNamePart(code: number): boolean {
+// up, as the Peggy rule [A-Za-z0-9_$\u0080-\uffff] allows. Exported for the select-item assign
+// scan in select.ts, which follows the same run for a bare-name target and its mem_chain parts.
+export function isVarNamePart(code: number): boolean {
   return isIdentPart(code) || code >= 0x80
 }
 
 // Body of `@name`, `@@name`, `@name.part...` after the sigil(s). Mirrors the Peggy rules
-// var_dot_name, without_prefix_var_decl and mem_chain. Returns null for any form Peggy would
-// not parse as a variable here: no name, a digit or quote or backtick start, `$` start, or a
-// leading dot after `@@`. The caller turns null into a decline. The grammar allows no whitespace.
+// var_dot_name, quoted_var_name, user_var_decl, without_prefix_var_decl and mem_chain. Returns
+// null for any form Peggy would not parse as a variable here: no name, a `$` start, or a leading
+// dot after `@@`. The caller turns null into a decline. The grammar allows no whitespace.
 //
 // A single `@` may start with a dot (`@.1`, `@.x`, `@.`). That name is the whole run of name
 // characters and dots, so its members stay empty. After an identifier, each dotted member is a
-// run of name characters that may start with a digit or be empty (`@a.1`, `@a..b`, `@a.`).
-function scanVariable(input: string, start: number): { prefix: '@' | '@@', name: string, members: string[], end: number } | null {
+// run of name characters that may start with a digit or be empty (`@a.1`, `@a..b`, `@a.`); for
+// `@@` a member is never empty. After a digit, the whole run of name characters and dots is the
+// name (`@1.5`, `@01x`), with empty members and Peggy's `quoted: null` key. A quote or backtick
+// opens a quoted name: the raw text between the delimiters, doubling kept as written for all three
+// delimiters and a backslash escape kept for `'` and `"` (`@'a''b'`, `@`a``b``, `@'\n'`), an empty
+// name declining like the grammar's `+`.
+function scanQuotedVarName(input: string, start: number, quote: number): { name: string, end: number } | null {
+  const len = input.length
+  let pos = start + 1
+  while (pos < len) {
+    const code = input.charCodeAt(pos)
+    if (code === quote) {
+      if (pos === start + 1) return null // an empty name is not quoted_var_name
+      if (input.charCodeAt(pos + 1) === quote) { pos += 2; continue }
+      return { name: input.slice(start + 1, pos), end: pos + 1 }
+    }
+    if (quote !== 96 && code === 92) {
+      if (pos + 1 >= len) return null // a backslash needs the `.` of '\\' .
+      pos += 2
+      continue
+    }
+    pos += 1
+  }
+  return null
+}
+
+function scanVariable(input: string, start: number): { prefix: '@' | '@@', name: string, members: string[], varForm: 'name' | 'numeric' | 'quoted', quote: string, end: number } | null {
   const len = input.length
   let pos = start + 1
   let prefix: '@' | '@@' = '@'
@@ -221,16 +305,26 @@ function scanVariable(input: string, start: number): { prefix: '@' | '@@', name:
     prefix = '@@'
     pos += 1
   }
-  const nameStart = pos
-  if (input.charCodeAt(pos) === 46) {
+  const first = input.charCodeAt(pos)
+  if (first === 46) {
     if (prefix === '@@') return null
     while (pos < len && (isVarNamePart(input.charCodeAt(pos)) || input.charCodeAt(pos) === 46)) pos += 1
-    return { prefix, name: input.slice(nameStart, pos), members: [], end: pos }
+    return { prefix, name: input.slice(start + 1, pos), members: [], varForm: 'name', quote: '', end: pos }
   }
-  if (!isVarNameStart(input.charCodeAt(pos))) return null
+  if (first === 39 || first === 34 || first === 96) {
+    const quoted = scanQuotedVarName(input, pos, first)
+    if (quoted === null) return null
+    return { prefix, name: quoted.name, members: [], varForm: 'quoted', quote: input[pos], end: quoted.end }
+  }
+  if (first >= 48 && first <= 57) {
+    let end = pos + 1
+    while (end < len && (isVarNamePart(input.charCodeAt(end)) || input.charCodeAt(end) === 46)) end += 1
+    return { prefix, name: input.slice(pos, end), members: [], varForm: 'numeric', quote: '', end }
+  }
+  if (!isVarNameStart(first)) return null
   pos += 1
   while (pos < len && isVarNamePart(input.charCodeAt(pos))) pos += 1
-  const name = input.slice(nameStart, pos)
+  const name = input.slice(start + (prefix === '@@' ? 2 : 1), pos)
   const members: string[] = []
   while (input.charCodeAt(pos) === 46) {
     const partStart = pos + 1
@@ -240,7 +334,7 @@ function scanVariable(input: string, start: number): { prefix: '@' | '@@', name:
     members.push(input.slice(partStart, end))
     pos = end
   }
-  return { prefix, name, members, end: pos }
+  return { prefix, name, members, varForm: 'name', quote: '', end: pos }
 }
 
 // Operator at pos. The longest match wins. `->` is returned so the caller can decline it.
@@ -258,6 +352,9 @@ function operatorAt(input: string, pos: number, code: number): string | null {
       return '>'
     case 33: // !
       return next === 61 ? '!=' : '!'
+    case 58: // :
+      // `:=` is the assignment operator (KW_ASSIGN). A bare `:` is not an operator, as before.
+      return next === 61 ? ':=' : null
     case 124: // |
       return next === 124 ? '||' : '|'
     case 38: // &
@@ -287,7 +384,8 @@ function operatorAt(input: string, pos: number, code: number): string | null {
 // Control code that a backslash escape maps to, or 0 when the escape is kept as two characters.
 // Verified against the baseline: \b \f \n \r \t map to their control code. Every other escape,
 // including \0, \Z, \%, \_, \\, \', \", \q and a backslash before a non-ASCII character, keeps
-// the backslash and the character as typed.
+// the backslash and the character as typed. (\u is decoded separately by scanQuoted, which needs
+// the following four hex digits.)
 function escapedControl(code: number): number {
   switch (code) {
     case 98: return 8 // \b
@@ -299,12 +397,34 @@ function escapedControl(code: number): number {
   }
 }
 
+// Peggy's escape_char maps `\u` plus exactly four hex digits to String.fromCharCode of the code.
+// `\u` before anything else falls through to the generic `"\\"` alternative, which keeps the
+// backslash and continues scanning at the `u`. Returns the decoded character and the position
+// after the four digits, or null when the four hex digits are not there.
+function scanUnicodeEscape(input: string, pos: number): { char: string, end: number } | null {
+  if (pos + 4 > input.length) return null
+  let code = 0
+  for (let i = 0; i < 4; i += 1) {
+    const c = input.charCodeAt(pos + i)
+    let digit: number
+    if (c >= 48 && c <= 57) digit = c - 48
+    else if (c >= 97 && c <= 102) digit = c - 87
+    else if (c >= 65 && c <= 70) digit = c - 55
+    else return null
+    code = code * 16 + digit
+  }
+  return { char: String.fromCharCode(code), end: pos + 4 }
+}
+
+// Exported for the direct VALUES cursor in insert.ts, which decodes quoted cells from a raw
+// offset. This is the exact function lexToken's string and double-quote branches call, so the
+// cursor's decoded values and token ends are the scanner's by construction.
 // Body of a single-quoted or double-quoted text, closed by `quote` (39 or 34). A doubled quote is kept
 // as two quote characters. A backslash escape follows escapedControl. A raw control character is kept for
 // a single-quoted text. For a double-quoted text, only a raw line feed is kept. Raw non-ASCII characters
 // (including surrogate pairs) are kept as typed. Returns null for a backslash at the end of the input, a
 // backslash before a control character, a control character that is not kept, or an unterminated text.
-function scanQuoted(input: string, start: number, quote: number): { value: string, end: number } | null {
+export function scanQuoted(input: string, start: number, quote: number): { value: string, end: number } | null {
   const len = input.length
   let pos = start + 1
   let run = pos
@@ -324,6 +444,15 @@ function scanQuoted(input: string, start: number, quote: number): { value: strin
       if (pos + 1 >= len) return null
       const next = input.charCodeAt(pos + 1)
       if (quote === 34 && (next < 0x20 || next === 0x7f) && next !== 10) return null
+      if (next === 117) { // 'u'
+        const uni = scanUnicodeEscape(input, pos + 2)
+        if (uni !== null) {
+          value += input.slice(run, pos) + uni.char
+          pos = uni.end
+          run = pos
+          continue
+        }
+      }
       const mapped = escapedControl(next)
       if (mapped === 0) {
         pos += 2
@@ -345,9 +474,12 @@ function scanString(input: string, start: number): { value: string, end: number 
   return scanQuoted(input, start, 39)
 }
 
+// Exported for the direct VALUES cursor in insert.ts, which scans numeric cells from a raw
+// offset. This is the exact function lexToken's number branch calls, so the cursor's span, parts
+// and accept/reject boundaries (the `1e`/`1x` style failures) are the lexer's own by construction.
 // Digits of a numeric literal, following the `number` rule in pegjs/mysql.pegjs.
 // The sign is not part of the token. The parser attaches it when the grammar does.
-function scanNumber(input: string, start: number): { parts: NumericParts, end: number } | null {
+export function scanNumber(input: string, start: number): { parts: NumericParts, end: number } | null {
   let pos = start
   while (isDigit(input.charCodeAt(pos))) pos += 1
   const intDigits = input.slice(start, pos)
@@ -476,14 +608,12 @@ export type SplitSlot = 'none' | 'modify' | 'name'
 
 export function lexToken(input: string, from: number, prev: Token | undefined, slot: SplitSlot = 'none'): LexResult {
   const len = input.length
-  let pos = from
-  while (pos < len && isSpace(input.charCodeAt(pos))) pos += 1
+  const decline = DECLINE_POS
+  let pos = skipSpaceComments(input, from, decline)
+  if (pos === -1) return lexFail('comment', decline.pos, input[decline.pos])
   if (pos >= len) return LEX_END
   const code = input.charCodeAt(pos)
   const next = input.charCodeAt(pos + 1)
-  if (isDashComment(input, pos) || (code === 47 && next === 42) || code === 35) {
-    return lexFail('comment', pos, input[pos])
-  }
   if (code === 88 || code === 120 || code === 66 || code === 98) {
     if (next === 39) return scanQuotedLiteral(input, pos)
   } else if (code === 48 && (next === 120 || next === 98)) {
@@ -512,7 +642,20 @@ export function lexToken(input: string, from: number, prev: Token | undefined, s
   if (code === 64) {
     const variable = scanVariable(input, pos)
     if (variable === null) return lexFail('variable', pos, input[pos])
-    return { kind: 'var', prefix: variable.prefix, name: variable.name, members: variable.members, text: input.slice(pos, variable.end), pos, end: variable.end }
+    return { kind: 'var', prefix: variable.prefix, name: variable.name, members: variable.members, varForm: variable.varForm, quote: variable.quote, text: input.slice(pos, variable.end), pos, end: variable.end }
+  }
+  if (code === 36) {
+    // dollar_ident_name: `$`, then a run of [A-Za-z0-9_$\u0080-\uffff] minus a second `$`, and not
+    // followed by `$`. `$$` and `$a$b` are syntax errors in Peggy, so they fail the scan here too.
+    let end = pos + 1
+    while (end < len) {
+      const c = input.charCodeAt(end)
+      if (c === 36) return lexFail('dollar-ident', pos, input.slice(pos, end + 1))
+      if (!isVarNamePart(c)) break
+      end += 1
+    }
+    const text = input.slice(pos, end)
+    return { kind: 'word', text, upper: text.toUpperCase(), pos, end }
   }
   if (isIdentStart(code)) {
     let end = pos + 1
