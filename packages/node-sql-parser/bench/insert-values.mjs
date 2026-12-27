@@ -1,20 +1,32 @@
-// node bench/insert-values.mjs <mixed|numbers|params|late> <rows> <astify|parse> <pairs>
+// node bench/insert-values.mjs <mixed|numbers|params|late|varied|expr> <rows> <astify|parse> <pairs> [--vs-control]
+// --vs-control skips the original parser during iteration. It never reports a baseline speedup.
 // Set INSERT_CONTROL to a copy of the starting build/mysql.mjs for before/after measurements.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { frozenBaselineSha256 } from './fixture-manifest.mjs'
 
-const [shape, size, api, repetitions, worker] = process.argv.slice(2)
+const [shape, size, api, repetitions, mode] = process.argv.slice(2)
+const vsControl = mode === '--vs-control'
+const worker = vsControl ? undefined : mode
+if (vsControl) assert(process.env.INSERT_CONTROL, '--vs-control requires INSERT_CONTROL')
 const rows = Number(size)
 const pairs = Number(repetitions)
-assert(['numbers', 'params', 'mixed', 'late'].includes(shape))
+assert(['numbers', 'params', 'mixed', 'late', 'varied', 'expr'].includes(shape))
 assert(['astify', 'parse'].includes(api))
 assert(Number.isSafeInteger(rows) && rows > 0 && Number.isSafeInteger(pairs) && pairs > 0)
 const options = { database: 'MySQL' }
 const sql = 'INSERT INTO t (a,b,c,d,e,f) VALUES ' + Array.from({ length: rows }, (_, i) => {
   if (shape === 'params') return '(?,?,?,?,?,?)'
   if (shape === 'numbers') return '(' + [i, i + 1, i + 2, i + 3, i + 4, i + 5].join(',') + ')'
+  // Vary literal lengths and conversions. Put an expression early in every row to
+  // expose the cost of returning to the general expression parser for subsequent cells.
+  if (shape === 'varied' || shape === 'expr') {
+    const second = shape === 'expr' ? i + '+1' : String(i + 1)
+    const amount = '-' + (i % 173) + '.' + String(i % 100).padStart(2, '0')
+    const text = "O''Neil, (" + i + ") " + 'x'.repeat(i % 64)
+    return "(" + i + "," + second + ",'" + text + "'," + amount + ",?," + (i % 3 ? 'NULL' : 'DEFAULT') + ")"
+  }
   const last = shape === 'late' && i === rows - 1 ? '1+2' : 'DEFAULT'
   return "(" + i + ",'it''s, (" + i + ")',-7.25,NULL,?," + last + ")"
 }).join(',')
@@ -29,7 +41,7 @@ function count(result) {
 }
 
 async function check() {
-  frozenBaselineSha256()
+  if (!vsControl) frozenBaselineSha256()
   const { Parser: Peggy } = await import('../bench-results/peggy-build/mysql.mjs')
   const expected = new Peggy()[api](sql, options)
   assert.equal(count(expected), rows)
@@ -73,7 +85,7 @@ if (worker) {
 } else {
   await check()
   const results = {}
-  const names = Object.keys(builds)
+  const names = vsControl ? ['control', 'candidate'] : Object.keys(builds)
   for (let pair = 0; pair < pairs; pair++) {
     for (const name of names) {
       const args = [fileURLToPath(import.meta.url), shape, size, api, repetitions, name]
@@ -88,7 +100,7 @@ if (worker) {
     const ms = median(samples.map(sample => sample.ms))
     summary[name] = { ms, rowsPerSecond: 1000 * rows / ms, nsPerValue: 1e6 * ms / (6 * rows) }
   }
-  const speedup = summary.baseline.ms / summary.candidate.ms
+  const speedup = summary.baseline && summary.baseline.ms / summary.candidate.ms
   const improvement = summary.control && summary.control.ms / summary.candidate.ms
   console.log(JSON.stringify({ shape, rows, bytes: Buffer.byteLength(sql), api, pairs, node: process.version,
     speedup, improvement, summary, results }, null, 2))
