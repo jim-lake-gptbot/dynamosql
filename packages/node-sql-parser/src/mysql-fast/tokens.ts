@@ -30,6 +30,37 @@ function isNameToken(token: Token | undefined): boolean {
   return token?.kind === 'word' || token?.kind === 'qident'
 }
 
+// Window bookkeeping for the sliced statement text. The text a stream reads is a slice of the
+// expanded input: `stripClientWrapping` drops a leading comment block, and `EXPLAIN` slices the
+// child statement. `sliceBase` is that slice's offset in the expanded input, so `versionMarkBetween`
+// can be asked in the original coordinates the marks use. `tailPos` records the scan position where
+// the most recent stream reached the end of its input (-1: none has). The wrapper uses it to check,
+// with the real lexer, whether a removed trailing `;` was a terminator or sat inside a comment.
+// One statement family runs one stream over one text, so these two values are enough for a parse.
+let sliceBase = 0
+let tailPos = -1
+
+// Top-level entry: the statement text starts at offset `base` in the expanded input, and no
+// stream has reached the end yet.
+export function resetStreamWindow(base: number): void {
+  sliceBase = base
+  tailPos = -1
+}
+
+// The statement text was sliced `pos` characters from the front: shift the window base.
+export function noteStreamSlice(pos: number): void {
+  sliceBase += pos
+  tailPos = -1
+}
+
+export function currentStreamBase(): number {
+  return sliceBase
+}
+
+export function currentTailPos(): number {
+  return tailPos
+}
+
 export class TokenStream {
   private readonly input: string
   private readonly mode: StreamMode
@@ -66,6 +97,7 @@ export class TokenStream {
       const next = lexToken(this.input, this.scanPos, this.buffer[this.buffer.length - 1], this.slotForNext())
       if (next === LEX_END) {
         this.done = true
+        tailPos = this.scanPos
       } else if (next === LEX_FAIL) {
         this.done = true
         this.failed = { reason: `scan:${lexError.reason}`, pos: lexError.pos, token: lexError.token }
@@ -110,14 +142,17 @@ export class TokenStream {
   // value is reported. Any other comment at the window start (an ordinary comment closing the window,
   // a `/*!`, or a `/*+` with no decodable body) yields null and the ordinary path decides. A
   // blanked version-comment delimiter between the verb and the `/*+` closes the window, as Peggy's
-  // versionMarkBetween check does on the expanded text.
+  // versionMarkBetween check does on the expanded text. The token offsets are in the sliced text,
+  // while the marks are original coordinates, so `sliceBase` shifts the window back to the input
+  // the expander scanned.
   // Unhinted SQL allocates nothing here.
   readHints(index: number): OptimizerHintItem[] | null {
     const verb = this.buffer[index]
     if (verb === undefined) return null
     const hinted = readOptimizerHints(this.input, verb.end)
     if (hinted === null) return null
-    if (versionMarkBetween(verb.end, hinted.start)) return null
+    if (sliceBase === 0 ? versionMarkBetween(verb.end, hinted.start)
+      : versionMarkBetween(verb.end + sliceBase, hinted.start + sliceBase)) return null
     if (this.scanPos <= hinted.start) this.scanPos = hinted.end
     return hinted.hints
   }

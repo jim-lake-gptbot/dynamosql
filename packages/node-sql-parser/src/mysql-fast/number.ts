@@ -38,13 +38,20 @@ export interface BigIntNode {
 
 export type NumericLiteral = NumberNode | BigIntNode
 
-const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER)
-const ZERO = BigInt(0)
 
+// Digits of MAX_SAFE_INTEGER = 9007199254740991. A sign-free digit run shorter than 16 digits is
+// always safe and longer than 16 is never; only a 16-digit run needs the comparison, so the
+// common small integer never reaches BigInt construction. Leading zeros are stripped before the
+// width test, matching BigInt's numeric value comparison.
+const MAX_SAFE_DIGITS = '9007199254740991'
 function isBigIntText(intText: string): boolean {
-  const value = BigInt(intText)
-  const absolute = value < ZERO ? -value : value
-  return absolute > MAX_SAFE
+  let start = intText.charCodeAt(0) === 45 || intText.charCodeAt(0) === 43 ? 1 : 0
+  let zeros = start
+  while (zeros < intText.length && intText.charCodeAt(zeros) === 48) zeros += 1
+  const digits = intText.length - zeros
+  if (digits < MAX_SAFE_DIGITS.length) return false
+  if (digits > MAX_SAFE_DIGITS.length) return true
+  return intText.slice(zeros) > MAX_SAFE_DIGITS
 }
 
 // Returns parseFloat(text) when it prints back as the same text, else the text.

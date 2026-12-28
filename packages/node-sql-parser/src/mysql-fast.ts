@@ -14,6 +14,8 @@
 import { parseSelectWithoutFrom, parseSelectAstOnly, parseParenUnion, parseSetOpChain, parseSetOpChainAt, startsWithParen, RESTART,parseDropTable, parseInsertTable, parseUpdateTable, parseUpdateWithSeed, parseDeleteTable, parseDeleteWithSeed, parseCreateTable, parseShow, parseUseText, parseSetText, parseTransactionText, selectAst, parseWithSeed, parseSelectFromSeed, parseCallText, parseTableText, parseValuesText, parseLoadDataText } from './mysql-fast/parser'
 import { parseAlterTable, parseOptimizeTable, parseDescTable } from './mysql-fast/alter'
 import { publicColumnList } from './mysql-fast/ast'
+import { isSpace, skipSpaceComments } from './mysql-fast/scanner'
+import { currentStreamBase, currentTailPos, noteStreamSlice, resetStreamWindow } from './mysql-fast/tokens'
 import { expandVersionComments } from './version-comments.js'
 import type { AlterTableParse, OptimizeParse, DescParse } from './mysql-fast/alter'
 import type { CallParse, CreateParse, DeleteParse, DropDatabaseParse, DropParse, InsertParse, LoadDataParse, SetParse, ShowParse, TableParse, TransactionParse, UpdateParse, UseParse, ValuesParse } from './mysql-fast/parser'
@@ -142,11 +144,22 @@ export interface LoadDataResult {
 
 export type { Expr, SelectParse }
 
+// The last options object already checked, and its answer. Release callers pass one stable
+// options object (the wrapper's DEFAULT parseOptions), so the second and later checks are an
+// identity compare instead of the Object.keys allocation. A new object identity recomputes the
+// answer exactly as before.
+let lastOptionsChecked: unknown = null
+let lastOptionsDefault = false
+
 function isDefaultOptions(parseOptions: unknown): boolean {
   if (parseOptions == null) return true
+  if (parseOptions === lastOptionsChecked) return lastOptionsDefault
   const keys = Object.keys(parseOptions)
   const options = parseOptions as ParseOptionsLike
-  return keys.length === 1 && keys[0] === 'includeLocations' && options.includeLocations === false
+  const ok = keys.length === 1 && keys[0] === 'includeLocations' && options.includeLocations === false
+  lastOptionsChecked = parseOptions
+  lastOptionsDefault = ok
+  return ok
 }
 
 // O(1) statement-kind check. Reads at most the leading whitespace and the first keyword, with
@@ -157,23 +170,26 @@ type LeadKeyword = 'SELECT' | 'WITH' | 'EXPLAIN' | 'DROP' | 'ALTER' | 'OPTIMIZE'
 
 function leadingKeyword(input: string): LeadKeyword | null {
   let pos = 0
-  while (pos < input.length && SPACE_CODES.has(input.charCodeAt(pos))) pos += 1
+  while (pos < input.length && isSpace(input.charCodeAt(pos))) pos += 1
+  // Corpus-frequency order (SELECT, CREATE, DROP, INSERT, SHOW, UPDATE, DELETE, USE, SET, ...)
+  // keeps the hot verbs at the front of the match cascade. Prefix pairs keep their relative
+  // order: DESCRIBE before DESC, VALUES before VALUE, so the longer word wins the match.
   const kind: LeadKeyword | null = matchesKeyword(input, pos, 'SELECT') ? 'SELECT'
+    : matchesKeyword(input, pos, 'CREATE') ? 'CREATE'
+    : matchesKeyword(input, pos, 'DROP') ? 'DROP'
+    : matchesKeyword(input, pos, 'INSERT') ? 'INSERT'
+    : matchesKeyword(input, pos, 'SHOW') ? 'SHOW'
+    : matchesKeyword(input, pos, 'UPDATE') ? 'UPDATE'
+    : matchesKeyword(input, pos, 'DELETE') ? 'DELETE'
+    : matchesKeyword(input, pos, 'USE') ? 'USE'
+    : matchesKeyword(input, pos, 'SET') ? 'SET'
     : matchesKeyword(input, pos, 'WITH') ? 'WITH'
     : matchesKeyword(input, pos, 'EXPLAIN') ? 'EXPLAIN'
-    : matchesKeyword(input, pos, 'DROP') ? 'DROP'
+    : matchesKeyword(input, pos, 'REPLACE') ? 'REPLACE'
     : matchesKeyword(input, pos, 'ALTER') ? 'ALTER'
     : matchesKeyword(input, pos, 'OPTIMIZE') ? 'OPTIMIZE'
     : matchesKeyword(input, pos, 'DESCRIBE') ? 'DESCRIBE'
     : matchesKeyword(input, pos, 'DESC') ? 'DESC'
-    : matchesKeyword(input, pos, 'INSERT') ? 'INSERT'
-    : matchesKeyword(input, pos, 'REPLACE') ? 'REPLACE'
-    : matchesKeyword(input, pos, 'UPDATE') ? 'UPDATE'
-    : matchesKeyword(input, pos, 'DELETE') ? 'DELETE'
-    : matchesKeyword(input, pos, 'CREATE') ? 'CREATE'
-    : matchesKeyword(input, pos, 'SHOW') ? 'SHOW'
-    : matchesKeyword(input, pos, 'USE') ? 'USE'
-    : matchesKeyword(input, pos, 'SET') ? 'SET'
     : matchesKeyword(input, pos, 'START') ? 'START'
     : matchesKeyword(input, pos, 'BEGIN') ? 'BEGIN'
     : matchesKeyword(input, pos, 'COMMIT') ? 'COMMIT'
@@ -190,7 +206,7 @@ function leadingKeyword(input: string): LeadKeyword | null {
   const after = pos + kind.length
   if (after === input.length) return kind
   const next = input.charCodeAt(after)
-  if (SPACE_CODES.has(next)) return kind
+  if (isSpace(next)) return kind
   if (kind === 'SELECT' && next === 0x28) return kind // '('
   // `SELECT/*+ ... */` and the same for a write verb: the statement reader reads the hint comment.
   if (next === 0x2f && input.charCodeAt(after + 1) === 0x2a && input.charCodeAt(after + 2) === 0x2b && isHintLead(kind)) return kind
@@ -211,8 +227,8 @@ function matchesKeyword(input: string, pos: number, word: string): boolean {
   return true
 }
 
-// Declines with the reason the scanner and parser would report for this input.
-const SPACE_CODES: ReadonlySet<number> = new Set([0x20, 0x09, 0x0a, 0x0d])
+// (The leading-verb scan uses `isSpace` from the scanner: the same four codes, without the
+// per-character Set lookup.)
 
 // Records the first decline in diag. Later declines do not overwrite it.
 function declineWith(diag: Diag | undefined, reason: string, pos: number | null, token: string | null): Unsupported {
@@ -244,26 +260,27 @@ type Wrap<T> = T extends { ast: infer A } ? Omit<T, 'ast'> & { ast: A[] } : neve
 type TerminatedResult = Wrap<FastResult>
 
 // Client wrapping that the wrapper removes before the statement parsers run. `text` is the statement.
-// `terminated` is true when a `;` ended it. Peggy then returns `ast` as a one-element array.
+// `terminated` is true when the last non-whitespace character is a `;`. Whether that `;` actually
+// ends the SQL is a lexical question decided after the parse (see `terminatedShape`): inside a line
+// comment it does not. `start` is the offset of `text` in the stripped input.
 interface Stripped {
   text: string
   terminated: boolean
+  start: number
 }
 
 // Removes leading `/* ... */` comments and one `;` that is the last non-whitespace character.
 // A leading `/*!` (version comment) survives expansion only when the expansion stopped early on an
 // unterminated comment; it is left in place, so that statement still declines to the grammar. A
 // leading `/*+` comes before the verb, outside any hint window, so it is an ordinary comment and is
-// removed like one. A comment with no closing `*/` returns null. Nothing else is removed. A `;`
-// that ends the text inside a string or comment is not the last character of a complete statement,
-// so the statement parser declines the stripped text. Peggy ends a comment at the first `*/`, as
-// this does.
+// removed like one. A comment with no closing `*/` returns null. Nothing else is removed.
+// `start` locates the kept text in the input so the window check keeps the input's coordinates.
 function stripClientWrapping(input: string): Stripped | null {
   let start = 0
   const len = input.length
   for (;;) {
     let pos = start
-    while (pos < len && SPACE_CODES.has(input.charCodeAt(pos))) pos += 1
+    while (pos < len && isSpace(input.charCodeAt(pos))) pos += 1
     if (input.charCodeAt(pos) !== 47 || input.charCodeAt(pos + 1) !== 42) break // '/*'
     const next = input.charCodeAt(pos + 2)
     if (next === 33) break // '/*!' stays in the text and declines
@@ -272,12 +289,42 @@ function stripClientWrapping(input: string): Stripped | null {
     start = close + 2
   }
   let end = len
-  while (end > start && SPACE_CODES.has(input.charCodeAt(end - 1))) end -= 1
+  while (end > start && isSpace(input.charCodeAt(end - 1))) end -= 1
   if (end > start && input.charCodeAt(end - 1) === 59) { // ';'
-    return { text: input.slice(start, end - 1), terminated: true }
+    return { text: input.slice(start, end - 1), terminated: true, start }
   }
-  return { text: input.slice(start), terminated: false }
+  return { text: input.slice(start), terminated: false, start }
 }
+
+// What the removed trailing `;` turned out to be.
+const SEMI_TERMINATES = 0   // a real statement separator: the ast becomes a one-element array
+const SEMI_IN_COMMENT = 1   // inside a line comment: one statement, no array
+const SEMI_UNDECIDED = 2    // could not decide from the lex tail: let Peggy parse the input
+
+// Decide, with the real comment/whitespace skipper, whether the `;` at `semiPos` terminated the
+// statement. `textBase` locates the parsed text in `expanded`; `tail` is where the parser's stream
+// stopped scanning (-1: never reached the end). The skip runs once per statement.
+// `skipSpaceComments` stops at the first significant character: landing exactly on the `;` makes it
+// a terminator. Running to the end of input means a line comment opened before the `;` and swallowed
+// it, so it is not a terminator. Anything else (a `/*!` marker or an unterminated block comment in
+// the tail) cannot follow a successful parse; it declines for safety. When the tail is not recorded
+// (a route that answered without reading the stream to the end), a `#` right before the `;` can only
+// be an open line comment: a literal or block comment that would close it must end before the `;`,
+// and the parse succeeding proves none does. Other unrecorded cases keep the previous treatment of
+// the `;` as a terminator.
+function terminatedShape(expanded: string, textBase: number, tail: number, semiPos: number): number {
+  if (tail >= 0) {
+    const next = skipSpaceComments(expanded, textBase + tail, SKIP_DECLINE)
+    if (next === semiPos) return SEMI_TERMINATES
+    if (next >= expanded.length) return SEMI_IN_COMMENT
+    return SEMI_UNDECIDED
+  }
+  if (expanded.charCodeAt(semiPos - 1) === 35) return SEMI_IN_COMMENT // '#'
+  return SEMI_TERMINATES
+}
+
+// Scratch decline position for the tail check; the return value is what matters here.
+const SKIP_DECLINE = { pos: 0 }
 
 export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): FastResult | TerminatedResult | Unsupported {
   return tryFastRoute(input, parseOptions, diag, true)
@@ -288,28 +335,58 @@ export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): Fa
 function tryFastRoute(input: unknown, parseOptions: unknown, diag: Diag | undefined, publicLists: boolean): FastResult | TerminatedResult | Unsupported {
   if (typeof input !== 'string') return declineWith(diag, 'not-string', null, null)
   if (!isDefaultOptions(parseOptions)) return declineWith(diag, 'options', null, null)
-  // The same length-preserving version-comment expansion the Peggy grammar applies in its
-  // initializer (shared module, inlined there by scripts/grammar.js). Without `/*!` it returns the
-  // input unchanged; every position in the result is a position in the original statement.
+  const prepared = prepareFastInput(input)
+  if (prepared === null) return declineWith(diag, 'comment', null, null)
+  return finishPrepared(prepared, diag, publicLists)
+}
+
+// The work every route entry shares: the version-comment expansion (the same length-preserving one
+// the Peggy grammar applies in its initializer — shared module, inlined there by scripts/grammar.js;
+// without `/*!` it returns the input unchanged, and every position in the result is a position in
+// the original statement), the client wrapping strip, and the leading keyword. Null when a leading
+// comment is unterminated. `astOnly` and `tryFastRoute` call this once and share the result.
+function prepareFastInput(input: string): Prepared | null {
   const expanded = expandVersionComments(input)
   const stripped = stripClientWrapping(expanded)
-  if (stripped === null) return declineWith(diag, 'comment', null, null)
-  const result = tryFastStatement(stripped.text, diag, publicLists)
-  if (result === UNSUPPORTED || !stripped.terminated) return result
+  if (stripped === null) return null
+  return { expanded, stripped, lead: leadingKeyword(stripped.text) }
+}
+
+// The prepared statement of one fast route. `stripped.text` is a slice of `expanded` (a leading
+// comment may have been dropped), and readers may slice it again; the window base keeps every
+// offset in expanded coordinates.
+interface Prepared {
+  expanded: string
+  stripped: Stripped
+  lead: LeadKeyword | null
+}
+
+// Runs the dispatch and the terminated wrap on prepared input. Exactly one route decision is
+// made per call: a success (wrapped or not) or UNSUPPORTED.
+function finishPrepared(prepared: Prepared, diag: Diag | undefined, publicLists: boolean): FastResult | TerminatedResult | Unsupported {
+  const stripped = prepared.stripped
+  resetStreamWindow(stripped.start)
+  const result = tryFastStatement(stripped.text, prepared.lead, diag, publicLists)
+  if (result === UNSUPPORTED) return result
+  if (!stripped.terminated) return result
+  // The last `;` was removed as a candidate terminator. Confirm with the lexer that it ended the
+  // SQL: a `;` inside a trailing line comment (or on an undecidable boundary) does not.
+  const shape = terminatedShape(prepared.expanded, currentStreamBase(), currentTailPos(), stripped.start + stripped.text.length)
+  if (shape === SEMI_IN_COMMENT) return result
+  if (shape === SEMI_UNDECIDED) return declineWith(diag, 'tail-semicolon', null, null)
   return { ...result, ast: [result.ast] } as TerminatedResult
 }
 
 // Every statement result leaves here. Internal columnList entries are QSEP-joined; the public
 // result uses `::` and drops duplicates by that text.
-function tryFastStatement(input: string, diag: Diag | undefined, publicLists: boolean): FastResult | Unsupported {
-  const result = tryFastStatementInner(input, diag)
+function tryFastStatement(input: string, lead: LeadKeyword | null, diag: Diag | undefined, publicLists: boolean): FastResult | Unsupported {
+  const result = tryFastStatementInner(input, lead, diag)
   if (!publicLists || result === UNSUPPORTED || !('columnList' in result)) return result
   result.columnList = publicColumnList(result.columnList)
   return result
 }
 
-function tryFastStatementInner(input: string, diag?: Diag): FastResult | Unsupported {
-  const lead = leadingKeyword(input)
+function tryFastStatementInner(input: string, lead: LeadKeyword | null, diag?: Diag): FastResult | Unsupported {
   if (lead === 'EXPLAIN') return tryExplain(input, diag)
   if (lead === 'DROP') return tryDrop(input, diag)
   if (lead === 'ALTER') return tryAlter(input, diag)
@@ -430,6 +507,9 @@ function tryExplain(input: string, diag?: Diag): ExplainResult | Unsupported {
     pos = skipSpaceCodes(input, pos)
   }
   const rest = input.slice(pos)
+  // The child readers get a front slice of the statement text: shift the window base so the
+  // version-comment marks and the lex tail keep the expanded input's coordinates.
+  noteStreamSlice(pos)
   const child = leadingKeyword(rest)
   if (child === 'UPDATE' || child === 'DELETE' || child === 'INSERT' || child === 'REPLACE') {
     // The write readers decline with their own reason. Their result already has Peggy's shape.
@@ -521,7 +601,7 @@ function readExplainFormat(input: string, pos: number): ExplainFormat | null {
 
 function skipSpaceCodes(input: string, pos: number): number {
   let index = pos
-  while (index < input.length && SPACE_CODES.has(input.charCodeAt(index))) index += 1
+  while (index < input.length && isSpace(input.charCodeAt(index))) index += 1
   return index
 }
 
@@ -712,19 +792,30 @@ function tryLoadData(input: string, diag?: Diag): LoadDataResult | Unsupported {
 // result is always the `ast` that `parse` would return.
 function astOnly(input: unknown, parseOptions: unknown, peggyParse: PeggyParser['parse']): unknown {
   if (typeof input === 'string' && isDefaultOptions(parseOptions)) {
-    const expanded = expandVersionComments(input)
-    const stripped = stripClientWrapping(expanded)
-    if (stripped !== null && leadingKeyword(stripped.text) === 'SELECT') {
-      const body = parseSelectAstOnly(stripped.text)
-      if (body !== RESTART) {
-        const ast = selectAst(body)
-        return stripped.terminated ? [ast] : ast
+    // The expansion, the client wrapping strip and the verb are computed once and shared by the
+    // AST-only SELECT branch and the full route below. `tryFastRoute` keeps the untouched original
+    // string for the Peggy fallback.
+    const prepared = prepareFastInput(input)
+    if (prepared !== null) {
+      const stripped = prepared.stripped
+      if (prepared.lead === 'SELECT') {
+        resetStreamWindow(stripped.start)
+        const body = parseSelectAstOnly(stripped.text)
+        if (body !== RESTART) {
+          const ast = selectAst(body)
+          if (!stripped.terminated) return ast
+          const shape = terminatedShape(prepared.expanded, currentStreamBase(), currentTailPos(), stripped.start + stripped.text.length)
+          if (shape === SEMI_TERMINATES) return [ast]
+          if (shape === SEMI_IN_COMMENT) return ast
+          // Undecidable lex tail: fall through to the full route, which declines the same way and
+          // hands the statement to the grammar.
+        }
       }
+      // Writes and restarted SELECTs: the fast parser runs without the top-level column list,
+      // which astify never reads. The ast is the same as the complete result.
+      const fast = finishPrepared(prepared, undefined, false)
+      if (fast !== UNSUPPORTED) return fast.ast
     }
-    // Writes and restarted SELECTs: the fast parser runs without the top-level column list,
-    // which astify never reads. The ast is the same as the complete result.
-    const fast = tryFastRoute(input, parseOptions, undefined, false)
-    if (fast !== UNSUPPORTED) return fast.ast
   }
   const result = peggyParse(input as string, parseOptions) as { ast?: unknown } | null | undefined
   return result && result.ast

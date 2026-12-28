@@ -158,14 +158,14 @@ for (const sql of ALL) {
 // Route check: a counted copy of the candidate bundle records the route for an UPDATE with a
 // scalar subquery in SET. That call must take the fast path, and Peggy must not run.
 const bundle = readFileSync(candidatePath(), 'utf8')
-const FAST_CALL = '    const fast = tryFastRoute(input, parseOptions, void 0, false);\n    if (fast !== UNSUPPORTED) return fast.ast;'
+const FAST_CALL = '      const fast = finishPrepared(prepared, void 0, false);\n      if (fast !== UNSUPPORTED) return fast.ast;'
 const PEGGY_ASTONLY = '  const result = peggyParse(input, parseOptions);\n  return result && result.ast;'
 assert.equal(bundle.split(FAST_CALL).length - 1, 1, 'one astOnly fast call expected')
 assert.equal(bundle.split(PEGGY_ASTONLY).length - 1, 1, 'one astOnly Peggy fallback expected')
 const dir = mkdtempSync(path.join(os.tmpdir(), 'dml-subquery-'))
 const file = path.join(dir, 'dml-subquery-counted.mjs')
 writeFileSync(file, bundle
-  .replace(FAST_CALL, `    const fast = tryFastRoute(input, parseOptions, void 0, false);\n    globalThis.__dml?.(fast !== UNSUPPORTED ? 'dml-subquery-fast' : 'dml-subquery-unsupported');\n    if (fast !== UNSUPPORTED) return fast.ast;`)
+  .replace(FAST_CALL, `      const fast = finishPrepared(prepared, void 0, false);\n      globalThis.__dml?.(fast !== UNSUPPORTED ? 'dml-subquery-fast' : 'dml-subquery-unsupported');\n      if (fast !== UNSUPPORTED) return fast.ast;`)
   .replace(PEGGY_ASTONLY, `  globalThis.__dml?.('peggy-astify');\n${PEGGY_ASTONLY}`))
 const mod = (await import(pathToFileURL(file).href)) as { Parser: new () => ParserLike }
 rmSync(dir, { recursive: true, force: true })

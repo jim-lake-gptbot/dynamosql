@@ -220,8 +220,8 @@ function parseColumnList(p: ParseContext): string[] | NoMatch {
   return columns
 }
 
-// A bare unsigned integer digit run scanned by the direct cursor: { node, end } where end is the
-// run's end, or null when the run is not a qualifying int (it touches `.`, `e`/`E` or an
+// A bare unsigned integer digit run scanned by the direct cursor: the node, with the run's end
+// written to NUM.end, or null when the run is not a qualifying int (it touches `.`, `e`/`E` or an
 // identifier character, which scanNumber would fold into the token or reject, so the general
 // path keeps those). The value accumulates in the same pass that finds the run's end: at most 15
 // significant digits is below Number.MAX_SAFE_INTEGER, so the accumulated double is exact and
@@ -230,7 +230,12 @@ function parseColumnList(p: ParseContext): string[] | NoMatch {
 // number.ts:78-79; an exactly-16-significant-digit run needs the MAX_SAFE_INTEGER boundary
 // decision and delegates to numericLiteral itself, keeping number.ts as the single source of the
 // semantics for that one case.
-function cursorIntRun(input: string, pos: number): { node: Expr, end: number } | null {
+// Scratch for the direct cursor's scanned span end (see cursorNumber). Single-threaded use
+// only: every caller reads it immediately after the call returns, the same pattern as the
+// scanner's DECLINE_POS.
+const NUM = { end: -1 }
+
+function cursorIntRun(input: string, pos: number): Expr | null {
   const len = input.length
   let end = pos
   let significant = 0
@@ -246,10 +251,11 @@ function cursorIntRun(input: string, pos: number): { node: Expr, end: number } |
   }
   const next = input.charCodeAt(end)
   if (end === pos || end === len || next === 46 || next === 101 || next === 69 || isIdentPart(next)) return null
-  if (significant < 16) return { node: { type: 'number', value }, end }
+  if (significant < 16) { NUM.end = end; return { type: 'number', value } }
   const digits = input.slice(pos, end)
-  if (significant > 16) return { node: { type: 'bigint', value: digits }, end }
-  return { node: numericLiteral('', { intDigits: digits, dot: false, fracDigits: '', exp: null }), end }
+  if (significant > 16) { NUM.end = end; return { type: 'bigint', value: digits } }
+  NUM.end = end
+  return numericLiteral('', { intDigits: digits, dot: false, fracDigits: '', exp: null })
 }
 
 // A signed or leading-dot numeric cell (step C). At `pos`: an optional single adjacent `+`/`-`,
@@ -268,7 +274,7 @@ function cursorIntRun(input: string, pos: number): { node: Expr, end: number } |
 // tails, `.-1`, `1.e`) — those reach the general path so their lex-fail declines and `1x`-style
 // column reads are unchanged. A bare unsigned integer run with no dot or exponent keeps the
 // allocation-free cursorIntRun fast path above.
-function cursorNumber(input: string, pos: number): { node: Expr, end: number } | null {
+function cursorNumber(input: string, pos: number): Expr | null {
   let at = pos
   let sign = ''
   const head = input.charCodeAt(at)
@@ -282,22 +288,44 @@ function cursorNumber(input: string, pos: number): { node: Expr, end: number } |
       const bare = cursorIntRun(input, at)
       if (bare !== null) return bare
     }
+    // Plain `sign? int . frac` (Task 2 step 2c): the same span scanNumber accepts for that
+    // shape, but the text is sliced once straight from the statement instead of rebuilt from
+    // parts, and the number is decided by the identical parseFloat/toString round-trip test of
+    // roundTripOrText — `numericLiteral(sign, parts)` with dot set and both runs non-empty is
+    // roundTripOrText(sign + int + '.' + frac), which equals that span text. An exponent after
+    // the frac (either case) keeps the general path below, and so does anything scanNumber's
+    // own span rules move past this one (a sign, a leading dot, an empty int or frac run, or
+    // an identifier character right after the run — the trailing check mirrors scanNumber).
+    let d = at + 1
+    while (d < input.length && isDigit(input.charCodeAt(d))) d += 1
+    if (input.charCodeAt(d) === 46) {
+      let f = d + 1
+      while (f < input.length && isDigit(input.charCodeAt(f))) f += 1
+      const tail = f < input.length ? input.charCodeAt(f) : -1
+      if (f > d + 1 && tail !== 101 && tail !== 69 && (tail < 0 || !isIdentPart(tail))) {
+        const text = input.slice(pos, f)
+        const value = Number.parseFloat(text)
+        NUM.end = f
+        return { type: 'number', value: value.toString() === text ? value : text }
+      }
+    }
   } else if (first !== 46 || !isDigit(input.charCodeAt(at + 1))) {
     return null
   }
   const scanned = scanNumber(input, at)
   if (scanned === null) return null
-  const { parts, end } = scanned
-  if (sign === '') return { node: numericLiteral('', parts), end }
-  if (parts.intDigits !== '') return { node: numericLiteral(sign, parts), end }
-  return { node: unaryNode(sign, numericLiteral('', parts)), end }
+  NUM.end = scanned.end
+  const { parts } = scanned
+  if (sign === '') return numericLiteral('', parts)
+  if (parts.intDigits !== '') return numericLiteral(sign, parts)
+  return unaryNode(sign, numericLiteral('', parts))
 }
 
-// One direct-cursor VALUES cell: the final node scanned straight from the statement text at `pos`,
-// plus the position after the row comma that ends it (`comma`) or the position of the row's closing
-// paren (`close`, -1 when the cell is not the row's last; exactly one is valid). Returns null when
-// the text at `pos` is not one qualifying literal cell followed by `,` or `)`, having consumed
-// nothing: the ordinary token reader then resumes at `pos` and sees exactly what it saw before.
+// One direct-cursor VALUES cell: the final node scanned straight from the statement text at `pos`.
+// On success the resume position — after the row comma that ends the cell, or the row's closing
+// paren — is in CELL.comma / CELL.close (exactly one valid). Returns null when the text at `pos`
+// is not one qualifying literal cell followed by `,` or `)`, having consumed nothing: the ordinary
+// token reader then resumes at `pos` and sees exactly what it saw before.
 //
 // The forms mirror the token path's literal gate (step 1A, widened for decimals in step C): `?`, a
 // single- or double-quoted string decoded by the scanner's own scanQuoted, NULL, DEFAULT, and the
@@ -308,7 +336,12 @@ function cursorNumber(input: string, pos: number): { node: Expr, end: number } |
 // (`_utf8mb4'x'`, `N'x'`) start with a word that is not NULL/DEFAULT and never qualify, as before.
 // The gate reads the next significant character directly: a `,` or `)` character always lexes as
 // that operator token, so it matches the token peek exactly, and everything else falls through.
-function cursorCell(input: string, pos: number): { node: Expr, comma: number, close: number } | null {
+// Scratch for the direct cursor's cell delimiter: `comma` is the position after the row comma
+// that ended the cell, `close` is the position of the row's closing paren, exactly one valid
+// (-1 invalid) whenever cursorCell returns a node. Single-threaded use only (see NUM).
+const CELL = { comma: -1, close: -1 }
+
+function cursorCell(input: string, pos: number): Expr | null {
   const code = input.charCodeAt(pos)
   if (code === 63) return cursorTail(input, pos + 1, { type: 'origin', value: '?' })
   if (code === 39 || code === 34) {
@@ -321,24 +354,41 @@ function cursorCell(input: string, pos: number): { node: Expr, comma: number, cl
   if (isDigit(code) || code === 43 || code === 45 || (code === 46 && isDigit(input.charCodeAt(pos + 1)))) {
     const scanned = cursorNumber(input, pos)
     if (scanned === null) return null
-    return cursorTail(input, scanned.end, scanned.node)
+    return cursorTail(input, NUM.end, scanned)
   }
   if (isIdentStart(code)) {
     let end = pos + 1
     while (end < input.length && isIdentPart(input.charCodeAt(end))) end += 1
-    const upper = input.slice(pos, end).toUpperCase()
-    if (upper === 'NULL') return cursorTail(input, end, { type: 'null', value: null })
-    if (upper === 'DEFAULT') return cursorTail(input, end, { type: 'origin', value: 'default' })
+    // Exact ASCII case-insensitive keyword tests, no slice and no toUpperCase. A run char
+    // `c` satisfies (c|32) in [97,122] only when it is a letter, and maps A-Z to a-z, so the
+    // compare matches `toUpperCase() === word` over the isIdentPart character set exactly.
+    // `NULL` and `DEFAULT` never form a DIV/MOD split or a digit-split prefix, and the run end
+    // is not an identifier character, so a match is the same word the token path accepts; any
+    // other word (a wrong length, `NULL1`, `divx`, `_x`) falls through to the general reader
+    // at `pos` having consumed nothing, as before.
+    if (wordIs(input, pos, end, 'null')) return cursorTail(input, end, { type: 'null', value: null })
+    if (wordIs(input, pos, end, 'default')) return cursorTail(input, end, { type: 'origin', value: 'default' })
   }
   return null
 }
 
-// The `,`/`)` gate after a scanned cell body.
-function cursorTail(input: string, end: number, node: Expr): { node: Expr, comma: number, close: number } | null {
+// Case-insensitive ASCII compare of the word span [pos,end) against a lowercase keyword, with
+// the span length checked first. See cursorCell for why this equals slice+toUpperCase here.
+function wordIs(input: string, pos: number, end: number, word: string): boolean {
+  if (end - pos !== word.length) return false
+  for (let i = 0; i < word.length; i += 1) {
+    if ((input.charCodeAt(pos + i) | 32) !== word.charCodeAt(i)) return false
+  }
+  return true
+}
+
+// The `,`/`)` gate after a scanned cell body. Returns the node on a proven delimiter, writing
+// the resume position to CELL; null when the cell is not followed by `,` or `)`.
+function cursorTail(input: string, end: number, node: Expr): Expr | null {
   const pos = skipSpace(input, end)
   const code = input.charCodeAt(pos)
-  if (code === 44) return { node, comma: pos + 1, close: -1 }
-  if (code === 41) return { node, comma: -1, close: pos }
+  if (code === 44) { CELL.comma = pos + 1; CELL.close = -1; return node }
+  if (code === 41) { CELL.comma = -1; CELL.close = pos; return node }
   return null
 }
 
@@ -368,6 +418,21 @@ function cursorTail(input: string, end: number, node: Expr): { node: Expr, comma
 // positions because every decline is recorded from a token or from the untouched stream failure,
 // and the original statement text is unmodified, so Peggy still parses the whole statement.
 //
+// Literal tuple run (Task 2): when a sink array is passed and a row closes entirely through the
+// cursor, the next rows are consumed directly across `), (`: the closing paren, the row comma and
+// the next opening paren are scanned from the statement text, never tokenized, and no compaction
+// or seek happens between rows. Each fully scanned row is committed to the sink exactly once at
+// its close. The run stops on the first delimiter that is not a plain `), (` pair (whitespace
+// between is allowed; a comment, a ROW prefix or anything else ends it) or on the first
+// nonliteral cell of a row. On a clean stop the last committed row's `)` is seekTo'd and re-read
+// as a token, so every token after the run keeps its true prev context; on a mid-row stop the
+// general reader resumes at that cell with the cells already scanned, and finishRow closes that
+// row through the stream. Neither path rescans an earlier row. With the kept first-row `(` as the
+// only buffered token, the prev context at any mid-row resume is an operator that is not `)`,
+// which is what the real prev (this row's `(` or a cell comma) also is, so lexToken decides the
+// word split identically. Declines, error offsets, scan failures and the standalone VALUES /
+// VALUE semantics are unchanged: callers that pass no sink never take the run.
+//
 // Retention: compactKeepLast drops all tokens before the row's `(` at each parseRow entry. The
 // watermark proof: every read the parser makes after that point is at or after p.index (peekAt
 // uses non-negative offsets only), and the only index rewinds reachable from a VALUES cell set
@@ -378,38 +443,12 @@ function cursorTail(input: string, end: number, node: Expr): { node: Expr, comma
 // routes that assign absolute indices (parseWithClause, parseParenUnion) run on their own streams
 // and never appear inside a VALUES row. Declines store {pos, text} values, never token objects.
 // So no read ever reaches a dropped index, and a long statement retains O(one row) of tokens.
-export function parseRow(p: ParseContext): ExprListNode | NoMatch {
-  const open = p.current()
-  if (!isOp(open, '(')) return p.fail('row', open)
-  p.index += 1
-  p.index -= p.stream.compactKeepLast()
-  const input = p.stream.source
-  const values: Expr[] = []
-  let pos = open.end
-  let started = false
-  let closed = false
-  for (;;) {
-    const at = skipSpace(input, pos)
-    const step = cursorCell(input, at)
-    if (step === null) {
-      p.stream.seekTo(p.index, at)
-      break
-    }
-    values.push(step.node)
-    started = true
-    if (step.close >= 0) {
-      p.stream.seekTo(p.index, step.close)
-      closed = true
-      break
-    }
-    pos = step.comma
-  }
-  // closed: the cursor already matched the row's `)`, so the general loop is skipped and the
-  // `)` check below re-reads exactly that one character. started: the cursor consumed leading
-  // cells of this row; the general loop must continue from the abandoned cell even when it is a
-  // bare `)` (`(1,)` stays a decline, as before). !started keeps the original empty-row guard:
-  // `()` skips the general loop with no cell attempted.
-  if (!closed && (started || !isOp(p.current(), ')'))) {
+// The row tail after the cursor loop decided: with `scanCells`, the ordinary reader continues at
+// the stream's current position (the first non-qualifying cell, or a bare `)` of an empty row was
+// not found there). The row must close at `)`, re-read as a token so every following token keeps
+// its true prev. Returns the row node.
+function finishRow(p: ParseContext, values: Expr[], scanCells: boolean): ExprListNode | NoMatch {
+  if (scanCells) {
     for (;;) {
       // A bare DEFAULT item is the baseline's origin node. Other DEFAULT uses decline in parseExpr.
       const next = p.peekAt(1)
@@ -428,6 +467,84 @@ export function parseRow(p: ParseContext): ExprListNode | NoMatch {
   if (!isOp(p.current(), ')')) return p.fail('row', p.current())
   p.index += 1
   return { type: 'expr_list', value: values, prefix: null }
+}
+
+// The literal tuple run started from a cursor-closed row at `closePos`. Consume the next rows as
+// plain literal tuples across `), (`, committing each completed row to `sink`. A delimiter pair
+// that is not plain (after whitespace only) or a nonliteral cell ends the run: on a cell stop the
+// ordinary reader resumes at that cell with its cells so far and the finished row goes to the
+// sink; on a delimiter stop the stream is re-anchored at the last committed row's `)` and that
+// one character is re-read as a token. Returns the first row (its cells are `firstCells`).
+function literalTupleRun(p: ParseContext, input: string, sink: ExprListNode[],
+  closePos: number, firstCells: Expr[]): ExprListNode | NoMatch {
+  const first: ExprListNode = { type: 'expr_list', value: firstCells, prefix: null }
+  let cells: Expr[] = firstCells
+  for (;;) {
+    const comma = skipSpace(input, closePos + 1)
+    if (input.charCodeAt(comma) !== 44) break
+    const open = skipSpace(input, comma + 1)
+    if (input.charCodeAt(open) !== 40) break
+    cells = []
+    let pos = open + 1
+    let stop = -1
+    for (;;) {
+      const at = skipSpace(input, pos)
+      const node = cursorCell(input, at)
+      if (node === null) { stop = at; break }
+      cells.push(node)
+      if (CELL.close >= 0) { stop = -2; closePos = CELL.close; break }
+      pos = CELL.comma
+    }
+    if (stop === -2) {
+      sink.push({ type: 'expr_list', value: cells, prefix: null })
+      continue
+    }
+    // A nonliteral cell at `stop`: resume the ordinary reader on this row. The kept `(` is the
+    // only buffered token; as lexToken's prev it decides exactly as the real prev (this row's
+    // `(` or a cell comma) would.
+    p.stream.seekTo(p.index, stop)
+    const row = finishRow(p, cells, cells.length > 0 || !isOp(p.current(), ')'))
+    if (row === NO_MATCH) return NO_MATCH
+    sink.push(row)
+    return first
+  }
+  // Delimiter stop: re-read the last committed row's `)` so the caller continues from the same
+  // stream state a single-row close leaves.
+  p.stream.seekTo(p.index, closePos)
+  if (!isOp(p.current(), ')')) return p.fail('row', p.current())
+  p.index += 1
+  return first
+}
+
+export function parseRow(p: ParseContext, sink?: ExprListNode[]): ExprListNode | NoMatch {
+  const open = p.current()
+  if (!isOp(open, '(')) return p.fail('row', open)
+  p.index += 1
+  p.index -= p.stream.compactKeepLast()
+  const input = p.stream.source
+  const values: Expr[] = []
+  let pos = open.end
+  let started = false
+  for (;;) {
+    const at = skipSpace(input, pos)
+    const node = cursorCell(input, at)
+    if (node === null) {
+      // Abandon: the cursor consumed nothing at `at`; the ordinary reader sees exactly what it
+      // saw before. !started keeps the original empty-row guard: `()` closes with no cell
+      // attempted, while `(1,)` stays a decline because the loop must see the bare `)`.
+      p.stream.seekTo(p.index, at)
+      return finishRow(p, values, started || !isOp(p.current(), ')'))
+    }
+    values.push(node)
+    started = true
+    if (CELL.close >= 0) {
+      // The row shape is proven: cursor cells only, closed by the cursor's `)`.
+      if (sink !== undefined) return literalTupleRun(p, input, sink, CELL.close, values)
+      p.stream.seekTo(p.index, CELL.close)
+      return finishRow(p, values, false)
+    }
+    pos = CELL.comma
+  }
 }
 
 // The `AS alias [(col, ...)]` row alias, the first part of an ON DUPLICATE KEY UPDATE tail after
@@ -655,17 +772,24 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
   if (!isWord(p.current(), 'VALUES') && !isWord(p.current(), 'VALUE')) return p.fail('insert-form', p.current())
   p.index += 1
   const rows: ExprListNode[] = []
+  // Scratch for the literal tuple run (see literalTupleRun): rows after the first, consumed
+  // directly across `), (`. Cleared and drained once per parseRow call.
+  const runRows: ExprListNode[] = []
   for (;;) {
     // Each row's `(` may carry a ROW keyword (grammar `insert_value_item` → `value_item`).
     // Peggy lowercases the matched text, so the prefix is always `row`. The word is consumed
     // through the ordinary stream, which keeps the direct cursor's `(` anchor and the
     // compactKeepLast token retention exactly as before (the word is one more dropped token).
+    // A ROW-prefixed row also ends any previous run, so the prefix applies to the frame's first
+    // row only; run rows after it are plain `(` tuples with `prefix: null`.
     const rowPrefix = isWord(p.current(), 'ROW') ? 'row' as const : null
     if (rowPrefix !== null) p.index += 1
-    const row = parseRow(p)
+    runRows.length = 0
+    const row = parseRow(p, runRows)
     if (row === NO_MATCH) return NO_MATCH
     if (rowPrefix !== null) row.prefix = rowPrefix
     rows.push(row)
+    for (let i = 0; i < runRows.length; i++) rows.push(runRows[i])
     if (!isOp(p.current(), ',')) break
     p.index += 1
   }

@@ -84,8 +84,13 @@ function findTopLevelClose(sql, total, bodyStart) {
 }
 
 export function expandVersionComments(sql) {
+  if (sql.indexOf('/*!') < 0) {
+    // No version comment: the marks of an earlier expansion are already stale, and no reader may
+    // see them. Clearing in place keeps the (usually empty) array instead of allocating one.
+    if (versionCommentMarks.length > 0) versionCommentMarks.length = 0
+    return sql
+  }
   versionCommentMarks = []
-  if (sql.indexOf('/*!') < 0) return sql
   const total = sql.length
   const chars = sql.split('')
   let changed = false

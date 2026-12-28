@@ -1,5 +1,5 @@
 import { QSEP } from './ast'
-import { NO_MATCH, escData, isGroup } from './ast'
+import { NO_MATCH, entryQualSegment, entryIsThreeParts, escData, isGroup } from './ast'
 import type { ColumnListEntry, CteNode, Expr, ExprResult, FromItem, GroupNode, LimitNode, NoMatch, OrderByItem } from './ast'
 import { ParseContext } from './context'
 import { TokenStream, isOp, isWord } from './tokens'
@@ -128,9 +128,9 @@ function checkQualifiers(p: ParseContext, allowed: string[]): NoMatch | null {
     if (at >= 0) escaped.add(escData(rest.slice(at + 2)))
   }
   for (const entry of p.columnList) {
-    const parts = entry.split(QSEP)
-    if (parts.length !== 3) return p.fail('column-shape', null)
-    if (parts[1] === 'null' || escaped.has(parts[1])) continue
+    if (!entryIsThreeParts(entry)) return p.fail('column-shape', null)
+    const segment = entryQualSegment(entry)
+    if (segment === 'null' || escaped.has(segment ?? '')) continue
     return p.fail('qualified-column', null)
   }
   return null
@@ -140,14 +140,22 @@ function checkQualifiers(p: ParseContext, allowed: string[]): NoMatch | null {
 // are kept once, at the first position.
 function renameQualifiers(p: ParseContext, renames: Map<string, string>): void {
   const rewritten: string[] = []
+  const seen = new Set<string>()
   for (const entry of p.columnList) {
-    const parts = entry.split(QSEP)
-    const target = renames.get(parts[1])
-    const next = target === undefined ? entry : `${parts[0]}${QSEP}${target}${QSEP}${parts[2]}`
-    if (!rewritten.includes(next)) rewritten.push(next)
+    const segment = entryQualSegment(entry)
+    const target = segment === null ? undefined : renames.get(segment)
+    let next = entry
+    if (target !== undefined) {
+      const a = entry.indexOf(QSEP)
+      const b = entry.indexOf(QSEP, a + 2)
+      next = entry.slice(0, a + 2) + target + entry.slice(b)
+    }
+    if (!seen.has(next)) {
+      seen.add(next)
+      rewritten.push(next)
+    }
   }
-  p.columnList.length = 0
-  p.columnList.push(...rewritten)
+  p.replaceColumnList(rewritten)
 }
 
 // collectFromTables of the update_stmt action over the parsed list: a joined item is `select`,

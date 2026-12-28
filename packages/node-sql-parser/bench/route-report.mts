@@ -10,7 +10,8 @@
 // The report does not read src/. It copies the built bundle, applies small text patches to the
 // copy, and calls the public Parser.astify entry for every occurrence.
 // Each patch anchor must match exactly once, or the run stops. Two patch sets exist:
-//   candidate  bundles whose astOnly calls tryFastRoute(..., false) for writes and restarted SELECTs
+//   candidate  bundles whose astOnly calls finishPrepared(..., false) for writes and restarted
+//              SELECTs (the shared prepared input of the fast route)
 //   control    the release bundle, whose astOnly sends those calls through parse (the tryFast wrapper)
 // The hooks record:
 //   final    route that produced the result: ast-only, full or peggy
@@ -60,20 +61,20 @@ const TRACE_EXPORT = '\nexport { __routeTrace };\n'
 // Both patch sets: the SELECT attempt and the ast-only success.
 const SHARED: Patch[] = [
   [
-    '      const body = parseSelectAstOnly(stripped.text);',
-    '      const body = parseSelectAstOnly(stripped.text);\n      if (body === RESTART) __routeTrace.restart = true;',
+    '        const body = parseSelectAstOnly(stripped.text);',
+    '        const body = parseSelectAstOnly(stripped.text);\n        if (body === RESTART) __routeTrace.restart = true;',
   ],
   [
-    '      if (body !== RESTART) {\n        const ast = selectAst(body);',
-    '      if (body !== RESTART) {\n        __routeTrace.final = "ast-only";\n        __routeTrace.writes += 1;\n        const ast = selectAst(body);',
+    '        if (body !== RESTART) {\n          const ast = selectAst(body);',
+    '        if (body !== RESTART) {\n          __routeTrace.final = "ast-only";\n          __routeTrace.writes += 1;\n          const ast = selectAst(body);',
   ],
 ]
 
-// Candidate bundles: astOnly calls tryFastRoute directly for writes and restarted SELECTs.
-const CANDIDATE_ANCHOR = '    const fast = tryFastRoute(input, parseOptions, void 0, false);\n    if (fast !== UNSUPPORTED) return fast.ast;'
+// Candidate bundles: astOnly calls finishPrepared directly for writes and restarted SELECTs.
+const CANDIDATE_ANCHOR = '      const fast = finishPrepared(prepared, void 0, false);\n      if (fast !== UNSUPPORTED) return fast.ast;'
 const CANDIDATE: Patch[] = [[
   CANDIDATE_ANCHOR,
-  '    const fast = tryFastRoute(input, parseOptions, void 0, false);\n    __routeTrace.writes += 1;\n    __routeTrace.final = fast !== UNSUPPORTED ? "full" : "peggy";\n    if (fast !== UNSUPPORTED) return fast.ast;',
+  '      const fast = finishPrepared(prepared, void 0, false);\n      __routeTrace.writes += 1;\n      __routeTrace.final = fast !== UNSUPPORTED ? "full" : "peggy";\n      if (fast !== UNSUPPORTED) return fast.ast;',
 ]]
 
 // Release bundle: astOnly falls through to parse, which is the wrapMysql parse function.

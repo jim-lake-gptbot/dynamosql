@@ -131,7 +131,7 @@ for (const sql of ALL) {
 // select and for USER(), with no Peggy call.
 const bundle = readFileSync(candidatePath(), 'utf8')
 const RESTART_NEEDLE = 'if (body !== RESTART) {'
-const FAST_CALL = '    const fast = tryFastRoute(input, parseOptions, void 0, false);\n    if (fast !== UNSUPPORTED) return fast.ast;'
+const FAST_CALL = '      const fast = finishPrepared(prepared, void 0, false);\n      if (fast !== UNSUPPORTED) return fast.ast;'
 const PEGGY_ASTONLY = '  const result = peggyParse(input, parseOptions);\n  return result && result.ast;'
 assert.equal(bundle.split(RESTART_NEEDLE).length - 1, 1, 'one astOnly select branch expected')
 assert.equal(bundle.split(FAST_CALL).length - 1, 1, 'one astOnly fast call expected')
@@ -140,7 +140,7 @@ const dir = mkdtempSync(path.join(os.tmpdir(), 'windows-functions-'))
 const file = path.join(dir, 'windows-functions-counted.mjs')
 writeFileSync(file, bundle
   .replace(RESTART_NEEDLE, `globalThis.__win?.('select-ast-only', body === RESTART); ${RESTART_NEEDLE}`)
-  .replace(FAST_CALL, `    const fast = tryFastRoute(input, parseOptions, void 0, false);\n    globalThis.__win?.(fast !== UNSUPPORTED ? 'fast-astify' : 'unsupported-astify');\n    if (fast !== UNSUPPORTED) return fast.ast;`)
+  .replace(FAST_CALL, `      const fast = finishPrepared(prepared, void 0, false);\n      globalThis.__win?.(fast !== UNSUPPORTED ? 'fast-astify' : 'unsupported-astify');\n      if (fast !== UNSUPPORTED) return fast.ast;`)
   .replace(PEGGY_ASTONLY, `  globalThis.__win?.('peggy-astify');\n${PEGGY_ASTONLY}`))
 const mod = (await import(pathToFileURL(file).href)) as { Parser: new () => ParserLike }
 rmSync(dir, { recursive: true, force: true })

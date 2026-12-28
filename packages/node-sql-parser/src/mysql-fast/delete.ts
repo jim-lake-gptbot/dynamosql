@@ -1,5 +1,5 @@
 import { QSEP } from './ast'
-import { NO_MATCH, escData, isGroup } from './ast'
+import { NO_MATCH, entryQualSegment, entryIsThreeParts, escData, isGroup } from './ast'
 import type { ColumnListEntry, CteNode, Expr, ExprResult, FromItem, FromNode, GroupNode, LimitNode, NoMatch, OrderByItem } from './ast'
 import { TokenStream, isWord, isOp } from './tokens'
 import { OBJECT_PROTOTYPE_NAMES } from './constants'
@@ -133,9 +133,9 @@ function addStarEntries(side: FromItem[] | GroupNode | DeleteTargetEntry[], p: F
 // (a table name, an alias, or a target name). Any other shape declines.
 function checkQualifiers(p: FastSelectParser, allowed: Set<string>): NoMatch | null {
   for (const entry of p.columnList) {
-    const parts = entry.split(QSEP)
-    if (parts.length !== 3) return p.fail('column-shape', null)
-    if (parts[1] === 'null' || allowed.has(parts[1])) continue
+    if (!entryIsThreeParts(entry)) return p.fail('column-shape', null)
+    const segment = entryQualSegment(entry)
+    if (segment === 'null' || allowed.has(segment ?? '')) continue
     return p.fail('qualified-column', null)
   }
   return null
@@ -145,13 +145,22 @@ function checkQualifiers(p: FastSelectParser, allowed: Set<string>): NoMatch | n
 // kept once, at the first position.
 function rewriteAliasQualifiers(p: FastSelectParser, renames: Map<string, string>): void {
   const rewritten: string[] = []
+  const seen = new Set<string>()
   for (const entry of p.columnList) {
-    const parts = entry.split(QSEP)
-    const next = renames.has(parts[1]) ? `${parts[0]}${QSEP}${renames.get(parts[1])}${QSEP}${parts[2]}` : entry
-    if (!rewritten.includes(next)) rewritten.push(next)
+    const segment = entryQualSegment(entry)
+    const target = segment === null || !renames.has(segment) ? undefined : renames.get(segment)
+    let next = entry
+    if (target !== undefined) {
+      const a = entry.indexOf(QSEP)
+      const b = entry.indexOf(QSEP, a + 2)
+      next = entry.slice(0, a + 2) + target + entry.slice(b)
+    }
+    if (!seen.has(next)) {
+      seen.add(next)
+      rewritten.push(next)
+    }
   }
-  p.columnList.length = 0
-  p.columnList.push(...rewritten)
+  p.replaceColumnList(rewritten)
 }
 
 // The shared tail: run the checks, merge the lists in the delete_stmt action's order, and build
@@ -267,7 +276,7 @@ function takeSnapshot(p: FastSelectParser): DeleteSnapshot {
 function restoreSnapshot(p: FastSelectParser, s: DeleteSnapshot): void {
   p.index = s.index
   p.decline = s.decline
-  p.columnList.length = s.columnLen
+  p.truncateColumnList(s.columnLen)
   p.tableAliases.length = s.aliasesLen
   p.dmlSubqueryTables.length = s.subqueryLen
   p.dmlSawSubquery = s.sawSubquery

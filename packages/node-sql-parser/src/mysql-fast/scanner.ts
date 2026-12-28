@@ -608,11 +608,20 @@ export type SplitSlot = 'none' | 'modify' | 'name'
 
 export function lexToken(input: string, from: number, prev: Token | undefined, slot: SplitSlot = 'none'): LexResult {
   const len = input.length
-  const decline = DECLINE_POS
-  let pos = skipSpaceComments(input, from, decline)
-  if (pos === -1) return lexFail('comment', decline.pos, input[decline.pos])
-  if (pos >= len) return LEX_END
-  const code = input.charCodeAt(pos)
+  let pos = from
+  let code = input.charCodeAt(pos)
+  // Fast path: no whitespace and no comment introducer at the scan position. The four skipped
+  // codes and the three marker codes are the full set skipSpaceComments acts on, so with any
+  // other first character the position and code are already final.
+  if (code === 32 || code === 9 || code === 10 || code === 13 || code === 35 || code === 45 || code === 47) {
+    const decline = DECLINE_POS
+    pos = skipSpaceComments(input, from, decline)
+    if (pos === -1) return lexFail('comment', decline.pos, input[decline.pos])
+    if (pos >= len) return LEX_END
+    code = input.charCodeAt(pos)
+  } else if (pos >= len) {
+    return LEX_END
+  }
   const next = input.charCodeAt(pos + 1)
   if (code === 88 || code === 120 || code === 66 || code === 98) {
     if (next === 39) return scanQuotedLiteral(input, pos)
@@ -627,7 +636,11 @@ export function lexToken(input: string, from: number, prev: Token | undefined, s
   if (isDigit(code) || (code === 46 && isDigit(next))) {
     const scanned = scanNumber(input, pos)
     if (scanned === null) return lexFail('number', pos, input[pos])
-    return { kind: 'number', parts: scanned.parts, text: input.slice(pos, scanned.end), pos, end: scanned.end }
+    // A plain integer's token text is exactly scanNumber's intDigits slice, so the second slice
+    // is skipped. Dot or exponent forms keep their own text slice. Same string content either way.
+    const parts = scanned.parts
+    const plainInt = !parts.dot && parts.exp === null && parts.intDigits.length === scanned.end - pos
+    return { kind: 'number', parts, text: plainInt ? parts.intDigits : input.slice(pos, scanned.end), pos, end: scanned.end }
   }
   if (code === 96) {
     const quoted = scanQuotedIdent(input, pos)
@@ -662,11 +675,18 @@ export function lexToken(input: string, from: number, prev: Token | undefined, s
     // Track whether the word has any lowercase ASCII letter. A word with none is its own
     // uppercase form, so the toUpperCase call (and its new string) is skipped. isIdentPart is
     // ASCII-only, so every character here is a letter, digit, `_` or `$`.
+    // The same pass also records the two facts the decline checks below need: whether any digit
+    // or `$` appears (isDigitSplitWord scans for exactly that first), and whether the first letter
+    // is D or M case-insensitively (the only letters a DIV/MOD prefix can start with). Skipping the
+    // separate character scans does not change any result: both checks return false without them.
     let lower = code >= 97
+    let digitOrDollar = false
+    const couldDivMod = code === 68 || code === 100 || code === 77 || code === 109
     while (end < len) {
       const c = input.charCodeAt(end)
       if (!isIdentPart(c)) break
       if (c >= 97) lower = true
+      else if ((c >= 48 && c <= 57) || c === 36) digitOrDollar = true
       end += 1
     }
     const text = input.slice(pos, end)
@@ -680,13 +700,13 @@ export function lexToken(input: string, from: number, prev: Token | undefined, s
       (prev.upper === 'BOOLEAN' || prev.upper === 'LANGUAGE') &&
       /\bIN\s+(NATURAL\s+)?$/i.test(input.slice(0, prev.pos))
     const exempt = slot === 'name' || (slot === 'modify' && upper === 'MODIFY') || lockInShareMode || matchMode
-    if (!exempt && isSplitDivModWord(upper, prev)) return lexFail('ambiguous-word', pos, text)
+    if (!exempt && couldDivMod && isSplitDivModWord(upper, prev)) return lexFail('ambiguous-word', pos, text)
     // `u&'..'` and `U&'..'` are unicode string literals in Peggy, not `u & '..'`. Without a space,
     // a bare `u` or `U` followed by `&'` declines. The spaced forms and `u&"..."` match Peggy as AND.
     if (upper === 'U' && end === pos + 1 && input.charCodeAt(end) === 38 && input.charCodeAt(end + 1) === 39) {
       return lexFail('unicode-string', pos, text)
     }
-    if (isDigitSplitWord(upper)) return lexFail('digit-split-word', pos, text)
+    if (digitOrDollar && isDigitSplitWord(upper)) return lexFail('digit-split-word', pos, text)
     return { kind: 'word', text, upper, pos, end }
   }
   if (code === 63) return { kind: 'param', text: '?', pos, end: pos + 1 }

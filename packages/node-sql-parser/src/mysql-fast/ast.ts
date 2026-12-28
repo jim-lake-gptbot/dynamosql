@@ -159,15 +159,41 @@ export type ColumnListEntry = string
 // Only the public boundary turns entries back into `::`.
 export const QSEP = '\u0000s'
 const DATA_NUL = '\u0000n'
+// Global form of QSEP for the unescaped fast path of publicColumnList.
+const PUBLIC_SEP_RE = /\u0000s/g
 
 // Encodes arbitrary data for use inside an internal entry. Every producer wraps each data part.
+// The split/join pair only changes anything when the text holds a NUL, so the plain name — the
+// overwhelmingly common case — returns the input itself after one character scan.
 export function escData(text: string): string {
-  return text.split('\u0000').join(DATA_NUL)
+  return text.indexOf('\u0000') < 0 ? text : text.split('\u0000').join(DATA_NUL)
 }
 
 // Reverses escData. Consumers use it before comparing a qualifier with a raw table or alias name.
+// A text without a NUL cannot contain an escaped NUL, so it returns unchanged.
 export function unescData(text: string): string {
-  return text.split(DATA_NUL).join('\u0000')
+  return text.indexOf('\u0000') < 0 ? text : text.split(DATA_NUL).join('\u0000')
+}
+
+// The raw (still-escaped) qualifier segment of an internal entry — the text between the first
+// two separators — or null when the entry does not start with two separators. Callers that only
+// compare or rewrite the qualifier use this instead of a full split.
+export function entryQualSegment(entry: string): string | null {
+  const a = entry.indexOf('\u0000s')
+  if (a < 0) return null
+  const b = entry.indexOf('\u0000s', a + 2)
+  if (b < 0) return null
+  return entry.slice(a + 2, b)
+}
+
+// True when the entry has exactly three separators... used by the update/delete qualifier check,
+// which declines any entry whose part count is not three.
+export function entryIsThreeParts(entry: string): boolean {
+  const a = entry.indexOf('\u0000s')
+  if (a < 0) return false
+  const b = entry.indexOf('\u0000s', a + 2)
+  if (b < 0) return false
+  return entry.indexOf('\u0000s', b + 2) < 0
 }
 
 // The public columnList for internal entries. Each entry's QSEP parts are unescaped and joined with `::`,
@@ -176,7 +202,12 @@ export function publicColumnList(list: readonly string[]): ColumnListEntry[] {
   const seen = new Set<string>()
   const out: ColumnListEntry[] = []
   for (const entry of list) {
-    const text = entry.split(QSEP).map(unescData).join('::')
+    // An entry without an escaped NUL needs no per-part unescaping: replacing the separators
+    // gives the same text as split/map/join, and a literal `\0s` pair can only be a separator
+    // (escaped NUL is always followed by `n`). Escaped entries keep the split path.
+    const text = entry.indexOf('\u0000n') < 0
+      ? entry.replace(PUBLIC_SEP_RE, '::')
+      : entry.split(QSEP).map(unescData).join('::')
     if (!seen.has(text)) {
       seen.add(text)
       out.push(text)

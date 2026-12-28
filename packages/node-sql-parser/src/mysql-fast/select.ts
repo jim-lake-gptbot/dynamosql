@@ -1,4 +1,4 @@
-import { NO_MATCH, QSEP, assignNode, escData, isDerived, isDual, isGroup, isJsonTable, selectAst, unescData, varNode } from './ast'
+import { NO_MATCH, QSEP, assignNode, entryQualSegment, escData, isDerived, isDual, isGroup, isJsonTable, selectAst, unescData, varNode } from './ast'
 import type { SelectInto, WindowClause } from './ast'
 import type {
   CollateNode, ColumnNode, ColumnRefNode, CteNode, DerivedNode, ExprResult, Expr, FromItem, FromNode, GroupByModifier, GroupByNode, GroupNode, JoinKeyword,
@@ -306,7 +306,7 @@ function parseStarItem(p: ParseContext, headBare = false): ColumnNode | NoMatch 
   const first = p.current()
   if (first?.kind === 'op' && first.text === '*') {
     p.index += 1
-    if (!headBare) p.addColumnEntry(`select${QSEP}null${QSEP}(.*)`)
+    if (!headBare && p.collectMeta) p.addColumnEntry(`select${QSEP}null${QSEP}(.*)`)
     return { expr: { type: 'column_ref', table: null, column: '*' } as ColumnRefNode, as: null }
   }
   if (!first || (first.kind !== 'word' && first.kind !== 'qident')) return null
@@ -516,6 +516,22 @@ function parseTableRef(p: ParseContext): FromNode | NoMatch {
   if (!first || (first.kind !== 'word' && first.kind !== 'qident')) return p.fail('table-ref', first)
   if (first.kind === 'word' && RESERVED_WORDS.has(first.upper)) return p.fail('reserved-word', first)
   if (isDualPrefix(first)) return p.fail('dual-prefix', first)
+  // Single bare-word table with no following dot and no PARTITION: the common FROM shape. Skips
+  // the names array and its entry object; the remaining checks (prototype name, alias, hints)
+  // run identically to the general path below.
+  if (!isOp(p.tokenAt(p.index + 1), '.') && !isWord(p.tokenAt(p.index + 1), 'PARTITION')) {
+    const table = first.kind === 'word' ? first.text : first.value
+    if (OBJECT_PROTOTYPE_NAMES.has(table)) return p.fail('prototype-name', first)
+    p.index += 1
+    const alias = parseAlias(p, { allowGo: true })
+    if (alias === NO_MATCH) return NO_MATCH
+    if (alias !== null) p.tableAliases.push(alias)
+    const hints = parseIndexHints(p)
+    if (hints === NO_MATCH) return NO_MATCH
+    const node: FromNode = { db: null, table, as: alias }
+    if (hints !== null) node.index_hints = hints
+    return node
+  }
   const names: Array<{ text: string, quoted: boolean }> = []
   let index = p.index
   for (;;) {
@@ -1026,7 +1042,7 @@ function engineSave(p: FastSelectParser): EngineSave {
 function engineRestore(p: FastSelectParser, s: EngineSave): void {
   p.index = s.index
   p.decline = s.decline
-  p.columnList.length = s.entries
+  p.truncateColumnList(s.entries)
   p.derivedJoinCount = s.derivedJoinCount
   p.leadingDerivedTables = s.leadingDerivedTables
   p.leadingDerivedAlias = s.leadingDerivedAlias
@@ -2163,7 +2179,7 @@ export function parseDmlSubquery(p: ParseContext): ExprResult {
     // A chained operand carries the whole cumulative list (outer prefix first, same replay as the
     // SELECT operand route); replacing keeps a branch's alias rewrite of an outer entry in place.
     const chainParse = operand as SelectParse
-    p.columnList.length = 0
+    p.truncateColumnList(0)
     for (const entry of chainParse.columnList) p.addColumnEntry(entry)
     p.mergingSubquery = false
     for (const name of chainParse.tableList) {
@@ -2241,7 +2257,7 @@ function parseSubqueryOperand(p: FastSelectParser): ExprResult {
       const alias = buildAliasMap(p, chainFromItems(chain), true)
       if (alias === NO_MATCH) return NO_MATCH
       if (accumulateSubqueryAliases(p, alias) === NO_MATCH) return NO_MATCH
-      p.columnList.length = 0
+      p.truncateColumnList(0)
       for (const entry of chain.columnList) p.addColumnEntry(entry)
       for (const name of chain.tableList) {
         if (!p.subqueryTables.includes(name)) p.subqueryTables.push(name)
@@ -2268,7 +2284,7 @@ function parseSubqueryOperand(p: FastSelectParser): ExprResult {
     for (const [key, table] of alias) refresh.set(key, table)
     const refreshed = refreshEntries(p, inner.columnList, refresh)
     if (refreshed === NO_MATCH) return NO_MATCH
-    p.columnList.length = 0
+    p.truncateColumnList(0)
     for (const entry of refreshed) p.addColumnEntry(entry)
     for (const name of collectTables(body.from)) {
       if (!p.subqueryTables.includes(name)) p.subqueryTables.push(name)
@@ -2424,7 +2440,7 @@ function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: b
     if (!isOp(p.current(), ',')) break
     p.index += 1
   }
-  if (headStarDeferred) p.addColumnEntry(`select${QSEP}null${QSEP}(.*)`)
+  if (headStarDeferred && p.collectMeta) p.addColumnEntry(`select${QSEP}null${QSEP}(.*)`)
   // INTO @var sits after the columns, after FROM, or at the end of the statement. Peggy records
   // the position it was read at. Only the user-variable form is handled.
   let into: SelectInto | undefined
@@ -2611,6 +2627,14 @@ function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: b
 // that maps to two different tables declines (see finishColumnList). The AST-only route calls this
 // too, so it makes the same decline without the column entries. Exported for the DELETE forms,
 // whose table_ref_list registers aliases with the same rule.
+// One tableAlias registration: a name already mapped to a different table is a conflict.
+function registerAlias(alias: Map<string, string>, key: string, table: string): boolean {
+  const prior = alias.get(key)
+  if (prior !== undefined && prior !== table) return false
+  alias.set(key, table)
+  return true
+}
+
 export function buildAliasMap(p: ParseContext, from: FromItem[] | null, groupAliases = false): Map<string, string> | NoMatch {
   const alias = new Map<string, string>()
   for (const item of from ?? []) {
@@ -2618,25 +2642,23 @@ export function buildAliasMap(p: ParseContext, from: FromItem[] | null, groupAli
     // `x.col` keeps `x`, as Peggy's output shows. Any other FROM name that matches the alias
     // is a conflict, and it declines, because Peggy's rewrite depends on the order there.
     // A JSON_TABLE alias is handled as a derived alias. A plain table that shares its name declines.
-    const pairs: Array<[string, string]> = []
     if (isGroup(item)) {
       // `registerFromAliases` runs on the items of every plain (non-ODBC) group, so group-item
       // aliases enter the map there. An ODBC escape registers nothing; its tables keep the
       // identity entries the pre-2g1 map used.
+      const pairs: Array<[string, string]> = []
       if (groupAliases) collectGroupAliasItems(item, pairs)
       else for (const inner of groupTables(item)) pairs.push([inner.table, inner.table])
+      for (const [key, table] of pairs) if (!registerAlias(alias, key, table)) return p.fail('alias-conflict', null)
     } else if (isDual(item)) {
       // DUAL is not a table, so it adds no alias entry.
     } else if (isDerived(item) || isJsonTable(item)) {
-      if (item.as !== null) pairs.push([item.as, item.as])
+      if (item.as !== null && !registerAlias(alias, item.as, item.as)) return p.fail('alias-conflict', null)
+    } else if (item.as === null) {
+      if (!registerAlias(alias, item.table, item.table)) return p.fail('alias-conflict', null)
     } else {
-      pairs.push([item.table, item.table])
-      if (item.as !== null) pairs.push([item.as, item.table])
-    }
-    for (const [key, table] of pairs) {
-      const prior = alias.get(key)
-      if (prior !== undefined && prior !== table) return p.fail('alias-conflict', null)
-      alias.set(key, table)
+      if (!registerAlias(alias, item.table, item.table)) return p.fail('alias-conflict', null)
+      if (!registerAlias(alias, item.as, item.table)) return p.fail('alias-conflict', null)
     }
   }
 
@@ -2664,22 +2686,57 @@ function collectGroupAliasItems(group: GroupNode, pairs: Array<[string, string]>
   visit(group)
 }
 
+// Sentinel for rewriteEntryQualifier's decline return (NO_MATCH is a symbol, reused here).
+const FAIL: typeof NO_MATCH = NO_MATCH
+
+// Rewrites one internal column entry's qualifier (its second QSEP part) through the alias map,
+// exactly as refreshColumnList does: the unescaped qualifier is looked up, a different real name
+// is escaped back into the entry, an Object.prototype-member qualifier declines (null returned
+// through FAIL after recording the decline), and an entry the map leaves alone is returned
+// unchanged (null) so the caller keeps the original string. A malformed single-part entry (no
+// producer writes one) declines through FAIL like the old code crashed on it — unreachable for
+// generated entries; the split path below covers any exotic part count faithfully.
+function rewriteEntryQualifier(p: ParseContext, entry: string, alias: Map<string, string>): string | typeof FAIL | null {
+  const a = entry.indexOf('\u0000s')
+  if (a < 0) return entry
+  const b = entry.indexOf('\u0000s', a + 2)
+  if (b < 0) {
+    // Two-part entry (no producer writes one): keep the old split-rewrite-join behavior.
+    const parts = entry.split(QSEP)
+    const qualifier = unescData(parts[1])
+    if (qualifier !== '') {
+      if (OBJECT_PROTOTYPE_NAMES.has(qualifier)) { p.fail('prototype-name', null); return FAIL }
+      const real = alias.get(qualifier)
+      if (real !== undefined && real !== qualifier) parts[1] = escData(real)
+    }
+    return parts.join(QSEP)
+  }
+  const raw = entry.slice(a + 2, b)
+  if (raw === '') return null
+  const qualifier = raw.indexOf('\u0000') < 0 ? raw : unescData(raw)
+  // The grammar reads aliases from a plain object, so a qualifier that names an
+  // Object.prototype member gets a prototype value there. Such input declines.
+  if (OBJECT_PROTOTYPE_NAMES.has(qualifier)) { p.fail('prototype-name', null); return FAIL }
+  const real = alias.get(qualifier)
+  if (real === undefined || real === qualifier) return null
+  return entry.slice(0, a + 2) + escData(real) + entry.slice(b)
+}
+
 // Replays the grammar's refreshColumnList on an entry array: each qualifier is rewritten through
 // the alias map, and a rewritten entry that equals an earlier one is dropped at the earlier
 // position (the shared Set's clear-and-re-add). An Object.prototype member qualifier declines,
 // exactly as finishColumnList does.
 function refreshEntries(p: ParseContext, entries: ColumnListEntry[], alias: Map<string, string>): ColumnListEntry[] | NoMatch {
   const out: ColumnListEntry[] = []
+  const seen = new Set<string>()
   for (const entry of entries) {
-    const parts = entry.split(QSEP)
-    const qualifier = unescData(parts[1])
-    if (qualifier !== '') {
-      if (OBJECT_PROTOTYPE_NAMES.has(qualifier)) return p.fail('prototype-name', null)
-      const real = alias.get(qualifier)
-      if (real !== undefined && real !== qualifier) parts[1] = escData(real)
+    const changed = rewriteEntryQualifier(p, entry, alias)
+    if (changed === FAIL) return NO_MATCH
+    const joined = changed === null ? entry : changed
+    if (!seen.has(joined)) {
+      seen.add(joined)
+      out.push(joined)
     }
-    const joined = parts.join(QSEP)
-    if (!out.includes(joined)) out.push(joined)
   }
   return out
 }
@@ -2736,16 +2793,9 @@ function finishColumnList(p: ParseContext, from: FromItem[] | null, groupAliases
   // dropped only by the public serializer, on the joined `::` text.
   const entries: string[] = []
   for (const entry of p.columnList) {
-    const parts = entry.split(QSEP)
-    const qualifier = unescData(parts[1])
-    if (qualifier !== '') {
-      // The grammar reads aliases from a plain object, so a qualifier that names an
-      // Object.prototype member gets a prototype value there. Such input declines.
-      if (OBJECT_PROTOTYPE_NAMES.has(qualifier)) return p.fail('prototype-name', null)
-      const real = alias.get(qualifier)
-      if (real !== undefined && real !== qualifier) parts[1] = escData(real)
-    }
-    entries.push(parts.join(QSEP))
+    const changed = rewriteEntryQualifier(p, entry, alias)
+    if (changed === FAIL) return NO_MATCH
+    entries.push(changed === null ? entry : changed)
   }
   return entries
 }
@@ -2754,23 +2804,29 @@ function finishColumnList(p: ParseContext, from: FromItem[] | null, groupAliases
 // table contributes the inner select's tables. Peggy's order puts every derived table's inner
 // names first, in FROM order, and then the plain table names, also in FROM order.
 function collectTables(from: FromItem[] | null, subqueryTables: readonly string[] = []): string[] {
-  const set = new Set<string>()
+  // A Set-backed list has the same first-wins order an array keeps with a membership test. FROM
+  // lists are tiny (the grammar's table refs run to single digits), so the linear scan beats the
+  // Set construction, and the array is already in final form: no Array.from copy.
+  const names: string[] = []
+  const add = (name: string): void => {
+    if (!names.includes(name)) names.push(name)
+  }
   for (const item of from ?? []) {
     if (!isDerived(item)) continue
-    for (const name of operandTables.get(item.expr) ?? []) set.add(name)
+    for (const name of operandTables.get(item.expr) ?? []) add(name)
   }
   // IN subquery tables follow the derived tables and come before the plain tables.
-  for (const name of subqueryTables) set.add(name)
+  for (const name of subqueryTables) add(name)
   // A join group's tables are plain names, so they sit in FROM order with the plain tables.
   for (const item of from ?? []) {
     if (isDerived(item) || isJsonTable(item) || isDual(item)) continue
     if (isGroup(item)) {
-      for (const inner of groupTables(item)) set.add(`select::${inner.db}::${inner.table}`)
+      for (const inner of groupTables(item)) add(`select::${inner.db}::${inner.table}`)
     } else {
-      set.add(`select::${item.db}::${item.table}`)
+      add(`select::${item.db}::${item.table}`)
     }
   }
-  return Array.from(set)
+  return names
 }
 
 
@@ -3732,7 +3788,7 @@ export function parseSetOpChainAt(stream: TokenStream, start: number, opts: SetC
   const chainFrom = parts.froms
   const hasAlias = chainFrom.some((item) => !isGroup(item) && !isDerived(item) && !isDual(item) && item.as !== null)
   const allEntries = tail.columnList
-  const hasQualifier = allEntries.some((entry) => entry.split(QSEP)[1] !== 'null')
+  const hasQualifier = allEntries.some((entry) => entryQualSegment(entry) !== 'null')
   if (hasAlias && hasQualifier) return { decline: { reason: 'union-alias-qualifier', pos: null, token: null } }
   if (hasTail && hasAlias) return { decline: { reason: 'union-alias', pos: null, token: null } }
   if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) return { decline: stream.failed }

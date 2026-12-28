@@ -986,6 +986,22 @@ function parseWordPrimary(p: ParseContext, token: WordToken): ExprResult {
 // dot or a fourth part declines.
 export function parseColumnRef(p: ParseContext): ExprResult {
   const first = p.current()
+  // Single bare-word fast path: one name, no following dot, no following `(` (the general loop
+  // declines that as a function). Skips the parts array and its per-part objects. A bare word
+  // is never `*`, so quotedStarField adds nothing here, exactly as the general path finds.
+  if (first && first.kind === 'word' && !RESERVED_WORDS.has(first.upper)) {
+    const after = p.tokenAt(p.index + 1)
+    if (!isOp(after, '.') && !isOp(after, '(')) {
+      p.index += 1
+      const collate = parseCollateSuffix(p, true)
+      if (collate === NO_MATCH) return NO_MATCH
+      const secondCollate = collate === null ? null : parseCollateSuffix(p)
+      if (secondCollate === NO_MATCH) return NO_MATCH
+      const column = first.text
+      if (p.collectMeta) p.addColumnEntry(`select${QSEP}null${QSEP}${escData(column)}`)
+      return { type: 'column_ref', table: null, column, collate: secondCollate ?? collate }
+    }
+  }
   const parts: Array<{ text: string, quoted: boolean }> = []
   let index = p.index
   for (;;) {
@@ -1030,13 +1046,13 @@ export function parseColumnRef(p: ParseContext): ExprResult {
   }
   if (parts.length === 2) {
     if (!p.mergingSubquery) p.outerQualifiedEntries += 1
-    p.addColumnEntry(`select${QSEP}${escData(parts[0].text)}${QSEP}${escData(column)}`)
+    if (p.collectMeta) p.addColumnEntry(`select${QSEP}${escData(parts[0].text)}${QSEP}${escData(column)}`)
     return { type: 'column_ref', table: quotedOrPlain(parts[0]), column, ...quotedStarField(column), collate: effectiveCollate }
   }
   // finishColumnList reads the first part as the qualifier of a three-part entry and declines an
   // Object.prototype member there. The AST-only route keeps no entries, so it restarts here.
   if (!p.collectMeta && OBJECT_PROTOTYPE_NAMES.has(parts[0].text)) return p.fail('ast-only', first)
-  p.addColumnEntry(`select${QSEP}${escData(parts[0].text)}${QSEP}${escData(parts[1].text)}${QSEP}${escData(column)}`)
+  if (p.collectMeta) p.addColumnEntry(`select${QSEP}${escData(parts[0].text)}${QSEP}${escData(parts[1].text)}${QSEP}${escData(column)}`)
   return { type: 'column_ref', db: quotedOrPlain(parts[0]), table: quotedOrPlain(parts[1]), column, ...quotedStarField(column), collate: effectiveCollate }
 }
 

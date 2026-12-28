@@ -137,17 +137,17 @@ for (const sql of ALL) {
 
 // Route check: a counted copy of the candidate bundle records the route for a plain SELECT with a
 // COLLATE suffix on a column. A plain SELECT takes the parseSelectAstOnly branch in astOnly, which
-// returns before tryFastRoute, so the counter goes there. It must report select-fast, and Peggy
+// returns before the prepared route, so the counter goes there. It must report select-fast, and Peggy
 // must not run.
 const bundle = readFileSync(candidatePath(), 'utf8')
-const SELECT_FAST = '      const body = parseSelectAstOnly(stripped.text);\n      if (body !== RESTART) {'
+const SELECT_FAST = '        const body = parseSelectAstOnly(stripped.text);\n        if (body !== RESTART) {'
 const PEGGY_ASTONLY = '  const result = peggyParse(input, parseOptions);\n  return result && result.ast;'
 assert.equal(bundle.split(SELECT_FAST).length - 1, 1, 'one SELECT astOnly branch expected')
 assert.equal(bundle.split(PEGGY_ASTONLY).length - 1, 1, 'one astOnly Peggy fallback expected')
 const dir = mkdtempSync(path.join(os.tmpdir(), 'collate-'))
 const file = path.join(dir, 'collate-counted.mjs')
 writeFileSync(file, bundle
-  .replace(SELECT_FAST, `      const body = parseSelectAstOnly(stripped.text);\n      globalThis.__coll?.(body === RESTART ? 'select-restart' : 'select-fast');\n      if (body !== RESTART) {`)
+  .replace(SELECT_FAST, `        const body = parseSelectAstOnly(stripped.text);\n        globalThis.__coll?.(body === RESTART ? 'select-restart' : 'select-fast');\n        if (body !== RESTART) {`)
   .replace(PEGGY_ASTONLY, `  globalThis.__coll?.('peggy-astify');\n${PEGGY_ASTONLY}`))
 const mod = (await import(pathToFileURL(file).href)) as { Parser: new () => ParserLike }
 rmSync(dir, { recursive: true, force: true })

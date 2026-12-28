@@ -731,7 +731,7 @@ function takeLoadSnapshot(p: OtherDmlParser): LoadSnapshot {
 function restoreLoadSnapshot(p: OtherDmlParser, s: LoadSnapshot): void {
   p.index = s.index
   p.decline = s.decline
-  p.columnList.length = s.columnCount
+  p.truncateColumnList(s.columnCount)
   p.outerColumnEntries = s.outerColumns
   p.outerQualifiedEntries = s.outerQualified
   p.dmlSubqueryTables.length = s.subTables

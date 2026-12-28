@@ -48,20 +48,20 @@ const TRACE_EXPORT = '\nexport { __routeTrace };\n'
 
 const SHARED: Patch[] = [
   [
-    '      const body = parseSelectAstOnly(stripped.text);',
-    '      const body = parseSelectAstOnly(stripped.text);\n      if (body === RESTART) __routeTrace.restart = true;',
+    '        const body = parseSelectAstOnly(stripped.text);',
+    '        const body = parseSelectAstOnly(stripped.text);\n        if (body === RESTART) __routeTrace.restart = true;',
   ],
   [
-    '      if (body !== RESTART) {\n        const ast = selectAst(body);',
-    '      if (body !== RESTART) {\n        __routeTrace.final = "ast-only";\n        __routeTrace.writes += 1;\n        const ast = selectAst(body);',
+    '        if (body !== RESTART) {\n          const ast = selectAst(body);',
+    '        if (body !== RESTART) {\n          __routeTrace.final = "ast-only";\n          __routeTrace.writes += 1;\n          const ast = selectAst(body);',
   ],
 ]
 
-const CANDIDATE_ANCHOR = '    const fast = tryFastRoute(input, parseOptions, void 0, false);\n    if (fast !== UNSUPPORTED) return fast.ast;'
+const CANDIDATE_ANCHOR = '      const fast = finishPrepared(prepared, void 0, false);\n      if (fast !== UNSUPPORTED) return fast.ast;'
 const CANDIDATE: Patch[] = [
   [
     CANDIDATE_ANCHOR,
-    '    const fast = tryFastRoute(input, parseOptions, void 0, false);\n    __routeTrace.writes += 1;\n    __routeTrace.final = fast !== UNSUPPORTED ? "full" : "peggy";\n    if (fast !== UNSUPPORTED) return fast.ast;',
+    '      const fast = finishPrepared(prepared, void 0, false);\n      __routeTrace.writes += 1;\n      __routeTrace.final = fast !== UNSUPPORTED ? "full" : "peggy";\n      if (fast !== UNSUPPORTED) return fast.ast;',
   ],
 ]
 

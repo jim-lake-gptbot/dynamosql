@@ -1092,7 +1092,7 @@ export function parseTimestampDiff(p: ParseContext, nameToken: WordToken): ExprR
   const after = p.tokenAt(p.index + 3)
   if (!isOp(after, ',') && !isOp(after, ')')) return p.fail('timestampdiff-unit', after)
   p.index += 3
-  p.addColumnEntry(`select${QSEP}null${QSEP}${escData(unit.text)}`)
+  if (p.collectMeta) p.addColumnEntry(`select${QSEP}null${QSEP}${escData(unit.text)}`)
   const args: Expr[] = [{ type: 'origin', value: unit.text }]
   while (isOp(p.current(), ',')) {
     p.index += 1
