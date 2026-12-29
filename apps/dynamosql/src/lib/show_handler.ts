@@ -12,6 +12,7 @@ import { SQLError } from '../error';
 import GlobalSettings from '../global_settings';
 import { Types } from '../types';
 
+import { engineForPseudoDatabase } from './engine_meta';
 import { isBaseFrom, isColumnRef, walkColumnRefs } from './helpers/ast_helper';
 import {
   CHARSET_DEFAULT_COLLATION_MAP,
@@ -398,7 +399,9 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
     }
     const charset = charsetName(COLLATION_CHARSET_MAP[collation]);
     const engine =
-      database.toLowerCase() === '_dynamodb' && !temp ? 'RAW' : 'MEMORY';
+      engineForPseudoDatabase(database.toLowerCase()) === 'raw' && !temp
+        ? 'RAW'
+        : 'MEMORY';
     const body = lines.join(',\n');
     const autoIncrementText =
       info.autoIncrement === undefined

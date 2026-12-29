@@ -1,3 +1,5 @@
+import { logger } from '@dynamosql/shared';
+
 import { jsonStringify } from '@/tools/util';
 
 import { CODE_ERRNO } from './constants/mysql';
@@ -517,6 +519,7 @@ export class SQLError extends Error {
         this.code = found.code;
         this.sqlMessage = msg;
       } else {
+        logger.error('SQLError: no error map entry for:', arg);
         super(arg);
         this.code = DEFAULT_CODE;
       }
@@ -529,13 +532,14 @@ export class SQLError extends Error {
       this.sqlMessage = arg.sqlMessage;
       this.index = arg.index;
     } else if (arg instanceof Error) {
+      logger.error('SQLError: uncoded error:', arg);
       super(arg.message, { cause: arg });
       this.code = DEFAULT_CODE;
       this.errno = CODE_ERRNO[this.code as keyof typeof CODE_ERRNO];
     } else if (typeof arg === 'object') {
       const found = ERROR_MAP[arg.code ?? ''] ?? ERROR_MAP[arg.err ?? ''];
       if (found !== undefined) {
-        const msg = _makeMessage(found, arg.args ?? []);
+        const msg = arg.sqlMessage ?? _makeMessage(found, arg.args ?? []);
         super(`${found.code}: ${msg}`);
         this.sqlMessage = msg;
         this.code = found.code;
@@ -614,9 +618,9 @@ export class NoSingleOperationError extends Error {
   }
 }
 
-export class DdlConflict extends Error {
+export class DdlConflict extends SQLError {
   constructor(message: string) {
-    super(message);
+    super({ err: 'ER_LOCK_DEADLOCK', sqlMessage: message });
     this.name = 'DdlConflict';
   }
 }

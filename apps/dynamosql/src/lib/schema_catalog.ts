@@ -1,4 +1,6 @@
-import { COLLATIONS } from '../constants/mysql';
+import { pseudoDatabases } from './engine_meta';
+
+import type { COLLATIONS } from '../constants/mysql';
 
 export interface TableEntry {
   table: string;
@@ -20,34 +22,24 @@ export function createSchemaCatalog(options?: {
   includeDynamoDB?: boolean;
 }): SchemaCatalog {
   const includeDynamoDB = options?.includeDynamoDB ?? true;
-  const schemaMap = new Map<string, SchemaEntry>([
-    [
-      'information_schema',
+  const all = pseudoDatabases();
+  const seeds = includeDynamoDB
+    ? [
+        ...all.filter((d) => d.engine !== 'raw'),
+        ...all.filter((d) => d.engine === 'raw'),
+      ]
+    : all.filter((d) => d.engine !== 'raw');
+  const schemaMap = new Map<string, SchemaEntry>(
+    seeds.map((d) => [
+      d.database,
       {
-        database: 'information_schema',
-        collation: COLLATIONS.UTF8MB4_0900_AI_CI,
+        database: d.database,
+        collation: d.collation,
         createdLocal: true,
         tables: new Map(),
       },
-    ],
-    [
-      'performance_schema',
-      {
-        database: 'performance_schema',
-        collation: COLLATIONS.UTF8MB4_0900_AI_CI,
-        createdLocal: true,
-        tables: new Map(),
-      },
-    ],
-  ]);
-  if (includeDynamoDB) {
-    schemaMap.set('_dynamodb', {
-      database: '_dynamodb',
-      collation: COLLATIONS.UTF8MB4_0900_BIN,
-      createdLocal: true,
-      tables: new Map(),
-    });
-  }
+    ])
+  );
   return { schemaMap, engineVersion: new Map<string, number>() };
 }
 

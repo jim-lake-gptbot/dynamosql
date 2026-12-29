@@ -60,6 +60,7 @@ export function getKeyColumns(table: TableDescription): ColumnDef[] {
 
   return (table.AttributeDefinitions ?? []).flatMap((def) => {
     if (!def.AttributeName || !def.AttributeType) {
+      logger.error('raw_engine.getKeyColumns: malformed definition:', def);
       throw new Error('bad_data');
     }
     const role = key_roles.get(def.AttributeName);
@@ -86,6 +87,11 @@ export async function getTableInfo(
   try {
     const data = await dynamodb.getTableCached(table, signal);
     if (!data.Table?.AttributeDefinitions || !data.Table.KeySchema) {
+      logger.error(
+        'raw_engine.getTableInfo: partial describe:',
+        table,
+        data.Table?.TableStatus
+      );
       throw new Error('bad_data');
     }
 

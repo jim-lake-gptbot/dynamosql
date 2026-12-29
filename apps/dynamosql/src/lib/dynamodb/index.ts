@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+import { logger } from '@dynamosql/shared';
+
 import { DynamoDB, resolveRegion } from '@/tools/dynamodb';
 import type {
   DynamoDBConstructorParams,
@@ -41,8 +43,20 @@ export class DynamoDBWithCache extends DynamoDB {
       const result = await super.getTable(table, signal);
       if (result.Table?.TableStatus === 'DELETING') {
         this.invalidateTable(table);
-      } else if (generation === this._generation) {
-        this._tableCache.set(table, { last_updated: Date.now(), result });
+      } else {
+        if (
+          result.Table !== undefined &&
+          (!result.Table.KeySchema || !result.Table.AttributeDefinitions)
+        ) {
+          logger.error(
+            'DynamoDBWithCache.getTable: partial describe:',
+            table,
+            result.Table.TableStatus
+          );
+        }
+        if (generation === this._generation) {
+          this._tableCache.set(table, { last_updated: Date.now(), result });
+        }
       }
       return result;
     } catch (err: unknown) {

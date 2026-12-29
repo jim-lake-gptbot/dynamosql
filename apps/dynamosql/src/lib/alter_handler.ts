@@ -3,6 +3,7 @@ import { SQLError } from '../error';
 
 import * as Engine from './engine';
 import { cellConvert } from './engine/helpers/cell_convert';
+import { isPseudoDatabase } from './engine_meta';
 import { CHARSET_DEFAULT_COLLATION_MAP, getCharset } from './helpers/charset';
 import { getCollation } from './helpers/collation';
 import { convertColumnDef } from './helpers/column_def';
@@ -475,11 +476,7 @@ export async function query(
   });
   if (renameTarget?.database) {
     const targetName = renameTarget.database.toLowerCase();
-    if (
-      targetName === 'information_schema' ||
-      targetName === 'performance_schema' ||
-      targetName === '_dynamodb'
-    ) {
+    if (isPseudoDatabase(targetName)) {
       throw new SQLError({
         err: 'access_denied',
         args: [renameTarget.database],

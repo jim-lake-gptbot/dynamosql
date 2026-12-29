@@ -1,3 +1,5 @@
+import { logger } from '@dynamosql/shared';
+
 import { NoSingleOperationError, SQLError } from '@/error';
 import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import type { BoundValueNode } from '@/lib/expression/value/leaf_values';
@@ -605,10 +607,19 @@ async function _insertIgnoreReplace(
         signal
       );
       if (!result.Table?.KeySchema) {
+        logger.error(
+          'raw_engine.insertRowList: partial describe:',
+          table,
+          result.Table?.TableStatus
+        );
         throw new Error('Invalid table schema');
       }
       const key_list = result.Table.KeySchema.map((k) => {
         if (!k.AttributeName) {
+          logger.error(
+            'raw_engine.insertRowList: keyless schema entry:',
+            table
+          );
           throw new Error('Invalid table schema');
         }
         return k.AttributeName;

@@ -35,6 +35,7 @@ env_spec=test/environment.test.js
 free_unit_specs=(
   test/unit_misc/hash_index.test.ts
   test/unit_misc/utils.test.ts
+  test/unit_misc/schema_ref_filter.test.ts
   test/unit_misc/mvcc_remove_table.test.ts
   test/unit_misc/mvcc_spec_catalog.test.ts
   test/unit_misc/mvcc_spec_values.test.ts

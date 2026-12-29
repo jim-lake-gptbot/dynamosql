@@ -203,8 +203,22 @@ export function runTests(
       ]);
 
       if ((extra?.allowedErrors ?? 'NONE') === 'NONE') {
-        expect(mysql_result.err?.code ?? null, 'mysql error').to.equal(null);
-        expect(ddb_result.err?.code ?? null, 'dynamodb error').to.equal(null);
+        expect(
+          mysql_result.err?.code ?? null,
+          `mysql error${
+            mysql_result.err
+              ? `: ${mysql_result.err.code}: ${mysql_result.err.message}`
+              : ''
+          }`
+        ).to.equal(null);
+        expect(
+          ddb_result.err?.code ?? null,
+          `dynamodb error${
+            ddb_result.err
+              ? `: ${ddb_result.err.code}: ${ddb_result.err.message}`
+              : ''
+          }`
+        ).to.equal(null);
       }
 
       if (ddb_result.err && !mysql_result.err) {

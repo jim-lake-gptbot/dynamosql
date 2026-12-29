@@ -1,12 +1,33 @@
 import * as SqlString from 'sql-escaper';
-import { AttributeValue, DynamoDBClient, ReturnValuesOnConditionCheckFailure, DescribeTableCommandOutput, BillingMode, ProjectionType } from '@aws-sdk/client-dynamodb';
-import { AwsCredentialIdentity } from '@aws-sdk/types';
 import { EventEmitter } from 'node:events';
+import { AttributeValue, DynamoDBClient, DescribeTableCommandOutput, BillingMode, ProjectionType, DynamoDBClientConfig } from '@aws-sdk/client-dynamodb';
+import { AwsCredentialIdentity } from '@aws-sdk/types';
 import { MysqlType as MysqlType$1 } from 'node-sql-parser/build/mysql';
 import { ReadableOptions, Readable } from 'node:stream';
 
+declare class SQLMode extends EventEmitter {
+    private _sqlMode;
+    private _modeAnsiQuotes;
+    private _modeStrict;
+    private _modeStrictAllTables;
+    private _modeNoAutoValueOnZero;
+    constructor(sql_mode: string);
+    get sqlMode(): string;
+    set sqlMode(sql_mode: string);
+    get modeAnsiQuotes(): boolean;
+    get strictMode(): boolean;
+    get strictAllTablesMode(): boolean;
+    get modeNoAutoValueOnZero(): boolean;
+    private _parseSQLMode;
+}
+
+interface HeldLease {
+    count: number;
+    timer: NodeJS.Timeout;
+    renewal: AbortController;
+}
+
 type ItemRecord = Record<string, AttributeValue>;
-type KeyValue = AttributeValue | null | string;
 interface NativeObject {
     [key: string]: NativeType | undefined;
 }
@@ -21,50 +42,11 @@ interface DynamoDBConstructorParams {
     region?: string;
     credentials?: AwsCredentialIdentity;
 }
-interface QueryQLParams {
-    sql: string;
-    return?: ReturnValuesOnConditionCheckFailure;
-    signal?: AbortSignal;
-    consistent?: boolean;
-    limit?: number;
-    pageSize?: number;
-    bound?: AttributeValue[];
-}
 interface WaitForTableParams {
     index_name?: string;
     index_deleted?: boolean;
     max_ms?: number;
-    signal?: AbortSignal;
-}
-interface BatchQLParams {
-    list: string[];
-    return?: ReturnValuesOnConditionCheckFailure;
-}
-interface BoundStatement {
-    sql: string;
-    bound?: AttributeValue[];
-}
-interface TransactionQLParams {
-    list: (string | BoundStatement)[];
-    return?: ReturnValuesOnConditionCheckFailure;
-}
-interface DeleteItemsParams {
-    table: string;
-    key_list: string[];
-    list: KeyValue[][];
-}
-interface SetColumnValue {
-    column: string;
-    value: KeyValue;
-}
-interface SetRowByKeys {
-    key: string[];
-    set_list: SetColumnValue[];
-}
-interface UpdateItemsParams {
-    table: string;
-    key_list: string[];
-    list: SetRowByKeys[];
+    signal: AbortSignal;
 }
 interface PutItemsParams {
     table: string;
@@ -93,70 +75,123 @@ interface UpdateItemParams {
     values: ItemRecord;
     condition?: string;
     returnValues?: 'ALL_OLD' | 'ALL_NEW';
+    returnOnConditionFail?: 'ALL_OLD';
 }
+interface DeleteItemParams {
+    table: string;
+    key: ItemRecord;
+    names?: Record<string, string>;
+    values?: ItemRecord;
+    condition?: string;
+}
+type TransactWriteEntry = {
+    put: {
+        table: string;
+        item: ItemRecord;
+        condition?: string;
+        names?: Record<string, string>;
+        values?: ItemRecord;
+    };
+} | {
+    update: {
+        table: string;
+        key: ItemRecord;
+        expression: string;
+        names?: Record<string, string>;
+        values?: ItemRecord;
+        condition?: string;
+    };
+} | {
+    delete: {
+        table: string;
+        key: ItemRecord;
+        condition?: string;
+        names?: Record<string, string>;
+        values?: ItemRecord;
+    };
+} | {
+    check: {
+        table: string;
+        key: ItemRecord;
+        condition: string;
+        names?: Record<string, string>;
+        values?: ItemRecord;
+    };
+};
 declare class DynamoDB {
     protected readonly client: DynamoDBClient;
-    protected readonly namespace: string;
+    readonly namespace: string;
     constructor(params?: DynamoDBConstructorParams);
-    queryQLIter(params: QueryQLParams): AsyncIterableIterator<ItemRecord[]>;
-    queryQL(list: string | QueryQLParams): Promise<ItemRecord[]>;
-    queryQL(list: (string | QueryQLParams)[]): Promise<ItemRecord[][]>;
-    private _queryQL;
-    batchQL(params: string[] | BatchQLParams): Promise<ItemRecord[]>;
-    transactionQL(params: (string | BoundStatement)[] | TransactionQLParams): Promise<ItemRecord[]>;
-    deleteItems(params: DeleteItemsParams): Promise<ItemRecord[]>;
+    queryIter(params: NativeReadOptions & {
+        keyCondition: string;
+    }): AsyncIterableIterator<ItemRecord[]>;
+    queryFirst(params: NativeReadOptions & {
+        keyCondition: string;
+        limit: number;
+    }): Promise<ItemRecord[]>;
+    scanIter(params: NativeReadOptions): AsyncIterableIterator<ItemRecord[]>;
+    getItem(params: {
+        table: string;
+        key: Record<string, AttributeValue>;
+        projection?: string;
+        names?: Record<string, string>;
+        consistent?: boolean;
+    }, signal: AbortSignal): Promise<ItemRecord | undefined>;
     batchDeleteKeys(params: {
         table: string;
         keys: ItemRecord[];
-        signal?: AbortSignal;
+        signal: AbortSignal;
     }): Promise<void>;
-    updateItems(params: UpdateItemsParams): Promise<ItemRecord[]>;
-    putItems(params: PutItemsParams): Promise<void>;
-    updateItem(params: UpdateItemParams): Promise<ItemRecord | undefined>;
-    getTableList(): Promise<string[]>;
-    getTable(raw_table: string): Promise<DescribeTableCommandOutput>;
-    createTable(params: CreateTableParams): Promise<void>;
-    deleteTable(raw_table: string): Promise<void>;
-    enableTimeToLive(raw_table: string, attribute_name: string): Promise<void>;
-    createIndex(params: CreateIndexParams): Promise<void>;
-    deleteIndex(params: DeleteIndexParams): Promise<void>;
-    waitForTable(table: string, params?: WaitForTableParams): Promise<void>;
-    private _pagedSend;
-    private _iterSend;
+    putItems(params: PutItemsParams, signal: AbortSignal): Promise<void>;
+    transactWriteItems(items: TransactWriteEntry[], signal: AbortSignal): Promise<void>;
+    putItem(params: {
+        table: string;
+        item: ItemRecord;
+        condition?: string;
+        names?: Record<string, string>;
+    }, signal: AbortSignal): Promise<void>;
+    updateItem(params: UpdateItemParams, signal: AbortSignal): Promise<ItemRecord | undefined>;
+    deleteItem(params: DeleteItemParams, signal: AbortSignal): Promise<ItemRecord | undefined>;
+    getTableList(signal: AbortSignal): Promise<string[]>;
+    getTable(raw_table: string, signal: AbortSignal): Promise<DescribeTableCommandOutput>;
+    createTable(params: CreateTableParams, signal: AbortSignal): Promise<void>;
+    deleteTable(raw_table: string, signal: AbortSignal): Promise<void>;
+    enableTimeToLive(raw_table: string, attribute_name: string, signal: AbortSignal): Promise<void>;
+    createIndex(params: CreateIndexParams, signal: AbortSignal): Promise<void>;
+    deleteIndex(params: DeleteIndexParams, signal: AbortSignal): Promise<void>;
+    waitForTable(table: string, params: WaitForTableParams): Promise<void>;
+    private _measure;
+    private _bare;
+    private _itemPages;
+}
+interface NativeReadOptions {
+    table: string;
+    filter?: string;
+    projection?: string;
+    names?: Record<string, string>;
+    values?: Record<string, AttributeValue>;
+    consistent?: boolean;
+    limit?: number;
+    forward?: boolean;
+    signal: AbortSignal;
 }
 
 type DynamoDBWithCacheConstructorParams = DynamoDBConstructorParams;
 declare class DynamoDBWithCache extends DynamoDB {
     private readonly _tableCache;
     private _tableListCache;
-    getTable(table: string): Promise<DescribeTableCommandOutput>;
-    getTableCached(table: string): Promise<DescribeTableCommandOutput>;
-    getTableList(): Promise<string[]>;
-    getTableListCached(): Promise<string[]>;
-    createTable(params: CreateTableParams): Promise<void>;
-    createIndex(params: CreateIndexParams): Promise<void>;
-    deleteIndex(params: DeleteIndexParams): Promise<void>;
-    deleteTable(table: string): Promise<void>;
-}
-declare function createDynamoDB(params?: DynamoDBConstructorParams): DynamoDBWithCache;
-
-declare class SQLMode extends EventEmitter {
-    private _sqlMode;
-    private _modeAnsiQuotes;
-    private _modeStrict;
-    private _modeNoAutoValueOnZero;
-    constructor(sql_mode: string);
-    get sqlMode(): string;
-    set sqlMode(sql_mode: string);
-    get modeAnsiQuotes(): boolean;
-    get strictMode(): boolean;
-    get modeNoAutoValueOnZero(): boolean;
-    private _parseSQLMode;
-}
-
-interface HeldLease {
-    count: number;
-    timer: NodeJS.Timeout;
+    private _generation;
+    getTable(table: string, signal: AbortSignal): Promise<DescribeTableCommandOutput>;
+    getTableCached(table: string, signal: AbortSignal): Promise<DescribeTableCommandOutput>;
+    getTableList(signal: AbortSignal): Promise<string[]>;
+    getTableListCached(signal: AbortSignal): Promise<string[]>;
+    createTable(params: CreateTableParams, signal: AbortSignal): Promise<void>;
+    createIndex(params: CreateIndexParams, signal: AbortSignal): Promise<void>;
+    deleteIndex(params: DeleteIndexParams, signal: AbortSignal): Promise<void>;
+    deleteTable(table: string, signal: AbortSignal): Promise<void>;
+    evictExpired(): void;
+    private invalidateTable;
+    private invalidateTableList;
 }
 
 declare enum COLLATIONS {
@@ -435,6 +470,152 @@ declare enum COLLATIONS {
     UTF8MB4_0900_BIN = 309
 }
 
+interface IndexError extends Error {
+    index?: number;
+}
+interface ErrorInput {
+    err?: string;
+    code?: string;
+    errno?: number;
+    sqlMessage?: string;
+    message?: string;
+    args?: unknown[];
+    cause?: unknown;
+    index?: number;
+}
+declare class SQLError extends Error {
+    readonly code: string;
+    readonly errno: number;
+    sqlState?: string;
+    fieldCount?: number;
+    fatal: boolean;
+    sqlMessage?: string;
+    sql?: string;
+    index: number;
+    constructor(arg: string | ErrorInput | IndexError, sql?: string);
+}
+
+type QueryError = SQLError;
+/** @deprecated Use QueryError. */
+type MysqlError = QueryError;
+declare enum Types {
+    DECIMAL = 0,// aka DECIMAL (http://dev.mysql.com/doc/refman/5.0/en/precision-math-decimal-changes.html)
+    TINY = 1,
+    SHORT = 2,
+    LONG = 3,
+    FLOAT = 4,
+    DOUBLE = 5,
+    NULL = 6,// NULL (used for prepared statements, I think)
+    TIMESTAMP = 7,
+    LONGLONG = 8,// aka BIGINT, 8 bytes
+    INT24 = 9,// aka MEDIUMINT, 3 bytes
+    DATE = 10,
+    TIME = 11,
+    DATETIME = 12,
+    YEAR = 13,// aka YEAR, 1 byte (don't ask)
+    NEWDATE = 14,// aka ?
+    VARCHAR = 15,// aka VARCHAR (?)
+    BIT = 16,// aka BIT, 1-8 byte
+    TIMESTAMP2 = 17,// aka TIMESTAMP with fractional seconds
+    DATETIME2 = 18,// aka DATETIME with fractional seconds
+    TIME2 = 19,// aka TIME with fractional seconds
+    JSON = 245,
+    NEWDECIMAL = 246,// aka DECIMAL
+    ENUM = 247,
+    SET = 248,
+    TINY_BLOB = 249,
+    MEDIUM_BLOB = 250,
+    LONG_BLOB = 251,
+    BLOB = 252,
+    VAR_STRING = 253,// aka VARCHAR, VARBINARY
+    STRING = 254,// aka CHAR, BINARY
+    GEOMETRY = 255
+}
+interface UntypedFieldInfo {
+    catalog: string;
+    db: string;
+    table: string;
+    orgTable: string;
+    name: string;
+    orgName: string;
+    charsetNr: number;
+    length: number;
+    flags: number;
+    decimals: number;
+    default?: string | undefined;
+    zerofill: boolean;
+    protocol41: boolean;
+}
+interface FieldInfo extends UntypedFieldInfo {
+    type: Types;
+}
+type TypeCast = boolean | ((field: UntypedFieldInfo & {
+    type: string;
+    length: number;
+    string(): null | string;
+    buffer(): null | Buffer;
+}, next: () => any) => any);
+interface QueryOptions {
+    sql: string;
+    values?: any;
+    timeout?: number;
+    signal?: AbortSignal;
+    nestTables?: boolean | string;
+    typeCast?: TypeCast | undefined;
+}
+type QueryCallback = (err: QueryError | null, results?: any, fields?: FieldInfo[] | FieldInfo[][]) => void;
+type QueryListResult = [any, FieldInfo[] | FieldInfo[][]];
+interface Query {
+    sql: string;
+    values?: string[] | undefined;
+    typeCast?: TypeCast | undefined;
+    nestedTables: boolean | string;
+    start(): void;
+    stream(options?: ReadableOptions): Readable;
+    on(ev: string, callback: (...args: any[]) => void): Query;
+    on(ev: 'result', callback: (row: any, index: number) => void): Query;
+    on(ev: 'error', callback: (err: QueryError) => void): Query;
+    on(ev: 'fields', callback: (fields: FieldInfo[], index: number) => void): Query;
+    on(ev: 'packet', callback: (packet: any) => void): Query;
+    on(ev: 'end', callback: () => void): Query;
+}
+interface QueryFunction {
+    (options: string | QueryOptions, callback?: QueryCallback): Query;
+    (options: string | QueryOptions, values: any, callback?: QueryCallback): Query;
+}
+interface EscapeFunctions {
+    escape(value: any, stringifyObjects?: boolean, timeZone?: string): string;
+    escapeId(value: string, forbidQualified?: boolean): string;
+    format(sql: string, values?: any[], stringifyObjects?: boolean, timeZone?: string): string;
+}
+interface PoolConnection$1 extends Connection$1 {
+    release(): void;
+}
+interface Connection$1 extends EscapeFunctions, EventEmitter {
+    state: 'connected' | 'authenticated' | 'disconnected' | 'protocol_error' | string;
+    threadId: number | null;
+    readonly serverStatus: number;
+    readonly connection: {
+        readonly serverStatus: number;
+    };
+    createQuery: QueryFunction;
+    query: QueryFunction;
+    end(callback?: (err?: QueryError) => void): void;
+    end(options: any, callback: (err?: QueryError) => void): void;
+    destroy(): void;
+}
+interface ResultSetHeader {
+    affectedRows: number;
+    fieldCount: number;
+    info: string;
+    insertId: number;
+    serverStatus: number;
+    warningStatus: number;
+    changedRows: number;
+}
+/** @deprecated Use ResultSetHeader. */
+type OkPacket = ResultSetHeader;
+
 interface SQLDateConstructorParams {
     time: bigint | number;
     timeZone: string;
@@ -533,166 +714,56 @@ declare class SQLJson {
 type MysqlType = MysqlType$1 | 'NULL' | 'INTERVAL';
 type MysqlValue = null | string | number | bigint | Buffer | SQLDate | SQLDateTime | SQLTime | SQLInterval | SQLJson;
 
-interface IndexError extends Error {
-    index?: number;
-}
-interface ErrorInput {
-    err?: string;
-    code?: string;
-    errno?: number;
-    sqlMessage?: string;
-    message?: string;
-    args?: unknown[];
-    cause?: unknown;
-    index?: number;
-}
-declare class SQLError extends Error {
-    readonly code: string;
-    readonly errno: number;
-    sqlState?: string;
-    fieldCount?: number;
-    fatal: boolean;
-    sqlMessage?: string;
-    sql?: string;
-    index: number;
-    constructor(arg: string | ErrorInput | IndexError, sql?: string);
-}
-
-type QueryError = SQLError;
-/** @deprecated Use QueryError. */
-type MysqlError = QueryError;
-declare enum Types {
-    DECIMAL = 0,// aka DECIMAL (http://dev.mysql.com/doc/refman/5.0/en/precision-math-decimal-changes.html)
-    TINY = 1,
-    SHORT = 2,
-    LONG = 3,
-    FLOAT = 4,
-    DOUBLE = 5,
-    NULL = 6,// NULL (used for prepared statements, I think)
-    TIMESTAMP = 7,
-    LONGLONG = 8,// aka BIGINT, 8 bytes
-    INT24 = 9,// aka MEDIUMINT, 3 bytes
-    DATE = 10,
-    TIME = 11,
-    DATETIME = 12,
-    YEAR = 13,// aka YEAR, 1 byte (don't ask)
-    NEWDATE = 14,// aka ?
-    VARCHAR = 15,// aka VARCHAR (?)
-    BIT = 16,// aka BIT, 1-8 byte
-    TIMESTAMP2 = 17,// aka TIMESTAMP with fractional seconds
-    DATETIME2 = 18,// aka DATETIME with fractional seconds
-    TIME2 = 19,// aka TIME with fractional seconds
-    JSON = 245,
-    NEWDECIMAL = 246,// aka DECIMAL
-    ENUM = 247,
-    SET = 248,
-    TINY_BLOB = 249,
-    MEDIUM_BLOB = 250,
-    LONG_BLOB = 251,
-    BLOB = 252,
-    VAR_STRING = 253,// aka VARCHAR, VARBINARY
-    STRING = 254,// aka CHAR, BINARY
-    GEOMETRY = 255
-}
-interface UntypedFieldInfo {
-    catalog: string;
-    db: string;
-    table: string;
-    orgTable: string;
-    name: string;
-    orgName: string;
-    charsetNr: number;
-    length: number;
-    flags: number;
-    decimals: number;
-    default?: string | undefined;
-    zerofill: boolean;
-    protocol41: boolean;
-}
-interface FieldInfo extends UntypedFieldInfo {
-    type: Types;
-}
-type TypeCast = boolean | ((field: UntypedFieldInfo & {
-    type: string;
-    length: number;
-    string(): null | string;
-    buffer(): null | Buffer;
-}, next: () => any) => any);
-interface QueryOptions {
-    sql: string;
-    values?: any;
-    timeout?: number;
-    nestTables?: boolean | string;
-    typeCast?: TypeCast | undefined;
-}
-type QueryCallback = (err: QueryError | null, results?: any, fields?: FieldInfo[] | FieldInfo[][]) => void;
-type QueryListResult = [any, FieldInfo[] | FieldInfo[][]];
-interface Query {
-    sql: string;
-    values?: string[] | undefined;
-    typeCast?: TypeCast | undefined;
-    nestedTables: boolean | string;
-    start(): void;
-    stream(options?: ReadableOptions): Readable;
-    on(ev: string, callback: (...args: any[]) => void): Query;
-    on(ev: 'result', callback: (row: any, index: number) => void): Query;
-    on(ev: 'error', callback: (err: QueryError) => void): Query;
-    on(ev: 'fields', callback: (fields: FieldInfo[], index: number) => void): Query;
-    on(ev: 'packet', callback: (packet: any) => void): Query;
-    on(ev: 'end', callback: () => void): Query;
-}
-interface QueryFunction {
-    (options: string | QueryOptions, callback?: QueryCallback): Query;
-    (options: string | QueryOptions, values: any, callback?: QueryCallback): Query;
-}
-interface EscapeFunctions {
-    escape(value: any, stringifyObjects?: boolean, timeZone?: string): string;
-    escapeId(value: string, forbidQualified?: boolean): string;
-    format(sql: string, values?: any[], stringifyObjects?: boolean, timeZone?: string): string;
-}
-interface PoolConnection$1 extends Connection$1 {
-    release(): void;
-}
-interface Connection$1 extends EscapeFunctions, EventEmitter {
-    state: 'connected' | 'authenticated' | 'disconnected' | 'protocol_error' | string;
-    threadId: number | null;
-    readonly serverStatus: number;
-    readonly connection: {
-        readonly serverStatus: number;
-    };
-    createQuery: QueryFunction;
-    query: QueryFunction;
-    end(callback?: (err?: QueryError) => void): void;
-    end(options: any, callback: (err?: QueryError) => void): void;
-    destroy(): void;
-}
-interface ResultSetHeader {
-    affectedRows: number;
-    fieldCount: number;
-    info: string;
-    insertId: number;
-    serverStatus: number;
-    warningStatus: number;
-    changedRows: number;
-}
-/** @deprecated Use ResultSetHeader. */
-type OkPacket = ResultSetHeader;
-
 declare class Transaction {
     _dataMap: Map<string, unknown>;
-    _isAutoCommit: boolean;
-    readOnly: boolean;
+    _endCallbacks: (() => void)[];
+    _ended: boolean;
+    _rollbackRequired: boolean;
+    readonly autoCommit: boolean;
+    readonly readOnly: boolean;
     constructor(auto_commit: boolean, read_only: boolean);
-    isAutoCommit(): boolean;
     getEngineNameList(): MapIterator<string>;
     getData<T>(name: string): T | undefined;
     setData(name: string, data: unknown): void;
+    onEnd(callback: () => void): void;
+    requireRollback(): void;
+    isRollbackRequired(): boolean;
+    isEnded(): boolean;
+    runEndCallbacks(): void;
 }
 
 interface UserVariable {
     value: null | string | Buffer | number | bigint;
     collation: COLLATIONS;
     mysqlType: MysqlType;
+}
+
+interface DynamoCounters {
+    requests: number;
+    errors: number;
+    throttles: number;
+    readUnits: number;
+    writeUnits: number;
+}
+interface Counters {
+    questions: number;
+    com: Map<string, number>;
+    dynamo: DynamoCounters;
+}
+
+interface TableEntry {
+    table: string;
+    tableEngine: string;
+}
+interface SchemaEntry {
+    database: string;
+    collation: COLLATIONS;
+    createdLocal: boolean;
+    tables: Map<string, TableEntry>;
+}
+interface SchemaCatalog {
+    schemaMap: Map<string, SchemaEntry>;
+    engineVersion: Map<string, number>;
 }
 
 interface TypeCastOptions {
@@ -702,6 +773,7 @@ interface TypeCastOptions {
     bigNumType: 'bigint' | 'string' | 'number|string' | 'number';
 }
 interface SessionConfig extends DynamoDBWithCacheConstructorParams {
+    dynamoDBClientConfig?: Partial<DynamoDBClientConfig> | null;
     database?: string | undefined;
     multipleStatements?: boolean | undefined;
     resultObjects?: boolean | undefined;
@@ -713,6 +785,7 @@ interface SessionConfig extends DynamoDBWithCacheConstructorParams {
     bigNumberStrings?: boolean | undefined;
     bigintNative?: boolean | undefined;
     transactionDomain?: string | undefined;
+    queryTimeout?: number | undefined;
 }
 interface QueryParams extends QueryOptions {
     collectResults?: boolean;
@@ -723,21 +796,31 @@ declare class Session extends SQLMode implements PoolConnection$1 {
     readonly threadId: number;
     readonly lockOwner: string;
     readonly heldLocks: Map<string, HeldLease>;
-    readonly dynamodb: ReturnType<typeof createDynamoDB>;
+    readonly dynamodb: DynamoDBWithCache | null;
+    readonly schemaCatalog: SchemaCatalog;
+    readonly activeEngines: readonly string[];
     readonly typeCastOptions: TypeCastOptions;
     readonly typeCast: TypeCast;
     readonly resultObjects: boolean;
     readonly multipleStatements: boolean;
     readonly transactionDomain: string;
+    readonly startTime: number;
+    readonly counters: Counters;
+    private readonly _releaseController;
+    readonly releaseSignal: AbortSignal;
     private _currentDatabase;
     private readonly _localVariables;
     private _transaction;
     private _isReleased;
     private readonly _tempTableMap;
     private _isTimestampFixed;
+    workerSettled: Promise<void> | undefined;
     private _collationConnection;
     private _divPrecisionIncrement;
     private _groupConcatMaxLen;
+    private _lockWaitTimeout;
+    private _innodbLockWaitTimeout;
+    private _transactionIsolation;
     private _timeZone;
     private _lcMessages;
     private _timestamp;
@@ -746,12 +829,23 @@ declare class Session extends SQLMode implements PoolConnection$1 {
     private _lastInsertId;
     private _rowCount;
     private _autocommit;
+    private _isRunning;
+    private _commandStart;
+    private _idleStart;
     get collationConnection(): COLLATIONS;
     get divPrecisionIncrement(): number;
     get groupConcatMaxLen(): number;
+    get lockWaitTimeout(): number;
+    get innodbLockWaitTimeout(): number;
+    get transactionIsolation(): "REPEATABLE-READ" | "READ-COMMITTED";
     get timeZone(): string;
     get lastInsertId(): bigint;
     get autocommit(): boolean;
+    get isRunning(): boolean;
+    get commandStart(): number;
+    get idleStart(): number;
+    markRunning(): void;
+    markIdle(): void;
     get connection(): {
         readonly serverStatus: number;
     };
@@ -772,7 +866,12 @@ declare class Session extends SQLMode implements PoolConnection$1 {
     setSessionVariable(name: string, value: unknown): void;
     getTransaction(): Transaction | null;
     setTransaction(tx: Transaction | null): void;
-    getTempTableList(): MapIterator<string>;
+    getTempTableCount(): number;
+    getTempTableEntries(): {
+        database: string;
+        table: string;
+        contents: unknown;
+    }[];
     getTempTable<T>(database: string, table: string): T | undefined;
     saveTempTable(database: string, table: string, contents: unknown): void;
     deleteTempTable(database: string, table: string): void;

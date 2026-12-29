@@ -13,6 +13,7 @@ import {
 } from '@/constants/information_schema';
 import { SQLError } from '@/error';
 import { getEngineByName } from '@/lib/engine';
+import { engineForPseudoDatabase } from '@/lib/engine_meta';
 import {
   COLLATION_CHARSET_MAP,
   CHARSET_BYTE_MAP,
@@ -27,6 +28,8 @@ import {
   memberColumnType,
   unsignedSuffix,
 } from '@/lib/helpers/column_type_helper';
+import { extractSchemaTableFilter } from '@/lib/helpers/schema_ref_filter';
+import type { SchemaTableFilter } from '@/lib/helpers/schema_ref_filter';
 import {
   getEngine,
   getDatabaseList,
@@ -77,16 +80,24 @@ async function _getFromTable(
     case 'catalogs':
       return { results: deepClone(CATALOGS_LIST), tableInfo: CATALOGS_INFO };
     case 'schemata': {
-      const list = await getDatabaseList({ dynamodb, session, signal });
+      const f = _pushdownFilter(params, 'schema_name');
+      if (f.schemas !== null && f.schemas.length === 0) {
+        return { results: [], tableInfo: SCHEMATA_INFO };
+      }
+      const list =
+        f.schemas ?? (await getDatabaseList({ dynamodb, session, signal }));
       const results: Row[] = [];
       for (const database of list) {
         const db = await getDatabase({ dynamodb, session, database, signal });
         if (!db) {
+          if (f.schemas !== null) {
+            continue;
+          }
           throw new Error('bad_database');
         }
         results.push({
           catalog_name: 'def',
-          schema_name: database,
+          schema_name: db.database,
           default_character_set_name: charsetName(
             COLLATION_CHARSET_MAP[db.collation]
           ),
@@ -98,9 +109,12 @@ async function _getFromTable(
       return { results, tableInfo: SCHEMATA_INFO };
     }
     case 'tables': {
-      const list = await getDatabaseList({ dynamodb, session, signal });
+      const f = _pushdownFilter(params, 'table_schema');
+      if (f.schemas !== null && f.schemas.length === 0) {
+        return { results: [], tableInfo: TABLES_INFO };
+      }
       const results: Row[] = [];
-      for (const database of list) {
+      for (const database of await _enumeratedDatabases(params, f)) {
         const tables = await getTableList({
           dynamodb,
           database,
@@ -108,6 +122,9 @@ async function _getFromTable(
           signal,
         });
         for (const table of tables) {
+          if (!_tableAllowed(f, table)) {
+            continue;
+          }
           results.push(await _tableToTable(database, table, params));
         }
       }
@@ -138,9 +155,12 @@ async function _getFromTable(
     case 'user_privileges':
       return { results: [], tableInfo: USER_PRIVILEGES_INFO };
     case 'columns': {
-      const list = await getDatabaseList({ dynamodb, session, signal });
+      const f = _pushdownFilter(params, 'table_schema');
+      if (f.schemas !== null && f.schemas.length === 0) {
+        return { results: [], tableInfo: COLUMNS_INFO };
+      }
       const results: Row[] = [];
-      for (const database of list) {
+      for (const database of await _enumeratedDatabases(params, f)) {
         const tables = await getTableList({
           dynamodb,
           database,
@@ -148,6 +168,9 @@ async function _getFromTable(
           signal,
         });
         for (const table of tables) {
+          if (!_tableAllowed(f, table)) {
+            continue;
+          }
           const engine = await getEngine({
             dynamodb,
             session,
@@ -183,6 +206,53 @@ async function _getFromTable(
   }
   throw new SQLError({ err: 'ER_BAD_TABLE_ERROR', args: [params.from.table] });
 }
+function _pushdownFilter(
+  params: RowListParams & { from: FromJoin },
+  schemaColumn: 'schema_name' | 'table_schema'
+): SchemaTableFilter {
+  const {
+    where,
+    session,
+    signal,
+    columnRefMap,
+    subqueryValues,
+    nullableFroms,
+    from,
+  } = params;
+  const is_left_join = from.join ? from.join.indexOf('LEFT') >= 0 : false;
+  const is_nullable = nullableFroms?.has(from) === true;
+  if (!where || is_left_join || is_nullable) {
+    return { schemas: null, tables: null };
+  }
+  return extractSchemaTableFilter(where, {
+    from,
+    schemaColumn,
+    session,
+    signal,
+    columnRefMap,
+    subqueryValues,
+  });
+}
+async function _enumeratedDatabases(
+  params: RowListParams & { from: FromJoin },
+  f: SchemaTableFilter
+): Promise<string[]> {
+  const { dynamodb, session, signal } = params;
+  if (f.schemas === null) {
+    return getDatabaseList({ dynamodb, session, signal });
+  }
+  const out: string[] = [];
+  for (const database of f.schemas) {
+    const db = await getDatabase({ dynamodb, session, database, signal });
+    if (db) {
+      out.push(db.database);
+    }
+  }
+  return out;
+}
+function _tableAllowed(f: SchemaTableFilter, table: string): boolean {
+  return f.tables === null || f.tables.includes(table.toLowerCase());
+}
 async function _tableToTable(
   database: string,
   table: string,
@@ -190,7 +260,7 @@ async function _tableToTable(
 ): Promise<Row> {
   const { dynamodb, session, signal } = params;
   const tableInfo =
-    database.toLowerCase() === '_dynamodb'
+    engineForPseudoDatabase(database.toLowerCase()) === 'raw'
       ? undefined
       : await (
           await getEngine({ dynamodb, session, database, table, signal })
