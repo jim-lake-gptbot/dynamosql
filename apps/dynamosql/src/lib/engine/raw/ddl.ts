@@ -12,6 +12,7 @@ import type {
   TableInfo,
   TableListParams,
   TableList,
+  DatabaseList,
   CreateTableParams,
   DropTablesParams,
   ModifyTableParams,
@@ -145,6 +146,14 @@ export async function getTableList(
     logger.error('raw_engine.getTableList: err:', err);
     throw err;
   }
+}
+export async function getDatabaseList(
+  _params: TableListParams
+): Promise<DatabaseList> {
+  return {
+    version: 0,
+    list: [{ database: '_dynamodb', collation: COLLATIONS.UTF8MB4_0900_BIN }],
+  };
 }
 export async function createTable(params: CreateTableParams): Promise<void> {
   ensureDynamodb(params);

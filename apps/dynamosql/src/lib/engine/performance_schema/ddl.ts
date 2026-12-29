@@ -1,3 +1,4 @@
+import { COLLATIONS } from '@/constants/mysql';
 import { SQLError } from '@/error';
 
 import {
@@ -11,6 +12,7 @@ import type {
   TableInfo,
   TableListParams,
   TableList,
+  DatabaseList,
 } from '../index';
 
 export async function getTableInfo(
@@ -41,4 +43,17 @@ export async function getTableList(
     table: table.toUpperCase(),
   }));
   return { version: 0, list };
+}
+export async function getDatabaseList(
+  _params: TableListParams
+): Promise<DatabaseList> {
+  return {
+    version: 0,
+    list: [
+      {
+        database: 'performance_schema',
+        collation: COLLATIONS.UTF8MB4_0900_AI_CI,
+      },
+    ],
+  };
 }

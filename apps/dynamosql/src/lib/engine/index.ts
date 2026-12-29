@@ -172,6 +172,14 @@ export interface TableList {
   version: number;
   list: TableListEntry[];
 }
+export interface DatabaseListEntry {
+  database: string;
+  collation: COLLATIONS;
+}
+export interface DatabaseList {
+  version: number;
+  list: DatabaseListEntry[];
+}
 export interface TableInfoParams {
   dynamodb: DynamoDBClient | null;
   database: string;
@@ -347,6 +355,7 @@ export interface Engine {
   beginWrite(params: BeginWriteParams): Promise<void>;
   startRowTrack(params: RowTrackParams): () => RowTrackResult[];
   getTableList(params: TableListParams): Promise<TableList>;
+  getDatabaseList(params: TableListParams): Promise<DatabaseList>;
   createTable(params: CreateTableParams): Promise<void>;
   dropTables(params: DropTablesParams): Promise<void>;
   modifyTable(params: ModifyTableParams): Promise<ModifyTableResult>;
@@ -374,6 +383,9 @@ const NullEngine: Engine = {
     return () => [];
   },
   getTableList: async () => {
+    throw new Error('unsupported');
+  },
+  getDatabaseList: async () => {
     throw new Error('unsupported');
   },
   createTable: async () => {
@@ -444,6 +456,9 @@ export function getDatabaseError(database: string): Engine {
     getTableList: async () => {
       throw error;
     },
+    getDatabaseList: async () => {
+      throw error;
+    },
     createTable: async () => {
       throw error;
     },
@@ -496,6 +511,9 @@ export function getTableError(table: string): Engine {
       return () => [];
     },
     getTableList: async () => {
+      throw error;
+    },
+    getDatabaseList: async () => {
       throw error;
     },
     createTable: async () => {

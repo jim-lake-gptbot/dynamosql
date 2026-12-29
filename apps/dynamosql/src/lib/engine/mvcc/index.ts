@@ -21,6 +21,7 @@ import type {
   ChangedResult,
   CommitParams,
   CreateTableParams,
+  DatabaseList,
   DeleteParams,
   DropTablesParams,
   InsertParams,
@@ -87,6 +88,12 @@ export async function getTableList(
   params: TableListParams
 ): Promise<TableList> {
   return ddl.getTableList(params);
+}
+
+export async function getDatabaseList(
+  params: TableListParams
+): Promise<DatabaseList> {
+  return ddl.getDatabaseList(params);
 }
 
 export async function createTable(params: CreateTableParams): Promise<void> {

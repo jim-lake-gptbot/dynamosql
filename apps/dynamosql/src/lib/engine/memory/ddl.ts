@@ -39,6 +39,7 @@ import type {
   ColumnDef,
   CellRow,
   CellValue,
+  DatabaseList,
   TableInfoParams,
   TableInfo,
   TableListParams,
@@ -100,6 +101,21 @@ export async function getTableList(
     table,
   }));
   return { version, list };
+}
+export async function getDatabaseList(
+  _params: TableListParams
+): Promise<DatabaseList> {
+  const collations = new Map<string, COLLATIONS>();
+  for (const { database, collation } of Storage.g_tableMap.values()) {
+    if (!collations.has(database)) {
+      collations.set(database, collation);
+    }
+  }
+  const list = [...collations].map(([database, collation]) => ({
+    database,
+    collation,
+  }));
+  return { version: Storage.g_schemaVersion, list };
 }
 export const MEMORY_ENGINE_COLLATIONS: ReadonlySet<COLLATIONS> = new Set([
   COLLATIONS.UTF8MB4_0900_AI_CI,

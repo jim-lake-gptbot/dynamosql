@@ -5,6 +5,7 @@ import { logger } from '@dynamosql/shared';
 
 import { DdlConflict, SQLError } from '@/error';
 import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
+import { getCollation } from '@/lib/helpers/collation';
 import { ddlCommitsByDomain, dropTableIo } from '@/lib/perf';
 import { backoffDelayMs } from '@/tools/backoff';
 import type { KeyDefinition } from '@/tools/dynamodb';
@@ -38,6 +39,7 @@ import {
 
 import type {
   CreateTableParams,
+  DatabaseList,
   DropTablesParams,
   TableInfo,
   TableInfoParams,
@@ -157,6 +159,25 @@ export async function getTableList(
   const list = snapshot.catalog.databases.flatMap((db) =>
     db.tables.map((table) => ({ database: db.name, table: table.name }))
   );
+  return { version, list };
+}
+export async function getDatabaseList(
+  params: TableListParams
+): Promise<DatabaseList> {
+  ensureDynamodb(params);
+  let snapshot = cachedSnapshot(params);
+  snapshot ??= await readSnapshot(params);
+  if (snapshot === undefined) {
+    return { version: 0, list: [] };
+  }
+  const version = snapshotVersion(snapshot);
+  if (version === undefined) {
+    throw new Error('mvcc getDatabaseList: snapshot has no schema version');
+  }
+  const list = snapshot.catalog.databases.map((db) => ({
+    database: db.name,
+    collation: getCollation(db.collation),
+  }));
   return { version, list };
 }
 export async function getTableInfo(

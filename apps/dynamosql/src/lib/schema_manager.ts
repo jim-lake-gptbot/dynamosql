@@ -16,6 +16,7 @@ import type { Session } from '../session';
 import type {
   Engine as EngineType,
   CreateTableParams as EngineCreateTableParams,
+  DatabaseListEntry,
   TableList,
 } from './engine';
 import type { DynamoDBClient } from './handler_types';
@@ -37,43 +38,42 @@ async function syncEngines(
 ): Promise<void> {
   const { dynamodb, session, signal } = params;
   const { schemaMap, engineVersion } = session.schemaCatalog;
-  const lists = new Map<string, TableList>();
-  const enginesToSync = engineNames;
-  for (const name of enginesToSync) {
-    signal.throwIfAborted();
-    const engine = Engine.getEngineByName(name);
-    const tableList = await engine.getTableList({ dynamodb, session, signal });
-    lists.set(name, tableList);
-  }
+  signal.throwIfAborted();
+  const fetched = await Promise.all(
+    engineNames.map(async (name): Promise<[string, TableList]> => [
+      name,
+      await Engine.getEngineByName(name).getTableList({
+        dynamodb,
+        session,
+        signal,
+      }),
+    ])
+  );
+  const lists = new Map<string, TableList>(fetched);
 
   const collations = new Map<string, COLLATIONS>();
   for (const [listEngineName, tableList] of lists) {
     if (tableList.version <= (engineVersion.get(listEngineName) ?? -1)) {
       continue;
     }
-    for (const { database, table } of tableList.list) {
-      signal.throwIfAborted();
+    const pending = new Set<string>();
+    for (const { database } of tableList.list) {
       const database_lc = database.toLowerCase();
-      if (schemaMap.has(database_lc) || collations.has(database_lc)) {
-        continue;
+      if (!schemaMap.has(database_lc) && !collations.has(database_lc)) {
+        pending.add(database_lc);
       }
-      try {
-        const info = await Engine.getEngineByName(listEngineName).getTableInfo({
-          dynamodb,
-          database,
-          table,
-          session,
-          signal,
-        });
-        collations.set(
-          database_lc,
-          info.collation ?? COLLATIONS.UTF8MB4_0900_AI_CI
-        );
-      } catch (err) {
-        if (!(err instanceof SQLError && err.code === 'ER_NO_SUCH_TABLE')) {
-          throw err;
-        }
-        collations.set(database_lc, COLLATIONS.UTF8MB4_0900_AI_CI);
+    }
+    if (pending.size === 0) {
+      continue;
+    }
+    signal.throwIfAborted();
+    const databaseList = await Engine.getEngineByName(
+      listEngineName
+    ).getDatabaseList({ dynamodb, session, signal });
+    for (const entry of databaseList.list) {
+      const database_lc = entry.database.toLowerCase();
+      if (pending.has(database_lc)) {
+        collations.set(database_lc, entry.collation);
       }
     }
   }
@@ -169,10 +169,15 @@ export async function getEngine(params: GetEngineParams): Promise<EngineType> {
   return Engine.getTableError(table ?? '');
 }
 
-export async function getDatabaseList(params: SyncParams): Promise<string[]> {
+export async function getDatabaseList(
+  params: SyncParams
+): Promise<DatabaseListEntry[]> {
   await syncEngines(params, userEngines(params.session.activeEngines));
   const { schemaMap } = params.session.schemaCatalog;
-  return [...schemaMap.values()].map((d) => d.database);
+  return [...schemaMap.values()].map((d) => ({
+    database: d.database,
+    collation: d.collation,
+  }));
 }
 
 export async function getDatabase(params: DatabaseParams) {

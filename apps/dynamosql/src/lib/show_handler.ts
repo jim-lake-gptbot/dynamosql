@@ -73,14 +73,19 @@ export async function query(params: HandlerParams<Show>): Promise<ShowResult> {
       name,
       orgName: name,
     });
-    const list = (
-      await SchemaManager.getDatabaseList({ dynamodb, session, signal })
-    ).filter(_likeFilter(ast.expr));
+    const list = await SchemaManager.getDatabaseList({
+      dynamodb,
+      session,
+      signal,
+    });
+    const matches = _likeFilter(ast.expr);
     const rows = await _whereRows(
       params,
       ast.expr,
       ['Database'],
-      list.map((item: string) => [item])
+      list
+        .filter((item) => matches(item.database))
+        .map((item) => [item.database])
     );
     return { rows, columns: [column] };
   } else if (ast.keyword === 'tables') {

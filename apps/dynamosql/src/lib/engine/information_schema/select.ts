@@ -50,6 +50,7 @@ import {
 
 import type {
   ColumnDef,
+  DatabaseListEntry,
   RowListParams,
   Row,
   RowListResult,
@@ -84,28 +85,29 @@ async function _getFromTable(
       if (f.schemas !== null && f.schemas.length === 0) {
         return { results: [], tableInfo: SCHEMATA_INFO };
       }
-      const list =
-        f.schemas ?? (await getDatabaseList({ dynamodb, session, signal }));
-      const results: Row[] = [];
-      for (const database of list) {
-        const db = await getDatabase({ dynamodb, session, database, signal });
-        if (!db) {
-          if (f.schemas !== null) {
-            continue;
+      const databases: DatabaseListEntry[] = [];
+      if (f.schemas === null) {
+        databases.push(
+          ...(await getDatabaseList({ dynamodb, session, signal }))
+        );
+      } else {
+        for (const database of f.schemas) {
+          const db = await getDatabase({ dynamodb, session, database, signal });
+          if (db) {
+            databases.push(db);
           }
-          throw new Error('bad_database');
         }
-        results.push({
-          catalog_name: 'def',
-          schema_name: db.database,
-          default_character_set_name: charsetName(
-            COLLATION_CHARSET_MAP[db.collation]
-          ),
-          default_collation_name: collationName(db.collation),
-          sql_path: null,
-          default_encryption: 'NO',
-        });
       }
+      const results: Row[] = databases.map((entry) => ({
+        catalog_name: 'def',
+        schema_name: entry.database,
+        default_character_set_name: charsetName(
+          COLLATION_CHARSET_MAP[entry.collation]
+        ),
+        default_collation_name: collationName(entry.collation),
+        sql_path: null,
+        default_encryption: 'NO',
+      }));
       return { results, tableInfo: SCHEMATA_INFO };
     }
     case 'tables': {
@@ -239,7 +241,8 @@ async function _enumeratedDatabases(
 ): Promise<string[]> {
   const { dynamodb, session, signal } = params;
   if (f.schemas === null) {
-    return getDatabaseList({ dynamodb, session, signal });
+    const databases = await getDatabaseList({ dynamodb, session, signal });
+    return databases.map((entry) => entry.database);
   }
   const out: string[] = [];
   for (const database of f.schemas) {
