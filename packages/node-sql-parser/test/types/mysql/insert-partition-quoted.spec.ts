@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 import { isInsert_Replace, isLoadData } from './types.guard.ts'
 
 // INSERT, REPLACE and LOAD DATA partition lists. The parser returns partition names as strings in

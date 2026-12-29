@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { isDeepStrictEqual } from 'node:util'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Step 2c proofs for the DELETE family on the fast path: modifier words fill the AST fields with
 // the delete_stmt action's dedupe semantics; the target list, the USING clause, single-table

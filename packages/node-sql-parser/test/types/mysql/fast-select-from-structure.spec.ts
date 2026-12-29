@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Step 2g1 proofs for the SELECT FROM/join/group structure on the fast path: the table_ref_list
 // mirror converts the ODBC-escape list positions, the nested-ON join operands, group aliases,

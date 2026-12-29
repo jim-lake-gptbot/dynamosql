@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Step 2e proofs for the other top-level DML families on the fast path: CALL (the grammar's
 // proc_func_call shapes), TABLE (the select-without-FROM node), standalone VALUES (the shared

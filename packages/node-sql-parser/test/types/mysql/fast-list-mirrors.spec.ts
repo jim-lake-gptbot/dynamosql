@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Behavior proofs for the Task 3 shared-path changes:
 //  - escData/unescData/publicColumnList keep identical output on the no-escape fast paths and the

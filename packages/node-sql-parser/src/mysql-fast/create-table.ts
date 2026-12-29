@@ -254,12 +254,15 @@ function plainWordAt(token: Token | undefined): string | null {
   return token.text
 }
 
-// A single-quoted string with no quote or backslash in it. Returns its text between the quotes.
-function plainStringAt(token: Token | undefined): string | null {
+// A single-quoted string literal, decoded the way the grammar's literal_string does: a doubled
+// quote and an unrecognized backslash escape stay raw, \b \f \n \r \t and \uXXXX decode. The
+// scanner's string value applies exactly these rules (see scanQuoted), so the token value is the
+// grammar value. Returns null for anything else, and callers decline that. A string followed by
+// another string (Peggy's adjacent-literal concatenation, grammar literal_string first alternative)
+// declines when the next token check sees the second string.
+function quotedStringValueAt(token: Token | undefined): string | null {
   if (token?.kind !== 'string' || !token.text.startsWith("'")) return null
-  const text = token.text.slice(1, -1)
-  if (text.includes("'") || text.includes('\\')) return null
-  return text
+  return token.value
 }
 
 // One FK action word pair for ON DELETE or ON UPDATE. Returns the lowercased action text.
@@ -402,7 +405,7 @@ function parseColumnOptions(p: ParseContext, inAlter: boolean): CreateNode | NoM
       p.index += 2
     } else if (token.upper === 'COMMENT') {
       if ('comment' in opts) return p.fail('column-option', token)
-      const text = plainStringAt(p.peekAt(1))
+      const text = quotedStringValueAt(p.peekAt(1))
       if (text === null) return p.fail('column-option', p.peekAt(1))
       opts.comment = { type: 'comment', keyword: 'comment', symbol: null, value: { type: 'single_quote_string', value: text } }
       p.index += 2
@@ -410,21 +413,38 @@ function parseColumnOptions(p: ParseContext, inAlter: boolean): CreateNode | NoM
       if (!isWord(p.peekAt(1), 'UPDATE')) return p.fail('column-option', p.peekAt(1))
       if ('on_update' in opts) return p.fail('column-option', token)
       const keyword = p.peekAt(2)
-      if (keyword?.kind !== 'word' || keyword.upper !== 'CURRENT_TIMESTAMP') return p.fail('column-option', keyword)
+      // on_update_current_timestamp (grammar :5466): KW_CURRENT_TIMESTAMP, KW_LOCALTIMESTAMP or
+      // KW_LOCALTIME with an optional ( expr_list? ), or NOW with a required list. The keyword rules
+      // return their canonical uppercase text; the NOW literal keeps the input text. Only an empty
+      // or single-plain-integer list is modeled (the grammar's expr_list accepts any expressions).
+      if (keyword?.kind !== 'word') return p.fail('column-option', keyword)
+      const isNow = keyword.upper === 'NOW'
+      let canonical: string | null = null
+      if (!isNow && (keyword.upper === 'CURRENT_TIMESTAMP' || keyword.upper === 'LOCALTIMESTAMP' || keyword.upper === 'LOCALTIME')) {
+        canonical = keyword.upper
+      } else if (isNow) {
+        canonical = keyword.text
+      } else {
+        return p.fail('column-option', keyword)
+      }
+      // The NOW alternative requires its parentheses; the keyword rules do not.
+      if (isNow && !isOp(p.peekAt(3), '(')) return p.fail('column-option', p.peekAt(3))
       p.index += 3
       if (!isOp(p.current(), '(')) {
-        opts.on_update = { type: 'on update', keyword: 'CURRENT_TIMESTAMP', parentheses: false, expr: null }
+        opts.on_update = { type: 'on update', keyword: canonical, parentheses: false, expr: null }
       } else {
-        const digits = p.peekAt(1)
-        if (digits?.kind !== 'number' || digits.parts.dot || digits.parts.exp) return p.fail('column-option', digits)
-        if (!isOp(p.peekAt(2), ')')) return p.fail('column-option', p.peekAt(2))
-        p.index += 3
-        opts.on_update = {
-          type: 'on update',
-          keyword: 'CURRENT_TIMESTAMP',
-          parentheses: true,
-          expr: { type: 'expr_list', value: [numericLiteral('', digits.parts)] },
+        p.index += 1
+        let expr: CreateNode | null = null
+        if (isOp(p.current(), ')')) {
+          p.index += 1
+        } else {
+          const digits = p.current()
+          if (digits?.kind !== 'number' || digits.parts.dot || digits.parts.exp) return p.fail('column-option', digits)
+          if (!isOp(p.peekAt(1), ')')) return p.fail('column-option', p.peekAt(1))
+          expr = { type: 'expr_list', value: [numericLiteral('', digits.parts)] }
+          p.index += 2
         }
+        opts.on_update = { type: 'on update', keyword: canonical, parentheses: true, expr }
       }
     } else if (token.upper === 'REFERENCES') {
       if ('reference_definition' in opts) return p.fail('column-option', token)
@@ -472,18 +492,18 @@ function parseDefaultValue(p: ParseContext): CreateNode | NoMatch {
   return value as unknown as CreateNode
 }
 
-// NULL, TRUE, FALSE, CURRENT_TIMESTAMP with optional precision, a signed or unsigned number, a
-// single-quoted or double-quoted string, or a bit string, read at the current token. The value of
-// a string is its text between the quotes, unchanged, as Peggy keeps it. A string followed directly
-// by another string declines.
+// NULL, TRUE, FALSE, CURRENT_TIMESTAMP / NOW / LOCALTIME / LOCALTIMESTAMP with an optional empty
+// or integer-precision argument list, a signed or unsigned number, a single-quoted or double-quoted
+// string, or a bit string, read at the current token. The value of a string is the scanner's decoded
+// text, equal to Peggy's literal_string value. A string followed directly by another string declines.
 function parseDefaultLiteral(p: ParseContext): CreateNode | NoMatch {
   const token = p.current()
-  // A raw backslash means an escape sequence. Peggy decodes escapes and this path does not slice the
-  // decoded text, so any backslash in the raw token declines.
+  // A single-quoted string keeps the scanner's decoded value, which applies the grammar's
+  // literal_string escape rules: doubled quotes and unrecognized backslash escapes stay raw, while
+  // \b \f \n \r \t and \uXXXX decode.
   if (token?.kind === 'string' && token.text.startsWith("'")) {
-    if (token.text.includes('\\')) return p.fail('default-value', token)
     p.index += 1
-    return { type: 'single_quote_string', value: token.text.slice(1, -1) }
+    return { type: 'single_quote_string', value: token.value }
   }
   if (token?.kind === 'dq') {
     if (token.text.includes('\\')) return p.fail('default-value', token)
@@ -504,7 +524,7 @@ function parseDefaultLiteral(p: ParseContext): CreateNode | NoMatch {
     p.index += 1
     return { type: 'bool', value: token.upper === 'TRUE' }
   }
-  if ((word === 'CURRENT_TIMESTAMP' || word === 'LOCALTIMESTAMP') && !isOp(p.peekAt(1), '(')) {
+  if ((word === 'CURRENT_TIMESTAMP' || word === 'LOCALTIMESTAMP' || word === 'LOCALTIME') && !isOp(p.peekAt(1), '(')) {
     p.index += 1
     return {
       type: 'function',
@@ -512,7 +532,7 @@ function parseDefaultLiteral(p: ParseContext): CreateNode | NoMatch {
       over: null,
     }
   }
-  if (word === 'CURRENT_TIMESTAMP' || word === 'NOW') {
+  if (word === 'CURRENT_TIMESTAMP' || word === 'NOW' || word === 'LOCALTIME' || word === 'LOCALTIMESTAMP') {
     if (!isOp(p.peekAt(1), '(')) return p.fail('default-value', p.peekAt(1))
     return parseTimestampCall(p, word)
   }
@@ -591,7 +611,21 @@ export function parseColumn(p: ParseContext, inAlter = false): CreateNode | NoMa
   }
 }
 
-// PRIMARY KEY (col [, col]*) as a table-level constraint.
+// The optional (N) prefix of one index key part (grammar column_idx_ref, pegjs/mysql.pegjs:3519):
+// `LPAREN [0-9]+ RPAREN` right after the column name. The suffix text keeps exactly the shape the
+// grammar action writes, `(${parseInt(digits)})`, so `b(010)` writes (10). A non-pure-integer token
+// or a value with ASC/DESC after it declines: the raw-case order_by text is unmodeled here.
+function parseKeyPartSuffix(p: ParseContext): string | NoMatch | null {
+  if (!isOp(p.current(), '(')) return null
+  const digits = p.peekAt(1)
+  const close = p.peekAt(2)
+  if (digits?.kind !== 'number' || digits.text !== digits.parts.intDigits) return p.fail('index-prefix-length', p.current())
+  if (!isOp(close, ')')) return p.fail('index-prefix-length', digits)
+  p.index += 3
+  return `(${String(parseInt(digits.parts.intDigits, 10))})`
+}
+
+// PRIMARY KEY (col [(N)] [, col [(N)]]*) as a table-level constraint.
 export function parseTablePrimaryKey(p: ParseContext): CreateNode | NoMatch {
   p.index += 2
   if (!isOp(p.current(), '(')) return p.fail('primary-key', p.current())
@@ -600,13 +634,19 @@ export function parseTablePrimaryKey(p: ParseContext): CreateNode | NoMatch {
   for (;;) {
     const name = identAt(p, p.current())
     if (name === NO_MATCH) return NO_MATCH
-    parts.push({ type: 'column_ref', column: name, order_by: null })
     p.index += 1
+    const suffix = parseKeyPartSuffix(p)
+    if (suffix === NO_MATCH) return NO_MATCH
+    parts.push(suffix === null
+      ? { type: 'column_ref', column: name, order_by: null }
+      : { type: 'column_ref', column: name, suffix, order_by: null })
     if (!isOp(p.current(), ',')) break
     p.index += 1
   }
   if (!isOp(p.current(), ')')) return p.fail('primary-key', p.current())
   p.index += 1
+  const indexOptions = parseIndexOptionsTail(p)
+  if (indexOptions === NO_MATCH) return NO_MATCH
   return {
     constraint: null,
     definition: parts,
@@ -614,7 +654,7 @@ export function parseTablePrimaryKey(p: ParseContext): CreateNode | NoMatch {
     keyword: null,
     index_type: null,
     resource: 'constraint',
-    index_options: null,
+    index_options: indexOptions,
   }
 }
 
@@ -623,7 +663,24 @@ function parseItem(p: ParseContext): CreateNode | NoMatch {
   if (isWord(p.current(), 'PRIMARY') && isWord(p.peekAt(1), 'KEY')) return parseTablePrimaryKey(p)
   if (isWord(p.current(), 'KEY')) return parseTableKey(p)
   if (isWord(p.current(), 'UNIQUE')) return parseTableUnique(p)
+  // CONSTRAINT [name] UNIQUE ... (grammar create_constraint_unique). Only the UNIQUE branch is
+  // modeled; CONSTRAINT before PRIMARY KEY, FOREIGN KEY or CHECK keeps its current decline, as
+  // does a CONSTRAINT name that is not followed by UNIQUE.
+  if (isWord(p.current(), 'CONSTRAINT') && isUniqueConstraintAhead(p)) return parseTableUnique(p)
   return parseColumn(p)
+}
+
+// True when the CONSTRAINT item is the modeled UNIQUE form: UNIQUE directly after CONSTRAINT, or a
+// plain name token and then UNIQUE. A `(` or anything else before UNIQUE is not a name. The checks
+// avoid isWord on the negative side because its type predicate would exclude word tokens below.
+function isUniqueConstraintAhead(p: ParseContext): boolean {
+  const next = p.peekAt(1)
+  if (next === undefined) return false
+  if (next.kind === 'word' && next.upper === 'UNIQUE') return true
+  if (isOp(next, '(')) return false
+  const second = p.peekAt(2)
+  const nameOk = next.kind === 'qident' || (next.kind === 'word' && !RESERVED_WORDS.has(next.upper))
+  return nameOk && second !== undefined && second.kind === 'word' && second.upper === 'UNIQUE'
 }
 
 // The optional index name before a key's column list. Returns null when the list follows at once.
@@ -635,7 +692,8 @@ export function optionalIndexName(p: ParseContext): string | null | NoMatch {
   return name
 }
 
-// The parenthesized column list of an index, as plain column references with no ordering.
+// The parenthesized column list of an index, as plain column references with no ordering, each with
+// an optional (N) prefix (see parseKeyPartSuffix).
 export function parseIndexColumns(p: ParseContext): CreateNode[] | NoMatch {
   if (!isOp(p.current(), '(')) return p.fail('index-column', p.current())
   p.index += 1
@@ -643,8 +701,12 @@ export function parseIndexColumns(p: ParseContext): CreateNode[] | NoMatch {
   for (;;) {
     const name = identAt(p, p.current())
     if (name === NO_MATCH) return NO_MATCH
-    parts.push({ type: 'column_ref', column: name, order_by: null })
     p.index += 1
+    const suffix = parseKeyPartSuffix(p)
+    if (suffix === NO_MATCH) return NO_MATCH
+    parts.push(suffix === null
+      ? { type: 'column_ref', column: name, order_by: null }
+      : { type: 'column_ref', column: name, suffix, order_by: null })
     if (!isOp(p.current(), ',')) break
     p.index += 1
   }
@@ -653,19 +715,53 @@ export function parseIndexColumns(p: ParseContext): CreateNode[] | NoMatch {
   return parts
 }
 
-// KEY [name] (col [, col]*) as a table-level index.
+// The index_options after an index definition's column list. The grammar joins options with spaces
+// and only the `USING BTREE | USING HASH` option (its index_type alternative) is modeled, repeated
+// as often as it appears. Any other option (KEY_BLOCK_SIZE, WITH PARSER, VISIBLE, INVISIBLE,
+// COMMENT) leaves the reader at that token, so the definition-item check that follows declines.
+// Returns null when no USING option is present, which is what Peggy stores when the run is absent.
+export function parseIndexOptionsTail(p: ParseContext): CreateNode[] | null | NoMatch {
+  const options: CreateNode[] = []
+  while (isWord(p.current(), 'USING')) {
+    p.index += 1
+    const token = p.current()
+    if (!isWord(token, 'BTREE') && !isWord(token, 'HASH')) return p.fail('index-using', token)
+    p.index += 1
+    options.push({ keyword: 'using', type: token.upper.toLowerCase() })
+  }
+  return options.length > 0 ? options : null
+}
+
+// KEY [name] (col [, col]*) [USING BTREE | USING HASH]… as a table-level index.
 function parseTableKey(p: ParseContext): CreateNode | NoMatch {
   p.index += 1
   const name = optionalIndexName(p)
   if (name === NO_MATCH) return NO_MATCH
   const definition = parseIndexColumns(p)
   if (definition === NO_MATCH) return NO_MATCH
-  return { index: name, definition, keyword: 'key', index_type: null, resource: 'index', index_options: null }
+  const indexOptions = parseIndexOptionsTail(p)
+  if (indexOptions === NO_MATCH) return NO_MATCH
+  return { index: name, definition, keyword: 'key', index_type: null, resource: 'index', index_options: indexOptions }
 }
 
-// UNIQUE [KEY] [name] (col [, col]*) as a table-level constraint. The constraint type is
-// `unique key` when the KEY word is present.
+// [CONSTRAINT [name]] UNIQUE [KEY] [name] (col [, col]*) [USING BTREE | USING HASH]… as a
+// table-level constraint. The constraint type is `unique key` when the KEY word is present. With a
+// CONSTRAINT prefix, `keyword` is 'constraint' and `constraint` holds the name (or null).
 function parseTableUnique(p: ParseContext): CreateNode | NoMatch {
+  let constraint: string | null = null
+  let keyword: string | null = null
+  if (isWord(p.current(), 'CONSTRAINT')) {
+    keyword = 'constraint'
+    p.index += 1
+    const nameToken = p.current()
+    if (!isWord(nameToken, 'UNIQUE') && !isOp(nameToken, '(')) {
+      const nm = identAt(p, nameToken)
+      if (nm === NO_MATCH) return NO_MATCH
+      constraint = nm
+      p.index += 1
+    }
+  }
+  if (!isWord(p.current(), 'UNIQUE')) return p.fail('unique-keyword', p.current())
   p.index += 1
   let constraintType = 'unique'
   if (isWord(p.current(), 'KEY')) {
@@ -676,15 +772,17 @@ function parseTableUnique(p: ParseContext): CreateNode | NoMatch {
   if (name === NO_MATCH) return NO_MATCH
   const definition = parseIndexColumns(p)
   if (definition === NO_MATCH) return NO_MATCH
+  const indexOptions = parseIndexOptionsTail(p)
+  if (indexOptions === NO_MATCH) return NO_MATCH
   return {
-    constraint: null,
+    constraint,
     definition,
     constraint_type: constraintType,
-    keyword: null,
+    keyword,
     index_type: null,
     index: name,
     resource: 'constraint',
-    index_options: null,
+    index_options: indexOptions,
   }
 }
 
@@ -808,15 +906,18 @@ export function parseTableOption(p: ParseContext): CreateNode | NoMatch {
   }
   p.index += 1
   const symbol = optionalEquals(p)
-  // COMMENT takes a single-quoted string with no quote or backslash inside, as the column option does.
-  // The value keeps the quotes, as Peggy's raw text does.
+  // COMMENT takes a single-quoted string, decoded like the grammar's literal_string, so `''` and
+  // raw-kept escapes stay, while \n-style escapes decode before the value is re-wrapped.
   if (upper === 'COMMENT' || stringName !== undefined || upper === 'COMPRESSION') {
     const token = p.current()
-    if (plainStringAt(token) === null) return p.fail('table-option', token)
+    const text = quotedStringValueAt(token)
+    if (text === null) return p.fail('table-option', token)
     if (upper === 'COMPRESSION' && !COMPRESSION_VALUES.has(token?.text ?? '')) return p.fail('table-option', token)
     p.index += 1
     const name = upper === 'COMMENT' ? 'comment' : upper === 'COMPRESSION' ? 'compression' : stringName
-    return { keyword: name, symbol, value: token?.text }
+    // The grammar re-wraps the decoded literal_string value in single quotes (`'${c.value}'`), so
+    // the stored text equals the input only when no escape decodes. COMPRESSION stores the raw text.
+    return { keyword: name, symbol, value: upper === 'COMPRESSION' ? token?.text : `'${text}'` }
   }
   const digits = p.current()
   if (digits?.kind !== 'number' || digits.parts.dot || digits.parts.exp) return p.fail('table-option', digits)

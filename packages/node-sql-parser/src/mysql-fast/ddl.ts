@@ -1,15 +1,16 @@
-import { NO_MATCH } from './ast'
-import type { ColumnListEntry, ExprResult, FromNode, NoMatch } from './ast'
+import { NO_MATCH, QSEP, escData } from './ast'
+import type { ColumnListEntry, ColumnRefNode, ExprResult, FromNode, NoMatch } from './ast'
 import { ParseContext } from './context'
 import { TokenStream, isOp, isWord } from './tokens'
 import RESERVED_WORDS from './reserved-words'
-import { isDualPrefix } from './insert'
+import { identAt, isDualPrefix, parseTableName } from './insert'
 import { parseAlias } from './select'
 import type { DeclineInfo } from './scanner'
 
 // DROP TABLE for the subset: `DROP [TEMPORARY] TABLE [IF EXISTS] name [alias] [, name [alias]]*
-// [RESTRICT | CASCADE]` and then end of input. Other DROP kinds, and a trailing `;`, decline.
-// Peggy returns an array when a `;` ends the statement, so that form is left to Peggy.
+// [RESTRICT | CASCADE]` and then end of input, plus `DROP INDEX name ON [db.]table` (see
+// parseDropIndex) and the DROP DATABASE/SCHEMA form below. Other DROP kinds, and a trailing `;`,
+// decline. Peggy returns an array when a `;` ends the statement, so that form is left to Peggy.
 
 // DROP DATABASE or DROP SCHEMA: `[IF EXISTS] name`, a bare word. Peggy reads the name as ident_name,
 // so reserved words are accepted and the DUAL-prefix rule does not apply. Backtick names decline,
@@ -28,6 +29,19 @@ export interface DropParse {
   prefix: 'if exists' | null
   name: FromNode[]
   suffix: 'restrict' | 'cascade' | null
+  tableList: string[]
+  columnList: ColumnListEntry[]
+}
+
+// DROP INDEX name ON [db.]table. The grammar adds nothing to tableList for this branch, and the
+// index name is a column_ref, so it records one select column entry. The trailing ALGORITHM/LOCK
+// option list (drop_index_opt) is unmodeled and declines.
+export interface DropIndexParse {
+  type: 'drop'
+  keyword: 'index'
+  name: ColumnRefNode
+  table: { db: string | null, table: string }
+  options: null
   tableList: string[]
   columnList: ColumnListEntry[]
 }
@@ -86,8 +100,36 @@ function parseDropDatabase(p: ParseContext, temporary: DropParse['temporary']): 
   return { type: 'drop', keyword, name: nameToken.text, prefix, tableList: [], columnList: [] }
 }
 
+// The DROP INDEX form. The name is a column_ref, but only the bare (or backtick) alternative is
+// modeled: a qualified name (`db.col`) is unmodeled and declines, so Peggy decides it. ON takes a
+// table_name. A trailing ALGORITHM/LOCK list, a `;` and any other tail decline after the table name.
+function parseDropIndex(p: ParseContext, temporary: DropParse['temporary']): DropIndexParse | NoMatch {
+  // The grammar's DROP INDEX branch has no TEMPORARY slot; `DROP TEMPORARY INDEX x ON t` errors.
+  if (temporary !== null) return p.fail('drop-kind', p.current())
+  p.index += 1
+  const name = identAt(p, p.current())
+  if (name === NO_MATCH) return NO_MATCH
+  if (isOp(p.peekAt(1), '.')) return p.fail('drop-index-qualified', p.peekAt(1))
+  p.index += 1
+  p.addColumnEntry(`select${QSEP}null${QSEP}${escData(name)}`)
+  if (!isWord(p.current(), 'ON')) return p.fail('drop-index-form', p.current())
+  p.index += 1
+  const table = parseTableName(p)
+  if (table === NO_MATCH) return NO_MATCH
+  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  return {
+    type: 'drop',
+    keyword: 'index',
+    name: { type: 'column_ref', table: null, column: name, collate: null },
+    table,
+    options: null,
+    tableList: [],
+    columnList: p.columnList,
+  }
+}
+
 // Reads the whole DROP statement. Returns NO_MATCH with a reason for each decline.
-export function parseDropStatement(p: ParseContext): DropParse | DropDatabaseParse | NoMatch {
+export function parseDropStatement(p: ParseContext): DropParse | DropDatabaseParse | DropIndexParse | NoMatch {
   if (!isWord(p.current(), 'DROP')) return p.fail('not-drop', p.current())
   p.index += 1
   let temporary: DropParse['temporary'] = null
@@ -97,6 +139,9 @@ export function parseDropStatement(p: ParseContext): DropParse | DropDatabasePar
   }
   if (isWord(p.current(), 'DATABASE') || isWord(p.current(), 'SCHEMA')) {
     return parseDropDatabase(p, temporary)
+  }
+  if (isWord(p.current(), 'INDEX')) {
+    return parseDropIndex(p, temporary)
   }
   if (!isWord(p.current(), 'TABLE')) return p.fail('drop-kind', p.current())
   p.index += 1
@@ -139,7 +184,7 @@ export function parseDropStatement(p: ParseContext): DropParse | DropDatabasePar
 
 // Parses one whole DROP statement. The token stream is read to the end, so a scan failure after
 // the parser reached the end still declines, the same as parseSelectWithoutFrom.
-export function parseDropTable(input: string): DropParse | DropDatabaseParse | { decline: DeclineInfo | null } {
+export function parseDropTable(input: string): DropParse | DropDatabaseParse | DropIndexParse | { decline: DeclineInfo | null } {
   const stream = new TokenStream(input)
   const parser = new DropParser(stream)
   const result = parser.parseDrop()
@@ -155,7 +200,7 @@ class DropParser extends ParseContext {
     return NO_MATCH
   }
 
-  parseDrop(): DropParse | DropDatabaseParse | NoMatch {
+  parseDrop(): DropParse | DropDatabaseParse | DropIndexParse | NoMatch {
     return parseDropStatement(this)
   }
 }

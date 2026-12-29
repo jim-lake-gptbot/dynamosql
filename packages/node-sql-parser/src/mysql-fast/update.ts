@@ -1,5 +1,5 @@
 import { QSEP } from './ast'
-import { NO_MATCH, entryQualSegment, entryIsThreeParts, escData, isGroup } from './ast'
+import { NO_MATCH, entryQualSegment, entryIsFourParts, entryIsThreeParts, escData, isGroup } from './ast'
 import type { ColumnListEntry, CteNode, Expr, ExprResult, FromItem, GroupNode, LimitNode, NoMatch, OrderByItem } from './ast'
 import { ParseContext } from './context'
 import { TokenStream, isOp, isWord } from './tokens'
@@ -112,13 +112,18 @@ export function parseSetItem(p: ParseContext, names: string[], tables: string[])
   const value = p.parseExpr()
   p.allowValuesCall = saved
   if (value === NO_MATCH) return NO_MATCH
-  return db === undefined ? { column, value, table } : { column, value, table, db }
+  // Key order matches the grammar's set_kw action byte for byte: db before table, and `db`
+  // appears only for the three-part target (an absent key, not null).
+  return db === undefined ? { column, value, table } : { column, value, db, table }
 }
 
 
 // Column entries from expressions are `select` QSEP `<qualifier>` QSEP `<column>`. An unqualified
 // reference has the qualifier `null`. A qualifier must be one of `allowed` (raw names) or the
-// plain table name of a subquery or derived table the reader recorded. Any other shape declines.
+// plain table name of a subquery or derived table the reader recorded. A four-part entry comes
+// from a db-qualified column_ref (`_dynamodb.foo.other`, corpus raw_only/atomic_update_raw_only.sql#55);
+// its db segment may not be a from name, because the grammar's rewrite of columnInfo[1] would
+// change it and this route models no such rewrite. Any other shape declines.
 function checkQualifiers(p: ParseContext, allowed: string[]): NoMatch | null {
   const escaped = new Set(allowed.map(escData))
   for (const entry of p.dmlSubqueryTables) {
@@ -128,7 +133,12 @@ function checkQualifiers(p: ParseContext, allowed: string[]): NoMatch | null {
     if (at >= 0) escaped.add(escData(rest.slice(at + 2)))
   }
   for (const entry of p.columnList) {
-    if (!entryIsThreeParts(entry)) return p.fail('column-shape', null)
+    if (!entryIsThreeParts(entry)) {
+      if (!entryIsFourParts(entry)) return p.fail('column-shape', null)
+      const db = entryQualSegment(entry)
+      if (db === 'null' || (db !== null && escaped.has(db))) return p.fail('qualified-column', null)
+      continue
+    }
     const segment = entryQualSegment(entry)
     if (segment === 'null' || escaped.has(segment ?? '')) continue
     return p.fail('qualified-column', null)

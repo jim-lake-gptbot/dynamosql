@@ -6,7 +6,7 @@ import { Parser } from './parser-loader.mjs';
 import { isSelect } from './types.guard.ts';
 
 const FAST_BUILD = new URL('../../../build/mysql.js', import.meta.url).pathname;
-const PEGGY_BUILD = new URL('../../../bench-results/peggy-build/mysql.js', import.meta.url).pathname;
+import { BUNDLE_PATH as PEGGY_BUILD } from './peggy-oracle.mjs';
 
 // Simple non-recursive CTEs. Each one must stay on the fast path and match the Peggy output.
 const CTE_FORMS = [

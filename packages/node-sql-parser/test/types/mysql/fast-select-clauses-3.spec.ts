@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { runChild } from './guarded-child.ts';
 
 const FAST_BUILD = new URL('../../../build/mysql.js', import.meta.url).pathname;
-const PEGGY_BUILD = new URL('../../../bench-results/peggy-build/mysql.js', import.meta.url).pathname;
+import { BUNDLE_PATH as PEGGY_BUILD } from './peggy-oracle.mjs';
 
 // CAST and CONVERT targets added in round 3. Each form is verified on MySQL 8.4 and stays on the fast path.
 const CAST_TARGET_FORMS = [

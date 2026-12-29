@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { isDeepStrictEqual } from 'node:util'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Behavior proofs for the step-1C widening of the direct VALUES cursor: signed fixed-point
 // decimals, leading-dot decimals and exponent forms now scan straight from the statement text.

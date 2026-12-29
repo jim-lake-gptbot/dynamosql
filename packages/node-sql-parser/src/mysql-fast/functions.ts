@@ -15,18 +15,88 @@ import type { Token, WordToken } from './scanner'
 // Each takes the per-call context. Expressions inside the call go through p.parseExpr(),
 // so this module does not import expressions.ts.
 
-// Generic function call. Only names in SIMPLE_FUNCTIONS are accepted, and the
-// DATE_ADD family takes its INTERVAL second argument through parseDateIntervalFunction.
+// Generic function call. Names in SIMPLE_FUNCTIONS are accepted, and any other bare non-reserved
+// name reaches the grammar's final generic branch (func_call's proc_func_name alternative,
+// pegjs/mysql.pegjs:5886) with the same node shape, so it is accepted here too. Names with another
+// grammar branch are refused: the special parsers (TRIM, POSITION, EXTRACT, CONVERT, GROUP_CONCAT,
+// JSON_VALUE, TIMESTAMPDIFF, CHAR, UTC, aggregates) are routed before this function by the caller,
+// and GENERIC_DENY mirrors the grammar's own guard list (reservedFunctionName at :372 plus the
+// scalar_func/GET_FORMAT branches) for names no earlier route claims. PASSWORD is not a reserved
+// word in the scanner table but IS a reserved function name, so it must stay in this list.
+// The DATE_ADD family takes its INTERVAL second argument through parseDateIntervalFunction.
 // valuesCall admits VALUES(col) in an ODKU or SET value, where VALUES is not reserved. Its
 // arguments parse like any other function call.
+const GENERIC_DENY: ReadonlySet<string> = new Set([
+  'LOCALTIME', 'LOCALTIMESTAMP', 'GET_FORMAT',
+  'AVG', 'SUM', 'COUNT', 'CONVERT', 'JSON_ARRAYAGG', 'JSON_OBJECTAGG', 'MAX', 'MIN',
+  'GROUP_CONCAT', 'STD', 'VARIANCE', 'CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP',
+  'CURRENT_USER', 'USER', 'SESSION_USER', 'SYSTEM_USER', 'PASSWORD',
+])
+
 export function parseFunction(p: ParseContext, nameToken: WordToken, valuesCall = false): ExprResult {
   if (DATE_INTERVAL_FUNCTIONS.has(nameToken.upper)) return parseDateIntervalFunction(p, nameToken)
   if (nameToken.upper === 'CHAR' && !valuesCall) return parseCharFunction(p, nameToken)
   if (SESSION_USER_FUNCTIONS.has(nameToken.upper) && !valuesCall) return parseSessionUserCall(p, nameToken)
+  if (!valuesCall && nameToken.upper === 'SUBSTRING') {
+    const fromCall = tryParseSubstringFrom(p)
+    if (fromCall !== null) return fromCall
+  }
 
   const windowOnly = WINDOW_FUNCTIONS.has(nameToken.upper)
-  if (!valuesCall && !windowOnly && !SIMPLE_FUNCTIONS.has(nameToken.upper)) return p.fail('function', nameToken)
+  if (!valuesCall && !windowOnly && !SIMPLE_FUNCTIONS.has(nameToken.upper)) {
+    // proc_func_name starts from ident_name, so a reserved word is not a generic name, and the
+    // grammar's guard drops the reserved-function and date-interval names listed above.
+    if (RESERVED_WORDS.has(nameToken.upper) || GENERIC_DENY.has(nameToken.upper)) return p.fail('function', nameToken)
+    if (!isOp(p.peekAt(1), '(')) return p.fail('function', nameToken)
+  }
   return parseSimpleCall(p, nameToken)
+}
+
+// SUBSTRING(str FROM pos [FOR len]) — the grammar's substring_func_clause (pegjs/mysql.pegjs:5820).
+// The call is speculative: when it is not the FROM form the index and the decline are restored and
+// null is returned, so the generic comma path runs unchanged. The node keys follow the action:
+// the name is the fixed lowercase origin 'substring', the separator is the string ' FROM ' without
+// a FOR part, or the fixed-uppercase origin pair [FROM, FOR] with one. A COLLATE suffix lands after
+// `separator`, as jsonb_expr attaches it; this function does not read a suffix (the generic path's
+// COLLATE handling stays the decline authority for anything malformed after the clause).
+function tryParseSubstringFrom(p: ParseContext): ExprResult | null {
+  const start = p.index
+  const hadDecline = p.decline
+  const failToGeneric = (): null => {
+    p.index = start
+    p.decline = hadDecline
+    return null
+  }
+  p.index += 2 // SUBSTRING (
+  const str = p.parseExpr()
+  if (str === NO_MATCH) return failToGeneric()
+  const fromTok = p.current()
+  if (!(fromTok !== undefined && fromTok.kind === 'word' && fromTok.upper === 'FROM')) return failToGeneric()
+  p.index += 1
+  const pos = p.parseExpr()
+  if (pos === NO_MATCH) return failToGeneric()
+  const forTok = p.current()
+  const args = [str, pos]
+  let separator: unknown = ' FROM '
+  if (forTok !== undefined && forTok.kind === 'word' && forTok.upper === 'FOR') {
+    p.index += 1
+    const len = p.parseExpr()
+    if (len === NO_MATCH) return failToGeneric()
+    args.push(len)
+    separator = [
+      { type: 'origin', value: 'FROM' },
+      { type: 'origin', value: 'FOR' },
+    ]
+  }
+  if (!isOp(p.current(), ')')) return failToGeneric()
+  p.index += 1
+  return {
+    type: 'function',
+    name: { name: [{ type: 'origin', value: 'substring' }] },
+    args: { type: 'expr_list', value: args },
+    over: null,
+    separator,
+  } as unknown as Expr
 }
 
 // USER(), CURRENT_USER(), SESSION_USER() and SYSTEM_USER() with empty parentheses. Peggy names
@@ -107,8 +177,10 @@ function parseArg(p: ParseContext): Expr | NoMatch {
 
 // CHAR(n [, n] [USING cs]). The USING charset applies to the last argument only. Peggy puts it on
 // that argument as `suffix: 'USING <CHARSET>'` with the charset uppercased. USING after any other
-// argument declines, and so does a charset that is missing or a reserved word. Only a number or a
-// column reference can carry the suffix. Any other last argument declines.
+// argument declines, and so does a charset that is missing or a reserved word. The grammar rule
+// assigns onto `l.value[last]` whatever expr_list produced, so any argument type can carry the
+// suffix; the same node keys stay untouched. The USING form has no over_partition in the grammar
+// (`over: null` is hardcoded), so it does not consume a following OVER.
 function parseCharFunction(p: ParseContext, nameToken: WordToken): ExprResult {
   p.index += 2
   const args = parseArgList(p)
@@ -121,18 +193,25 @@ function parseCharFunction(p: ParseContext, nameToken: WordToken): ExprResult {
     if (!charset || charset.kind !== 'word' || RESERVED_WORDS.has(charset.upper)) return p.fail('char-charset', charset ?? p.current())
     if (!isOp(p.peekAt(2), ')') || args.length === 0) return p.fail('char-charset', p.current())
     const last = args[args.length - 1]
-    if (last.type !== 'number' && last.type !== 'column_ref') return p.fail('char-charset', p.current())
     args[args.length - 1] = { ...last, suffix: 'USING ' + charset.upper } as unknown as Expr
     p.index += 2
     usingForm = true
   }
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
+  if (usingForm) {
+    return {
+      type: 'function',
+      name: { name: [{ type: 'default', value: nameToken.upper }] },
+      args: { type: 'expr_list', value: args },
+      over: null,
+    } as unknown as Expr
+  }
   const over = parseOverClause(p)
   if (over === NO_MATCH) return NO_MATCH
   return {
     type: 'function',
-    name: { name: [{ type: 'default', value: usingForm ? nameToken.upper : nameToken.text }] },
+    name: { name: [{ type: 'default', value: nameToken.text }] },
     args: { type: 'expr_list', value: args },
     over,
   } as unknown as Expr
@@ -368,11 +447,13 @@ export function parseStatAggregate(p: ParseContext, nameToken: WordToken): ExprR
   return { type: 'aggr_func', name, args, over } as unknown as Expr
 }
 
-// GROUP_CONCAT(... ) from aggr_fun_count. Shape: [DISTINCT] expr [ORDER BY items] [[SEPARATOR]
-// 'str' | "str"], then the closing paren and an optional OVER clause. The keyword keeps the
+// GROUP_CONCAT(... ) from aggr_fun_count. Shape: [DISTINCT] expr [, expr ...] [ORDER BY items]
+// [[SEPARATOR] 'str' | "str"], then the closing paren and an optional OVER clause. count_arg takes
+// one or_and_where_expr, and the shared expr reads a comma list as an unparenthesized expr_list,
+// so a plain multi-argument list is modeled by joining the entries into one. The keyword keeps the
 // casing the statement used, or null when it is omitted. Only a plain string or double-quoted
-// separator is accepted. A comma list, `*`, a missing separator value after SEPARATOR, and any
-// other separator literal decline.
+// separator is accepted. `*`, a missing separator value after SEPARATOR, and any other separator
+// literal decline.
 export function parseGroupConcat(p: ParseContext): ExprResult {
   p.index += 2
   let distinct: 'DISTINCT' | null = null
@@ -380,8 +461,18 @@ export function parseGroupConcat(p: ParseContext): ExprResult {
     distinct = 'DISTINCT'
     p.index += 1
   }
-  const expr = p.parseExpr()
+  let expr = p.parseExpr()
   if (expr === NO_MATCH) return NO_MATCH
+  if (isOp(p.current(), ',')) {
+    const value: Expr[] = [expr]
+    while (isOp(p.current(), ',')) {
+      p.index += 1
+      const next = p.parseExpr()
+      if (next === NO_MATCH) return NO_MATCH
+      value.push(next)
+    }
+    expr = { type: 'expr_list', value } as unknown as Expr
+  }
   const orderby = parseOrderByClause(p)
   if (orderby === NO_MATCH) return NO_MATCH
   let separator: Record<string, unknown> | null = null
@@ -915,9 +1006,11 @@ export const DATE_ADD_INTERVAL_NAMES: ReadonlySet<string> = new Set(['DATE_ADD',
 
 // convert_args: CONVERT(operand USING charset) and CONVERT(additive_expr, type). The USING form
 // puts the charset on the operand as a string suffix, "USING " plus the uppercase name. The
-// operand must be a string, number, NULL or column. Other operands decline, because Peggy
-// attaches the suffix to a different node for them. The type form takes the datatype shapes
-// probed on the baseline. Bounds follow MySQL's limits. Anything outside them declines.
+// grammar reads `or_and_where_expr __ MY_KW_USING __ ident_name`, so any additive operand node
+// carries the suffix and the charset word may be a reserved word (`USING BINARY`); other token
+// kinds decline. The type form keeps the narrow operand list below. The type form takes the
+// datatype shapes probed on the baseline. Bounds follow MySQL's limits. Anything outside them
+// declines.
 // Leaf operand types that match Peggy's proc_additive_expr for CONVERT. A binary `+` or `-` is
 // accepted only when both sides are leaves of these types. Everything else declines, including
 // function calls (aggregates and ordinary calls differ from the baseline node shape), unary
@@ -936,11 +1029,12 @@ export function parseConvert(p: ParseContext): ExprResult {
   p.index += 2
   const operand = p.parseAdditiveExpr()
   if (operand === NO_MATCH) return NO_MATCH
-  if (!isConvertOperand(operand)) return p.fail('convert-operand', p.current())
   if (isWord(p.current(), 'USING')) {
+    // convert_args' USING alternative: the suffix lands on the whole operand node whatever its
+    // type, and the charset is an ident_name, so a reserved word like BINARY is legal there.
     p.index += 1
     const charTok = p.current()
-    if (charTok?.kind !== 'word' || RESERVED_WORDS.has(charTok.upper)) return p.fail('convert-charset', charTok ?? null)
+    if (charTok?.kind !== 'word') return p.fail('convert-charset', charTok ?? null)
     p.index += 1
     if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
     p.index += 1
@@ -949,6 +1043,7 @@ export function parseConvert(p: ParseContext): ExprResult {
     const suffixed = { ...(operand as object), suffix: `USING ${charTok.upper}` } as unknown as Expr
     return convertNode([suffixed], collate)
   }
+  if (!isConvertOperand(operand)) return p.fail('convert-operand', p.current())
   if (!isOp(p.current(), ',')) return p.fail('unexpected-token', p.current())
   p.index += 1
   const target = parseConvertTarget(p)
@@ -1140,12 +1235,15 @@ export function parseArgFunction(p: ParseContext, nameToken: WordToken): ExprRes
   } as unknown as Expr
 }
 
+// json_returning's data_type alternative covers the listed names on MySQL 8.4. REAL is accepted
+// bare only: REAL(4) and REAL AS FLOAT are errors in the grammar, and REAL(4,2) is not probed.
 const RETURNING_TYPES: ReadonlySet<string> = new Set([
-  'SIGNED', 'UNSIGNED', 'DATE', 'DATETIME', 'JSON', 'YEAR', 'TIME', 'DOUBLE', 'DECIMAL', 'CHAR',
+  'SIGNED', 'UNSIGNED', 'DATE', 'DATETIME', 'JSON', 'YEAR', 'TIME', 'DOUBLE', 'DECIMAL', 'CHAR', 'REAL',
 ])
 
 // The datatype after RETURNING. Each form gives the same keys as the grammar's datatype node.
-// A charset or any other suffix is not consumed here, so the caller's ')' check declines it.
+// Only CHAR takes a `CHARACTER SET cs` suffix (json_returning's middle alternative); any other
+// trailing suffix is not consumed here, so the caller's ')' check declines it.
 function parseReturningType(p: ParseContext): Record<string, unknown> | NoMatch {
   const typeToken = p.current()
   if (typeToken?.kind !== 'word' || !RETURNING_TYPES.has(typeToken.upper)) {
@@ -1184,6 +1282,10 @@ function parseReturningType(p: ParseContext): Record<string, unknown> | NoMatch 
   if (dataType === 'DOUBLE' || dataType === 'DOUBLE PRECISION') {
     return { type: 'datatype', dataType, suffix: [] }
   }
+  if (dataType === 'REAL') {
+    // The grammar uppercases the type word into dataType and keeps an empty suffix list.
+    return { type: 'datatype', dataType, suffix: [] }
+  }
   if (dataType === 'DECIMAL') {
     if (length === null) return { type: 'datatype', dataType, suffix: [] }
     return { type: 'datatype', dataType, length, scale, parentheses: true, suffix: [] }
@@ -1195,10 +1297,30 @@ function parseReturningType(p: ParseContext): Record<string, unknown> | NoMatch 
   if (dataType === 'DATETIME' && length !== null) {
     return { type: 'datatype', dataType, length, parentheses: true, suffix: [] }
   }
-  if (dataType === 'CHAR' && length !== null) {
-    return { type: 'datatype', dataType, length, parentheses: true, suffix: null }
+  if (dataType === 'CHAR') {
+    const node: Record<string, unknown> = length !== null
+      ? { type: 'datatype', dataType, length, parentheses: true, suffix: null }
+      : { type: 'datatype', dataType }
+    const cs = parseReturningCharset(p)
+    if (cs === NO_MATCH) return NO_MATCH
+    if (cs !== null) node.charset = cs
+    return node
   }
   return { type: 'datatype', dataType }
+}
+
+// json_returning's character_string_type alternative: `CHARACTER SET cs` may follow CHAR [(n)].
+// cs is an ident_without_kw_type: a bare word (reserved words included — it is ident_name, not
+// ident), a double-quoted, single-quoted or backticked token, or a $-name. A number or any other
+// token declines, as does the whole suffix when the keyword pair is absent.
+function parseReturningCharset(p: ParseContext): string | null | NoMatch {
+  if (!isWord(p.current(), 'CHARACTER') || !isWord(p.peekAt(1), 'SET')) return null
+  const value = p.peekAt(2)
+  if (!value || (value.kind !== 'word' && value.kind !== 'dq' && value.kind !== 'string' && value.kind !== 'qident')) {
+    return p.fail('cast-target', value ?? null)
+  }
+  p.index += 3
+  return value.kind === 'word' ? value.text : value.value
 }
 
 // One ON EMPTY or ON ERROR clause, as { kind, node }. Returns null when the next token does

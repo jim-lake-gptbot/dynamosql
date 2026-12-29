@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Property checks for INTERVAL expressions, MATCH ... AGAINST, postfix COLLATE after CASE, and
 // CAST charset targets. Each expected value below is written by hand from MySQL 8.4 syntax, not

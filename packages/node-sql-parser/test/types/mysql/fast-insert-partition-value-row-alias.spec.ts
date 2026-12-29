@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { Parser } from './parser-loader.mjs';
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs';
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Wave 2b node-shape pins for the INSERT/REPLACE family: PARTITION clauses (partition key
 // contents, quoted-name rules), VALUE (singular), ROW(...) row prefixes (always lowercased), and

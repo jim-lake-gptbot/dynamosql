@@ -4,6 +4,8 @@ import type { ParseContext } from './context'
 import { isWord, isOp } from './tokens'
 import type { Token, WordToken } from './scanner'
 import { parseOrderByClause } from './orderby'
+import { numericLiteral } from './number'
+import { INTERVAL_UNITS } from './constants'
 import RESERVED_WORDS from './reserved-words'
 
 // Words that start the body of a window specification, so they cannot be a base window name.
@@ -86,6 +88,27 @@ function parseFrameBound(p: ParseContext, allowFollowing: boolean): Record<strin
     if (!isDirection(direction, allowFollowing)) return p.fail('window', direction)
     p.index += 2
     return { type: 'number', value: `${token.text} ${direction.upper}` }
+  }
+  // interval_expr bound (WP-C3b B3): `RANGE [BETWEEN] INTERVAL 1 DAY PRECEDING ...`. The node is
+  // the interval spread plus the uppercase origin suffix; only a plain number value is modeled,
+  // and a parenthesized `INTERVAL (` (which the expression path reads as the function form) keeps
+  // declining.
+  if (isWord(token, 'INTERVAL')) {
+    const value = p.peekAt(1)
+    if (value?.kind !== 'number') return p.fail('window', value ?? null)
+    const node = numericLiteral('', value.parts)
+    if (node.type !== 'number') return p.fail('window', value)
+    const unit = p.tokenAt(p.index + 2)
+    if (unit?.kind !== 'word' || !INTERVAL_UNITS.has(unit.upper)) return p.fail('window', unit ?? null)
+    const direction = p.tokenAt(p.index + 3)
+    if (!isDirection(direction, allowFollowing)) return p.fail('window', direction ?? null)
+    p.index += 4
+    return {
+      type: 'interval',
+      expr: node,
+      unit: unit.upper.toLowerCase(),
+      suffix: { type: 'origin', value: direction.upper },
+    }
   }
   return p.fail('window', token)
 }
@@ -199,46 +222,4 @@ export function parseWindowClause(p: ParseContext): WindowClause | NoMatch {
     p.index += 1
   }
   return { keyword: 'window', type: 'window', expr }
-}
-
-// OVER tokens are lexed from the stream's own text, so a token whose upper is 'OVER' is impossible
-// when the text contains no case-insensitive `over` substring. windowReferencesMatch then finds no
-// reference: an empty refs passes both early checks and the definition loop runs zero times, so the
-// result is true whatever the window clause is. This gate is exact, not a heuristic: quoted
-// identifiers, comments and hint bodies that spell the letters still match it and take the scan.
-const OVER_TEXT_RE = /over/i
-
-// Checks that the OVER references of the statement match its WINDOW clause. Every OVER name, and
-// every base name inside OVER (...), must be defined, and every defined name must be used. The scan
-// covers the tokens from the SELECT keyword to the current position. A second SELECT in that range
-// declines, so an OVER inside a subquery cannot count for this select.
-export function windowReferencesMatch(p: ParseContext, selectStart: number, window: WindowClause | null): boolean {
-  if (!OVER_TEXT_RE.test(p.stream.source)) return true
-  // Collect the window names this select refers to. An inline OVER (...) with no base name has
-  // nothing to match, so a select without a WINDOW clause and without named references passes.
-  const refs = new Set<string>()
-  let nestedSelect = false
-  for (let i = selectStart + 1; i < p.index; i += 1) {
-    const token = p.tokenAt(i)
-    if (isWord(token, 'SELECT')) nestedSelect = true
-    if (!isWord(token, 'OVER')) continue
-    const next = p.tokenAt(i + 1)
-    if (next?.kind === 'word') {
-      refs.add(next.upper)
-    } else if (isOp(next, '(')) {
-      const base = p.tokenAt(i + 2)
-      if (base?.kind === 'word' && !WINDOW_SPEC_KEYWORDS.has(base.upper)) refs.add(base.upper)
-    }
-  }
-  if (window === null && refs.size === 0) return true
-  // A named reference inside a nested select could belong to that select's own WINDOW clause, so
-  // the statement declines rather than guess which select owns it.
-  if (nestedSelect && refs.size > 0) return false
-  // MySQL accepts a WINDOW definition that no OVER uses, and Peggy does too. A reference with no
-  // definition is rejected by MySQL but accepted by Peggy, so that case still declines.
-  const defined = new Set<string>((window?.expr ?? []).map((item) => item.name.toUpperCase()))
-  for (const name of refs) {
-    if (!defined.has(name)) return false
-  }
-  return true
 }

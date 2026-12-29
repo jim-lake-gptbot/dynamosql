@@ -17,8 +17,13 @@
 //      from the pair holds. Generated pairs must have exactly one owner. The plain control has no owners.
 //   5. padded vs compact: a padded pair's route and hinted owners equal those of its compact twin.
 //   6. metadata: parse().tableList and columnList of the hinted SQL equal the plain SQL and the reference.
-//   7. hinted serialization: sqlify the hinted AST (first text), reparse that text, check owners and
-//      metadata against the reference, then sqlify the reparsed AST (second text). The two texts must match.
+//   7. hinted serialization: sqlify the hinted AST (first text), reparse that text, check owners against the
+//      reference and the reparsed metadata against the hinted metadata, then sqlify the reparsed AST (second
+//      text). The two texts must match. A serialized-metadata mismatch fails only when the Peggy reference
+//      build is self-consistent on the same texts: when the reference parse of the hinted text and of the
+//      serialized text returns the exact same pair of metadata values the candidate returns, the grammar
+//      itself is reparse-inconsistent on this form and the case is counted as `grammar-relative (suppressed)`
+//      instead (reported only, never a failure).
 //   8. plain serialization: sqlify the plain AST and check it reparses. A non-repeating second pass is
 //      reported only.
 //   9. mutation: every sqlify call must leave its input equal to a structuredClone taken before the call
@@ -47,6 +52,7 @@ import {
   hintOwners,
   loadBuild,
   metaOf,
+  type Meta,
   msg,
   OPTS,
   ownerProblems,
@@ -77,6 +83,8 @@ interface ApiStats {
   baselineFastPlain: number
   failures: { id: string; kind: string; detail: string }[]
   unstablePlain: string[]
+  // Serialized-metadata mismatches the Peggy grammar reproduces exactly on the same texts. Reported only.
+  grammarRelative: string[]
 }
 
 // Result of a checked compact case, kept so its padded twin can be compared with it.
@@ -158,6 +166,7 @@ function emptyStats(): ApiStats {
     baselineFastPlain: 0,
     failures: [],
     unstablePlain: [],
+    grammarRelative: [],
   }
 }
 
@@ -262,7 +271,23 @@ function check(
       for (const p of ownerProblems(reAst, ref1.owners, { ...pair, owners: undefined })) fail('serialized-ownership', p)
       const reMeta = metaOf(cand.parse(text1, OPTS))
       if (!isDeepStrictEqual(reMeta, hintedMeta)) {
-        fail('serialized-metadata', `reparse ${JSON.stringify(reMeta)} vs ${JSON.stringify(hintedMeta)} | text: ${text1.slice(0, 160)}`)
+        // The grammar itself is reparse-inconsistent on some forms (e.g. TABLE inside a quantified
+        // subquery: its serialized SELECT * form parses with an extra (.*) column). Suppress the failure
+        // only when the reference build shows the identical mismatch on the same two texts, compared by
+        // exact metadata values: a candidate that differs differently, or a reference that is consistent
+        // here, still fails.
+        const refMeta = metaOf(ref1)
+        let refReMeta: Meta | undefined
+        try {
+          refReMeta = metaOf(ref.parse(text1, OPTS))
+        } catch {
+          refReMeta = undefined
+        }
+        if (refReMeta !== undefined && isDeepStrictEqual(hintedMeta, refMeta) && isDeepStrictEqual(reMeta, refReMeta)) {
+          s.grammarRelative.push(pair.id)
+        } else {
+          fail('serialized-metadata', `reparse ${JSON.stringify(reMeta)} vs ${JSON.stringify(hintedMeta)} | text: ${text1.slice(0, 160)}`)
+        }
       }
       const text2 = sqlifyChecked(cand, reAst, 'hinted second serialization', fail)
       if (text2 !== undefined && text2 !== text1) {
@@ -294,6 +319,7 @@ function printStats(api: Api, s: ApiStats): void {
   console.log(`  hinted fast ${s.hintedFast}, hinted fallback ${s.hintedFallback}`)
   console.log(`  baseline fast plain ${s.baselineFastPlain}`)
   console.log(`  unstable plain (reported only) ${s.unstablePlain.length}`)
+  console.log(`  grammar-relative (suppressed) ${s.grammarRelative.length}`)
   console.log(`  failures ${s.failures.length}`)
   for (const f of s.failures.slice(0, 50)) console.log(`    ${f.id} ${f.kind}: ${f.detail}`)
 }

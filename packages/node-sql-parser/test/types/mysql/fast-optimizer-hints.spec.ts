@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Parser } from './parser-loader.mjs'
 import type { OptimizerHint } from './mysql'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // The release build runs the fast parser and falls back to Peggy. The Peggy-only build is the
 // reference. With MYSQL_FAST_ONLY_TRAP=1 the release build throws FastOnlyTrap instead of

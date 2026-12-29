@@ -196,6 +196,19 @@ export function entryIsThreeParts(entry: string): boolean {
   return entry.indexOf('\u0000s', b + 2) < 0
 }
 
+// True when the entry has exactly four parts (action, db, table, column): the internal entry a
+// three-part column_ref produces. The UPDATE qualifier check accepts it when the first segment
+// cannot be an alias key.
+export function entryIsFourParts(entry: string): boolean {
+  const a = entry.indexOf('\u0000s')
+  if (a < 0) return false
+  const b = entry.indexOf('\u0000s', a + 2)
+  if (b < 0) return false
+  const c = entry.indexOf('\u0000s', b + 2)
+  if (c < 0) return false
+  return entry.indexOf('\u0000s', c + 2) < 0
+}
+
 // The public columnList for internal entries. Each entry's QSEP parts are unescaped and joined with `::`,
 // duplicates by joined text are dropped, and the first occurrence keeps its place, as the grammar's Set does.
 export function publicColumnList(list: readonly string[]): ColumnListEntry[] {
@@ -398,14 +411,26 @@ export function selectAst(parsed: SelectBody & { with?: CteNode[] }): SelectAst 
   // select_stmt's own parentheses wrap the node before set_op_chain links it (key order matters
   // to the JSON-comparing specs).
   if (parsed.symbolMark) ast.parentheses_symbol = true
-  if (parsed.next) {
-    ast._next = selectAst(parsed.next.body)
-    ast.set_op = parsed.next.op
+  // Parenthesization markers follow the grammar's action order (set_op_operand :786, set_op_rhs
+  // :794, set_op_chain :764). A single parenthesized operand carries BOTH counters — the rhs action
+  // writes them, then the chain links `_next` through it. A chain's LAST node gets `_close_parens`
+  // before the chain links it to the next operand, so close precedes `_next`. A chain's HEAD gets
+  // `_open_parens` after its own inner links were written, so open stays last.
+  if (parsed.openMark !== undefined && parsed.closeMark !== undefined) {
+    ast._open_parens = parsed.openMark
+    ast._close_parens = parsed.closeMark
+    if (parsed.next) {
+      ast._next = selectAst(parsed.next.body)
+      ast.set_op = parsed.next.op
+    }
+  } else {
+    if (parsed.closeMark !== undefined) ast._close_parens = parsed.closeMark
+    if (parsed.next) {
+      ast._next = selectAst(parsed.next.body)
+      ast.set_op = parsed.next.op
+    }
+    if (parsed.openMark !== undefined) ast._open_parens = parsed.openMark
   }
-  // The group counters are written by set_op_operand / set_op_rhs after the chain has linked the
-  // node (wave 2i engine).
-  if (parsed.openMark !== undefined) ast._open_parens = parsed.openMark
-  if (parsed.closeMark !== undefined) ast._close_parens = parsed.closeMark
   if (parsed.pendingTail !== undefined) {
     ast._orderby = parsed.pendingTail.orderby
     if (parsed.pendingTail.limit !== null) ast._limit = parsed.pendingTail.limit
@@ -444,6 +469,9 @@ export interface DerivedNode {
   prefix?: 'LATERAL'
   join?: JoinKeyword
   on?: Expr | null
+  // Set instead of `on` when the derived JOIN operand's condition is `USING (cols)`
+  // (parseJoinDerived). Key order matches the emitted node: it takes the condition slot.
+  using?: UsingColumn[]
 }
 
 // A parenthesized join group used as a JOIN operand, `join_op (tbl [join_op tbl ...]) [ON expr | USING (cols)]`.

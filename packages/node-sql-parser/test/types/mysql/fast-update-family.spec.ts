@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import { Parser } from './parser-loader.mjs'
 import { Parser as FastParser } from '../../../build/mysql.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Step 2d proofs for the UPDATE family on the fast path: WITH routes UPDATE by the outer verb
 // and fills the with field; LOW_PRIORITY/IGNORE modifiers pass into the multi-table and join

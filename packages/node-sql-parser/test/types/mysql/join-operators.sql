@@ -94,3 +94,15 @@ SELECT * FROM ta JOIN (tb JOIN tc USING (id)) JOIN td ON td.id = tb.id ON ta.id 
 SELECT * FROM ta CROSS JOIN (tb JOIN tc USING (id)) JOIN td ON td.id = tb.id ON ta.id = td.id;
 SELECT * FROM ta NATURAL JOIN (tb JOIN tc USING (id));
 SELECT * FROM ta NATURAL JOIN (tb JOIN tc USING (id)) LEFT JOIN td ON td.id = ta.id;
+SELECT d.id FROM (SELECT id FROM ta) AS d RIGHT JOIN (SELECT id FROM tb) AS s ON d.id = s.id UNION ALL SELECT s.id FROM (SELECT id FROM tc) AS d RIGHT JOIN (SELECT id FROM tu) AS s ON d.id = s.id ORDER BY id;
+SELECT a FROM t1 JOIN (SELECT x FROM t3) AS d ON 1 UNION ALL SELECT e FROM t4;
+SELECT t.a AS ta, lb.b AS lb FROM t, LATERAL (SELECT u.x AS a FROM u WHERE u.x = t.a) la, LATERAL (SELECT v.y AS b FROM v WHERE v.y = la.a) lb;
+SELECT la.c FROM t, LATERAL (SELECT u.x AS q FROM u) la(c);
+SELECT a.id, b.id AS bid, c.id AS cid FROM a CROSS JOIN b USING (id) STRAIGHT_JOIN c USING (id) ORDER BY a.id;
+SELECT a.id FROM ta a STRAIGHT_JOIN tb b USING (id);
+SELECT * FROM a RIGHT JOIN (SELECT id, y FROM b WHERE y < 400) s USING (id) ORDER BY s.id;
+SELECT * FROM a JOIN LATERAL (SELECT id FROM b WHERE b.id = a.id) s USING (id);
+SELECT * FROM a JOIN (SELECT id FROM b) s USING (`id`);
+SELECT a.v, b.w FROM JSON_TABLE('[1,2]', '$[*]' COLUMNS (v INT PATH '$')) a, JSON_TABLE('[2,3]', '$[*]' COLUMNS (w INT PATH '$')) b ORDER BY a.v, b.w;
+SELECT ta.id, tb.id AS bid, lt.n FROM ta RIGHT JOIN tb ON ta.id = tb.id, LATERAL (SELECT COUNT(*) AS n FROM tc WHERE tc.id = ta.id) AS lt ORDER BY tb.id;
+SELECT t.a, la.y FROM t JOIN u ON t.id = u.id, LATERAL (SELECT id AS y FROM ta WHERE ta.id = t.a) la;

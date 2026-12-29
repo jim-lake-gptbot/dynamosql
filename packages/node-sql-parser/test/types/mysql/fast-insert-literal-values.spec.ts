@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Behavior proofs for the literal-only VALUES fast loop in src/mysql-fast/insert.ts (step 1A).
 // The loop emits final value nodes directly for `?`, NULL, DEFAULT, simple unsigned integers and

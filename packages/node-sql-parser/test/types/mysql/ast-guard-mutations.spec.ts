@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 import { isAST, isBaseFrom, isFrom, isJoin, isSelect, isSetAssign, isVar } from './types.guard.ts'
 
 // Negative guard checks made by mutating a parsed AST. Each positive case parses a real statement

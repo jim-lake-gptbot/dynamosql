@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { runChild } from './guarded-child.ts';
 
 const FAST_BUILD = new URL('../../../build/mysql.js', import.meta.url).pathname;
-const PEGGY_BUILD = new URL('../../../bench-results/peggy-build/mysql.js', import.meta.url).pathname;
+import { BUNDLE_PATH as PEGGY_BUILD } from './peggy-oracle.mjs';
 
 // Named WINDOW clauses. Each form is verified on MySQL 8.4 and stays on the fast path.
 const WINDOW_FORMS = [
@@ -13,14 +13,16 @@ const WINDOW_FORMS = [
   'SELECT ROW_NUMBER() OVER w1 FROM users WINDOW w1 AS (ORDER BY id), w2 AS (PARTITION BY status)',
   'SELECT id, ROW_NUMBER() OVER w FROM users WINDOW w AS (ORDER BY id)',
   'EXPLAIN SELECT * FROM users WINDOW w AS (PARTITION BY id ORDER BY id)',
+  // An OVER reference the clause does not define: MySQL rejects it, Peggy keeps the name as
+  // written, and the fast path matches Peggy (task 2.2-WP-B window).
+  'SELECT ROW_NUMBER() OVER w2 FROM users WINDOW w1 AS (ORDER BY id)',
 ];
 
-// Forms the fast build must decline to Peggy. MySQL rejects the first one, and Peggy accepts it
-// anyway, so the fast path keeps declining it. The second has a WINDOW on a UNION branch, which
-// is not verified against Peggy yet.
+// Forms the fast build must decline to Peggy. The first has a WINDOW on a UNION branch, which
+// is not verified against Peggy yet; the second repeats a window name.
 const WINDOW_DECLINED = [
-  'SELECT ROW_NUMBER() OVER w2 FROM users WINDOW w1 AS (ORDER BY id)',
   'SELECT * FROM users WINDOW w AS (ORDER BY id) UNION SELECT * FROM users',
+  'SELECT ROW_NUMBER() OVER w FROM users WINDOW w AS (ORDER BY id), w AS (ORDER BY id)',
 ];
 
 test('named WINDOW forms stay on the fast path and match the Peggy output', () => {

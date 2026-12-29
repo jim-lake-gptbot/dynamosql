@@ -10,3 +10,5 @@ SHOW KEYS FROM users FROM mydb;
 SHOW KEYS FROM users IN mydb;
 SHOW INDEX FROM users FROM mydb;
 SHOW INDEXES FROM users FROM mydb;
+SHOW INDEX FROM users IN mydb;
+SHOW INDEXES FROM mydb.users;

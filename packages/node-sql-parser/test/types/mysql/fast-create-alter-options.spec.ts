@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Table options that CREATE TABLE and ALTER TABLE share: ROW_FORMAT, ENGINE, CHARSET or CHARACTER SET,
 // and COLLATE, each with an optional DEFAULT prefix and optional `=`. The Peggy build is the

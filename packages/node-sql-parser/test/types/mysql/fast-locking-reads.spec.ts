@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Property checks for locking reads (FOR UPDATE, FOR SHARE, LOCK IN SHARE MODE, OF lists,
 // NOWAIT and SKIP LOCKED). The statements that only need to parse are in select.sql. The

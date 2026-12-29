@@ -1,6 +1,6 @@
 import { QSEP, escData } from './ast'
 import { NO_MATCH, assignNode, binaryNode, unaryNode, quotedOrPlain, varNode } from './ast'
-import type { CollateNode, DoubleQuoteStringNode, Expr, ExprResult, NoMatch, StringNode } from './ast'
+import type { CollateNode, DoubleQuoteStringNode, Expr, ExprResult, NoMatch, OriginNode, StringNode } from './ast'
 import type { ParseContext } from './context'
 import type { DoubleQuoteToken, ParamToken } from './scanner'
 import { isWord, isOp } from './tokens'
@@ -348,19 +348,28 @@ function isSignedZeroXOrBit(p: ParseContext): boolean {
 }
 
 // The right operand of LIKE or SOUNDS LIKE, after the operator words. A single-quoted or
-// double-quoted pattern is parsed as a literal. Adjacent strings, COLLATE after the pattern, and
-// ESCAPE decline. Any other pattern goes to parseLikeOperand. Returns the new binary node.
+// double-quoted pattern is parsed as a literal; a NULL pattern takes an ESCAPE clause. Adjacent
+// strings, COLLATE after the pattern, and every other literal-with-tail decline. Any other
+// pattern goes to parseLikeOperand. Returns the new binary node.
 function parseLikeRight(p: ParseContext, left: Expr, operator: string): ExprResult {
   const pattern = p.current()
   if (!pattern) return p.fail('like-operand', pattern ?? null)
   // Peggy reads `0b01` as the number 0 with alias `b01`, so a `0b` bit literal declines here.
   if (pattern.kind === 'lit' && pattern.text.startsWith('0b')) return p.fail('like-operand', pattern)
   // Peggy reads a numeric, bit, typed or signed-number pattern as a literal before comparison_expr,
-  // so a following operator, COLLATE or ESCAPE is rejected there. Decline those forms.
+  // so a following operator, COLLATE or ESCAPE is rejected there. Decline those forms. NULL is a
+  // literal too, but escape_op attaches to it (corpus expression/like_escape.sql#20-21): the
+  // right node is `{ type: 'null', value: null }` with the `escape` key added beside `value`.
   const literalLength = likeLiteralLength(p)
   if (literalLength > 0) {
     const next = p.peekAt(literalLength)
     const ends = isWord(next, 'AND') || isWord(next, 'OR') || isOp(next, '||') || isWord(next, 'XOR') || isOp(next, '&&')
+    if (isWord(pattern, 'NULL') && isWord(next, 'ESCAPE') && operator !== 'SOUNDS LIKE') {
+      p.index += literalLength
+      const escape = parseLikeEscape(p)
+      if (escape === NO_MATCH) return NO_MATCH
+      return binaryNode(operator, left, { type: 'null', value: null, escape } as unknown as Expr)
+    }
     if (next !== undefined && !ends && (mayExtend(next) || isWord(next, 'COLLATE') || isWord(next, 'ESCAPE'))) {
       return p.fail('like-operand', next)
     }
@@ -696,7 +705,9 @@ function arrowText(token: Token | undefined): string | null {
 
 // primary (arrow primary)* as a left fold. Only a plain column reference (no COLLATE, no
 // parentheses) may start the chain, and only a single-quoted string may follow an arrow. Adjacent
-// strings, a COLLATE after the path, and any other operand decline.
+// strings and any other operand decline. A COLLATE directly after the path is literal_basic's own
+// collate_expr: it attaches to the path string node as `suffix: { collate }` (corpus
+// memory/memory_json_collation.sql#78), and the chain continues after it.
 function arrowChain(p: ParseContext, first: Expr): ExprResult {
   const head = first as unknown as { type: string, collate: unknown, parentheses?: boolean }
   if (head.type !== 'column_ref' || head.collate !== null || head.parentheses) {
@@ -709,11 +720,17 @@ function arrowChain(p: ParseContext, first: Expr): ExprResult {
     const operand = p.peekAt(1)
     if (!operand || operand.kind !== 'string') return p.fail('arrow-operand', operand ?? p.current())
     const after = p.peekAt(2)
-    if (after && (after.kind === 'string' || after.kind === 'dq' || isWord(after, 'COLLATE'))) {
+    if (after && (after.kind === 'string' || after.kind === 'dq')) {
       return p.fail('arrow-operand', after)
     }
     p.index += 2
-    const right = { type: 'single_quote_string', value: operand.value } as unknown as Expr
+    const path = { type: 'single_quote_string', value: operand.value } as StringNode
+    let right: Expr = path
+    if (isWord(p.current(), 'COLLATE')) {
+      const suffix = parseCollateSuffix(p)
+      if (suffix === NO_MATCH) return NO_MATCH
+      right = withSuffix(path, suffix) as unknown as Expr
+    }
     left = binaryNode(operator, left, right)
   }
 }
@@ -843,20 +860,22 @@ function parseTypedLiteral(p: ParseContext, token: WordToken): ExprResult {
   return (suffix === null ? node : { ...node, collate: suffix }) as unknown as Expr
 }
 
-// Each charset introducer with the charset name its COLLATE must start with. _utf8 is utf8mb3 in
-// MySQL 8.4. _BINARY is not listed here, because MySQL rejects every COLLATE after it (1253).
+// The charset introducers this path attaches a COLLATE suffix to. _BINARY is handled separately
+// below (its prefix differs and it takes any collation); the value is the storage charset name,
+// which the node shape does not use — Peggy keeps the collation as written.
 const INTRODUCER_CHARSETS: ReadonlyMap<string, string> = new Map([
   ['_UTF8MB4', 'utf8mb4'], ['_UTF8MB3', 'utf8mb3'], ['_UTF8', 'utf8mb3'], ['_LATIN1', 'latin1'], ['_ASCII', 'ascii'],
 ])
 
 // National string N'x' (type natural_string) and charset introducers such as _utf8mb4'x'. The
-// literal must touch the word, and an adjacent second literal declines. Peggy keeps the prefix as
-// typed. N'x' with a COLLATE suffix declines, because MySQL rejects it with utf8mb3. An introducer
-// with a COLLATE suffix declines unless the collation name starts with the introducer's charset,
-// because MySQL rejects a mismatched pair (1253). _BINARY takes any COLLATE here (the grammar's
-// literal_basic builds the node whatever the collation); a second COLLATE lands on a direct
-// `collate` key, as jsonb_expr attaches it. Other forms return null and fall through to the
-// normal word handling.
+// literal must touch the word; adjacent single-quoted literals concatenate onto the introducer
+// node, but an adjacent literal after N'x' or a double-quoted _binary declines. Peggy keeps the
+// prefix as typed. N'x' with a COLLATE suffix declines, because MySQL rejects it with utf8mb3. An introducer
+// with a COLLATE suffix keeps the suffix whatever the collation name: literal_basic attaches
+// `collate_expr` unconditionally, and MySQL only rejects the pair at 1253 (the grammar parses it;
+// corpus expression/collation_charset_mismatch_error.sql#5-6 pin this). _BINARY takes any COLLATE
+// too; a second COLLATE lands on a direct `collate` key, as jsonb_expr attaches it. Other forms
+// return null and fall through to the normal word handling.
 function parseIntroducer(p: ParseContext, token: WordToken): ExprResult | null {
   const literal = p.peekAt(1)
   if (!literal || literal.pos !== token.end) return null
@@ -868,26 +887,34 @@ function parseIntroducer(p: ParseContext, token: WordToken): ExprResult | null {
   if (charset !== undefined && literal.kind === 'dq') return p.fail('introducer', literal)
   if (!isNational && !isBinary && !isCharset) return null
   const after = p.peekAt(2)
-  if (after && (after.kind === 'string' || after.kind === 'dq')) return p.fail('introducer', after)
+  if (after && after.kind === 'dq') return p.fail('introducer', after)
+  // Adjacent single-quoted literals after the introducer concatenate into the node (literal_string's
+  // head+tail run, WP-C3b B10). N'x' and the double-quoted _binary form have no such run, so they
+  // keep declining.
+  if (after && after.kind === 'string' && (isNational || literal.kind === 'dq')) return p.fail('introducer', after)
   p.index += 2
   if (isNational) {
     if (isWord(p.current(), 'COLLATE')) return p.fail('introducer', p.current())
     return { type: 'natural_string', value: literal.value } as unknown as Expr
   }
+  let value = literal.value
+  for (;;) {
+    const next = p.current()
+    if (!next || next.kind !== 'string') break
+    value += next.value
+    p.index += 1
+  }
   const suffix = parseCollateSuffix(p, true)
   if (suffix === NO_MATCH) return NO_MATCH
   const second = suffix === null ? null : parseCollateSuffix(p)
   if (second === NO_MATCH) return NO_MATCH
-  if (suffix !== null && charset !== undefined && !suffix.collate.name.toLowerCase().startsWith(`${charset}_`)) {
-    return p.fail('introducer', p.current())
-  }
   // Peggy lowercases the prefix of a double-quoted _binary, and keeps the typed spelling for a
   // single-quoted literal. literal_basic's own ce holds the first COLLATE in `suffix`; a second
   // one, from jsonb_expr, lands on a direct `collate` key beside it.
   const isDouble = literal.kind === 'dq'
   const node: Record<string, unknown> = {
     type: isDouble ? 'double_quote_string' : 'single_quote_string',
-    value: literal.value,
+    value,
     prefix: isDouble ? '_binary' : token.text,
   }
   if (suffix !== null) node.suffix = { collate: suffix }
@@ -901,6 +928,17 @@ function parseWordPrimary(p: ParseContext, token: WordToken): ExprResult {
   if (token.upper === 'CAST' && isOp(p.peekAt(1), '(')) return parseCast(p)
   if (token.upper === 'MATCH' && isOp(p.peekAt(1), '(')) return parseMatch(p)
   if (token.upper === 'DEFAULT' && isOp(p.peekAt(1), '(')) return parseDefaultFunction(p, token)
+  if (token.upper === 'DEFAULT') {
+    // Bare DEFAULT in an expression is primary's `'DEFAULT'i !ident_part`: the origin node, with
+    // at most jsonb_expr's own collate suffix as a direct key (unlike column_ref, the rule itself
+    // carries no ce part). SET-list RHS (`col = DEFAULT`) and WHERE comparands reach it here.
+    p.index += 1
+    const suffix = parseCollateSuffix(p)
+    if (suffix === NO_MATCH) return NO_MATCH
+    const node: OriginNode = { type: 'origin', value: 'default' }
+    return suffix === null ? node : ({ ...node, collate: suffix } as unknown as Expr)
+  }
+  if (token.upper === 'CURRENT_USER' && !isOp(p.peekAt(1), '(')) return parseCurrentTimeFunction(p, token)
   if (UTC_FUNCTIONS.has(token.upper)) return parseUtcFunction(p, token)
   if (CURRENT_TIME_FUNCTIONS.has(token.upper)) return parseCurrentTimeFunction(p, token)
   if (TYPED_LITERAL_WORDS.has(token.upper) && (p.peekAt(1)?.kind === 'string' || p.peekAt(1)?.kind === 'dq')) {
@@ -1067,14 +1105,38 @@ function quotedStarField(column: string): { quoted_star?: true } {
 // reader takes it after parseExpr), and ELSE ends a WHEN result, as the case rule reads them.
 // Any other follower (a comparison, an arithmetic operator, IS, IN and so on) declines, because
 // the grammar does not model how Peggy attaches it.
+// The set-op words are statement terminators for the WHERE reader, so a NOT EXISTS operand ends
+// cleanly at `... UNION SELECT ...` (WP-C3b B4); the set-op chain itself and the lock tail after it
+// are pinned where the union reader already models them.
 const SUBQUERY_FOLLOW_WORDS: ReadonlySet<string> = new Set([
   'AND', 'OR', 'XOR', 'AS', 'FROM', 'ORDER', 'GROUP', 'HAVING', 'LIMIT', 'WHERE', 'JOIN', 'INNER', 'LEFT', 'RIGHT', 'CROSS', 'THEN', 'ELSE',
+  'UNION', 'MINUS', 'INTERSECT', 'EXCEPT',
 ])
 
 function subqueryFollowOk(token: Token | undefined): boolean {
   if (!token) return true
   if (token.kind === 'word') return SUBQUERY_FOLLOW_WORDS.has(token.upper)
   return isOp(token, ',') || isOp(token, ')')
+}
+
+// The operator tokens that continue an expression chain at some level (the word side is
+// OPERATOR_WORDS, checked by mayExtend). Token kinds outside this set — `.`, `(`, `:=`, a stray
+// word — never fold over the EXISTS node, so the node keeps declining them.
+const EXISTS_TAIL_OPS: ReadonlySet<string> = new Set([
+  '+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '=', '!=', '<>', '<', '<=', '>', '>=', '<=>', '&&', '||',
+])
+
+function existsTailOk(token: Token | undefined): boolean {
+  if (token === undefined) return true
+  // `,` and `)` end the expression (a parenthesized or argument-list EXISTS) and keep working
+  // through subqueryFollowOk; the explicit operator set adds the folding tails.
+  // The text is read directly because `isOp`'s type predicate would exclude OperatorToken from
+  // the `kind === 'op'` branch's narrowed type on its false side, collapsing it to never.
+  if (token.kind === 'op') {
+    const text = token.text
+    return text === ',' || text === ')' || EXISTS_TAIL_OPS.has(text)
+  }
+  return subqueryFollowOk(token) || mayExtend(token)
 }
 
 const QUANTIFIER_WORDS: ReadonlySet<string> = new Set(['ANY', 'SOME', 'ALL'])
@@ -1155,12 +1217,16 @@ function parseQuantified(p: ParseContext, operator: string): ExprResult {
 }
 
 // EXISTS (SELECT ...). The subquery node has no parentheses key, as in Peggy's function node. The
-// function node has the same shape as a plain function call: name, args and over.
+// function node has the same shape as a plain function call: name, args and over. A bare EXISTS
+// reaches Peggy through the generic func_call, so an operator tail folds normally over the node
+// (`EXISTS (SELECT 1) + 1`, corpus select/subquery.sql#45); the foldable set is mayExtend. NOT
+// EXISTS instead reaches it through exists_expr, where no tail is possible (Peggy errors), so
+// parseNot keeps the plain subqueryFollowOk guard.
 function parseExists(p: ParseContext, token: WordToken): ExprResult {
   p.index += 1
   const subquery = p.parseSubquery()
   if (subquery === NO_MATCH) return NO_MATCH
-  if (!subqueryFollowOk(p.current())) return p.fail('exists-follow', p.current())
+  if (!existsTailOk(p.current())) return p.fail('exists-follow', p.current())
   return {
     type: 'function',
     name: { name: [{ type: 'default', value: token.text }] },

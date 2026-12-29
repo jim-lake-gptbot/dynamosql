@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Parser } from './parser-loader.mjs';
-import { Parser as Peggy } from '../../../bench-results/peggy-build/mysql.mjs';
+import { Parser as Peggy } from './peggy-oracle.mjs';
 import { cases, type DeleteCase } from './delete-cases.ts';
 import {
   isAST, isBinary, isDelete, isDeleteFromTargets, isDeleteSingleTable, isDeleteTargets, isTableColumnAst,

@@ -11,7 +11,7 @@ import { Parser } from './parser-loader.mjs'
 // MYSQL_FAST_ONLY_TRAP=1 in a release process, not in this spec.
 
 const require = createRequire(import.meta.url)
-const PeggyParser = require('../../../bench-results/peggy-build/mysql.js').Parser
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 const explainSql = readFileSync(join(import.meta.dirname, 'explain.sql'), 'utf8')
   .split(';\n')

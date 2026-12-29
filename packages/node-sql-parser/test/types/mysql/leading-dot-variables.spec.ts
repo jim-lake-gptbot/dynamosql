@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { assertType } from './assert-type'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 import { isAST, isBinary, isSelect, isSetAssign, isTableColumnAst, isVar } from './types.guard.ts'
 
 // User variable names that MySQL 8.4 accepts with a leading dot or a digit after a dot, and the

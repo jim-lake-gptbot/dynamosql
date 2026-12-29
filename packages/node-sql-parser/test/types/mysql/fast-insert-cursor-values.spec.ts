@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { isDeepStrictEqual } from 'node:util'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Behavior proofs for the direct VALUES cursor in src/mysql-fast/insert.ts (step 1B). The cursor
 // scans qualifying literal cells (`?`, NULL, DEFAULT, bare unsigned integers, quoted strings whose

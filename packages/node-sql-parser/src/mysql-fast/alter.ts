@@ -5,6 +5,7 @@ import { ParseContext } from './context'
 import { parseExpression } from './expressions'
 import { isExtraTableOptionStart, isSharedTableOptionStart, parseColumn, parseIndexColumns, parseSharedTableOption, parseTableOption, parseTablePrimaryKey } from './create-table'
 import type { CreateNode } from './create-table'
+import { charsetValueText } from './create-db-index'
 import { identAt, parseTableName } from './insert'
 import { TokenStream, isOp, isWord } from './tokens'
 import type { StreamMode } from './tokens'
@@ -110,7 +111,13 @@ function parseAlterItem(p: ParseContext): CreateNode | NoMatch {
   if (isWord(token, 'ALGORITHM') || isWord(token, 'LOCK')) return parseAlterOption(p)
   if (isWord(token, 'RENAME')) {
     p.index += 1
+    if (isWord(p.current(), 'COLUMN')) return parseRenameColumn(p)
+    if (isWord(p.current(), 'INDEX') || isWord(p.current(), 'KEY')) return parseRenameIndex(p)
     return parseRenameTo(p)
+  }
+  if (isWord(token, 'CONVERT')) {
+    p.index += 1
+    return parseAlterConvertCharset(p)
   }
   if (isWord(token, 'CHANGE')) {
     p.index += 1
@@ -161,8 +168,9 @@ function parseAlterTableOption(p: ParseContext): CreateNode | NoMatch {
 }
 
 // RENAME TO name or RENAME AS name, where name is `name` or `db.name`. The bare RENAME name form
-// and RENAME COLUMN, INDEX or KEY decline. The new name is not a column, so it adds no column entry.
-// The output key `database` comes after `table` only when the target is qualified, as Peggy does.
+// declines (Peggy reads it as ALTER_RENAME_TABLE). The new name is not a column, so it adds no
+// column entry. The output key `database` comes after `table` only when the target is qualified, as
+// Peggy does.
 function parseRenameTo(p: ParseContext): CreateNode | NoMatch {
   const kwToken = p.current()
   if (!isWord(kwToken, 'TO') && !isWord(kwToken, 'AS')) return p.fail('alter-rename-form', kwToken)
@@ -190,6 +198,64 @@ function parseRenameTo(p: ParseContext): CreateNode | NoMatch {
   return action
 }
 
+// RENAME COLUMN old TO new (grammar ALTER_RENAME_COLUMN). Both names are bare or backtick names:
+// the grammar reads them as column_ref, whose qualified and COLLATE forms decline here (MySQL 8.4
+// rejects both). Each side records a select column entry in text order, old first, as column_ref's
+// actions do. The TO keyword is fixed to the lowercase 'to' in `prefix`, as Peggy's action does.
+function parseRenameColumn(p: ParseContext): CreateNode | NoMatch {
+  p.index += 1
+  const oldName = identAt(p, p.current())
+  if (oldName === NO_MATCH) return NO_MATCH
+  if (isOp(p.peekAt(1), '.')) return p.fail('rename-column-qualified', p.peekAt(1))
+  p.index += 1
+  p.addColumnEntry(`select${QSEP}null${QSEP}${escData(oldName)}`)
+  if (!isWord(p.current(), 'TO')) return p.fail('alter-rename-form', p.current())
+  p.index += 1
+  const newName = identAt(p, p.current())
+  if (newName === NO_MATCH) return NO_MATCH
+  if (isOp(p.peekAt(1), '.')) return p.fail('rename-column-qualified', p.peekAt(1))
+  p.index += 1
+  p.addColumnEntry(`select${QSEP}null${QSEP}${escData(newName)}`)
+  return {
+    action: 'rename',
+    type: 'alter',
+    resource: 'column',
+    keyword: 'column',
+    old_column: { type: 'column_ref', table: null, column: oldName, collate: null },
+    prefix: 'to',
+    column: { type: 'column_ref', table: null, column: newName, collate: null },
+  }
+}
+
+// RENAME INDEX|KEY old TO new (grammar ALTER_RENAME_INDEX). Both names are `ident`: a bare
+// non-reserved word or a quoted name, kept as strings, so no column entry is recorded. A double- or
+// single-quoted name declines (identAt reads bare and backtick only). `resource` stays 'index' for
+// the KEY synonym, as Peggy's action hardcodes it.
+function parseRenameIndex(p: ParseContext): CreateNode | NoMatch {
+  const kwToken = p.current()
+  const keyword = isWord(kwToken, 'INDEX') ? 'index' : 'key'
+  p.index += 1
+  const oldName = identAt(p, p.current())
+  if (oldName === NO_MATCH) return NO_MATCH
+  if (isOp(p.peekAt(1), '.')) return p.fail('rename-index-qualified', p.peekAt(1))
+  p.index += 1
+  if (!isWord(p.current(), 'TO')) return p.fail('alter-rename-form', p.current())
+  p.index += 1
+  const newName = identAt(p, p.current())
+  if (newName === NO_MATCH) return NO_MATCH
+  if (isOp(p.peekAt(1), '.')) return p.fail('rename-index-qualified', p.peekAt(1))
+  p.index += 1
+  return {
+    action: 'rename',
+    type: 'alter',
+    resource: 'index',
+    keyword,
+    old_index: oldName,
+    prefix: 'to',
+    index: newName,
+  }
+}
+
 // ALGORITHM [=] value or LOCK [=] value. The value is a bare word from Peggy's list and keeps its
 // input casing, as Peggy does. `symbol` is '=' when present, otherwise null. Quoted values decline.
 const ALGORITHM_VALUES = new Set(['DEFAULT', 'INSTANT', 'INPLACE', 'COPY'])
@@ -214,13 +280,16 @@ function parseAlterOption(p: ParseContext): CreateNode | NoMatch {
   return { type: 'alter', keyword: 'lock', resource: 'lock', symbol, lock: value.text }
 }
 
-// ALTER COLUMN col SET DEFAULT (expr). Only the parenthesized form is read, through the expression
-// parser, so the value node keeps the `parentheses` flag Peggy sets. A bare literal, a SELECT and a
-// row constructor decline. The column entry is recorded before the value, as the text order.
+// ALTER [COLUMN] col SET DEFAULT expr / DROP DEFAULT (ALTER_COLUMN_DEFAULT, pegjs/mysql.pegjs:1967).
+// The COLUMN word is optional in the grammar, and `keyword` is 'column' either way; the SET
+// VISIBLE/INVISIBLE rule (ALTER_COLUMN_VISIBILITY) requires it, so a missing COLUMN declines that
+// shape. The default value is the grammar's full `expr`, read through the expression parser: bare
+// literals, calls and parenthesized values all reach it; a bare SELECT and a row constructor decline.
+// The column entry is recorded before the value, as the text order.
 function parseAlterColumnDefault(p: ParseContext): CreateNode | NoMatch {
   if (isWord(p.current(), 'CHECK') || isWord(p.current(), 'CONSTRAINT')) return parseAlterEnforced(p)
-  if (!isWord(p.current(), 'COLUMN')) return p.fail('alter-action', p.current())
-  p.index += 1
+  const hadColumn = isWord(p.current(), 'COLUMN')
+  if (hadColumn) p.index += 1
   const name = identAt(p, p.current())
   if (name === NO_MATCH) return NO_MATCH
   if (isOp(p.peekAt(1), '.')) return p.fail('alter-column-qualified', p.peekAt(1))
@@ -236,6 +305,7 @@ function parseAlterColumnDefault(p: ParseContext): CreateNode | NoMatch {
   if (!isWord(p.current(), 'SET')) return p.fail('alter-action', p.current())
   p.index += 1
   if (isWord(p.current(), 'VISIBLE') || isWord(p.current(), 'INVISIBLE')) {
+    if (!hadColumn) return p.fail('alter-default-form', p.current())
     const visToken = p.current()
     const visibility = visToken?.kind === 'word' ? visToken.upper : ''
     p.index += 1
@@ -243,7 +313,7 @@ function parseAlterColumnDefault(p: ParseContext): CreateNode | NoMatch {
   }
   if (!isWord(p.current(), 'DEFAULT')) return p.fail('alter-action', p.current())
   p.index += 1
-  if (!isOp(p.current(), '(') || isWord(p.peekAt(1), 'SELECT')) return p.fail('alter-default-form', p.current())
+  if (isWord(p.current(), 'SELECT')) return p.fail('alter-default-form', p.current())
   const value = p.parseExpr()
   if (value === NO_MATCH) return NO_MATCH
   if ((value as unknown as { type: string }).type === 'expr_list') return p.fail('alter-default-form', p.current())
@@ -255,6 +325,41 @@ function parseAlterColumnDefault(p: ParseContext): CreateNode | NoMatch {
     type: 'alter',
     default: value as unknown as CreateNode,
   }
+}
+
+// CONVERT TO {CHARACTER SET | CHARSET} value [COLLATE value] (ALTER_CONVERT_CHARSET, grammar :2003).
+// The node keys are fixed: action, keyword 'charset', resource 'charset', type 'alter', then charset
+// as a plain string. convert_charset_value additionally allows the bare DEFAULT. A COLLATE value is
+// a mysql_charset_value stored under `collate`, and the key only exists when COLLATE is present.
+function parseAlterConvertCharset(p: ParseContext): CreateNode | NoMatch {
+  if (!isWord(p.current(), 'TO')) return p.fail('alter-convert-form', p.current())
+  p.index += 1
+  const kw = p.current()
+  if (isWord(kw, 'CHARACTER')) {
+    if (!isWord(p.peekAt(1), 'SET')) return p.fail('alter-convert-form', p.peekAt(1))
+    p.index += 2
+  } else if (isWord(kw, 'CHARSET')) {
+    p.index += 1
+  } else {
+    return p.fail('alter-convert-form', kw)
+  }
+  let charset: string
+  if (isWord(p.current(), 'DEFAULT')) {
+    charset = 'DEFAULT'
+    p.index += 1
+  } else {
+    const text = charsetValueText(p, 'convert-charset')
+    if (text === NO_MATCH) return NO_MATCH
+    charset = text
+  }
+  const node: CreateNode = { action: 'convert', keyword: 'charset', resource: 'charset', type: 'alter', charset }
+  if (isWord(p.current(), 'COLLATE')) {
+    p.index += 1
+    const collate = charsetValueText(p, 'convert-collate')
+    if (collate === NO_MATCH) return NO_MATCH
+    node.collate = collate
+  }
+  return node
 }
 
 // ALTER CHECK name [NOT] ENFORCED or ALTER CONSTRAINT name [NOT] ENFORCED. Peggy keeps the keyword
@@ -424,10 +529,29 @@ function parseAddItem(p: ParseContext): CreateNode | NoMatch {
   const { column, definition, resource, ...opts } = cd
   const suffix = parseColumnSuffix(p)
   if (suffix === NO_MATCH) return NO_MATCH
-  if (keywordText !== null) p.addColumnEntry(`select${QSEP}null${QSEP}${escData(keywordText)}`)
+  // The alter_validation suffix (grammar :2113): a comma and WITH | WITHOUT VALIDATION joined to
+  // one ADD item. The text is uppercase like the action's k.toUpperCase() + ' VALIDATION'.
+  let validation: string | null = null
+  if (isOp(p.current(), ',')) {
+    const kw = p.peekAt(1)
+    const vl = p.peekAt(2)
+    if (kw !== undefined && kw.kind === 'word' && (kw.upper === 'WITH' || kw.upper === 'WITHOUT')
+      && vl !== undefined && vl.kind === 'word' && vl.upper === 'VALIDATION') {
+      validation = kw.upper + ' VALIDATION'
+      p.index += 3
+    }
+  }
+  // A plain ADD COLUMN adds a `select::null::COLUMN` entry AFTER the column's own entries. That
+  // entry is a PEG backtracking side effect: the grammar tries the two `COMMA alter_validation`
+  // alternatives first, and their cd:create_column_definition run parses the literal word `column`
+  // as the column name, adding the entry before the failed attempt is abandoned (mysql.pegjs:2085).
+  // An item that MATCHED a validation alternative never reaches those failing branches, so it adds
+  // no COLUMN entry (memory/memory_alter_add.sql#38 vs #40's neighbor at #17).
+  if (keywordText !== null && validation === null) p.addColumnEntry(`select${QSEP}null${QSEP}${escData(keywordText)}`)
   const action: CreateNode = { action: 'add', column, definition, resource, ...opts }
   if (keywordText !== null) action.keyword = 'COLUMN'
   action.suffix = suffix
+  if (validation !== null) action.validation = validation
   action.type = 'alter'
   return action
 }

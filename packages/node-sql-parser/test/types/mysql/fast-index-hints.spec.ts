@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Property checks for index hints after a table reference: USE, IGNORE and FORCE with INDEX or
 // KEY, an optional FOR JOIN | ORDER BY | GROUP BY, and a parenthesized name list. The Peggy build

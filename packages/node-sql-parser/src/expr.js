@@ -1,4 +1,4 @@
-import { literalToSQL, toUpper, connector, dataTypeToSQL, hasVal } from './util'
+import { literalToSQL, toUpper, connector, dataTypeToSQL, hasVal, usingSuffixToSQL } from './util'
 import { alterExprToSQL } from './alter'
 import { aggrToSQL } from './aggregation'
 import { assignToSQL } from './assign'
@@ -86,7 +86,10 @@ function unaryToSQL(unarExpr) {
   // `--` starts a comment in MySQL, so a minus before an operand that starts with minus needs a space.
   const space = (operator === '-' || operator === '+' || operator === '~' || operator === '!') && !(operator === '-' && operand.startsWith('-')) ? '' : ' '
   const str = `${operator}${space}${operand}`
-  return parentheses ? `(${str})` : str
+  let result = parentheses ? `(${str})` : str
+  const usingStr = usingSuffixToSQL(unarExpr)
+  if (usingStr) result = `${result} ${usingStr}`
+  return result
 }
 
 function getExprListSQL(exprList) {

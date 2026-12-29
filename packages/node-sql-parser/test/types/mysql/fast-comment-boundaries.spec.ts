@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Comment/terminator boundaries between the fast parser, the Peggy grammar and MySQL 8.4.
 //
@@ -18,7 +18,7 @@ import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.
 //     is in original coordinates while the readers parse sliced text.
 //
 // Run on the release (fast) build and again with NODE_SQL_PARSER_BUILD pointing at
-// bench-results/peggy-build/mysql.js; the expectations are identical on both. Every input was
+// the standalone Peggy oracle; the expectations are identical on both. Every input was
 // checked against the local MySQL 8.4.11 server (valid statements execute; the `/*!` forms marked
 // rejected are rejected by the server too).
 

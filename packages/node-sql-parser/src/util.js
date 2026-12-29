@@ -459,11 +459,24 @@ function columnOrderListToSQL(columnOrderList) {
   return columnOrderList.map(columnOrderToSQL).filter(hasVal).join(', ')
 }
 
+// MySQL grammar actions for `CONVERT(expr USING cs)` and `CHAR(args USING cs)` store the clause as
+// a plain string suffix on the operand node, e.g. 'USING UTF8MB4' (pegjs/mysql.pegjs convert_args).
+// literalToSQL, columnRefToSQL and funcToSQL already print a string suffix; the operand kinds that
+// did not call this helper to print theirs. It is MySQL-scoped so the output of other dialects,
+// which never store a string suffix on these nodes, does not change.
+function usingSuffixToSQL(expr) {
+  const { suffix } = expr
+  if (typeof suffix !== 'string') return
+  const { database } = getParserOpt()
+  if (!database || database.toLowerCase() !== 'mysql') return
+  return toUpper(suffix)
+}
+
 export {
   arrayStructTypeToSQL, autoIncrementToSQL,
   columnOrderListToSQL, commonKeywordArgsToSQL, commonOptionConnector,
   connector, commonTypeValue,commentToSQL, createBinaryExpr,
   createValueExpr, dataTypeToSQL, DEFAULT_OPT, escape, literalToSQL, columnIdentifierToSql,
   getParserOpt, identifierToSql, onPartitionsToSQL, optimizerHintsToSQL, replaceParams, returningToSQL,
-  hasVal, setParserOpt, toUpper, topToSQL, triggerEventToSQL,
+  hasVal, setParserOpt, toUpper, topToSQL, triggerEventToSQL, usingSuffixToSQL,
 }

@@ -91,8 +91,20 @@ export class TokenStream {
     return 'none'
   }
 
+  // The hot half of token access: a buffered token is a bounds check plus an array read. The
+  // lexing loop moved to atFill so this method stays small enough to inline at the parser's
+  // lookahead sites (T4b measurement: the split removed ~13% of select-family self time in
+  // at()/current()/tokenAt()). Buffer growth cannot change a token already stored at an index,
+  // and neither compactKeepLast nor seekTo keeps stale entries reachable through this fast path:
+  // compact shifts every live index, and seekTo truncates the buffer at the caller's index.
   at(index: number): Token | undefined {
     if (index < this.buffer.length) return this.buffer[index]
+    return this.atFill(index)
+  }
+
+  // Cold half: lex forward until the buffer covers `index` or the scan ends/fails, then report the
+  // token at that index (undefined at end of input or after a scan failure).
+  private atFill(index: number): Token | undefined {
     while (this.buffer.length <= index && !this.done) {
       const next = lexToken(this.input, this.scanPos, this.buffer[this.buffer.length - 1], this.slotForNext())
       if (next === LEX_END) {

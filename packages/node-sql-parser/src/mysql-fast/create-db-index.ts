@@ -3,16 +3,19 @@ import { NO_MATCH } from './ast'
 import type { NoMatch } from './ast'
 import type { ParseContext } from './context'
 import { identAt, parseTableName } from './insert'
+import RESERVED_WORDS from './reserved-words'
 import { isOp, isWord } from './tokens'
 
 // CREATE DATABASE / CREATE SCHEMA and CREATE [UNIQUE] INDEX for the subset:
 //   CREATE {DATABASE | SCHEMA} [IF NOT EXISTS] [db.]name
+//     [{DEFAULT} {CHARACTER SET | CHARSET | COLLATE} [=] charset]...
 //   CREATE [UNIQUE] INDEX name [USING {BTREE | HASH}] ON [db.]tbl (col [ASC | DESC] [, ...]*)
 //     [USING {BTREE | HASH}]*
 // A name is a bare non-reserved word or a backtick identifier. The statement must end after the
-// last part, so a trailing `;` or any option declines.
+// last part, so a trailing `;` or any other option declines.
 //
-// Declines: charset and collate options, a prefix length `col(10)`, FULLTEXT and SPATIAL,
+// Declines: a quoted charset value, a reserved word as charset (the grammar allows only BINARY, GO
+// and MINUS of those), a prefix length `col(10)`, FULLTEXT and SPATIAL,
 // ALGORITHM and LOCK, COMMENT, VISIBLE, KEY_BLOCK_SIZE, functional key parts, a qualified column
 // name, and a reserved word as any name.
 //
@@ -29,12 +32,27 @@ export interface CreateNameNode {
   schema: NamePart[]
 }
 
+// One create_db_definition option (grammar :802/:2524): [DEFAULT] {CHARACTER SET | CHARSET |
+// COLLATE} [=] mysql_charset_value. `keyword` is lowercase and carries the `default ` prefix when
+// DEFAULT led, `symbol` is '=' when the optional equal sign was present, and a bare charset value is
+// { type: 'default', value } with the input casing. Quoted charset values decline.
+export interface CreateDbOptionValue {
+  type: 'default'
+  value: string
+}
+
+export interface CreateDbOption {
+  keyword: string
+  symbol: '=' | null
+  value: CreateDbOptionValue
+}
+
 export interface CreateDatabaseAst {
   type: 'create'
   keyword: 'database'
   if_not_exists: 'IF NOT EXISTS' | null
   database: CreateNameNode
-  create_definitions: null
+  create_definitions: CreateDbOption[] | null
 }
 
 export interface CreateSchemaAst {
@@ -42,7 +60,7 @@ export interface CreateSchemaAst {
   keyword: 'schema'
   if_not_exists: 'IF NOT EXISTS' | null
   schema: CreateNameNode
-  create_definitions: null
+  create_definitions: CreateDbOption[] | null
 }
 
 export interface CreateIndexUsing {
@@ -92,6 +110,64 @@ function namePart(p: ParseContext, token: ReturnType<ParseContext['current']>): 
   return { type: token?.kind === 'qident' ? 'backticks_quote_string' : 'default', value }
 }
 
+// True when the current token can start a create_option_character_set (grammar :2524/2525): the
+// keyword itself, or DEFAULT followed by one. Used to keep unknown trailing tokens on the old
+// `create-database-trailing` decline.
+function startsCreateDbOption(p: ParseContext): boolean {
+  const token = p.current()
+  if (isWord(token, 'CHARACTER') || isWord(token, 'CHARSET') || isWord(token, 'COLLATE')) return true
+  if (isWord(token, 'DEFAULT')) {
+    const next = p.peekAt(1)
+    return isWord(next, 'CHARACTER') || isWord(next, 'CHARSET') || isWord(next, 'COLLATE')
+  }
+  return false
+}
+
+// The bare text of a mysql_charset_value (grammar :2517): a non-reserved word, with BINARY, GO and
+// MINUS as the grammar's stated exceptions. Quoted values are unmodeled and decline. The caller's
+// reason label names the site. Shared with the ALTER CONVERT reader.
+export function charsetValueText(p: ParseContext, reason: string): string | NoMatch {
+  const token = p.current()
+  if (token?.kind !== 'word') return p.fail(reason, token)
+  if (RESERVED_WORDS.has(token.upper) && token.upper !== 'BINARY' && token.upper !== 'GO' && token.upper !== 'MINUS') {
+    return p.fail(reason, token)
+  }
+  p.index += 1
+  return token.text
+}
+
+// One create_db_definition option. The two-word `CHARACTER SET` keyword requires its second word, so
+// any other use of CHARACTER declines. The optional `=` sets symbol.
+function parseCreateDbOption(p: ParseContext): CreateDbOption | NoMatch {
+  let keyword = ''
+  if (isWord(p.current(), 'DEFAULT')) {
+    keyword = 'default '
+    p.index += 1
+  }
+  const kw = p.current()
+  if (isWord(kw, 'CHARACTER')) {
+    if (!isWord(p.peekAt(1), 'SET')) return p.fail('create-db-option', p.peekAt(1))
+    keyword += 'character set'
+    p.index += 2
+  } else if (isWord(kw, 'CHARSET')) {
+    keyword += 'charset'
+    p.index += 1
+  } else if (isWord(kw, 'COLLATE')) {
+    keyword += 'collate'
+    p.index += 1
+  } else {
+    return p.fail('create-db-option', kw)
+  }
+  let symbol: CreateDbOption['symbol'] = null
+  if (isOp(p.current(), '=')) {
+    symbol = '='
+    p.index += 1
+  }
+  const text = charsetValueText(p, 'create-db-option')
+  if (text === NO_MATCH) return NO_MATCH
+  return { keyword, symbol, value: { type: 'default', value: text } }
+}
+
 // CREATE DATABASE or CREATE SCHEMA. The current token is DATABASE or SCHEMA.
 export function parseCreateDatabase(p: ParseContext): CreateDatabaseParse | NoMatch {
   const isSchema = isWord(p.current(), 'SCHEMA')
@@ -114,11 +190,21 @@ export function parseCreateDatabase(p: ParseContext): CreateDatabaseParse | NoMa
     db = first
     last = second
   }
-  if (!p.atEnd()) return p.fail('create-database-trailing', p.current())
+  // create_db_definition (grammar :802): a whitespace-separated run of charset options after the
+  // name. The list is only present when it parses to the end; any other token keeps the original
+  // `create-database-trailing` decline.
+  let definitions: CreateDbOption[] | null = null
+  while (!p.atEnd()) {
+    if (!startsCreateDbOption(p)) return p.fail('create-database-trailing', p.current())
+    const option = parseCreateDbOption(p)
+    if (option === NO_MATCH) return NO_MATCH
+    if (definitions === null) definitions = []
+    definitions.push(option)
+  }
   const name: CreateNameNode = { db, schema: [last] }
   const ast: CreateDatabaseAst | CreateSchemaAst = isSchema
-    ? { type: 'create', keyword: 'schema', if_not_exists: ifNotExists, schema: name, create_definitions: null }
-    : { type: 'create', keyword: 'database', if_not_exists: ifNotExists, database: name, create_definitions: null }
+    ? { type: 'create', keyword: 'schema', if_not_exists: ifNotExists, schema: name, create_definitions: definitions }
+    : { type: 'create', keyword: 'database', if_not_exists: ifNotExists, database: name, create_definitions: definitions }
   return { tableList: [], columnList: [], ast }
 }
 

@@ -10,7 +10,7 @@ import { parseDmlSubquery } from './select'
 
 // Statements that are not SELECT and have a small fixed shape:
 //   USE db
-//   SET [GLOBAL | SESSION | LOCAL | PERSIST | PERSIST_ONLY] var = expr [, var = expr]*
+//   SET [GLOBAL | SESSION | LOCAL | PERSIST | PERSIST_ONLY] var (=|:=) expr [, var (=|:=) expr]*
 //   START TRANSACTION [READ ONLY | READ WRITE | WITH CONSISTENT SNAPSHOT [, ...]]
 //   BEGIN [WORK]
 //   COMMIT | ROLLBACK [WORK] [TO [SAVEPOINT] name]
@@ -22,8 +22,9 @@ import { parseDmlSubquery } from './select'
 // A `@name` or `@@name` target is a var token, and its left side has the var node shape that
 // Peggy builds. `@@scope.name` takes the scope word as the name and the rest as members, as Peggy does.
 //
-// Declines: `:=` after a SET target (Peggy accepts it with symbol ':='; the scanner lexes the
-// token, parseSetAssign declines it), ON and OFF and DEFAULT values, a dotted or
+// Both assignment symbols are read: `=` gives symbol '=' and `:=` gives symbol ':=', as Peggy's
+// set_stmt_assign does (`KW_ASSIGN / KW_ASSIGIN_EQUAL`).
+// Declines: ON, OFF and DEFAULT values after a `@` target, a dotted or
 // quoted plain SET name, the SET forms NAMES, CHARACTER SET, TRANSACTION, PASSWORD and ROLE, a
 // trailing `;`, and a READ ONLY mixed with a READ WRITE.
 
@@ -42,7 +43,7 @@ export type SetVar = VarNode
 export interface SetAssign {
   type: 'assign'
   left: SetVar
-  symbol: '='
+  symbol: '=' | ':='
   right: Expr
 }
 
@@ -154,6 +155,8 @@ function parseSetName(p: MiscParser): string | NoMatch {
 // them in the item, so `ON + 1` still goes through the expression parser (and then declines).
 // ON and OFF give a bool node, as Peggy does. DEFAULT gives an origin node with the text 'default'.
 // A user variable target (@x) takes an expression only, so ON and OFF decline there, as Peggy does.
+// The value rule is the same for both symbols: `SET x := ON` gives the bool node (grammar
+// set_stmt_sys_value), while `SET @x := ON` declines, as `SET @x = ON` does.
 function parseSetValue(p: MiscParser, userVariable: boolean): ExprResult {
   const token = p.current()
   const isSetWord = isWord(token, 'ON') || isWord(token, 'OFF') || isWord(token, 'DEFAULT')
@@ -167,8 +170,9 @@ function parseSetValue(p: MiscParser, userVariable: boolean): ExprResult {
   return { type: 'bool', value: token.upper === 'ON' }
 }
 
-// `name = expr` or `@name = expr`. A `:=` symbol reaches the isOp('=') check and declines with
-// set-form; Peggy accepts it as symbol ':=' there, so the fallback answers those statements.
+// `name = expr`, `name := expr`, `@name = expr` or `@name := expr`. Peggy's set_stmt_assign takes
+// `KW_ASSIGN / KW_ASSIGIN_EQUAL` (':=' or '=') for both the system-variable and the user-variable
+// alternative, and records the typed symbol on the assign node.
 // MySQL rejects a `@` or `@@` target after a scope keyword, and an `@@` target that the
 // expression parser also declines.
 function parseSetAssign(p: MiscParser, scope: SetScope | null): SetAssign | NoMatch {
@@ -185,14 +189,16 @@ function parseSetAssign(p: MiscParser, scope: SetScope | null): SetAssign | NoMa
     if (isOp(p.current(), '.')) return p.fail('set-qualifier', p.current())
     left = { type: 'var', name, members: [], prefix: null }
   }
-  if (!isOp(p.current(), '=')) return p.fail('set-form', p.current())
+  let symbol: SetAssign['symbol'] = '='
+  if (isOp(p.current(), ':=')) symbol = ':='
+  else if (!isOp(p.current(), '=')) return p.fail('set-form', p.current())
   p.index += 1
   const value = parseSetValue(p, left.prefix === '@')
   if (value === NO_MATCH) return NO_MATCH
   return {
     type: 'assign',
     left,
-    symbol: '=',
+    symbol,
     right: value,
   }
 }

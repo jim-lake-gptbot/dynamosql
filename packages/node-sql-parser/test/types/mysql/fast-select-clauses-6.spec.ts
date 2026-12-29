@@ -8,7 +8,7 @@ import { runChildResults as runChild, type ChildResult } from './guarded-child.t
 const FAST_BUILD = process.env.NODE_SQL_PARSER_BUILD
   ? new URL(process.env.NODE_SQL_PARSER_BUILD, import.meta.url).pathname
   : new URL('../../../build/mysql.js', import.meta.url).pathname;
-const PEGGY_BUILD = new URL('../../../bench-results/peggy-build/mysql.js', import.meta.url).pathname;
+import { BUNDLE_PATH as PEGGY_BUILD } from './peggy-oracle.mjs';
 
 // Set operators with a plain DISTINCT-free operand. Each form is accepted by MySQL 8.4 and stays on
 // the fast path. The chains mix INTERSECT, EXCEPT and UNION, and some carry an outer ORDER BY or LIMIT.

@@ -1,6 +1,6 @@
 import { exprToSQL } from './expr'
 import { collateToSQL } from './collate'
-import { hasVal, toUpper } from './util'
+import { hasVal, toUpper, usingSuffixToSQL } from './util'
 
 function binaryToSQL(expr) {
   let operator = expr.operator || expr.op
@@ -30,6 +30,8 @@ function binaryToSQL(expr) {
   const str = [leftPart, operator, rstr, toUpper(escape.type), exprToSQL(escape.value)].filter(hasVal).join(operator === '.' ? '' : ' ')
   let result = expr.parentheses ? `(${str})` : str
   if (collateStr) result = `${result} ${collateStr}`
+  const usingStr = usingSuffixToSQL(expr)
+  if (usingStr) result = `${result} ${usingStr}`
   return result
 }
 

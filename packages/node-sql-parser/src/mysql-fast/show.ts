@@ -12,11 +12,15 @@ import type { DeclineInfo } from './scanner'
 //   SHOW [FULL] {COLUMNS | FIELDS} FROM [db.]tbl [{FROM | IN} db] [LIKE | NOT LIKE 'p' | WHERE expr]
 //   SHOW [FULL] TABLES [{FROM | IN} db] [LIKE | NOT LIKE 'p' | WHERE expr]
 //   SHOW CREATE TABLE [db.]tbl
+//   SHOW {INDEX | INDEXES | KEYS} FROM [db.]tbl [{FROM | IN} db]
+//   SHOW CREATE {DATABASE | SCHEMA} [IF NOT EXISTS] name
+//   SHOW {WARNINGS | ERRORS}
 //   SHOW {COLLATION | CHARACTER SET | CHARSET | DATABASES | SCHEMAS} [LIKE | NOT LIKE 'p' | WHERE expr]
 //   SHOW [GLOBAL | SESSION] VARIABLES [LIKE | NOT LIKE 'p' | WHERE expr]
 // Any other form declines. A table alias, a db name that is not a plain word, ESCAPE, a non-string
-// LIKE pattern, adjacent strings and a trailing `;` all decline. Each form builds its AST literal in
-// the key order the baseline parser uses, and an absent value is an explicit undefined.
+// LIKE pattern, adjacent strings, a LIMIT after WARNINGS or ERRORS, a quoted or qualified SHOW CREATE
+// DATABASE name and a trailing `;` all decline. Each form builds its AST literal in the key order the
+// baseline parser uses, and an absent value is an explicit undefined.
 
 export type ShowExpr = { op: 'LIKE' | 'NOT LIKE', right: Expr } | Expr | null
 
@@ -64,7 +68,32 @@ export interface ShowVariablesAst {
   expr: ShowExpr
 }
 
-export type ShowAst = ShowColumnsAst | ShowTablesAst | ShowCreateTableAst | ShowCharacterSetAst | ShowNamedAst | ShowVariablesAst
+// SHOW {INDEX | INDEXES | KEYS}. The grammar has no LIKE or WHERE tail on this branch, and the AST
+// carries no `expr` key. KEYS maps to keyword 'indexes', as the grammar's action does.
+export interface ShowIndexesAst {
+  type: 'show'
+  keyword: 'index' | 'indexes'
+  from: FromNode[]
+}
+
+// SHOW CREATE {DATABASE | SCHEMA}. The name is a bare word (a quoted name declines); the optional
+// IF NOT EXISTS keeps its grammar text.
+export interface ShowCreateDatabaseAst {
+  type: 'show'
+  keyword: 'create'
+  suffix: 'database' | 'schema'
+  if_not_exists: 'IF NOT EXISTS' | undefined
+  database: string
+}
+
+// SHOW {WARNINGS | ERRORS} with no LIMIT. A LIMIT clause declines, so `limit` is always null here.
+export interface ShowWarningsErrorsAst {
+  type: 'show'
+  keyword: 'warnings' | 'errors'
+  limit: null
+}
+
+export type ShowAst = ShowColumnsAst | ShowTablesAst | ShowCreateTableAst | ShowIndexesAst | ShowCreateDatabaseAst | ShowCharacterSetAst | ShowNamedAst | ShowVariablesAst | ShowWarningsErrorsAst
 
 export interface ShowParse {
   tableList: string[]
@@ -167,8 +196,10 @@ function parseShowTablesForm(p: ParseContext, full: 'full' | undefined): ShowPar
   return finishStatement(p, ast, null, ['show::null::null'])
 }
 
-// Current token is the first word after CREATE, and it must be TABLE.
-function parseShowCreateTable(p: ParseContext): ShowParse | NoMatch {
+// Current token is the first word after CREATE. TABLE and DATABASE/SCHEMA are read here; the
+// VIEW, EVENT, TRIGGER and PROCEDURE forms decline, as they are not modeled.
+function parseShowCreateTarget(p: ParseContext): ShowParse | NoMatch {
+  if (isWord(p.current(), 'DATABASE') || isWord(p.current(), 'SCHEMA')) return parseShowCreateDatabase(p)
   if (!isWord(p.current(), 'TABLE')) return p.fail('show-form', p.current())
   p.index += 1
   if (isDualPrefix(p.current())) return p.fail('dual-prefix', p.current())
@@ -181,6 +212,63 @@ function parseShowCreateTable(p: ParseContext): ShowParse | NoMatch {
     table: { db: name.db, table: name.table },
   }
   return finishStatement(p, ast, name.table, [])
+}
+
+// Current token is DATABASE or SCHEMA after SHOW CREATE. Peggy reads the name as `ident /
+// ident_name`, so a bare word — reserved or not — becomes the name, and a quoted name is also
+// accepted. Only the bare word is modeled here; a backtick, double-quoted or single-quoted name
+// declines (MySQL 8.4 rejects the quoted forms anyway). The IF NOT EXISTS phrase is the grammar's
+// `'IF'i __ KW_NOT __ KW_EXISTS`, returning the text 'IF NOT EXISTS'.
+function parseShowCreateDatabase(p: ParseContext): ShowParse | NoMatch {
+  const keyword: 'database' | 'schema' = isWord(p.current(), 'DATABASE') ? 'database' : 'schema'
+  p.index += 1
+  let ifNotExists: 'IF NOT EXISTS' | undefined
+  if (isWord(p.current(), 'IF')) {
+    if (!isWord(p.peekAt(1), 'NOT') || !isWord(p.peekAt(2), 'EXISTS')) return p.fail('show-if-not-exists', p.peekAt(1) ?? p.current())
+    ifNotExists = 'IF NOT EXISTS'
+    p.index += 3
+  }
+  const db = p.current()
+  if (db?.kind !== 'word') return p.fail('show-db-name', db)
+  p.index += 1
+  const ast: ShowCreateDatabaseAst = {
+    type: 'show',
+    keyword: 'create',
+    suffix: keyword,
+    if_not_exists: ifNotExists,
+    database: db.text,
+  }
+  return finishStatement(p, ast, null, [])
+}
+
+// Current token is INDEX, INDEXES or KEYS. The grammar reads the table through from_clause (a
+// table_ref_list), so a second table, a join or an alias declines with the trailing check; only one
+// plain `[db.]tbl` is modeled. The optional `FROM db` / `IN db` after it replaces the table's db,
+// as the grammar's action does. There is no LIKE or WHERE tail on this branch: one declines.
+function parseShowIndexesForm(p: ParseContext, kw: string): ShowParse | NoMatch {
+  p.index += 1
+  if (!isWord(p.current(), 'FROM')) return p.fail('show-form', p.current())
+  p.index += 1
+  if (isDualPrefix(p.current())) return p.fail('dual-prefix', p.current())
+  const name = parseTableName(p)
+  if (name === NO_MATCH) return NO_MATCH
+  const from: FromNode[] = [{ db: name.db, table: name.table, as: null }]
+  const db = parseDbAfter(p)
+  if (db === NO_MATCH) return NO_MATCH
+  if (db !== undefined) from[0].db = db
+  // The grammar lowercases the keyword and maps KEYS onto indexes; INDEX and INDEXES keep their
+  // own text lowercased.
+  const keyword = kw === 'KEYS' ? 'indexes' : kw.toLowerCase()
+  const ast: ShowIndexesAst = { type: 'show', keyword: keyword as 'index' | 'indexes', from }
+  return finishStatement(p, ast, name.table, [])
+}
+
+// Current token is WARNINGS or ERRORS. A LIMIT clause is unmodeled and declines.
+function parseShowWarningsErrors(p: ParseContext, kw: string): ShowParse | NoMatch {
+  p.index += 1
+  if (isWord(p.current(), 'LIMIT')) return p.fail('show-limit', p.current())
+  const ast: ShowWarningsErrorsAst = { type: 'show', keyword: kw.toLowerCase() as 'warnings' | 'errors', limit: null }
+  return finishStatement(p, ast, null, [])
 }
 
 // Current token is VARIABLES.
@@ -198,7 +286,7 @@ function parseShowStatement(p: ParseContext): ShowParse | NoMatch {
   p.index += 1
   if (isWord(p.current(), 'CREATE')) {
     p.index += 1
-    return parseShowCreateTable(p)
+    return parseShowCreateTarget(p)
   }
   const full = isWord(p.current(), 'FULL')
   if (full) p.index += 1
@@ -208,6 +296,8 @@ function parseShowStatement(p: ParseContext): ShowParse | NoMatch {
   if (kw === 'TABLES') return parseShowTablesForm(p, full ? 'full' : undefined)
   // FULL is only part of the COLUMNS and TABLES forms in this subset.
   if (full) return p.fail('show-form', token)
+  if (kw === 'INDEX' || kw === 'INDEXES' || kw === 'KEYS') return parseShowIndexesForm(p, kw)
+  if (kw === 'WARNINGS' || kw === 'ERRORS') return parseShowWarningsErrors(p, kw)
   if (kw === 'VARIABLES') return parseShowVariables(p, undefined)
   if (kw === 'GLOBAL' || kw === 'SESSION') {
     const scope: 'global' | 'session' = kw === 'GLOBAL' ? 'global' : 'session'

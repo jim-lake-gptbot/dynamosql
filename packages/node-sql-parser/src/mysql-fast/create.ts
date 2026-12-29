@@ -1,8 +1,8 @@
-import { NO_MATCH, isDerived, isGroup, selectAst } from './ast'
+import { NO_MATCH, selectAst } from './ast'
 import type { ExprResult, NoMatch, SelectAst, SelectParse } from './ast'
 import { ParseContext } from './context'
 import { TokenStream, isOp, isWord } from './tokens'
-import { parseParenSelectAt, parseSelectAt, parseSelectChainAt } from './select'
+import { parseSelectAt, parseSelectChainAt, parseSetOpChainAt } from './select'
 import { parseTableName } from './insert'
 import { parseCreateBody, parseTableOptions } from './create-table'
 import type { CreateNode } from './create-table'
@@ -156,10 +156,13 @@ function parseOptionsSelect(
   }
 }
 
-// CREATE TABLE t [AS] (SELECT ...). Peggy's select node is the plain select node with
-// parentheses_symbol true as its last key, and the tableList and columnList are the same as the
-// plain form. Only one level of parentheses is accepted, and the statement must end at the `)`.
-// A `(` that does not start a SELECT is the column-definition form, which has no AS.
+// CREATE TABLE t [AS] (query). The query tail of a CTAS is the grammar's set_op_stmt
+// (mysql.pegjs:1133 `qe:set_op_stmt?`), whose AST is byte-equal to the standalone statement of the
+// same text (oracle-verified for the corpus CTAS chain ids), including the `parentheses_symbol` /
+// `_open_parens` markers the chain engine already places at top level. So the parenthesized form runs
+// through the same chain reader as the plain `AS SELECT ...` tail: one leading `(` is a chain head
+// operand, and a UNION tail after the `)` is the rest of the chain. A `(` that does not start a
+// SELECT is the column-definition form, which has no AS.
 function parseParenthesizedSelect(
   p: ParseContext,
   name: { db: string | null, table: string },
@@ -171,20 +174,12 @@ function parseParenthesizedSelect(
     if (asKeyword !== null) return p.fail('create-paren-not-select', p.peekAt(1))
     return parseColumnDefinitions(p, name, temporary, ifNotExists)
   }
-  p.index += 1
-  const body = parseParenSelectAt(p.stream, p.index)
-  if ('decline' in body) {
-    if (!p.decline) p.decline = body.decline
+  const chain = parseSetOpChainAt(p.stream, p.index)
+  if ('decline' in chain) {
+    if (!p.decline) p.decline = chain.decline
     return NO_MATCH
   }
-  p.index = body.close + 1
-  // A clause after the `)` (ORDER BY, LIMIT, FOR UPDATE, UNION) is attached by Peggy to the inner
-  // select node in a shape this path does not reproduce, so the statement must end here.
-  if (!p.atEnd()) return p.fail('create-paren-trailing', p.current())
-  // Peggy orders the tableList of a parenthesized CTAS with a derived JOIN differently from the
-  // AS SELECT form. That order is not pinned, so this shape declines.
-  if (body.from?.some((item) => isDerived(item) || isGroup(item))) return p.fail('create-paren-derived', p.peekAt(1))
-  return buildCreate(body, name, temporary, ifNotExists, asKeyword, { ...selectAst(body), parentheses_symbol: true })
+  return buildCreate(chain.body, name, temporary, ifNotExists, asKeyword, chain.ast)
 }
 
 // CREATE TABLE t (column definitions) [ENGINE=name], or CREATE TABLE t (column definitions)

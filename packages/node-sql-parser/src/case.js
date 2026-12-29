@@ -1,4 +1,5 @@
 import { exprToSQL } from './expr'
+import { usingSuffixToSQL } from './util'
 
 function caseToSQL(expr) {
   const res = ['CASE']
@@ -13,7 +14,10 @@ function caseToSQL(expr) {
     res.push(exprToSQL(conditions[i].result))
   }
   res.push('END')
-  return parentheses ? `(${res.join(' ')})` : res.join(' ')
+  let result = parentheses ? `(${res.join(' ')})` : res.join(' ')
+  const usingStr = usingSuffixToSQL(expr)
+  if (usingStr) result = `${result} ${usingStr}`
+  return result
 }
 
 export {

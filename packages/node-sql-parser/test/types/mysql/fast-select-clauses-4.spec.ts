@@ -3,10 +3,11 @@ import assert from 'node:assert';
 import { runChild } from './guarded-child.ts';
 
 const FAST_BUILD = new URL('../../../build/mysql.js', import.meta.url).pathname;
-const PEGGY_BUILD = new URL('../../../bench-results/peggy-build/mysql.js', import.meta.url).pathname;
+import { BUNDLE_PATH as PEGGY_BUILD } from './peggy-oracle.mjs';
 
-// Introducer strings and COLLATE after a function or subquery. Each form is accepted by MySQL 8.4
-// and stays on the fast path.
+// Introducer strings and COLLATE after a function or subquery. Each form stays on the fast path
+// and matches Peggy. Every one is MySQL-accepted except the charset-mismatch introducer pairs
+// noted below (MySQL 1253 at execution; Peggy parses them, so the fast path keeps the node).
 const COLLATE_AND_INTRODUCER_FORMS = [
   "SELECT _binary'test' COLLATE utf8mb4_bin",
   "SELECT N'x'",
@@ -24,6 +25,10 @@ const COLLATE_AND_INTRODUCER_FORMS = [
   "SELECT _utf8'x' COLLATE utf8mb3_bin",
   "SELECT _ascii'x' COLLATE ascii_bin",
   "SELECT _utf8mb4'x' COLLATE utf8mb4_0900_ai_ci",
+  "SELECT _utf8mb4'x' COLLATE utf8mb3_bin",
+  "SELECT _utf8'x' COLLATE utf8mb4_bin",
+  "SELECT _latin1'x' COLLATE utf8mb4_bin",
+  "SELECT _ascii'x' COLLATE utf8mb4_bin",
   'SELECT TRIM(name) COLLATE utf8mb4_bin FROM t',
   'SELECT LOWER(name) COLLATE utf8mb4_bin FROM t',
   'SELECT TRIM(BOTH \'x\' FROM name) COLLATE utf8mb4_bin FROM t',
@@ -31,16 +36,13 @@ const COLLATE_AND_INTRODUCER_FORMS = [
   "SELECT (SELECT 'a' FROM t) COLLATE utf8mb4_bin",
 ];
 
-// Forms MySQL 8.4 rejects with error 1253 (COLLATION is not valid for the CHARACTER SET). The fast
-// build must decline them.
-// _binary takes any COLLATE in Peggy (fixture select.sql#571), so it moved to the equality list;
-// N'x' and the introducer-charset mismatch pairs still decline.
+// Peggy's literal_basic has no charset/collation cross-check (MySQL rejects the pair only at
+// 1253, so these pairs are spec strings, never fixtures), and the fast parser now builds the
+// node: the four introducer-charset mismatch pairs moved to the equality list above. The N'x'
+// COLLATE form still declines: MySQL rejects utf8mb3 there and Peggy's natural_string keeps the
+// suffix through a different node path, unpinned.
 const COLLATE_REJECTED = [
   "SELECT N'x' COLLATE utf8mb4_bin",
-  "SELECT _utf8mb4'x' COLLATE utf8mb3_bin",
-  "SELECT _utf8'x' COLLATE utf8mb4_bin",
-  "SELECT _latin1'x' COLLATE utf8mb4_bin",
-  "SELECT _ascii'x' COLLATE utf8mb4_bin",
 ];
 
 test('introducers and COLLATE after a function or subquery stay on the fast path and match Peggy', () => {

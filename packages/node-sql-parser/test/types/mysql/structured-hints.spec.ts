@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 import { isOptimizerHint, isSelect } from './types.guard.ts'
 
 // Structured optimizer hints. Each hint is a typed object with a literal uppercase `name`. The

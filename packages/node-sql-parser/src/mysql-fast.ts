@@ -18,9 +18,9 @@ import { isSpace, skipSpaceComments } from './mysql-fast/scanner'
 import { currentStreamBase, currentTailPos, noteStreamSlice, resetStreamWindow } from './mysql-fast/tokens'
 import { expandVersionComments } from './version-comments.js'
 import type { AlterTableParse, OptimizeParse, DescParse } from './mysql-fast/alter'
-import type { CallParse, CreateParse, DeleteParse, DropDatabaseParse, DropParse, InsertParse, LoadDataParse, SetParse, ShowParse, TableParse, TransactionParse, UpdateParse, UseParse, ValuesParse } from './mysql-fast/parser'
+import type { CallParse, CreateParse, DeleteParse, DropIndexParse, DropDatabaseParse, DropParse, InsertParse, LoadDataParse, SetParse, ShowParse, TableParse, TransactionParse, UpdateParse, UseParse, ValuesParse } from './mysql-fast/parser'
 
-import type { Expr, FromNode, SelectAst, SelectDecline, SelectParse } from './mysql-fast/parser'
+import type { ColumnRefNode, Expr, FromNode, SelectAst, SelectDecline, SelectParse } from './mysql-fast/parser'
 
 export const UNSUPPORTED: unique symbol = Symbol('mysql-fast:unsupported')
 export type Unsupported = typeof UNSUPPORTED
@@ -67,6 +67,18 @@ export interface DropDatabaseResult {
     keyword: 'database' | 'schema'
     prefix: 'if exists' | null
     name: string
+  }
+}
+
+export interface DropIndexResult {
+  tableList: string[]
+  columnList: string[]
+  ast: {
+    type: 'drop'
+    keyword: 'index'
+    name: ColumnRefNode
+    table: { db: string | null, table: string }
+    options: null
   }
 }
 
@@ -144,22 +156,16 @@ export interface LoadDataResult {
 
 export type { Expr, SelectParse }
 
-// The last options object already checked, and its answer. Release callers pass one stable
-// options object (the wrapper's DEFAULT parseOptions), so the second and later checks are an
-// identity compare instead of the Object.keys allocation. A new object identity recomputes the
-// answer exactly as before.
-let lastOptionsChecked: unknown = null
-let lastOptionsDefault = false
-
+// The eligibility check runs on every call. It must not memoize on object identity: a caller
+// may mutate its options object between parses (flip `includeLocations`, add or remove a key),
+// and a cached verdict would route the call by the object's old shape. Release callers pass one
+// stable options object (the wrapper's DEFAULT parseOptions), so the check costs an
+// Object.keys allocation per call; the per-call evaluation is what keeps mutated options correct.
 function isDefaultOptions(parseOptions: unknown): boolean {
   if (parseOptions == null) return true
-  if (parseOptions === lastOptionsChecked) return lastOptionsDefault
   const keys = Object.keys(parseOptions)
   const options = parseOptions as ParseOptionsLike
-  const ok = keys.length === 1 && keys[0] === 'includeLocations' && options.includeLocations === false
-  lastOptionsChecked = parseOptions
-  lastOptionsDefault = ok
-  return ok
+  return keys.length === 1 && keys[0] === 'includeLocations' && options.includeLocations === false
 }
 
 // O(1) statement-kind check. Reads at most the leading whitespace and the first keyword, with
@@ -253,7 +259,7 @@ export interface ExplainResult {
   }
 }
 
-type FastResult = SelectResult | ExplainResult | DropResult | DropDatabaseResult | InsertResult | UpdateResult | DeleteResult | CreateResult | ShowResult | UseResult | SetResult | TransactionResult | CallResult | TableResult | ValuesResult | LoadDataResult | AlterTableParse | OptimizeParse | DescParse
+type FastResult = SelectResult | ExplainResult | DropResult | DropDatabaseResult | DropIndexResult | InsertResult | UpdateResult | DeleteResult | CreateResult | ShowResult | UseResult | SetResult | TransactionResult | CallResult | TableResult | ValuesResult | LoadDataResult | AlterTableParse | OptimizeParse | DescParse
 
 // A statement ended by `;`. Peggy wraps its ast in a one-element array, so `ast` becomes A[].
 type Wrap<T> = T extends { ast: infer A } ? Omit<T, 'ast'> & { ast: A[] } : never
@@ -642,13 +648,21 @@ function tryDesc(input: string, diag?: Diag): DescParse | Unsupported {
 
 // DROP TABLE. Peggy returns the statement node itself. Its temporary and suffix keys are always
 // present, holding undefined when the clause is absent.
-function tryDrop(input: string, diag?: Diag): DropResult | DropDatabaseResult | Unsupported {
-  const parsed: DropParse | DropDatabaseParse | SelectDecline = parseDropTable(input)
+function tryDrop(input: string, diag?: Diag): DropResult | DropDatabaseResult | DropIndexResult | Unsupported {
+  const parsed: DropParse | DropDatabaseParse | DropIndexParse | SelectDecline = parseDropTable(input)
   if ('decline' in parsed) {
     const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
     return declineWith(diag, reason, pos, token)
   }
   if ('keyword' in parsed) {
+    if (parsed.keyword === 'index') {
+      // The grammar's DROP INDEX action writes type, keyword, name, table, options in this order.
+      return {
+        tableList: parsed.tableList,
+        columnList: parsed.columnList,
+        ast: { type: 'drop', keyword: 'index', name: parsed.name, table: parsed.table, options: parsed.options },
+      }
+    }
     return { tableList: parsed.tableList, columnList: parsed.columnList, ast: { type: 'drop', keyword: parsed.keyword, prefix: parsed.prefix, name: parsed.name } }
   }
   return {

@@ -4,7 +4,7 @@ import type { ColumnListEntry, Expr, ExprResult, FromItem, FromNode, NoMatch, Se
 import { selectAst } from './ast'
 import type { OptimizerHintItem } from './hints'
 import { ParseContext } from './context'
-import { parseDmlSubquery, parseSelectBeforeOnDuplicate } from './select'
+import { parseCteSourceBeforeOnDuplicate, parseDmlSubquery, parseSelectBeforeOnDuplicate, parseSetOpChainAt } from './select'
 import { parsePartitionList } from './partition'
 import { TokenStream, isOp, isWord } from './tokens'
 import RESERVED_WORDS from './reserved-words'
@@ -62,7 +62,9 @@ export interface ExprListNode {
 export interface InsertSetItem {
   column: string
   value: Expr
-  table: null
+  // null for a bare target. A one-part qualified target (`tbl.col = ...`) keeps the qualifier as
+  // written here (parseAssignment, set_item_qualifier; WP-C3b B5).
+  table: string | null
 }
 
 export interface OnDuplicateUpdate {
@@ -337,8 +339,9 @@ function cursorNumber(input: string, pos: number): Expr | null {
 // The gate reads the next significant character directly: a `,` or `)` character always lexes as
 // that operator token, so it matches the token peek exactly, and everything else falls through.
 // Scratch for the direct cursor's cell delimiter: `comma` is the position after the row comma
-// that ended the cell, `close` is the position of the row's closing paren, exactly one valid
-// (-1 invalid) whenever cursorCell returns a node. Single-threaded use only (see NUM).
+// that ended the cell,
+// `close` is the position of the row's closing paren, exactly one valid (-1 invalid) whenever
+// cursorCell returns a node. Single-threaded use only (see NUM).
 const CELL = { comma: -1, close: -1 }
 
 function cursorCell(input: string, pos: number): Expr | null {
@@ -384,9 +387,18 @@ function wordIs(input: string, pos: number, end: number, word: string): boolean 
 
 // The `,`/`)` gate after a scanned cell body. Returns the node on a proven delimiter, writing
 // the resume position to CELL; null when the cell is not followed by `,` or `)`.
+// Task 3 E2a: the gate character at the body end is read directly first. Measured bulk shapes
+// are packed (`1,2`), where the old unconditional skipSpace call did one provably-failing
+// character test per cell; only when that character is not already a delimiter does the skip
+// run. On a comma the skip for the next cell start happens here too, so callers pass CELL.comma
+// straight to cursorCell instead of re-scanning whitespace at every cell boundary.
 function cursorTail(input: string, end: number, node: Expr): Expr | null {
-  const pos = skipSpace(input, end)
-  const code = input.charCodeAt(pos)
+  let pos = end
+  let code = input.charCodeAt(pos)
+  if (code !== 44 && code !== 41) {
+    pos = skipSpace(input, end)
+    code = input.charCodeAt(pos)
+  }
   if (code === 44) { CELL.comma = pos + 1; CELL.close = -1; return node }
   if (code === 41) { CELL.comma = -1; CELL.close = pos; return node }
   return null
@@ -418,31 +430,45 @@ function cursorTail(input: string, end: number, node: Expr): Expr | null {
 // positions because every decline is recorded from a token or from the untouched stream failure,
 // and the original statement text is unmodified, so Peggy still parses the whole statement.
 //
-// Literal tuple run (Task 2): when a sink array is passed and a row closes entirely through the
-// cursor, the next rows are consumed directly across `), (`: the closing paren, the row comma and
-// the next opening paren are scanned from the statement text, never tokenized, and no compaction
-// or seek happens between rows. Each fully scanned row is committed to the sink exactly once at
-// its close. The run stops on the first delimiter that is not a plain `), (` pair (whitespace
-// between is allowed; a comment, a ROW prefix or anything else ends it) or on the first
-// nonliteral cell of a row. On a clean stop the last committed row's `)` is seekTo'd and re-read
-// as a token, so every token after the run keeps its true prev context; on a mid-row stop the
-// general reader resumes at that cell with the cells already scanned, and finishRow closes that
-// row through the stream. Neither path rescans an earlier row. With the kept first-row `(` as the
-// only buffered token, the prev context at any mid-row resume is an operator that is not `)`,
-// which is what the real prev (this row's `(` or a cell comma) also is, so lexToken decides the
-// word split identically. Declines, error offsets, scan failures and the standalone VALUES /
-// VALUE semantics are unchanged: callers that pass no sink never take the run.
+// Literal tuple run (Task 2, hybridized by Task 3 E3): when a sink array is passed, rows are
+// consumed across `), (` with the closing paren, the row comma and the next opening paren scanned
+// from the statement text, never tokenized, and no seek between rows for literal cells. The run
+// now also takes a row whose cells mix the cursor with the general reader: when cursorCell
+// declines a cell, generalCell reads exactly that one cell through the stream (the same peek,
+// DEFAULT exemption, parseExpr and delimiter gate finishRow applies — so declines are identical),
+// and after a comma-terminated general cell the cursor resumes at the delimiter the parser
+// itself saw. That delimiter is proven top-level: the expression engine consumes balanced parens,
+// commas inside function arguments and whole subqueries, and stops only at the token ending the
+// cell, so resume can never split a nested comma list. Each row is committed to the sink exactly
+// once at its close, whether the close paren was cursor-proven (`CELL.close`, never tokenized) or
+// the gate token after a final general cell (`GEN.close`, left buffered-unconsumed and dropped by
+// the next seek). The run stops on the first delimiter that is not a plain `), (` pair after
+// whitespace (a comment, a ROW prefix or anything else ends it); on the clean stop the last
+// committed row's `)` is seekTo'd and re-read as a token, so every token after the run keeps its
+// true prev context. With a cursor-closed or comma-anchored run the prev at any mid-row resume is
+// an operator that is not `)` — the kept first-row `(` or a consumed cell comma — which is what
+// the real prev (this row's `(` or a cell comma) also is, so lexToken decides the word split
+// identically. The only `)`-kept state is a row that closed through its empty-row token paren
+// (`(),`); the run then re-anchors the next row by consuming its `(` through the stream before
+// the first general cell, restoring the operator prev. Declines, error offsets, scan failures and
+// the standalone VALUES / VALUE semantics are unchanged: callers that pass no sink never take the
+// hybrid route.
 //
-// Retention: compactKeepLast drops all tokens before the row's `(` at each parseRow entry. The
-// watermark proof: every read the parser makes after that point is at or after p.index (peekAt
-// uses non-negative offsets only), and the only index rewinds reachable from a VALUES cell set
-// p.index back to a position captured when the enclosing expression construct began — the
-// function-name token of a call inside this row (functions.ts parseDateIntervalFunction), a
-// sub-parse's own start in a fresh parser (select.ts inner.index), or a forward scan position
-// (expressions.ts parseColumnRef, select.ts table-ref lists). All are ≥ this row's `(`. Top-level
-// routes that assign absolute indices (parseWithClause, parseParenUnion) run on their own streams
-// and never appear inside a VALUES row. Declines store {pos, text} values, never token objects.
-// So no read ever reaches a dropped index, and a long statement retains O(one row) of tokens.
+// Retention: compactKeepLast drops all tokens before the row's `(` at each parseRow entry, and
+// inside a long hybrid run every 8192 tokens when generalCell re-anchors the stream — right after
+// its seekTo, where buffer.length == p.index holds and the kept token is the true prev. The
+// watermark proof: every read the parser makes
+// after an entry point is at or after p.index (peekAt uses non-negative offsets only), and the
+// only index rewinds reachable from a VALUES cell set p.index back to a position captured when
+// the enclosing expression construct began — the function-name token of a call inside this row
+// (functions.ts parseDateIntervalFunction), a sub-parse's own start in a fresh parser
+// (select.ts inner.index), or a forward scan position (expressions.ts parseColumnRef, select.ts
+// table-ref lists). All are ≥ the current row's `(`, and the between-rows compaction point never
+// drops a token a later rewind can name: rewind targets are created after it. Top-level routes
+// that assign absolute indices (parseWithClause, parseParenUnion) run on their own streams and
+// never appear inside a VALUES row. Declines store {pos, text} values, never token objects. So
+// no read ever reaches a dropped index, and a long statement retains O(one row) of tokens even
+// when every row carries a general cell.
 // The row tail after the cursor loop decided: with `scanCells`, the ordinary reader continues at
 // the stream's current position (the first non-qualifying cell, or a bare `)` of an empty row was
 // not found there). The row must close at `)`, re-read as a token so every following token keeps
@@ -469,47 +495,154 @@ function finishRow(p: ParseContext, values: Expr[], scanCells: boolean): ExprLis
   return { type: 'expr_list', value: values, prefix: null }
 }
 
-// The literal tuple run started from a cursor-closed row at `closePos`. Consume the next rows as
-// plain literal tuples across `), (`, committing each completed row to `sink`. A delimiter pair
-// that is not plain (after whitespace only) or a nonliteral cell ends the run: on a cell stop the
-// ordinary reader resumes at that cell with its cells so far and the finished row goes to the
-// sink; on a delimiter stop the stream is re-anchored at the last committed row's `)` and that
-// one character is re-read as a token. Returns the first row (its cells are `firstCells`).
+// Scratch for generalCell/hybridCell: `resume` is the position after the row comma that ended the
+// cell (no whitespace skip; the caller skips), `close` is the position of the token `)` that ended
+// the row, still unconsumed and buffered (or the consumed paren of a token-closed empty row, see
+// `tokenClose`). Exactly one of resume/close is valid (-1 invalid) when generalCell returns a
+// node; hybridCell sets `tokenClose` to 1 when the row closed as an empty row through its token
+// `)`, meaning the kept prev is a `)` and the next row needs the `(` anchor. Single-threaded use
+// only (see NUM).
+const GEN = { resume: -1, close: -1, tokenClose: 0 }
+
+// One general (nonliteral) VALUES cell on the hybrid route (Task 3 E3). The stream is anchored at
+// `at` — the cell text start, whitespace already skipped — and the cell is read by exactly the
+// reader finishRow applies at that position: the same delimiter peek, the same bare-DEFAULT
+// exemption, the same parseExpr and the same gate, so a failure records the identical decline
+// (route, position, token, and any scan failure observed through the same peek). On success the
+// cell ended at a top-level comma (consumed; buffer.length == p.index again, the kept comma is the
+// true prev for the next general cell) or at the row's `)` (left buffered unconsumed; the next
+// seekTo drops it). The cursor resumes from the reported position, so only this one cell pays the
+// token path.
+function generalCell(p: ParseContext, at: number): Expr | NoMatch {
+  GEN.tokenClose = 0
+  p.stream.seekTo(p.index, at)
+  if (p.index > 8192) {
+    // Retention bound for long hybrid runs (see the parseRow block): the seek restored
+    // buffer.length == p.index with the kept token the true prev before `at`, so dropping the
+    // older prefix is the same compaction parseRow entry applies per row.
+    p.index -= p.stream.compactKeepLast()
+  }
+  // The peek and the DEFAULT exemption in finishRow's exact order and buffering, so a scan failure
+  // at the peeked position lands in stream.failed at the same moment as today.
+  const next = p.peekAt(1)
+  let value: ExprResult
+  if (isWord(p.current(), 'DEFAULT') && (isOp(next, ',') || isOp(next, ')'))) {
+    // A bare DEFAULT whose delimiter the cursor could not reach without a token skip (a comment
+    // between word and delimiter is the only way here): finishRow's origin node, word consumed.
+    p.index += 1
+    value = { type: 'origin', value: 'default' }
+  } else {
+    const expr = p.parseExpr()
+    if (expr === NO_MATCH) return NO_MATCH
+    value = expr
+  }
+  const gate = p.current()
+  // The op test is inlined instead of isOp because isOp's type predicate removes OperatorToken
+  // from `gate` on its false side, collapsing the twice-neguated type to never at the position
+  // reads below. isOp(g, t) is exactly `g.kind === 'op' && g.text === t`, so the decision and the
+  // decline recorded are unchanged.
+  const gateOp = gate !== undefined && gate.kind === 'op' ? gate : null
+  if (!gateOp || gateOp.text !== ',') {
+    if (!gateOp || gateOp.text !== ')') return p.fail('row', gate)
+    GEN.resume = -1
+    GEN.close = gateOp.pos
+    return value
+  }
+  GEN.close = -1
+  GEN.resume = gateOp.end
+  p.index += 1
+  return value
+}
+
+// A cursor-declined cell on the hybrid route, factored out of the run loops (Task 3 E3) so the
+// fully literal hot path stays small. Applies the empty-row guard through the stream when the row
+// has no cells yet (a comment before the paren must read as the closing token, as finishRow's
+// scanCells=false did), otherwise reads exactly this one cell through generalCell. Returns 0 when
+// the row closed (close paren at GEN.close, sink push left to the caller, tokenClose flag at
+// GEN.tokenClose), 1 when the cursor resumes at GEN.resume, and NO_MATCH on a decline.
+function hybridCell(p: ParseContext, cells: Expr[], at: number): number | NoMatch {
+  if (cells.length === 0) {
+    p.stream.seekTo(p.index, at)
+    const closeTok = p.current()
+    if (isOp(closeTok, ')')) {
+      GEN.close = closeTok.pos
+      GEN.resume = -1
+      GEN.tokenClose = 1
+      return 0
+    }
+  }
+  const g = generalCell(p, at)
+  if (g === NO_MATCH) return NO_MATCH
+  cells.push(g)
+  return GEN.close >= 0 ? 0 : 1
+}
+
+// The literal tuple run (see the parseRow block): `first` is the frame row, not yet committed
+// anywhere (the caller commits it after the run returns), and `closePos` the close paren of that
+// row. Subsequent `), (`-joined rows are consumed through the cursor, with a general-cell fallback
+// per cell (generalCell) that lets the run continue instead of ending the frame. Rows are
+// committed to `sink` (the caller's per-frame scratch list) once at their close; appending run
+// rows directly into the statement's final array instead (Task 3 E1) measurably delayed V8's
+// semi-space growth past the short-burst measurement window, costing the all-integer VALUES shape
+// ~5% on the frozen before/after benchmark with no steady-state gain, so the scratch contract
+// stays. The run ends on a non-plain `), (` delimiter: the
+// last committed row's `)` is seekTo'd and re-read as a token, restoring the ordinary stream
+// state. A decline returns NO_MATCH; rows already in `sink` die with the declined statement, the
+// fallback never observes them. `tokenClose` marks the entry after an empty row closed through
+// its token `)`, where the kept prev is a `)` and the next row's first general cell needs the
+// row's `(` anchored through the stream first (see the parseRow block).
 function literalTupleRun(p: ParseContext, input: string, sink: ExprListNode[],
-  closePos: number, firstCells: Expr[]): ExprListNode | NoMatch {
-  const first: ExprListNode = { type: 'expr_list', value: firstCells, prefix: null }
-  let cells: Expr[] = firstCells
+  closePos: number, first: ExprListNode, tokenClose: boolean): ExprListNode | NoMatch {
+  let anchored = !tokenClose
   for (;;) {
     const comma = skipSpace(input, closePos + 1)
     if (input.charCodeAt(comma) !== 44) break
     const open = skipSpace(input, comma + 1)
     if (input.charCodeAt(open) !== 40) break
-    cells = []
+    if (!anchored) {
+      // Consume this row's `(` through the stream so a general cell after pure cursor cells sees
+      // an operator prev, matching the true prev exactly (the empty row's `)` is the only token
+      // with the other prev class). The read at p.index lands `(` in the slot under the cursor,
+      // keeping the buffer.length == p.index invariant intact.
+      p.stream.seekTo(p.index, open)
+      const openTok = p.current()
+      if (!isOp(openTok, '(')) return p.fail('row', openTok)
+      p.index += 1
+      anchored = true
+    }
+    const cells: Expr[] = []
     let pos = open + 1
-    let stop = -1
     for (;;) {
       const at = skipSpace(input, pos)
       const node = cursorCell(input, at)
-      if (node === null) { stop = at; break }
-      cells.push(node)
-      if (CELL.close >= 0) { stop = -2; closePos = CELL.close; break }
-      pos = CELL.comma
+      if (node !== null) {
+        cells.push(node)
+        if (CELL.close >= 0) {
+          closePos = CELL.close
+          sink.push({ type: 'expr_list', value: cells, prefix: null })
+          break
+        }
+        pos = CELL.comma
+        continue
+      }
+      const st = hybridCell(p, cells, at)
+      if (st === NO_MATCH) return NO_MATCH
+      if (st === 0) {
+        // Row committed: the close paren sits at GEN.close. An empty row consumed its `)` as a
+        // token (GEN.tokenClose), so the next row needs the `(` anchor; a general close left the
+        // buffered `)` for the next seek.
+        closePos = GEN.close
+        p.index += GEN.tokenClose
+        sink.push({ type: 'expr_list', value: cells, prefix: null })
+        if (GEN.tokenClose === 1) anchored = false
+        break
+      }
+      pos = GEN.resume
     }
-    if (stop === -2) {
-      sink.push({ type: 'expr_list', value: cells, prefix: null })
-      continue
-    }
-    // A nonliteral cell at `stop`: resume the ordinary reader on this row. The kept `(` is the
-    // only buffered token; as lexToken's prev it decides exactly as the real prev (this row's
-    // `(` or a cell comma) would.
-    p.stream.seekTo(p.index, stop)
-    const row = finishRow(p, cells, cells.length > 0 || !isOp(p.current(), ')'))
-    if (row === NO_MATCH) return NO_MATCH
-    sink.push(row)
-    return first
   }
   // Delimiter stop: re-read the last committed row's `)` so the caller continues from the same
-  // stream state a single-row close leaves.
+  // stream state a single-row close leaves. A buffered unconsumed `)` from a general close is
+  // dropped by the seek and re-lexed at the identical position.
   p.stream.seekTo(p.index, closePos)
   if (!isOp(p.current(), ')')) return p.fail('row', p.current())
   p.index += 1
@@ -529,17 +662,36 @@ export function parseRow(p: ParseContext, sink?: ExprListNode[]): ExprListNode |
     const at = skipSpace(input, pos)
     const node = cursorCell(input, at)
     if (node === null) {
-      // Abandon: the cursor consumed nothing at `at`; the ordinary reader sees exactly what it
-      // saw before. !started keeps the original empty-row guard: `()` closes with no cell
-      // attempted, while `(1,)` stays a decline because the loop must see the bare `)`.
-      p.stream.seekTo(p.index, at)
-      return finishRow(p, values, started || !isOp(p.current(), ')'))
+      if (sink === undefined) {
+        // Abandon (unchanged standalone route): the cursor consumed nothing at `at`; the ordinary
+        // reader sees exactly what it saw before. !started keeps the original empty-row guard:
+        // `()` closes with no cell attempted, while `(1,)` stays a decline because the loop must
+        // see the bare `)`.
+        p.stream.seekTo(p.index, at)
+        return finishRow(p, values, started || !isOp(p.current(), ')'))
+      }
+      // Hybrid cell (Task 3 E3): empty-row guard and one general cell through the stream, then
+      // resume the cursor at the delimiter the parser itself found. A decline declines exactly
+      // where today's finishRow would, and the statement-level fallback discards committed rows.
+      const st = hybridCell(p, values, at)
+      if (st === NO_MATCH) return NO_MATCH
+      if (st === 0) {
+        p.index += GEN.tokenClose
+        const row: ExprListNode = { type: 'expr_list', value: values, prefix: null }
+        return literalTupleRun(p, input, sink, GEN.close, row, GEN.tokenClose === 1)
+      }
+      started = true
+      pos = GEN.resume
+      continue
     }
     values.push(node)
     started = true
     if (CELL.close >= 0) {
       // The row shape is proven: cursor cells only, closed by the cursor's `)`.
-      if (sink !== undefined) return literalTupleRun(p, input, sink, CELL.close, values)
+      if (sink !== undefined) {
+        const first: ExprListNode = { type: 'expr_list', value: values, prefix: null }
+        return literalTupleRun(p, input, sink, CELL.close, first, false)
+      }
       p.stream.seekTo(p.index, CELL.close)
       return finishRow(p, values, false)
     }
@@ -556,8 +708,9 @@ export interface RowAlias {
 
 // A value in an assignment or ODKU list. VALUES(col) is allowed here only, so the flag is set for
 // this one expression and restored after it. A qualified column reference declines, except one
-// qualified by the row alias: Peggy keeps that qualifier as written. Only the entries this value
-// adds are checked.
+// qualified by the row alias and (for the VALUES/SET forms) by the target table name: MySQL 8.4
+// takes `tbl.col` and `alias.col` as the existing-row and new-row references, and Peggy keeps the
+// qualifier as written. Only the entries this value adds are checked.
 // Table names that a column qualifier may use in the SELECT of INSERT ... SELECT: unaliased,
 // unqualified base tables only. Peggy keeps the qualifier as written, so these match directly.
 function selectQualifiers(from: FromItem[] | null): string[] {
@@ -583,17 +736,28 @@ function parseAssignedValue(p: ParseContext, rowAlias: string | null, selectQual
   return value
 }
 
-// `col = expr`. A qualified column declines, as in update.ts, unless it is the row alias.
+// `col = expr`, or `tbl.col = expr`. The grammar's set_item_qualifier takes any ident as the
+// qualifier and keeps it as written (no target-table check, `set` adds no column entry), so a
+// one-part `tbl.col` target is modeled (WP-C3b B5: `ON DUPLICATE KEY UPDATE uu.id = DEFAULT`).
+// A two-part `db.tbl.col` target keeps declining, as does a non-ident after the dot.
 function parseAssignment(p: ParseContext, rowAlias: string | null, selectQualifiers: readonly string[]): InsertSetItem | NoMatch {
-  const column = identAt(p, p.current())
+  let column = identAt(p, p.current())
   if (column === NO_MATCH) return NO_MATCH
   p.index += 1
-  if (isOp(p.current(), '.')) return p.fail('set-qualifier', p.current())
+  let table: string | null = null
+  if (isOp(p.current(), '.')) {
+    if (isOp(p.peekAt(2), '.')) return p.fail('set-qualifier', p.peekAt(2))
+    const name = identAt(p, p.peekAt(1))
+    if (name === NO_MATCH) return NO_MATCH
+    p.index += 2
+    table = column
+    column = name
+  }
   if (!isOp(p.current(), '=')) return p.fail('set-form', p.current())
   p.index += 1
   const value = parseAssignedValue(p, rowAlias, selectQualifiers)
   if (value === NO_MATCH) return NO_MATCH
-  return { column, value, table: null }
+  return { column, value, table }
 }
 
 // `assignment [, assignment]*`. Stops before a token that is not a comma.
@@ -692,7 +856,7 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
   if (isWord(p.current(), 'SET')) {
     if (columns !== null) return p.fail('insert-form', p.current())
     p.index += 1
-    const set = parseAssignmentList(p, null, [])
+    const set = parseAssignmentList(p, null, [table])
     if (set === NO_MATCH) return NO_MATCH
     // `AS alias` sits between the SET list and ON DUPLICATE, inside the ODKU node, as in the
     // VALUES path. Peggy throws on REPLACE with an alias and on an alias without the ODKU tail.
@@ -709,7 +873,7 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
     if (!hasTail && !p.atEnd()) return p.fail('trailing-token', p.current())
     let onDuplicate: OnDuplicateUpdate | null = null
     if (hasTail) {
-      const tail = parseOnDuplicate(p, isReplace, rowAlias, [])
+      const tail = parseOnDuplicate(p, isReplace, rowAlias, [table])
       if (tail === NO_MATCH) return NO_MATCH
       onDuplicate = tail
       if (!p.atEnd()) return p.fail('trailing-token', p.current())
@@ -726,11 +890,15 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
       ast,
     }
   }
-  if (isWord(p.current(), 'SELECT')) {
+  if (isWord(p.current(), 'SELECT') || isWord(p.current(), 'WITH')) {
     // The select may end before a top-level ON DUPLICATE KEY UPDATE. Peggy throws on REPLACE with
-    // that tail, so REPLACE declines there. Any other tail after the select declines.
+    // that tail, so REPLACE declines there. Any other tail after the select declines. A WITH source
+    // (`insert_value_clause` → set_op_stmt, which takes the WITH prefix; WP-C3b B6) is read through
+    // the same route with the CTE seed.
     const aliases: string[] = []
-    const body = parseSelectBeforeOnDuplicate(p.stream, p.index, aliases)
+    const body = isWord(p.current(), 'WITH')
+      ? parseCteSourceBeforeOnDuplicate(p.stream, p.index, aliases)
+      : parseSelectBeforeOnDuplicate(p.stream, p.index, aliases)
     if ('decline' in body) {
       if (!p.decline) p.decline = body.decline
       return NO_MATCH
@@ -768,12 +936,42 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
       ast,
     }
   }
+  // The parenthesized-operand source (WP-C3b B12): `INSERT INTO t (id) (SELECT ...) UNION ALL
+  // (SELECT ...)`. The set-op chain engine models set_op_stmt's parenthesized operands; it ends
+  // at the input end, so a source with a trailing ON DUPLICATE tail keeps declining here.
+  if (isOp(p.current(), '(')) {
+    const chain = parseSetOpChainAt(p.stream, p.index)
+    if ('decline' in chain) {
+      if (!p.decline) p.decline = chain.decline ?? { reason: 'insert-form', pos: null, token: null }
+      return NO_MATCH
+    }
+    if (OBJECT_PROTOTYPE_NAMES.has(table)) return p.fail('prototype-name', null)
+    const aliases = chain.parsers.flatMap((parser: { tableAliases: string[] }) => parser.tableAliases)
+    if (aliases.includes(table)) return p.fail('insert-select-alias-target', null)
+    p.index = chain.end
+    for (const entry of chain.columnList) p.addColumnEntry(entry)
+    if (columns === null || columns.length === 0) {
+      p.addColumnEntry(`insert${QSEP}${escData(table)}${QSEP}(.*)`)
+    } else {
+      for (const column of columns) p.addColumnEntry(`insert${QSEP}${escData(table)}${QSEP}${escData(column)}`)
+    }
+    if (!p.atEnd()) return p.fail('trailing-token', p.current())
+    const ast: InsertSelectAst | ReplaceSelectAst = isReplace
+      ? { type: 'replace', ...(hints ? { optimizer_hints: hints } : {}), table: [{ db: name.db, table, as: null }], columns, partition, prefix, on_duplicate_update: null, values: chain.ast }
+      : { type: 'insert', ...(hints ? { optimizer_hints: hints } : {}), table: [{ db: name.db, table, as: null }], columns, values: chain.ast, partition, prefix, on_duplicate_update: null }
+    return {
+      tableList: [...chain.tableList, `insert::${name.db}::${table}`],
+      columnList: p.columnList,
+      ast,
+    }
+  }
   // VALUE (singular) is a VALUES synonym (grammar `insert_value_clause`), same node.
   if (!isWord(p.current(), 'VALUES') && !isWord(p.current(), 'VALUE')) return p.fail('insert-form', p.current())
   p.index += 1
+  // The literal tuple run commits its rows to a per-frame scratch list (see literalTupleRun for
+  // why not straight into `rows`); the frame's first row is the returned node. Copying after each
+  // frame keeps the final array's growth out of the run.
   const rows: ExprListNode[] = []
-  // Scratch for the literal tuple run (see literalTupleRun): rows after the first, consumed
-  // directly across `), (`. Cleared and drained once per parseRow call.
   const runRows: ExprListNode[] = []
   for (;;) {
     // Each row's `(` may carry a ROW keyword (grammar `insert_value_item` → `value_item`).
@@ -781,7 +979,8 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
     // through the ordinary stream, which keeps the direct cursor's `(` anchor and the
     // compactKeepLast token retention exactly as before (the word is one more dropped token).
     // A ROW-prefixed row also ends any previous run, so the prefix applies to the frame's first
-    // row only; run rows after it are plain `(` tuples with `prefix: null`.
+    // row only; run rows after it are plain `(` tuples with `prefix: null`. The prefix is stamped
+    // on the returned first row before it is committed, as are the scratch run rows right after.
     const rowPrefix = isWord(p.current(), 'ROW') ? 'row' as const : null
     if (rowPrefix !== null) p.index += 1
     runRows.length = 0
@@ -819,7 +1018,7 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
   if (p.outerQualifiedEntries > 0) return p.fail('value-column-ref', p.current())
   let onDuplicate: OnDuplicateUpdate | null = null
   if (hasTail) {
-    const tail = parseOnDuplicate(p, isReplace, rowAlias, [])
+    const tail = parseOnDuplicate(p, isReplace, rowAlias, [table])
     if (tail === NO_MATCH) return NO_MATCH
     onDuplicate = tail
     if (!p.atEnd()) return p.fail('trailing-token', p.current())

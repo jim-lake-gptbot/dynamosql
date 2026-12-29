@@ -8,7 +8,7 @@ import { runChild } from './guarded-child.ts';
 const FAST_BUILD = process.env.NODE_SQL_PARSER_BUILD
   ? new URL(process.env.NODE_SQL_PARSER_BUILD, import.meta.url).pathname
   : new URL('../../../build/mysql.js', import.meta.url).pathname;
-const PEGGY_BUILD = new URL('../../../bench-results/peggy-build/mysql.js', import.meta.url).pathname;
+import { BUNDLE_PATH as PEGGY_BUILD } from './peggy-oracle.mjs';
 
 // PARTITION (names) after a table name, with and without an alias, index hints and a join. Each form
 // is accepted by MySQL 8.4 and stays on the fast path.

@@ -35,3 +35,5 @@ DROP INDEX idx_name ON users ALGORITHM = INPLACE LOCK = NONE;
 DROP INDEX idx_name ON users LOCK = SHARED ALGORITHM = COPY;
 DROP TRIGGER IF EXISTS mydb.my_trigger;
 DROP TEMPORARY TABLE IF EXISTS t1, t2;
+DROP INDEX `ix_w` ON `dr2`;
+DROP INDEX idx_qualified_demo ON zz_parser_chk.users;

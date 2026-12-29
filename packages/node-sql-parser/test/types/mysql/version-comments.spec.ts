@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // MySQL version comments (`/*!NNNNN ... */`). The parser expands them before parsing. A comment
 // with no version, or a version <= 80411 (the 8.4.11 server), runs its contents. A larger version

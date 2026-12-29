@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // Inline column REFERENCES clauses in CREATE TABLE and ALTER TABLE ADD COLUMN. The Peggy build is
 // the reference for deep equality. The hand-written expectations come from the MySQL 8.4 syntax.

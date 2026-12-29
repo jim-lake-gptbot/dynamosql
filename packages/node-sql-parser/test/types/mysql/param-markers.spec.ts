@@ -8,7 +8,7 @@ import { isSelect, isBinary, isInsert_Replace, isUpdate, isDelete } from './type
 // Peggy-only bundle, used as the reference for every deep-equality check. The loader's build may
 // be the fast release, so this is loaded directly.
 const require = createRequire(import.meta.url);
-const { Parser: PeggyParser } = require('../../../bench-results/peggy-build/mysql.js');
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 const opts = { database: 'MySQL' };
 const parser = new Parser();

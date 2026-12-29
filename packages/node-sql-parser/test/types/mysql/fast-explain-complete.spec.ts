@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { Parser } from './parser-loader.mjs'
-import { Parser as PeggyParser } from '../../../bench-results/peggy-build/mysql.mjs'
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 // EXPLAIN of a set operation chain or of a write statement (UPDATE, DELETE, INSERT, REPLACE),
 // plain and with FORMAT=. The Peggy build is the reference: fast output must deep-equal it.

@@ -213,3 +213,8 @@ SET autocommit = off, sql_safe_updates = on;
 SET autocommit := on;
 SET CHARACTER SET utf8mb4;
 SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE;
+SET @var := 5;
+SET @s := CONCAT('a', 'b');
+SET @a = 1, @b := 2;
+SET @@autocommit := 1;
+SET autocommit := OFF, sql_safe_updates := 1;

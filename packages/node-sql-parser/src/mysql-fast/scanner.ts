@@ -567,14 +567,8 @@ function scanQuotedLiteral(input: string, pos: number): LexResult {
   if (hex && digits.length % 2 === 1) return lexFail('literal', pos, input.slice(pos, end + 1))
   const after = input.charCodeAt(end + 1)
   if (isIdentPart(after) || after === 39 || after === 46) return lexFail('literal', pos, input.slice(pos, end + 2))
-  return {
-    kind: 'lit',
-    type: hex ? 'hex_string' : 'bit_string',
-    value: digits,
-    text: input.slice(pos, end + 1),
-    pos,
-    end: end + 1,
-  }
+  return tok('lit', pos, end + 1, input.slice(pos, end + 1), undefined, digits, undefined,
+    undefined, undefined, undefined, undefined, hex ? 'hex_string' : 'bit_string', undefined)
 }
 
 // 0x.. or 0b.. with the digits directly after the prefix. The caller has checked the prefix.
@@ -588,14 +582,8 @@ function scanPrefixedLiteral(input: string, pos: number): LexResult {
   if (end < len && (isIdentPart(input.charCodeAt(end)) || input.charCodeAt(end) === 46)) {
     return lexFail('literal', pos, input.slice(pos, end + 1))
   }
-  return {
-    kind: 'lit',
-    type: hex ? 'full_hex_string' : 'bit_string',
-    value: input.slice(digitsStart, end),
-    text: input.slice(pos, end),
-    pos,
-    end,
-  }
+  return tok('lit', pos, end, input.slice(pos, end), undefined, input.slice(digitsStart, end), undefined,
+    undefined, undefined, undefined, undefined, hex ? 'full_hex_string' : 'bit_string', undefined)
 }
 
 // Returns the token that starts at or after `from`, LEX_END at the end of the input,
@@ -605,6 +593,20 @@ function scanPrefixedLiteral(input: string, pos: number): LexResult {
 // grammar expects that word: `modify` is the ALTER action keyword after the table name, and `name`
 // is a SET variable name after a scope word. Other positions keep the split.
 export type SplitSlot = 'none' | 'modify' | 'name'
+
+// Every token is built here so all kinds share ONE V8 hidden class: a fixed key order in a
+// single literal. Readers (isWord, isOp, the expression parsers, the error paths) otherwise see
+// nine different maps at the same property load and fall back to megamorphic lookups. Unused
+// fields are undefined; nothing outside this scanner enumerates token keys or spreads a token
+// into an AST node, so the extra slots are invisible to the outputs.
+function tok(
+  kind: string, pos: number, end: number, text: string,
+  upper: string | undefined, value: string | undefined, parts: NumericParts | undefined,
+  prefix: '@' | '@@' | undefined, name: string | undefined, members: string[] | undefined,
+  quote: string | undefined, type: string | undefined, varForm: string | undefined,
+): Token {
+  return { kind, pos, end, text, upper, value, parts, prefix, name, members, quote, type, varForm } as unknown as Token
+}
 
 export function lexToken(input: string, from: number, prev: Token | undefined, slot: SplitSlot = 'none'): LexResult {
   const len = input.length
@@ -631,7 +633,8 @@ export function lexToken(input: string, from: number, prev: Token | undefined, s
   if (code === 39) {
     const str = scanString(input, pos)
     if (str === null) return lexFail('string', pos, input[pos])
-    return { kind: 'string', value: str.value, text: input.slice(pos, str.end), pos, end: str.end }
+    return tok('string', pos, str.end, input.slice(pos, str.end), undefined, str.value, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined)
   }
   if (isDigit(code) || (code === 46 && isDigit(next))) {
     const scanned = scanNumber(input, pos)
@@ -640,22 +643,26 @@ export function lexToken(input: string, from: number, prev: Token | undefined, s
     // is skipped. Dot or exponent forms keep their own text slice. Same string content either way.
     const parts = scanned.parts
     const plainInt = !parts.dot && parts.exp === null && parts.intDigits.length === scanned.end - pos
-    return { kind: 'number', parts, text: plainInt ? parts.intDigits : input.slice(pos, scanned.end), pos, end: scanned.end }
+    return tok('number', pos, scanned.end, plainInt ? parts.intDigits : input.slice(pos, scanned.end),
+      undefined, undefined, parts, undefined, undefined, undefined, undefined, undefined, undefined)
   }
   if (code === 96) {
     const quoted = scanQuotedIdent(input, pos)
     if (quoted === null || quoted.value.length === 0) return lexFail('quoted-ident', pos, input[pos])
-    return { kind: 'qident', value: quoted.value, text: input.slice(pos, quoted.end), pos, end: quoted.end }
+    return tok('qident', pos, quoted.end, input.slice(pos, quoted.end), undefined, quoted.value, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined)
   }
   if (code === 34) {
     const dq = scanDoubleQuote(input, pos)
     if (dq === null) return lexFail('double-quote', pos, input[pos])
-    return { kind: 'dq', value: dq.value, text: input.slice(pos, dq.end), pos, end: dq.end }
+    return tok('dq', pos, dq.end, input.slice(pos, dq.end), undefined, dq.value, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined)
   }
   if (code === 64) {
     const variable = scanVariable(input, pos)
     if (variable === null) return lexFail('variable', pos, input[pos])
-    return { kind: 'var', prefix: variable.prefix, name: variable.name, members: variable.members, varForm: variable.varForm, quote: variable.quote, text: input.slice(pos, variable.end), pos, end: variable.end }
+    return tok('var', pos, variable.end, input.slice(pos, variable.end), undefined, undefined, undefined,
+      variable.prefix, variable.name, variable.members, variable.quote, undefined, variable.varForm)
   }
   if (code === 36) {
     // dollar_ident_name: `$`, then a run of [A-Za-z0-9_$\u0080-\uffff] minus a second `$`, and not
@@ -668,7 +675,8 @@ export function lexToken(input: string, from: number, prev: Token | undefined, s
       end += 1
     }
     const text = input.slice(pos, end)
-    return { kind: 'word', text, upper: text.toUpperCase(), pos, end }
+    return tok('word', pos, end, text, text.toUpperCase(), undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined)
   }
   if (isIdentStart(code)) {
     let end = pos + 1
@@ -707,10 +715,13 @@ export function lexToken(input: string, from: number, prev: Token | undefined, s
       return lexFail('unicode-string', pos, text)
     }
     if (digitOrDollar && isDigitSplitWord(upper)) return lexFail('digit-split-word', pos, text)
-    return { kind: 'word', text, upper, pos, end }
+    return tok('word', pos, end, text, upper, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined)
   }
-  if (code === 63) return { kind: 'param', text: '?', pos, end: pos + 1 }
+  if (code === 63) return tok('param', pos, pos + 1, '?', undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, undefined, undefined)
   const operator = operatorAt(input, pos, code)
   if (operator === null) return lexFail('character', pos, input[pos])
-  return { kind: 'op', text: operator, pos, end: pos + operator.length }
+  return tok('op', pos, pos + operator.length, operator, undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, undefined, undefined)
 }

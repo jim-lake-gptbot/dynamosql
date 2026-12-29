@@ -5,7 +5,7 @@ import { Parser } from './parser-loader.mjs';
 
 // Peggy-only bundle, used as the reference for deep-equality checks.
 const require = createRequire(import.meta.url);
-const { Parser: PeggyParser } = require('../../../bench-results/peggy-build/mysql.js');
+import { Parser as PeggyParser } from './peggy-oracle.mjs';
 
 const opts = { database: 'MySQL' };
 const parser = new Parser();
