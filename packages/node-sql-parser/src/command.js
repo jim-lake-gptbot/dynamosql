@@ -124,7 +124,9 @@ function setVarToSQL(stmt) {
   if (keyword === 'names') {
     return [action, 'NAMES', identifierToSql(charset), collate && 'COLLATE', collate && identifierToSql(collate)].filter(hasVal).join(' ')
   }
-  if (keyword === 'charset') return [action, 'CHARACTER SET', identifierToSql(charset)].join(' ')
+  // The grammar takes the charset as a bare ident_name (never a quoted ident), so it must print
+  // bare too: backticking it here produced SQL that does not reparse. See load.js for the precedent.
+  if (keyword === 'charset') return [action, 'CHARACTER SET', charset].filter(hasVal).join(' ')
   if (keyword === 'transaction') {
     return [action, scope && toUpper(scope), 'TRANSACTION', modes.map(literalToSQL).join(', ')].filter(hasVal).join(' ')
   }

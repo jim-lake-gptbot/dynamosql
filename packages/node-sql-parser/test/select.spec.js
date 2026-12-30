@@ -1524,9 +1524,24 @@ describe('select', () => {
     })
   })
 
-  it.skip('should throw error when no space before keyword', () => {
-    expect(() => getParsedSql('SELECT * FROM a where id = 1and name="test"')).to.throw('Expected "!=", "#", "%", "*", "+", "-", "--", ".", "/", "/*", ";", "<", "<=", "<>", "=", ">", ">=", "FOR", "GROUP", "HAVING", "LIMIT", "ORDER", "UNION", [ \\t\\n\\r], [0-9], [eE], or end of input but "a" found.')
-    expect(() => getParsedSql('SELECT * FROM a where class = "ac"or name="test"')).to.throw('Expected "!=", "#", "%", "*", "+", "-", "--", "/", "/*", ";", "<", "<=", "<>", "=", ">", ">=", "FOR", "GROUP", "HAVING", "LIMIT", "ORDER", "UNION", [ \\t\\n\\r], or end of input but "o" found.')
+  it('should throw error when no space before keyword', () => {
+    // MySQL 8.4 lexes `1and` after a digit as ONE identifier token (ERROR 1054 on `SELECT 1and`),
+    // so `id = 1and` is a complete comparison and the dangling `name="test"` is rejected:
+    // ERROR 1064 near 'name="test"'. The parser fails at the same position. The alternative
+    // list in the message is grammar-version chatter, so match only the stable tail.
+    let err = null
+    try { getParsedSql('SELECT * FROM a where id = 1and name="test"') } catch (e) { err = e }
+    expect(err, 'statement with `1and` should be rejected').to.be.an('error')
+    expect(err.name).to.equal('SyntaxError')
+    expect(err.message).to.match(/Expected .+but "n" found\./)
+
+    // MySQL 8.4 accepts `class = "ac"or name="test"` under the default sql_mode (no
+    // ANSI_QUOTES): "ac" is a string literal, so WHERE binds as (class = "ac") OR (name = "test").
+    const ast = parser.astify('SELECT * FROM a where class = "ac"or name="test"')
+    expect(ast.where.operator).to.equal('OR')
+    expect(ast.where.left.operator).to.equal('=')
+    expect(ast.where.right.operator).to.equal('=')
+    expect(parser.sqlify(ast)).to.equal('SELECT * FROM `a` WHERE `class` = "ac" OR `name` = "test"')
   })
 
   describe('FlinkSQL', () => {

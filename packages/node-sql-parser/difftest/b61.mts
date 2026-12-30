@@ -98,6 +98,42 @@ inputs.push(
   'SELECT CONVERT(a, DATE(10)) FROM t',
 )
 
+// COLLATE suffix regression cases for the probeConvertProcEntries fix: `CONVERT(<fn>(x COLLATE
+// <name>) <tail> USING cs)` must not register the function name as a phantom column entry, because
+// column_ref consumes the `COLLATE <name>` suffix after the column name. The matrix covers nine
+// built-ins with both tails; the rest adds a qualified name, a backticked column, nested calls,
+// multiple arguments, a nonreserved function name, string arguments and malformed suffixes. Every
+// one runs through check() below, so parse and astify (including the full column list and error
+// shape) must equal the baseline. COLLATE_FAST additionally requires a fast-path hit and stable
+// results on a reused Parser instance, so a silent fallback to Peggy cannot hide a regression.
+const COLLATE_FNS = ['COUNT', 'SUM', 'COALESCE', 'ABS', 'CONCAT', 'MAX', 'LOWER', 'ROUND', 'LENGTH']
+const COLLATE_FAST = [
+  ...COLLATE_FNS.flatMap((fn) => [
+    `SELECT CONVERT(${fn}(x COLLATE utf8mb4_bin) USING utf8mb4) FROM t`,
+    `SELECT CONVERT(${fn}(x COLLATE utf8mb4_bin) + z USING utf8mb4) FROM t`,
+  ]),
+  'SELECT CONVERT(t.x COLLATE utf8mb4_bin USING utf8mb4) FROM t',
+  'SELECT CONVERT(COUNT(t.x COLLATE utf8mb4_bin) USING utf8mb4) FROM t',
+  'SELECT CONVERT(`x` COLLATE utf8mb4_bin USING utf8mb4) FROM t',
+  'SELECT CONVERT(ABS(`x` COLLATE utf8mb4_bin) USING utf8mb4) FROM t',
+  'SELECT CONVERT(ABS(SUM(x COLLATE utf8mb4_bin)) USING utf8mb4) FROM t',
+  "SELECT CONVERT(CONCAT(x COLLATE utf8mb4_bin, 'a') USING utf8mb4) FROM t",
+  "SELECT CONVERT(CONCAT('a', x COLLATE utf8mb4_bin) USING utf8mb4) FROM t",
+  'SELECT CONVERT(ROUND(x COLLATE utf8mb4_bin, 2) USING utf8mb4) FROM t',
+  "SELECT CONVERT(GREATEST(x COLLATE utf8mb4_bin, 'a') USING utf8mb4) FROM t",
+  'SELECT CONVERT(FOO(x COLLATE utf8mb4_bin) USING utf8mb4) FROM t',
+  'SELECT CONVERT(COUNT(x COLLATE utf8mb4) USING utf8mb4) FROM t',
+]
+// Malformed COLLATE suffixes. MySQL rejects every one of them (syntax error or unknown collation).
+// The candidate must behave exactly like the baseline, whichever way that goes.
+const COLLATE_MALFORMED = [
+  'SELECT CONVERT(x COLLATE) USING utf8mb4 FROM t',
+  'SELECT CONVERT(COUNT(x COLLATE) USING utf8mb4) FROM t',
+  'SELECT CONVERT(COUNT(x COLLATE BINARY) USING utf8mb4) FROM t',
+  'SELECT CONVERT(COUNT(x COLLATE 5) USING utf8mb4) FROM t',
+]
+for (const sql of [...COLLATE_FAST, ...COLLATE_MALFORMED]) inputs.push(sql)
+
 // Controls: these must reach the fast path. Declining them would be a regression.
 const CONTROLS = [
   'SELECT CONVERT(a, CHAR) FROM t',
@@ -106,6 +142,8 @@ const CONTROLS = [
   'SELECT CONVERT(NULL, SIGNED) FROM t',
   'SELECT CONVERT(1, DECIMAL(10,2)) FROM t',
   'SELECT CONVERT(a USING utf8mb4) FROM t',
+  'SELECT CONVERT(COUNT(x COLLATE utf8mb4_bin) USING utf8mb4) FROM t',
+  'SELECT CONVERT(ABS(SUM(x COLLATE utf8mb4_bin)) USING utf8mb4) FROM t',
 ]
 
 type Problem = { sql: string, kind: string, detail: string }
@@ -164,6 +202,26 @@ for (const sql of CONTROLS) {
   }
 }
 
+// Native-path and reuse checks for the COLLATE cases. Each COLLATE_FAST statement must be handled
+// by the fast path (a decline would let Peggy answer it and hide a metadata regression), and
+// parsing the same statement twice on the shared candidate instance must give identical results,
+// so speculative probe state cannot leak between calls.
+let collateMisses = 0
+for (const sql of COLLATE_FAST) {
+  const fast = run(() => tryFast(sql, FAST_OPTS))
+  if (!fast.ok || fast.value === UNSUPPORTED) {
+    collateMisses += 1
+    problems.push({ sql, kind: 'collate-fast-miss', detail: 'not handled by the fast path' })
+    continue
+  }
+  const first = run(() => candParser.parse(sql, PARSE_OPTS))
+  const second = run(() => candParser.parse(sql, PARSE_OPTS))
+  if (encode(first) !== encode(second)) {
+    collateMisses += 1
+    problems.push({ sql, kind: 'collate-reuse', detail: 'result differs between two parses on one instance' })
+  }
+}
+
 if (problems.length > 0) {
   const seen = new Set<string>()
   let n = saved.length
@@ -177,6 +235,6 @@ if (problems.length > 0) {
   }
 }
 
-console.log(`handled by fast path: ${handled}, declined: ${declined}, mismatches: ${problems.length}, control misses: ${controlMisses}`)
+console.log(`handled by fast path: ${handled}, declined: ${declined}, mismatches: ${problems.length}, control misses: ${controlMisses}, collate misses: ${collateMisses}`)
 if (problems.length > 0 || controlMisses > 0) process.exit(1)
 console.log('ok')

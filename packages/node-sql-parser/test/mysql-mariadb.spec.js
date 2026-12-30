@@ -1224,13 +1224,6 @@ describe('mysql', () => {
         ]
       },
       {
-        title: 'alter table add partition',
-        sql: [
-          'ALTER TABLE test_table ADD PARTITION (PARTITION p202503 VALUES LESS THAN (20250301), PARTITION p202504 VALUES LESS THAN (20250401));',
-          'ALTER TABLE `test_table` ADD PARTITION (PARTITION p202503 VALUES LESS THAN (20250301), PARTITION p202504 VALUES LESS THAN (20250401))'
-        ]
-      },
-      {
         title: 'transaction stmt',
         sql: [
           'start transaction',
@@ -1352,6 +1345,17 @@ describe('mysql', () => {
     ]
     const MYSQL_84_SQL_LIST = [
       {
+        // MySQL grammar returns every ADD PARTITION name as {type:'default'}, quoted input or not,
+        // so the name carries no quoting information: the printer writes it backticked (MySQL 8.4
+        // accepts that, and it reparses to the identical AST). MariaDB keeps its own print, so the
+        // two dialects cannot share one expectation here — see MARIADB_ONLY_SQL_LIST.
+        title: 'alter table add partition',
+        sql: [
+          'ALTER TABLE test_table ADD PARTITION (PARTITION p202503 VALUES LESS THAN (20250301), PARTITION p202504 VALUES LESS THAN (20250401));',
+          'ALTER TABLE `test_table` ADD PARTITION (PARTITION `p202503` VALUES LESS THAN (20250301), PARTITION `p202504` VALUES LESS THAN (20250401))'
+        ]
+      },
+      {
         title: 'nested parenthesized union on the left',
         sql: [
           '(SELECT 1 UNION SELECT 2) UNION SELECT 3',
@@ -1416,6 +1420,15 @@ describe('mysql', () => {
     })
     // Named :param placeholders are not MySQL syntax, but the mariadb grammar still accepts them.
     const MARIADB_ONLY_SQL_LIST = [
+      {
+        // MariaDB's own ADD PARTITION print, pinned separately from the MySQL case above: an
+        // unquoted name stays unquoted and reparses to the same AST (round-trip stable).
+        title: 'alter table add partition',
+        sql: [
+          'ALTER TABLE test_table ADD PARTITION (PARTITION p202503 VALUES LESS THAN (20250301), PARTITION p202504 VALUES LESS THAN (20250401));',
+          'ALTER TABLE `test_table` ADD PARTITION (PARTITION p202503 VALUES LESS THAN (20250301), PARTITION p202504 VALUES LESS THAN (20250401))'
+        ]
+      },
       {
         title: 'like pattern',
         sql: [

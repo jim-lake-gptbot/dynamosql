@@ -1272,6 +1272,18 @@ function probeConvertProcEntries(p: ParseContext, start: number): string[] {
           const table = nameText(parts[1])
           adds.push(`select${QSEP}${escData(db)}${QSEP}${escData(table)}${QSEP}${escData(column)}`)
         }
+        // column_ref's trailing `ce:(__ collate_expr)?`: `COLLATE <ident>` after the column name, where
+        // ident is a non-reserved word (ident_name, dollar idents included) or a quoted name. When the
+        // word COLLATE stands there but no ident follows, the optional suffix simply does not match and
+        // the column name stays the end of the reference, exactly as before. Without this the probe
+        // stops at the column name, reads COLLATE where the call wants `,` or `)`, treats the call as
+        // failed, and the fallbacks register the function name as a phantom column (COUNT and friends
+        // are not reserved to the column rule, so the name is accepted as a bare column_ref).
+        if (isWord(at(k + 1), 'COLLATE')) {
+          const collateName = at(k + 2)
+          if (collateName !== undefined && (collateName.kind === 'qident' || collateName.kind === 'dq' ||
+            collateName.kind === 'string' || (collateName.kind === 'word' && !RESERVED_WORDS.has(collateName.upper)))) k += 2
+        }
         return k + 1
       }
     }

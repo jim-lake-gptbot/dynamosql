@@ -371,6 +371,13 @@ function columnOrderListToSQL(columnOrderList) {
   if (!columnOrderList) return;
   return columnOrderList.map(columnOrderToSQL).filter(hasVal).join(", ");
 }
+function usingSuffixToSQL(expr) {
+  const { suffix } = expr;
+  if (typeof suffix !== "string") return;
+  const { database } = getParserOpt();
+  if (!database || database.toLowerCase() !== "mysql") return;
+  return toUpper(suffix);
+}
 
 var util = /*#__PURE__*/Object.freeze({
   __proto__: null,
@@ -399,7 +406,8 @@ var util = /*#__PURE__*/Object.freeze({
   setParserOpt: setParserOpt,
   toUpper: toUpper,
   topToSQL: topToSQL,
-  triggerEventToSQL: triggerEventToSQL
+  triggerEventToSQL: triggerEventToSQL,
+  usingSuffixToSQL: usingSuffixToSQL
 });
 
 function indexTypeToSQL(indexType) {
@@ -501,6 +509,8 @@ function binaryToSQL(expr) {
   const str = [leftPart, operator, rstr, toUpper(escape.type), exprToSQL(escape.value)].filter(hasVal).join(operator === "." ? "" : " ");
   let result = expr.parentheses ? `(${str})` : str;
   if (collateStr) result = `${result} ${collateStr}`;
+  const usingStr = usingSuffixToSQL(expr);
+  if (usingStr) result = `${result} ${usingStr}`;
   return result;
 }
 
@@ -1456,7 +1466,9 @@ function tableToSQL(tableInfo) {
         const { parentheses, values, prefix } = expr;
         const valueSQL = [parentheses && "(", "", parentheses && ")"];
         let valuesExpr = valuesToSQL(values);
-        if (prefix) valuesExpr = valuesExpr.split("(").slice(1).map((val) => `${toUpper(prefix)}(${val}`).join("");
+        const rows = Array.isArray(values) ? values : values && values.values;
+        const rowPrefixed = Array.isArray(rows) && rows.some((row) => row && row.prefix);
+        if (prefix && !rowPrefixed) valuesExpr = valuesExpr.split("(").slice(1).map((val) => `${toUpper(prefix)}(${val}`).join("");
         valueSQL[1] = `VALUES ${valuesExpr}`;
         tableName = valueSQL.filter(hasVal).join("");
         break;
@@ -1678,7 +1690,7 @@ function setVarToSQL(stmt) {
   if (keyword === "names") {
     return [action, "NAMES", identifierToSql(charset), collate && "COLLATE", collate && identifierToSql(collate)].filter(hasVal).join(" ");
   }
-  if (keyword === "charset") return [action, "CHARACTER SET", identifierToSql(charset)].join(" ");
+  if (keyword === "charset") return [action, "CHARACTER SET", charset].filter(hasVal).join(" ");
   if (keyword === "transaction") {
     return [action, scope && toUpper(scope), "TRANSACTION", modes.map(literalToSQL).join(", ")].filter(hasVal).join(" ");
   }
@@ -2374,14 +2386,14 @@ function createToSQL(stmt) {
   return sql;
 }
 
+function listValueToSQL(entry) {
+  if (entry.type === "expr_list") return `(${entry.value.map(listValueToSQL).join(", ")})`;
+  return literalToSQL(entry);
+}
 function partitionBoundToSQL(expr) {
   if (expr.type === "origin") return expr.value;
-  if (expr.type === "expr_list") return expr.value.map(literalToSQL).join(", ");
+  if (expr.type === "expr_list") return expr.value.map(listValueToSQL).join(", ");
   return literalToSQL(expr);
-}
-function listValueToSQL(entry) {
-  if (entry.type === "expr_list") return `(${entry.value.map(literalToSQL).join(", ")})`;
-  return literalToSQL(entry);
 }
 function partitionDefinitionToSQL({ name, value }) {
   const expr = value.expr.type === "origin" ? value.expr.value : `(${partitionBoundToSQL(value.expr)})`;
@@ -2428,9 +2440,11 @@ function partitionItemsToSQL(items) {
 function alterExprPartition(action, expr) {
   switch (action) {
     case "add":
+      const { database } = getParserOpt();
       const sql = expr.map(({ name, value }) => {
-        const bound = value.parentheses ? `(${literalToSQL(value.expr)})` : literalToSQL(value.expr);
-        return ["PARTITION", literalToSQL(name), "VALUES", toUpper(value.type), bound].join(" ");
+        const nameSQL = name.type === "default" && String(database).toLowerCase() === "mysql" ? identifierToSql(name.value) : literalToSQL(name);
+        const bound = value.parentheses ? `(${partitionBoundToSQL(value.expr)})` : partitionBoundToSQL(value.expr);
+        return ["PARTITION", nameSQL, "VALUES", toUpper(value.type), bound].join(" ");
       }).join(", ");
       return `(${sql})`;
     case "drop":
@@ -2692,7 +2706,10 @@ function caseToSQL(expr) {
     res.push(exprToSQL(conditions[i].result));
   }
   res.push("END");
-  return parentheses ? `(${res.join(" ")})` : res.join(" ");
+  let result = parentheses ? `(${res.join(" ")})` : res.join(" ");
+  const usingStr = usingSuffixToSQL(expr);
+  if (usingStr) result = `${result} ${usingStr}`;
+  return result;
 }
 
 function jsonExprToSQL(expr) {
@@ -2803,7 +2820,10 @@ function unaryToSQL(unarExpr) {
   const operand = exprToSQL(expr);
   const space = (operator === "-" || operator === "+" || operator === "~" || operator === "!") && !(operator === "-" && operand.startsWith("-")) ? "" : " ";
   const str = `${operator}${space}${operand}`;
-  return parentheses ? `(${str})` : str;
+  let result = parentheses ? `(${str})` : str;
+  const usingStr = usingSuffixToSQL(unarExpr);
+  if (usingStr) result = `${result} ${usingStr}`;
+  return result;
 }
 function getExprListSQL(exprList) {
   if (!exprList) return [];
@@ -53050,6 +53070,8 @@ function peg$parse(input, options) {
   }
 
 
+  // Shared version-comment expander, inlined from src/version-comments.js by scripts/grammar.js.
+  // Shared MySQL version-comment expander for the Peggy grammar and the native fast parser.
   // MySQL executable comments `/*!NNNNN ... */` are expanded before parsing. The parser models
   // MySQL 8.4.11, so a comment with no version, or a version <= 80411, runs its contents, and a
   // larger version is skipped as an ordinary comment. The expanded text is the same length as the
@@ -53059,102 +53081,140 @@ function peg$parse(input, options) {
   // expansion and is left as-is, so the usual syntax error still applies.
   // Start offsets of the blanked version-comment delimiters and skipped comments. Each one is a token
   // to MySQL, so it closes an optimizer hint window even though the parser now sees spaces there.
-  const versionCommentMarks = [];
-  input = expandVersionComments(input);
+  // scripts/grammar.js inlines this file into pegjs/mysql.pegjs, so it must stay self-contained:
+  // no imports, and only the two function exports. The mark list is per-call: every
+  // expandVersionComments invocation resets it, and versionMarkBetween reads the latest expansion.
 
-  // True when a blanked version-comment delimiter starts in [from, to): the hint window was closed there.
-  function versionMarkBetween(from, to) {
-    for (const mark of versionCommentMarks) if (mark >= from && mark < to) return true
+  // Sentinel for "no closer / nothing starts here".
+  const NOT_FOUND = -1;
+  // Length of the `/*!` introducer, of the `*/` closer, and of a five- or six-digit version.
+  const MARK_LENGTH = 3;
+  const CLOSER_LENGTH = 2;
+  const VERSION_MIN_DIGITS = 5;
+  const VERSION_MAX_DIGITS = 6;
+  // The modelled server version (8.4.11). Comments gated to a later version are skipped.
+  const MODELLED_VERSION = 80411;
+  // Whitespace between the version digits and the body (the grammar's isSpace set, wider than __).
+  const SPACE_CODES = new Set([' ', '\t', '\n', '\r', '\f', '\v']);
+
+  let versionCommentMarks = [];
+
+  // True when a blanked version-comment delimiter starts in [fromPos, toPos): the hint window was
+  // closed there.
+  function versionMarkBetween(fromPos, toPos) {
+    for (const mark of versionCommentMarks) if (mark >= fromPos && mark < toPos) return true
     return false
   }
 
-  function expandVersionComments(sql) {
-    if (sql.indexOf('/*!') < 0) return sql;
-    const n = sql.length;
-    const isDigit = (c) => c >= '0' && c <= '9';
-    const isSpace = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\v';
-    // Returns the index just past a quoted string, backtick identifier, line comment or ordinary
-    // block comment that starts at i, or -1 when none starts there.
-    const skipLiteralOrComment = (i) => {
-      const c = sql[i];
-      if (c === "'" || c === '"' || c === '`') {
-        let j = i + 1;
-        while (j < n) {
-          const d = sql[j];
-          if (d === '\\' && c !== '`') {
-            j += 2;
-          } else if (d === c) {
-            if (sql[j + 1] === c) j += 2;
-            else return j + 1;
-          } else {
-            j++;
-          }
+  function isDigitChar(chr) {
+    return chr >= '0' && chr <= '9'
+  }
+
+  function isSpaceChar(chr) {
+    return SPACE_CODES.has(chr)
+  }
+
+  // Returns the index just past a quoted string, backtick identifier, line comment or ordinary
+  // block comment that starts at startAt, or NOT_FOUND when none starts there.
+  function skipLiteralOrComment(sql, total, startAt) {
+    const head = sql[startAt];
+    if (head === '\'' || head === '"' || head === '`') {
+      let scan = startAt + 1;
+      while (scan < total) {
+        const cur = sql[scan];
+        if (cur === '\\' && head !== '`') {
+          scan += 2;
+        } else if (cur === head) {
+          if (sql[scan + 1] === head) scan += 2;
+          else return scan + 1
+        } else {
+          scan += 1;
         }
-        return n;
       }
-      if (c === '#' || (c === '-' && sql[i + 1] === '-' && (i + 2 >= n || isSpace(sql[i + 2])))) {
-        let j = i;
-        while (j < n && sql[j] !== '\n' && sql[j] !== '\r') j++;
-        return j;
+      return total
+    }
+    if (head === '#' || (head === '-' && sql[startAt + 1] === '-' && (startAt + 2 >= total || isSpaceChar(sql[startAt + 2])))) {
+      let scan = startAt;
+      while (scan < total && sql[scan] !== '\n' && sql[scan] !== '\r') scan += 1;
+      return scan
+    }
+    if (head === '/' && sql[startAt + 1] === '*') {
+      const close = sql.indexOf('*/', startAt + 2);
+      return close < 0 ? total : close + CLOSER_LENGTH
+    }
+    return NOT_FOUND
+  }
+
+  // Finds the first `*/` at the top level of a comment body that starts at bodyStart, or NOT_FOUND.
+  function findTopLevelClose(sql, total, bodyStart) {
+    let scan = bodyStart;
+    while (scan < total) {
+      if (sql[scan] === '*' && sql[scan + 1] === '/') return scan
+      const jump = skipLiteralOrComment(sql, total, scan);
+      scan = jump > scan ? jump : scan + 1;
+    }
+    return NOT_FOUND
+  }
+
+  function expandVersionComments(sql) {
+    if (sql.indexOf('/*!') < 0) {
+      // No version comment: the marks of an earlier expansion are already stale, and no reader may
+      // see them. Clearing in place keeps the (usually empty) array instead of allocating one.
+      if (versionCommentMarks.length > 0) versionCommentMarks.length = 0;
+      return sql
+    }
+    versionCommentMarks = [];
+    const total = sql.length;
+    const chars = sql.split('');
+    let changed = false;
+    // Blanks [blankFrom, blankTo), keeping newlines so line numbers also stay true.
+    function blankRange(blankFrom, blankTo) {
+      changed = true;
+      for (let pos = blankFrom; pos < blankTo; pos += 1) {
+        if (sql[pos] !== '\n' && sql[pos] !== '\r') chars[pos] = ' ';
       }
-      if (c === '/' && sql[i + 1] === '*') {
-        const close = sql.indexOf('*/', i + 2);
-        return close < 0 ? n : close + 2;
-      }
-      return -1;
-    };
-    // Finds the first `*/` at the top level of a comment body that starts at `from`, or -1.
-    const findClose = (from) => {
-      let j = from;
-      while (j < n) {
-        if (sql[j] === '*' && sql[j + 1] === '/') return j;
-        const k = skipLiteralOrComment(j);
-        j = k > j ? k : j + 1;
-      }
-      return -1;
-    };
-    const out = sql.split('');
-    const blank = (a, b) => {
-      for (let k = a; k < b; k++) {
-        if (sql[k] !== '\n' && sql[k] !== '\r') out[k] = ' ';
-      }
-    };
-    let i = 0;
-    while (i < n) {
-      if (sql[i] === '/' && sql[i + 1] === '*' && sql[i + 2] === '!') {
-        const p = i + 3;
+    }
+    let pos = 0;
+    while (pos < total) {
+      if (sql[pos] === '/' && sql[pos + 1] === '*' && sql[pos + 2] === '!') {
+        const digitStart = pos + MARK_LENGTH;
         let digits = 0;
-        while (isDigit(sql[p + digits])) digits++;
+        while (isDigitChar(sql[digitStart + digits])) digits += 1;
         // Six digits followed by whitespace form the version. Otherwise five digits do. Fewer than
         // five digits mean there is no version.
-        let start = p;
+        let bodyStart = digitStart;
         let version = null;
-        if (digits >= 6 && isSpace(sql[p + 6])) {
-          version = Number(sql.slice(p, p + 6));
-          start = p + 6;
-        } else if (digits >= 5) {
-          version = Number(sql.slice(p, p + 5));
-          start = p + 5;
+        if (digits >= VERSION_MAX_DIGITS && isSpaceChar(sql[digitStart + VERSION_MAX_DIGITS])) {
+          version = Number(sql.slice(digitStart, digitStart + VERSION_MAX_DIGITS));
+          bodyStart = digitStart + VERSION_MAX_DIGITS;
+        } else if (digits >= VERSION_MIN_DIGITS) {
+          version = Number(sql.slice(digitStart, digitStart + VERSION_MIN_DIGITS));
+          bodyStart = digitStart + VERSION_MIN_DIGITS;
         }
-        const executed = version === null || version <= 80411;
-        const close = findClose(start);
-        if (close < 0) break;
+        const executed = version === null || version <= MODELLED_VERSION;
+        const close = findTopLevelClose(sql, total, bodyStart);
+        if (close < 0) break
         if (executed) {
-          blank(i, start);
-          blank(close, close + 2);
-          versionCommentMarks.push(i, close);
+          blankRange(pos, bodyStart);
+          blankRange(close, close + CLOSER_LENGTH);
+          versionCommentMarks.push(pos, close);
         } else {
-          blank(i, close + 2);
-          versionCommentMarks.push(i);
+          blankRange(pos, close + CLOSER_LENGTH);
+          versionCommentMarks.push(pos);
         }
-        i = close + 2;
-        continue;
+        pos = close + CLOSER_LENGTH;
+        continue
       }
-      const k = skipLiteralOrComment(i);
-      i = k > i ? k : i + 1;
+      const jump = skipLiteralOrComment(sql, total, pos);
+      pos = jump > pos ? jump : pos + 1;
     }
-    return out.join('');
+    // The text is returned unchanged when nothing was blanked, which makes a second expansion pass
+    // (fast path and grammar each call once) provably idempotent.
+    return changed ? chars.join('') : sql
   }
+
+  input = expandVersionComments(input);
+
 
   const reservedMap = {
     'ALTER': true,

@@ -171,6 +171,18 @@ const FIXED: string[] = [
   'INSERT INTO t (a /* c */) VALUES (1)', 'INSERT INTO t (a) /* c */ VALUES (1)', 'INSERT INTO t (a) VALUES /* c */ (1)',
   'INSERT INTO t (a) VALUES (1 /* c */)', 'INSERT INTO t (a) VALUES (1, -- c\n2)',
   'INSERT INTO t (a) VALUES (1) , (2)', 'INSERT INTO t (a) VALUES (1)\r\n',
+  // Task 3 E2 (hot-scan streak, insert.ts HOT_SKIP_STREAK): runs of >= 8 consecutive
+  // general-stream cells inside one literalTupleRun, where the inline hot scan is skipped,
+  // followed by literal cells of every kind the skipped scan handles (int, string, NULL,
+  // DEFAULT-adjacent words, placeholders through the general path), which must re-enter the
+  // fast scan after the streak reset. Every form here parses through the stream after a
+  // skip, so a divergence between the inline scan, cursorCell, and the general path on these
+  // cells fails this case against Peggy. MySQL 8.4 accepts all five statements.
+  'INSERT INTO t (a) VALUES (1+2),(3+4),(5+6),(7+8),(9+10),(11+12),(13+14),(15+16),(17+18),(19+20),(23),(24),(25)',
+  'INSERT INTO t (a) VALUES (@v),(@v),(@v),(@v),(@v),(@v),(@v),(@v),(@v),(@v),(23)',
+  'INSERT INTO t (b) VALUES (NOW()),(NOW()),(NOW()),(NOW()),(NOW()),(NOW()),(NOW()),(NOW()),(NOW()),(\'q\'),(23),(24),(\'x\'),(NULL)',
+  'INSERT INTO t (b) VALUES (1+2),(3+4),(5+6),(7+8),(9+10),(11+12),(13+14),(15+16),(17+18),(19+20)',
+  'INSERT INTO t (a,b,c) VALUES (1+2,CONCAT(\'e1\',3),4+5),(6+7,CONCAT(\'e2\',8),9+10),(11+12,CONCAT(\'e3\',13),14+15),(16+17,CONCAT(\'e4\',18),19+20),(21+22,CONCAT(\'e5\',23),24+25),(22,\'e6\',23)',
   // Priority and IGNORE modifiers (Peggy keeps them in prefix)
   'INSERT IGNORE INTO t (a) VALUES (1)', 'INSERT IGNORE t (a) VALUES (1)', 'insert ignore into t (a) values (1)',
   'INSERT LOW_PRIORITY INTO t (a) VALUES (1)', 'INSERT HIGH_PRIORITY INTO t (a) VALUES (1)',

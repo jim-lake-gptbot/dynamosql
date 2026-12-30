@@ -223,11 +223,14 @@ function check(caseId: string, family: string, sql: string, deep: boolean, defau
   return { problems, decision }
 }
 
-// Operands from the brief. Each one is used as a complete expression.
+// Operands from the brief. Each one is used as a complete expression. The COLLATE pair exercises
+// the convert_args proc probe: a column_ref with a `COLLATE <name>` suffix, and a function call
+// wrapping one (the phantom function-name registration regression).
 const OPERANDS = [
   'a', '(a)', '(a, b)', '((a))', '-a', '+a', 'NOT a', 'ABS(a)+1', 'SUM(a)', 'COUNT(*)',
   'CASE WHEN a THEN b END', "'str'", '1', '1.5', 'NULL', '@v', '(SELECT a FROM t)',
   'a IN (SELECT b FROM u)', 'EXISTS (SELECT 1 FROM t)', 'INTERVAL 1 DAY',
+  'a COLLATE utf8mb4_bin', 'COUNT(a COLLATE utf8mb4_bin)',
 ]
 
 // Contexts: each builds one statement around the operand x.
@@ -327,6 +330,7 @@ function buildItems(): Item[] {
 const CONTROLS: Array<{ family: string, sql: string }> = [
   { family: 'convert-type', sql: 'SELECT CONVERT(a, CHAR) FROM t' },
   { family: 'convert-charset', sql: 'SELECT CONVERT(a USING utf8mb4) FROM t' },
+  { family: 'convert-charset', sql: 'SELECT CONVERT(COUNT(a COLLATE utf8mb4_bin) USING utf8mb4) FROM t' },
   { family: 'cast', sql: 'SELECT CAST(a AS SIGNED) FROM t' },
   { family: 'call', sql: 'SELECT ABS(a) FROM t' },
   { family: 'aggregate', sql: 'SELECT SUM(a) FROM t' },

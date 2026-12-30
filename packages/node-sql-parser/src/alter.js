@@ -4,18 +4,20 @@ import { indexTypeAndOptionToSQL } from './index-definition'
 import { tablesToSQL, tableToSQL } from './tables'
 import { exprToSQL } from './expr'
 import { selectToSQL } from './select'
-import { dataTypeToSQL, hasVal, toUpper, identifierToSql, literalToSQL } from './util'
+import { dataTypeToSQL, getParserOpt, hasVal, toUpper, identifierToSql, literalToSQL } from './util'
 
+// A bound or LIST value is either one literal or a tuple, which keeps its own parentheses.
+// Tuples nest to any depth the grammar accepts, e.g. ((1, 2), 3), so this recurses through
+// itself: literalToSQL has no expr_list case and would print [object Object] for nested items.
+function listValueToSQL(entry) {
+  if (entry.type === 'expr_list') return `(${entry.value.map(listValueToSQL).join(', ')})`
+  return literalToSQL(entry)
+}
 // PARTITION BY HASH (cols) [PARTITIONS n] or PARTITION BY RANGE (cols) (definitions).
 function partitionBoundToSQL(expr) {
   if (expr.type === 'origin') return expr.value
-  if (expr.type === 'expr_list') return expr.value.map(literalToSQL).join(', ')
+  if (expr.type === 'expr_list') return expr.value.map(listValueToSQL).join(', ')
   return literalToSQL(expr)
-}
-// A LIST value is either one literal or a tuple, which keeps its own parentheses.
-function listValueToSQL(entry) {
-  if (entry.type === 'expr_list') return `(${entry.value.map(literalToSQL).join(', ')})`
-  return literalToSQL(entry)
 }
 function partitionDefinitionToSQL({ name, value }) {
   const expr = value.expr.type === 'origin' ? value.expr.value : `(${partitionBoundToSQL(value.expr)})`
@@ -65,9 +67,14 @@ function partitionItemsToSQL(items) {
 function alterExprPartition(action, expr) {
   switch (action) {
     case 'add':
+      // The MySQL grammar returns every ADD PARTITION name as {type:'default', value}, quoted
+      // input or not, so MySQL always writes the name backticked. MariaDB keeps type-distinguished
+      // names, which literalToSQL already prints quoted or bare, so leave those alone.
+      const { database } = getParserOpt()
       const sql = expr.map(({ name, value }) => {
-        const bound = value.parentheses ? `(${literalToSQL(value.expr)})` : literalToSQL(value.expr)
-        return ['PARTITION', literalToSQL(name), 'VALUES', toUpper(value.type), bound].join(' ')
+        const nameSQL = name.type === 'default' && String(database).toLowerCase() === 'mysql' ? identifierToSql(name.value) : literalToSQL(name)
+        const bound = value.parentheses ? `(${partitionBoundToSQL(value.expr)})` : partitionBoundToSQL(value.expr)
+        return ['PARTITION', nameSQL, 'VALUES', toUpper(value.type), bound].join(' ')
       }).join(', ')
       return `(${sql})`
     case 'drop':

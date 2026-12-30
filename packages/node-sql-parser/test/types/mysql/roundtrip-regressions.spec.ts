@@ -138,3 +138,45 @@ test('consecutive unary minus is separated so it is not read as a comment', () =
     'SELECT - -INTERVAL 1 DAY + NOW()',
   );
 });
+
+// P1: ADD PARTITION bounds and names.
+// The bound grammar unwraps a one-value group, so all three forms share one AST and one text.
+test('ADD PARTITION bound tuples collapse to the canonical flat list', () => {
+  const expected = 'ALTER TABLE `t` ADD PARTITION (PARTITION `p1` VALUES LESS THAN (20, 20))';
+  assertRoundTrip('ALTER TABLE `t` ADD PARTITION (PARTITION `p1` VALUES LESS THAN ((20), (20)))', expected);
+  assertRoundTrip('ALTER TABLE `t` ADD PARTITION (PARTITION `p1` VALUES LESS THAN ((20), 20))', expected);
+  assertRoundTrip('ALTER TABLE `t` ADD PARTITION (PARTITION `p1` VALUES LESS THAN (20, 20))', expected);
+});
+
+test('ADD PARTITION nested tuples print in full, not as [object Object]', () => {
+  assertRoundTrip(
+    'ALTER TABLE t ADD PARTITION (PARTITION p4 VALUES LESS THAN ((30, 40), 10))',
+    'ALTER TABLE `t` ADD PARTITION (PARTITION `p4` VALUES LESS THAN ((30, 40), 10))',
+  );
+  assertRoundTrip(
+    'ALTER TABLE t ADD PARTITION (PARTITION p4 VALUES LESS THAN ((1, 2), (3, 4)))',
+    'ALTER TABLE `t` ADD PARTITION (PARTITION `p4` VALUES LESS THAN ((1, 2), (3, 4)))',
+  );
+  assertRoundTrip(
+    'ALTER TABLE t ADD PARTITION (PARTITION p3 VALUES LESS THAN (((1, 2), 3), 4))',
+    'ALTER TABLE `t` ADD PARTITION (PARTITION `p3` VALUES LESS THAN (((1, 2), 3), 4))',
+  );
+});
+
+test('ADD PARTITION names are always backticked, so a name with a space round trips', () => {
+  assertRoundTrip(
+    'ALTER TABLE t ADD PARTITION (PARTITION `my part` VALUES LESS THAN (30))',
+    'ALTER TABLE `t` ADD PARTITION (PARTITION `my part` VALUES LESS THAN (30))',
+  );
+});
+
+test('CREATE RANGE COLUMNS bound with a tuple item prints the tuple', () => {
+  assertRoundTrip(
+    'CREATE TABLE t (a INT, b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION p0 VALUES LESS THAN ((1, 2), 3))',
+    'CREATE TABLE `t` (`a` INT, `b` INT) PARTITION BY RANGE COLUMNS (`a`, `b`) (PARTITION `p0` VALUES LESS THAN ((1, 2), 3))',
+  );
+});
+
+test('SET CHARACTER SET prints the bare charset name', () => {
+  assertRoundTrip('SET CHARACTER SET utf8mb4', 'SET CHARACTER SET utf8mb4');
+});

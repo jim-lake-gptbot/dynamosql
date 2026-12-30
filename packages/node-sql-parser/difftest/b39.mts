@@ -260,6 +260,10 @@ const CONTROLS = [
   'SELECT CONVERT(x, DECIMAL(5,1)) AS c FROM t',
   'SELECT CONVERT(x + 1, SIGNED) AS c FROM t',
   'SELECT CONVERT(x USING latin1) c FROM t',
+  // COLLATE inside the CONVERT operand: the proc probe must consume column_ref's `COLLATE <name>`
+  // suffix so the function name is not registered as a phantom column (metadata compared in check()).
+  'SELECT CONVERT(COUNT(x COLLATE utf8mb4_bin) USING utf8mb4) AS c FROM t',
+  "SELECT CONVERT(CONCAT(x COLLATE utf8mb4_bin, 'a') + z USING utf8mb4) AS c FROM t",
 ]
 // Controls that must take the fast path.
 const REQUIRED_CONTROLS = [
@@ -268,6 +272,8 @@ const REQUIRED_CONTROLS = [
   'SELECT CONVERT(x, DECIMAL(5,1)) AS c FROM t',
   'SELECT CONVERT(x + 1, SIGNED) AS c FROM t',
   'SELECT CONVERT(x USING latin1) c FROM t',
+  'SELECT CONVERT(COUNT(x COLLATE utf8mb4_bin) USING utf8mb4) AS c FROM t',
+  "SELECT CONVERT(CONCAT(x COLLATE utf8mb4_bin, 'a') + z USING utf8mb4) AS c FROM t",
 ]
 // Near misses. The reference handles or rejects each one, and the fast path must not claim it wrongly.
 const FIXED_BOUNDARY = [
@@ -299,6 +305,9 @@ const FIXED_BOUNDARY = [
   "SELECT CONVERT(x USING binary) FROM t",
   "SELECT CONVERT(x USING foo) FROM t",
   "SELECT CONVERT('a' 'b' USING utf8mb4) FROM t",
+  "SELECT CONVERT(x COLLATE utf8mb4_bin USING utf8mb4) FROM t",
+  'SELECT CONVERT(ABS(SUM(x COLLATE utf8mb4_bin)) USING utf8mb4) FROM t',
+  'SELECT CONVERT(COUNT(x COLLATE BINARY) USING utf8mb4) FROM t',
   'SELECT CONVERT(x, SIGNED) OVER () FROM t',
   'SELECT CONVERT(x, SIGNED);',
   'SELECT CONVERT (x, SIGNED) FROM t',

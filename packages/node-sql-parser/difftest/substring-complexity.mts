@@ -21,7 +21,15 @@
 //     nesting runs the select through the astOnly pass machinery (at most 3 passes), so it asserts
 //     visits <= 6 * depth. Either bound rejects a regression to exponential (2^depth) by construction,
 //     and the timed child below additionally catches a blowup that would hang.
-// There are no timing thresholds and no deep Peggy runs: the fake Peggy only counts entries and throws.
+//
+// The `wrap` cases (ADDDATE/SUBDATE nesting) invert the nesting shape: non-SUBSTRING calls enclose
+// ONE SUBSTRING leaf, so the counter means visits of that single leaf, and the linear bound becomes
+// a CONSTANT one. Native wrap must visit the leaf exactly once IN TOTAL at every depth — an enclosing
+// ADDDATE/SUBDATE level that rewound and re-parsed its first argument on the way out (the pre-fix
+// parseSimpleCall rewind, measured at 2^depth visits) would grow the count with depth. A forced
+// decline with a wrap nesting visits the leaf once per select pass, so it stays constant in depth
+// too (measured: 3 passes -> 3 visits). There are no timing thresholds and no deep Peggy runs: the
+// fake Peggy only counts entries and throws.
 //
 // Usage (from the package dir):
 //   node --import tsx difftest/substring-complexity.mts   (exits nonzero on failure)
@@ -35,6 +43,9 @@ const CHILD_ENV = 'SUBSTR_COMPLEXITY_CHILD'
 const CHILD_TIMEOUT_MS = 30_000
 // A forced-decline nesting may be parsed through up to 3 select passes; visits stay within this
 // multiple of depth. The pre-fix exponential path (2^depth) exceeds it from depth 8 upward.
+// Wrap decline cases (one leaf under ADDDATE/SUBDATE levels) reuse the same constant as a
+// DEPTH-INDEPENDENT bound: 3 passes x 1 site = 3 visits measured, so 6 leaves room for one extra
+// pass, and a per-level argument re-parse (3 * 2^depth = 12 already at depth 2) breaks it there.
 const DECLINE_BOUND = 6
 
 if (process.env[CHILD_ENV] !== '1') {
@@ -82,6 +93,16 @@ const single = (_i: number, x: string): string => `SUBSTRING(${x})`
 const mixedCollate = (_i: number, x: string): string => `SUBSTRING(${x}, 1 COLLATE utf8mb4_bin)`
 const alt2 = (i: number, x: string): string => (i % 2 === 0 ? comma(i, x) : from(i, x))
 const alt3 = (i: number, x: string): string => (i % 3 === 0 ? comma(i, x) : i % 3 === 1 ? from(i, x) : forr(i, x))
+// Enclosing non-SUBSTRING wrappers: they nest AROUND a single SUBSTRING leaf (the `wrap` cases).
+// The numeric second-argument form runs the ADDDATE/SUBDATE genericCallTail reuse path; the
+// INTERVAL form runs the dedicated date-interval rule. All forms verified on MySQL 8.4: the plain
+// ones are accepted (`ADDDATE(SUBSTRING('abc', 1), 1)` yields NULL with a warning, syntax fine),
+// and GROUPING only appears under the WITH ROLLUP tail (the server rejects it without, 1054).
+const adddate = (_i: number, x: string): string => `ADDDATE(${x}, 1)`
+const subdate = (_i: number, x: string): string => `SUBDATE(${x}, 1)`
+const adddateInt = (_i: number, x: string): string => `ADDDATE(${x}, INTERVAL 1 DAY)`
+const subdateInt = (_i: number, x: string): string => `SUBDATE(${x}, INTERVAL 1 DAY)`
+const altAddSub = (i: number, x: string): string => (i % 2 === 0 ? adddate(i, x) : subdate(i, x))
 
 // nest builds a SUBSTRING chain of the given depth around `leaf`, applying `at` at each level.
 function nest(depth: number, leaf: string, at: (i: number, x: string) => string, tail: string): string {
@@ -95,8 +116,17 @@ function lateFail(depth: number, tail: string): string {
   const inner = nest(depth, "'abc'", comma, '')
   return `SELECT SUBSTRING(${inner.slice('SELECT '.length)}, GROUPING(a)) ${tail}`
 }
+// lateAdddateFail: same "inner native, only the outermost declines" shape as lateFail, but the
+// chain is ADDDATE levels around one SUBSTRING leaf and the outermost ADDDATE's second argument
+// (GROUPING) is what declines. On the way out, the outermost level must abandon its ALREADY
+// parsed first argument (which contains the leaf); a rewind-and-reparse of it would re-visit the
+// leaf once per enclosing level.
+function lateAdddateFail(depth: number, tail: string): string {
+  const inner = nest(depth, "SUBSTRING('abc', 1)", adddate, '')
+  return `SELECT ADDDATE(${inner.slice('SELECT '.length)}, GROUPING(a)) ${tail}`
+}
 
-interface GateCase { label: string, route: 'native' | 'decline', build: (depth: number) => string }
+interface GateCase { label: string, route: 'native' | 'decline', wrap?: boolean, build: (depth: number) => string }
 const CASES: GateCase[] = [
   // ---- Native nesting (fast path handles it; every level parses its shared argument once). ----
   // The three cases that anchored the pre-existing gate, kept with the same shapes.
@@ -114,6 +144,17 @@ const CASES: GateCase[] = [
   // The FROM form accepts a parenthesized-row first argument (Peggy does), so this is native.
   { label: 'from/row', route: 'native', build: (d) => nest(d, '(a, b)', from, PLAIN) },
 
+  // ---- ADDDATE/SUBDATE wrap around ONE SUBSTRING leaf (route MEASURED, not assumed: every form
+  // below falls back 0 times, i.e. the fast path really handles it, and the leaf visits once total
+  // at every depth — the enclosing calls reuse the already-parsed first argument). ----
+  { label: 'wrap/adddate-num', route: 'native', wrap: true, build: (d) => nest(d, "SUBSTRING('abc', 1)", adddate, PLAIN) },
+  { label: 'wrap/subdate-num', route: 'native', wrap: true, build: (d) => nest(d, "SUBSTRING('abc', 1)", subdate, PLAIN) },
+  { label: 'wrap/adddate-interval', route: 'native', wrap: true, build: (d) => nest(d, "SUBSTRING('abc', 1)", adddateInt, PLAIN) },
+  // A FROM-form leaf under the enclosing calls, to pin the reuse through that shape too.
+  { label: 'wrap/subdate-interval/from-leaf', route: 'native', wrap: true, build: (d) => nest(d, "SUBSTRING('abc' FROM 1 FOR 2)", subdateInt, PLAIN) },
+  // Alternating ADDDATE/SUBDATE levels (MySQL accepts both spellings and mixes them freely).
+  { label: 'wrap/alt-adddate-subdate', route: 'native', wrap: true, build: (d) => nest(d, "SUBSTRING('abc', 1)", altAddSub, PLAIN) },
+
   // ---- Forced-decline nesting (leaf makes every level decline; must fall back, at most once). ----
   // The reproduction: GROUPING is a reserved word that only has meaning under WITH ROLLUP, which the
   // fast path declines. The "guaranteed decline" assertion below pins that this keeps declining.
@@ -130,11 +171,27 @@ const CASES: GateCase[] = [
   { label: 'comma/malformed', route: 'decline', build: (d) => nest(d, '1 +', comma, SUFFIX) },
   // Late failure: the inner chain is native, only the outermost call declines.
   { label: 'late/outermost', route: 'decline', build: (d) => lateFail(d, SUFFIX) },
+
+  // ---- ADDDATE/SUBDATE wrap with a forced decline (route MEASURED: fallbacks 1 at every depth,
+  // leaf visits constant 3 = 3 select passes x the one site). These are the pre-fix reproduction
+  // shapes: on the way out, each enclosing level had to re-run its first-argument parse, so the
+  // leaf cost 2^depth per pass. The assertions bound that (see the wrap branch of the loop and
+  // the DECLINE_BOUND note above): a constant 6 rejects per-level re-parse from depth 2 up
+  // (3 * 2^2 = 12), where the SUBSTRING-in-SUBSTRING per-depth bound would not bite until depth 8. ----
+  // Declining GROUPING leaf, wrapped by the numeric-form ADDDATE reuse path.
+  { label: 'wrap/adddate/GROUPING-leaf', route: 'decline', wrap: true, build: (d) => nest(d, 'SUBSTRING(GROUPING(a), 1)', adddate, SUFFIX) },
+  // Declining CONVERT(1, REAL) leaf (REAL is not a fast-path CONVERT target) under the same wrap.
+  { label: 'wrap/adddate/convert-real-leaf', route: 'decline', wrap: true, build: (d) => nest(d, 'SUBSTRING(CONVERT(1, REAL), 1)', adddate, SUFFIX) },
+  // GROUPING in a FROM-form leaf, wrapped by the SUBDATE INTERVAL branch.
+  { label: 'wrap/subdate-interval/GROUPING-from-leaf', route: 'decline', wrap: true, build: (d) => nest(d, 'SUBSTRING(GROUPING(a) FROM 1)', subdateInt, SUFFIX) },
+  // Wrap analog of late/outermost: the ADDDATE chain and its leaf are native; only the OUTERMOST
+  // ADDDATE declines, on its second argument, abandoning an already-parsed first argument.
+  { label: 'wrap/late/adddate-outer-grouping', route: 'decline', wrap: true, build: (d) => lateAdddateFail(d, SUFFIX) },
 ]
 
 let checks = 0
 const summary: string[] = []
-for (const { label, route, build } of CASES) {
+for (const { label, route, wrap, build } of CASES) {
   const visits: number[] = []
   const fbs: number[] = []
   for (const depth of DEPTHS) {
@@ -159,15 +216,32 @@ for (const { label, route, build } of CASES) {
     assert.ok(v > 0, `${label} depth ${depth}: zero first-argument visits`)
 
     if (route === 'native') {
-      // Parser-reuse proof: one nested level costs exactly one shared-site visit, so visits === depth.
-      assert.equal(v, depth, `${label} depth ${depth}: expected ${depth} visits (argument parsed once per level), got ${v}`)
-      assert.ok(v <= 2 * depth, `${label} depth ${depth}: native bound 2*depth violated`)
+      if (wrap) {
+        // Wrap proof: ONE SUBSTRING leaf under `depth` enclosing ADDDATE/SUBDATE levels is visited
+        // exactly once IN TOTAL (measured 1 at every depth, for both the numeric-argument reuse
+        // path and the INTERVAL path). This is not `v === depth`: an enclosing non-SUBSTRING call
+        // must not re-parse its argument, so depth adds nothing. A level that rewound and re-ran
+        // the argument parse would grow the count with depth and fail here from depth 2 on.
+        assert.equal(v, 1, `${label} depth ${depth}: expected exactly 1 visit (single leaf, enclosing calls must not re-parse it), got ${v}`)
+      } else {
+        // Parser-reuse proof: one nested level costs exactly one shared-site visit, so visits === depth.
+        assert.equal(v, depth, `${label} depth ${depth}: expected ${depth} visits (argument parsed once per level), got ${v}`)
+        assert.ok(v <= 2 * depth, `${label} depth ${depth}: native bound 2*depth violated`)
+      }
+    } else if (wrap) {
+      // Wrap-decline bound, constant in depth (measured 3 = 3 passes x the one site). If the leaf's
+      // argument were re-parsed once per enclosing level, each pass would cost 2^depth visits and
+      // the total 3 * 2^depth — 12 at depth 2, already past this bound; the SUBSTRING-in-SUBSTRING
+      // case above only rejects its 2^depth from depth 8.
+      assert.ok(v <= DECLINE_BOUND, `${label} depth ${depth}: visits ${v} exceeds the constant wrap-decline bound ${DECLINE_BOUND}`)
     } else {
       assert.ok(v <= DECLINE_BOUND * depth, `${label} depth ${depth}: visits ${v} exceeds ${DECLINE_BOUND} * ${depth}`)
     }
     checks += 3
   }
-  // Non-decreasing across depth: each level adds at least one SUBSTRING first-argument parse.
+  // Non-decreasing across depth: each level adds at least one SUBSTRING first-argument parse —
+  // for wrap cases every level adds none, so this holds as flatness (a wrap count growing with
+  // depth is caught by the per-depth wrap assertions above).
   for (let i = 1; i < DEPTHS.length; i += 1) {
     assert.ok(visits[i] >= visits[i - 1], `${label}: visits decreased from depth ${DEPTHS[i - 1]} to ${DEPTHS[i]}`)
     checks += 1

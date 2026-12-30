@@ -139,8 +139,8 @@ test('ALTER TABLE ADD PARTITION parenthesized MAXVALUE sets parentheses', () => 
 
 test('ALTER TABLE ADD PARTITION MAXVALUE sqlifies with and without parentheses', () => {
   const cases: [string, string][] = [
-    ['ALTER TABLE u ADD PARTITION (PARTITION pmax VALUES LESS THAN MAXVALUE)', 'ALTER TABLE `u` ADD PARTITION (PARTITION pmax VALUES LESS THAN MAXVALUE)'],
-    ['ALTER TABLE u ADD PARTITION (PARTITION pz VALUES LESS THAN (MAXVALUE))', 'ALTER TABLE `u` ADD PARTITION (PARTITION pz VALUES LESS THAN (MAXVALUE))'],
+    ['ALTER TABLE u ADD PARTITION (PARTITION pmax VALUES LESS THAN MAXVALUE)', 'ALTER TABLE `u` ADD PARTITION (PARTITION `pmax` VALUES LESS THAN MAXVALUE)'],
+    ['ALTER TABLE u ADD PARTITION (PARTITION pz VALUES LESS THAN (MAXVALUE))', 'ALTER TABLE `u` ADD PARTITION (PARTITION `pz` VALUES LESS THAN (MAXVALUE))'],
   ];
   for (const [input, expected] of cases) {
     assert.strictEqual(parser.sqlify(parseOne(input), { database: 'mysql' }), expected, input);
@@ -186,6 +186,6 @@ test('ALTER TABLE ADD PARTITION quoted name keeps spaces in the value', () => {
 test('ALTER TABLE ADD PARTITION quoted name sqlifies to the same text as the unquoted name', () => {
   assert.strictEqual(
     sqlOf('ALTER TABLE t ADD PARTITION (PARTITION `p2` VALUES LESS THAN (30))'),
-    'ALTER TABLE `t` ADD PARTITION (PARTITION p2 VALUES LESS THAN (30))',
+    'ALTER TABLE `t` ADD PARTITION (PARTITION `p2` VALUES LESS THAN (30))',
   );
 });

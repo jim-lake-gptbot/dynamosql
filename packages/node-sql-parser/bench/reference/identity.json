@@ -1,18 +1,18 @@
 {
   "schema": "node-sql-parser-reference/v1",
-  "sourceRevision": "47f58e242a2a1adb89385b3ec38240a1057311df",
+  "sourceRevision": "3fd2d7bfa73a70d979b610c342ee589f6e9ca2e1",
   "bundle": {
     "file": "mysql.mjs",
-    "sha256": "1af061ff247e9694fb9a9fb8e25a7d8b781279e9592d9e1cb7160ed80698b5ae",
-    "bytes": 1492856
+    "sha256": "c675d27b177bb33a87f7ac3e4c915e849273d9e571acd1758147275f2335a6f1",
+    "bytes": 1496173
   },
   "oracle": {
     "file": "oracle.jsonl.gz",
     "schema": "node-sql-parser-oracle/v1",
     "compression": "gzip level 9 (zlib, header mtime 0)",
-    "gzipSha256": "8ebb5535f1890ad1cbf4bd66bdb3a0ffdffbd73be57d7be2b9e88c2299d261fd",
-    "gzipBytes": 592930,
-    "sha256": "11f34eaa89077e1e70bc4653cc85ccb82650b75adf613cb6c6ba6235bbe20d3c",
+    "gzipSha256": "c9b862f94b08f7c3e63af6526e2fe5cb131bccb5035a6223e2dd33286d1de42f",
+    "gzipBytes": 592928,
+    "sha256": "a96b47db13cca8ffa07e5f2a8574abb25ae33a93bc8a2ead22f74c72f37d6efd",
     "bodySha256": "e6a267d84f5e4f7b6d799260677101996efc47b1a5b31061ac04b775d53c23a6",
     "bytes": 23788019,
     "lines": 28142
@@ -34,12 +34,12 @@
     "file": "bench/fixture-manifest.json",
     "identitySha256": "de5c283a423d52c408ac3720a7b3a6e6aab3e516c965654319beec44466cf837",
     "referenceFile": "bench/reference/mysql.mjs",
-    "referenceSha256": "1af061ff247e9694fb9a9fb8e25a7d8b781279e9592d9e1cb7160ed80698b5ae",
+    "referenceSha256": "c675d27b177bb33a87f7ac3e4c915e849273d9e571acd1758147275f2335a6f1",
     "calls": 4351
   },
   "grammar": {
     "entry": "pegjs/mysql.pegjs",
-    "expandedSha256": "d295b3a6039ceffdbfdab605ff77551922c20bc95da4646824ba3fd5b44ecefe",
+    "expandedSha256": "530adad77d70c584833333798b2f10895eaf0b69b8950d8eda9c1a845dbd8279",
     "inputs": [
       {
         "path": "pegjs/common/datatype/binary.pegjs",
@@ -127,10 +127,10 @@
       },
       {
         "path": "pegjs/mysql.pegjs",
-        "sha256": "677fb29324213e4f93449b66823e1f621cc2a55fada6b36b3d2e0b02c6c1662c"
+        "sha256": "db7b285873c559dfa61b74d24717a4e375b6035b156a3a270020ad5dfe9ed300"
       }
     ],
-    "inputsSha256": "fdaf1bca22f20a084c1507faf028e57ca4adad90c9a878a105e03e09a94ca07c"
+    "inputsSha256": "5750e29f67a485eda2c1bce5a4d3a0428f40d37246725e2a2dcb95865edaeef4"
   },
   "toolchain": {
     "node": "v24.22.1",
