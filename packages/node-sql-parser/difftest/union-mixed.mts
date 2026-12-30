@@ -93,6 +93,12 @@ const MOVED_SQL = [
   '(SELECT id FROM ua ORDER BY id) UNION SELECT id FROM ub ORDER BY id',
   '(SELECT id FROM ua WHERE id = 1 ORDER BY id) UNION SELECT id FROM ub WHERE id = 2 ORDER BY id LIMIT 3',
   '(SELECT id FROM ua ORDER BY id LIMIT 2) UNION SELECT id FROM ub ORDER BY id LIMIT 1, 2',
+  // Two forms became native with exact Peggy parity before this session (verified route+parity on
+  // the frozen control bundle 3695885e318d…, trap armed per call): the three-branch chain and the
+  // qualifier branch. Old decline pins predate that widening; kept here as the stronger
+  // fast-AND-peggy-identical assertion.
+  '(SELECT id FROM ua) UNION SELECT id FROM ub UNION SELECT id FROM uc',
+  '(SELECT a FROM t) UNION SELECT u.b FROM u',
 ]
 // Every moved case must take the fast route with the trap on.
 for (const api of ['astify', 'parse'] as const) checks += assertFastOnly(MOVED_SQL, { api })
@@ -100,19 +106,17 @@ for (const sql of MOVED_SQL) compareMoved(sql)
 
 // Neighbors that stay declined. Each must reach Peggy and must still match it.
 const NEIGHBOR_SQL = [
-  // Three branches: the chain form is not modeled for a paren first branch.
-  '(SELECT id FROM ua) UNION SELECT id FROM ub UNION SELECT id FROM uc',
   // Alias-qualified column in the bare branch: a later increment.
   '(SELECT id FROM ua ORDER BY id LIMIT 2) UNION SELECT a.id FROM ub a',
 ]
 // Coverage of the parseParenBareUnion declines (union-subquery, union-derived, union-odbc,
 // union-qualifier, union-json-table). MySQL 8.4 accepts each. Two contain a nested select, and
-// they are compared raw like the rest.
+// they are compared raw like the rest. (Re-verified per call with the trap armed on the current
+// tree: all five still decline; two siblings moved to MOVED_SQL above.)
 const COVERAGE_NEIGHBOR_SQL = [
   '(SELECT a FROM t) UNION SELECT b FROM u WHERE b IN (SELECT c FROM w)',
   '(SELECT a FROM t) UNION SELECT b FROM (SELECT 1 AS b) AS d',
   '(SELECT a FROM t) UNION SELECT b FROM {oj u LEFT JOIN w ON 1=1}',
-  '(SELECT a FROM t) UNION SELECT u.b FROM u',
   "(SELECT a FROM t) UNION SELECT v FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt",
 ]
 for (const sql of [...NEIGHBOR_SQL, ...COVERAGE_NEIGHBOR_SQL]) {

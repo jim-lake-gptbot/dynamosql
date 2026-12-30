@@ -101,8 +101,10 @@ for (const sql of FAST_SQL) {
   }
 }
 
-// Fallback control: a UNION over a subquery is declined by the AST-only fast route and must reach Peggy.
-const FALLBACK_SQL = 'SELECT a FROM t WHERE b IN (SELECT c FROM u) UNION SELECT b FROM u'
+// Fallback control: an INSERT whose SELECT branch aliases a table to the target name is declined
+// by the fast route (target-name collision) and must reach Peggy. (The previous control, a UNION over
+// an IN-subquery, became native-parity after the join-group fix and no longer declines.)
+const FALLBACK_SQL = 'INSERT INTO x (id) SELECT x.id FROM a x'
 {
   const { events: seen } = fastRoute('astify', FALLBACK_SQL)
   assert.ok(seen.includes('peggy-astify'), `fallback control must reach Peggy: saw ${seen.join(',') || '(none)'}`)

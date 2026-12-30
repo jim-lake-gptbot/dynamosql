@@ -17,7 +17,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const EXPECTED_VARIANTS = 115990;
+// Must match bench/investigation/task15-semantics.mjs: variants of the frozen manifest (24,941
+// distinct → 124,705 cases), derived from the variant rules, not from candidate results.
+const EXPECTED_VARIANTS = 124705;
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const RUN_DIR = path.join(PACKAGE_DIR, 'bench-results', `run-${stamp}`);
 const TAIL_LINES = 20;

@@ -11,7 +11,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PACKAGE_DIR = realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
-export const CORPUS_DIR = path.resolve(PACKAGE_DIR, '../../apps/dynamosql/test');
+// The corpus tree every bench worker reads by default. BENCH_CORPUS_DIR forwards a verified frozen
+// export (e.g. bench-results/control-3705605.Dn469v/test) to every consumer without touching call
+// sites; unset keeps the working-tree corpus. Scripts with an explicit --corpus still win.
+export const CORPUS_DIR = process.env.BENCH_CORPUS_DIR
+  ? path.resolve(process.env.BENCH_CORPUS_DIR)
+  : path.resolve(PACKAGE_DIR, '../../apps/dynamosql/test');
 
 export const READER_ORDINARY = 'readSqlStatements';
 export const READER_SETUP = 'setup.js';

@@ -29,7 +29,11 @@ import { diffValues, encodeValue } from '../oracle.mjs';
 const PACKAGE_DIR = realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
 const REFERENCE_MJS = path.join(REFERENCE_DIR, 'mysql.mjs');
 const DEFAULT_BUILD = path.join(PACKAGE_DIR, 'build', 'mysql.mjs');
-const EXPECTED_VARIANTS = 115990;
+// Count of variantsOf() cases over the FROZEN manifest: 24,941 distinct strings, each contributing
+// the full string, every non-empty floor(25/50/75%)-length cut, and the junk insert => 124,705.
+// Derived from the variant rules plus the frozen identity 114df6c9b652…, not from any candidate run.
+// (The legacy 115,990 predates the frozen export; the drifted working tree gives 124,490.)
+const EXPECTED_VARIANTS = 124705;
 const OPTIONS = { database: 'MySQL' };
 
 export function variantsOf(sql) {

@@ -1,0 +1,14 @@
+{
+  "suite": "substring-collate",
+  "description": "COLLATE suffix on SUBSTRING FROM/FOR forms must land on the function node (jsonb_expr ce), not the statement tail",
+  "frozenFrom": "bug report SUBSTRING-from-collate, statements pinned and MySQL 8.4 checked 2026-12-29 (scratch DB zz_substr)",
+  "statements": [
+    "SELECT SUBSTRING('abc' FROM 1) COLLATE utf8mb4_bin",
+    "SELECT SUBSTRING('abc' FROM 1 FOR 2) COLLATE utf8mb4_bin",
+    "SELECT SUBSTRING('abc', 1, 2) COLLATE utf8mb4_bin",
+    "SELECT SUBSTRING('abc' FROM 1) COLLATE utf8mb4_bin AS c, MID('abcdef',2) COLLATE utf8mb4_bin",
+    "SELECT CONCAT(SUBSTRING('abc' FROM 1) COLLATE utf8mb4_bin, 'z')",
+    "SELECT SUBSTRING((SELECT 'abc') FROM 1) COLLATE utf8mb4_bin",
+    "SELECT 1 FROM t GROUP BY SUBSTRING(s FROM 1) COLLATE utf8mb4_bin ORDER BY SUBSTRING(s FROM 1) COLLATE utf8mb4_bin"
+  ]
+}

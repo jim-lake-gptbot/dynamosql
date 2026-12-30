@@ -38,8 +38,8 @@ export function parseFunction(p: ParseContext, nameToken: WordToken, valuesCall 
   if (nameToken.upper === 'CHAR' && !valuesCall) return parseCharFunction(p, nameToken)
   if (SESSION_USER_FUNCTIONS.has(nameToken.upper) && !valuesCall) return parseSessionUserCall(p, nameToken)
   if (!valuesCall && nameToken.upper === 'SUBSTRING') {
-    const fromCall = tryParseSubstringFrom(p)
-    if (fromCall !== null) return fromCall
+    const substringCall = tryParseSubstringCall(p, nameToken)
+    if (substringCall !== null) return substringCall
   }
 
   const windowOnly = WINDOW_FUNCTIONS.has(nameToken.upper)
@@ -52,14 +52,24 @@ export function parseFunction(p: ParseContext, nameToken: WordToken, valuesCall 
   return parseSimpleCall(p, nameToken)
 }
 
-// SUBSTRING(str FROM pos [FOR len]) — the grammar's substring_func_clause (pegjs/mysql.pegjs:5820).
-// The call is speculative: when it is not the FROM form the index and the decline are restored and
-// null is returned, so the generic comma path runs unchanged. The node keys follow the action:
-// the name is the fixed lowercase origin 'substring', the separator is the string ' FROM ' without
-// a FOR part, or the fixed-uppercase origin pair [FROM, FOR] with one. A COLLATE suffix lands after
-// `separator`, as jsonb_expr attaches it; this function does not read a suffix (the generic path's
-// COLLATE handling stays the decline authority for anything malformed after the clause).
-function tryParseSubstringFrom(p: ParseContext): ExprResult | null {
+// Test-only probe counter. Incremented once each time the unified SUBSTRING site in
+// tryParseSubstringCall parses a call's first argument. difftest/substring-complexity.mts
+// requires the count to grow linearly with SUBSTRING nesting depth: re-parsing the first
+// argument per form would double it per level. Nothing in the parser reads this value.
+export const fastProbe = { substringFirstArg: 0 }
+
+// SUBSTRING(str FROM pos [FOR len]) and SUBSTRING(str, pos [, len]) — the grammar's
+// substring_func_clause (pegjs/mysql.pegjs:5820) and the generic func_call branch for the comma
+// form. The call is speculative: on any mismatch the index and the decline are restored and null
+// is returned, so the generic path runs unchanged and stays the decline authority for malformed
+// shapes. The first argument is parsed exactly once here and the delimiter (comma or FROM) picks
+// the form, which keeps nested SUBSTRING calls linear; fastProbe counts this site.
+// The FROM form's node keys follow the grammar action: the name is the fixed lowercase origin
+// 'substring', the separator is the string ' FROM ' without a FOR part, or the fixed-uppercase
+// origin pair [FROM, FOR] with one. Both forms attach the shared jsonb_expr COLLATE suffix as the
+// node's final key, the same single slot the comma form gets through finishSimpleCall; the FROM
+// form reads no OVER, because the grammar's clause hardcodes over null.
+function tryParseSubstringCall(p: ParseContext, nameToken: WordToken): ExprResult | null {
   const start = p.index
   const hadDecline = p.decline
   const failToGeneric = (): null => {
@@ -68,21 +78,52 @@ function tryParseSubstringFrom(p: ParseContext): ExprResult | null {
     return null
   }
   p.index += 2 // SUBSTRING (
+  fastProbe.substringFirstArg += 1
   const str = p.parseExpr()
   if (str === NO_MATCH) return failToGeneric()
-  const fromTok = p.current()
-  if (!(fromTok !== undefined && fromTok.kind === 'word' && fromTok.upper === 'FROM')) return failToGeneric()
-  p.index += 1
+  const next = p.current()
+  if (next !== undefined && next.kind === 'word' && next.upper === 'FROM') {
+    return tryParseSubstringFromForm(p, str, failToGeneric)
+  }
+  if (isOp(next, ',')) {
+    // The comma form reproduces parseArg's row-constructor guard on the first argument, so a
+    // row like SUBSTRING((a, b), 1) declines through the generic path with the same first decline.
+    const node = str as unknown as { type: string, parentheses?: boolean }
+    if (node.type === 'expr_list' && node.parentheses === true) return failToGeneric()
+    const args: Expr[] = [str]
+    for (;;) {
+      p.index += 1 // the comma
+      const arg = parseArg(p)
+      if (arg === NO_MATCH) return failToGeneric()
+      args.push(arg as Expr)
+      if (!isOp(p.current(), ',')) break
+    }
+    const tail = finishSimpleCall(p, nameToken, args)
+    if (tail === NO_MATCH) return failToGeneric()
+    return tail
+  }
+  return failToGeneric()
+}
+
+// The FROM form, entered with `str` parsed and the FROM token current. Shares the closing-paren
+// and COLLATE-suffix handling shape with the generic call tail, but the grammar's substring node
+// hardcodes over null, so no OVER clause is read.
+function tryParseSubstringFromForm(
+  p: ParseContext,
+  str: Expr,
+  failToGeneric: () => null,
+): ExprResult | null {
+  p.index += 1 // FROM
   const pos = p.parseExpr()
   if (pos === NO_MATCH) return failToGeneric()
   const forTok = p.current()
-  const args = [str, pos]
+  const args: Expr[] = [str, pos as Expr]
   let separator: unknown = ' FROM '
   if (forTok !== undefined && forTok.kind === 'word' && forTok.upper === 'FOR') {
     p.index += 1
     const len = p.parseExpr()
     if (len === NO_MATCH) return failToGeneric()
-    args.push(len)
+    args.push(len as Expr)
     separator = [
       { type: 'origin', value: 'FROM' },
       { type: 'origin', value: 'FOR' },
@@ -90,12 +131,18 @@ function tryParseSubstringFrom(p: ParseContext): ExprResult | null {
   }
   if (!isOp(p.current(), ')')) return failToGeneric()
   p.index += 1
+  // A COLLATE suffix lands after `separator`, as jsonb_expr attaches it. Anything the shared
+  // suffix reader declines rewinds to the generic path, which stays the decline authority for
+  // malformed text after the clause.
+  const collate = parseCollateSuffix(p)
+  if (collate === NO_MATCH) return failToGeneric()
   return {
     type: 'function',
     name: { name: [{ type: 'origin', value: 'substring' }] },
     args: { type: 'expr_list', value: args },
     over: null,
     separator,
+    ...(collate === null ? {} : { collate }),
   } as unknown as Expr
 }
 
@@ -123,18 +170,22 @@ export function parseNotCall(p: ParseContext, nameToken: WordToken): ExprResult 
 
 // The argument list, OVER and the node for a generic call. The caller has checked the name.
 function parseSimpleCall(p: ParseContext, nameToken: WordToken): ExprResult {
-  const windowOnly = WINDOW_FUNCTIONS.has(nameToken.upper)
   p.index += 2
   const args = parseArgList(p)
   if (args === NO_MATCH) return NO_MATCH
+  return finishSimpleCall(p, nameToken, args)
+}
+
+// The call tail after the argument list is read: closing parenthesis, optional OVER, then the
+// COLLATE suffix that sits on the function node after `over`, as Peggy places it. A COLLATE after
+// an OVER clause is not probed, so it declines. Shared with the SUBSTRING comma form.
+function finishSimpleCall(p: ParseContext, nameToken: WordToken, args: Expr[]): ExprResult {
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
   const over = parseOverClause(p)
   if (over === NO_MATCH) return NO_MATCH
   // A window-only name is a function only with OVER. Without it, Peggy's output is not reproduced.
-  if (windowOnly && over === null) return p.fail('function', nameToken)
-  // A COLLATE suffix sits on the function node after `over`, as Peggy places it. A COLLATE after an
-  // OVER clause is not probed, so it declines.
+  if (WINDOW_FUNCTIONS.has(nameToken.upper) && over === null) return p.fail('function', nameToken)
   const collate = parseCollateSuffix(p)
   if (collate === NO_MATCH) return NO_MATCH
   if (collate !== null && over !== null) return p.fail('collate', p.current())

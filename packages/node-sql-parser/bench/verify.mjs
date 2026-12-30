@@ -5,7 +5,7 @@
 //               in difftest/quick.mts. Target about 1.5 s warm. Does not run the verify runner's stages.
 //   standard    npm run verify:mysql (default). Builds the release and Peggy-only bundles once, then runs
 //               lint, types, mocha, reference integrity, workload compare, edge cases, Peggy comparison,
-//               guard audit, focused regressions and the cheap controls. Excludes the 115,990-variant
+//               guard audit, focused regressions and the cheap controls. Excludes the 124,705-variant
 //               semantics sweep, difftest groups a and b, difftest refresh, route reports and timing-smoke.
 //   exhaustive  npm run verify:mysql:exhaustive. The standard stages once, with the guard audit extended
 //               to the Peggy-only bundle, plus everything standard leaves out and the failure controls.
@@ -18,7 +18,7 @@
 //
 // Population coverage (standard and exhaustive). Each population is swept against the reference:
 //   workload   workload-compare: release vs the committed reference oracle (25,610 calls)
-//   variants   semantics (exhaustive only): release vs the reference build (115,990 variants)
+//   variants   semantics (exhaustive only): release vs the reference build (124,705 variants)
 //   fixtures   peggy-vs-release astify: release vs Peggy-only (3,603 statements)
 //   fixtures   peggy-vs-release parse: release vs Peggy-only, parse() on the fixtures
 //   workload   peggy-vs-release parse: release vs Peggy-only, parse() on the workload
@@ -57,16 +57,18 @@ const REGRESSIONS = [
   'nested-lists',
   'fast-hits',
   'set-and-types',
+  'join-group-alias',
+  'substring-collate',
 ];
 const COVERAGE = {
   quick: 'quick checks in difftest/quick.mts (reference --quick, corrections, compare-selftest, astify-meta, peggy-recover, nested-lists, fast-hits, guard-cases)',
   standard:
     'lint, typecheck, mocha, types, both-builds types, reference grammar and Peggy hash, workload compare (25,610 calls), ' +
     'edge cases, peggy-vs-release fixtures/edge/parse, guard cases, guard audit (b1..b24), guard audit selftest, ' +
-    'corrections, compare selftest, focused regressions, candidate control. Excludes the 115,990-variant semantics sweep, ' +
+    'corrections, compare selftest, focused regressions, candidate control. Excludes the 124,705-variant semantics sweep, ' +
     'difftest groups a and b, difftest refresh, route and fixture reports, corpus checks and timing-smoke',
   exhaustive:
-    'everything in standard, with the guard audit also run against the Peggy-only bundle (--peggy), plus the 115,990-variant semantics sweep, ' +
+    'everything in standard, with the guard audit also run against the Peggy-only bundle (--peggy), plus the 124,705-variant semantics sweep, ' +
     'difftest groups a and b in full, difftest refresh, route and fixture reports, failure controls (reference-quick-selftest, ' +
     'verify-propagation, corpus-check, corpus-guards) and timing-smoke',
 };
@@ -122,7 +124,7 @@ function stageList(level, release, runDir, frozenId) {
     npm('lint', 'lint'),
     npm('typecheck', 'typecheck:src'),
     npm('mocha', 'test:only', { exclusive: true }),
-    npm('types', 'test:types:mysql'),
+    npm('types', 'test:types:mysql', { after: RELEASE }),
     npm('both-builds', 'test:types:mysql:both-builds', { after: [...RELEASE, ...PEGGY_BUILD, 'types'] }),
     stage('reference', 'node', ['bench/reference.mjs', 'verify', '--grammar', '--peggy-bundle', PEGGY], { after: PEGGY_BUILD }),
     stage(
@@ -155,11 +157,16 @@ function stageList(level, release, runDir, frozenId) {
   if (level === 'standard') return standard;
 
   // Exhaustive: the standard stages run once. Only the guard audit changes, to add the Peggy-only bundle.
-  const extended = standard.map((s) =>
-    s.name === 'guard-audit'
-      ? stage('guard-audit', 'npm', ['run', 'audit:guards:mysql', '--', '--peggy'], { after: [...RELEASE, ...PEGGY_BUILD] })
-      : s
-  );
+  // Exhaustive runs difftest-b, which already covers every REGRESSIONS suite once with the same
+  // candidate (verified: all 10 names are group-b entries), so the focused regressions stage is
+  // dropped here. Identical suites never run twice; distinct builds and negative controls stay.
+  const extended = standard
+    .filter((s) => s.name !== 'regressions')
+    .map((s) =>
+      s.name === 'guard-audit'
+        ? stage('guard-audit', 'npm', ['run', 'audit:guards:mysql', '--', '--peggy'], { after: [...RELEASE, ...PEGGY_BUILD] })
+        : s
+    );
   return [
     ...extended,
     stage('semantics', 'node', ['bench/investigation/task15-semantics.mjs', '--build', R, '--out', path.join(runDir, 'semantics.json')], {
@@ -168,6 +175,7 @@ function stageList(level, release, runDir, frozenId) {
     stage('difftest-a', 'node', ['bench/difftests.mjs', '--group', 'a', '--candidate', R], { after: RELEASE }),
     stage('difftest-b', 'node', ['bench/difftests.mjs', '--group', 'b', '--candidate', R], { after: RELEASE }),
     stage('difftest-refresh', 'node', ['bench/difftests.mjs', '--group', 'refresh', '--candidate', R], { after: RELEASE }),
+    stage('combinations-full', 'node', ['--import', 'tsx', 'difftest/combinations.mts', '--full', '--out', path.join(runDir, 'combinations')], { after: RELEASE }),
     stage('route-report', 'node', ['--import', 'tsx', 'bench/route-report.mts', '--build', R, '--out', path.join(runDir, 'route')], {
       after: RELEASE,
     }),

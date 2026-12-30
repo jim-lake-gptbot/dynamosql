@@ -593,6 +593,7 @@ function hybridCell(p: ParseContext, cells: Expr[], at: number): number | NoMatc
 // row's `(` anchored through the stream first (see the parseRow block).
 function literalTupleRun(p: ParseContext, input: string, sink: ExprListNode[],
   closePos: number, first: ExprListNode, tokenClose: boolean): ExprListNode | NoMatch {
+  const len = input.length
   let anchored = !tokenClose
   for (;;) {
     const comma = skipSpace(input, closePos + 1)
@@ -614,6 +615,116 @@ function literalTupleRun(p: ParseContext, input: string, sink: ExprListNode[],
     let pos = open + 1
     for (;;) {
       const at = skipSpace(input, pos)
+      // Task 2 E3a: inline hot literal cell. The four cell kinds are scanned directly in the
+      // tuple loop — each branch replicates cursorCell's matching case verbatim (the int loop
+      // mirrors cursorIntRun including its end/dot/exponent/ident-char rejections and the
+      // significant-digit bound, the quote branch calls the same scanQuoted, the word branch the
+      // same run + wordIs, `?` the same fixed node), and the `,`/`)` gate below mirrors
+      // cursorTail without the CELL/NUM scratch round trips or the per-cell call boundary.
+      // Nothing is committed unless the gate is proven, so when the inline scan declines (a `.`/`e`
+      // tail, ≥16 significant digits, digits at the input end, a failed scanQuoted, a word that is
+      // not NULL/DEFAULT, or a gate that is neither `,` nor `)`) the untouched general path below
+      // runs from exactly `at`, as before.
+      const code = input.charCodeAt(at)
+      let hotNode: Expr | null = null
+      let hotEnd = -1
+      if (code >= 48 && code <= 57) {
+        let end = at + 1
+        let significant = code !== 48 ? 1 : 0
+        let value = code - 48
+        while (end < len) {
+          const c = input.charCodeAt(end)
+          if (c < 48 || c > 57) break
+          if (c !== 48 || significant > 0) {
+            if (significant < 16) value = value * 10 + (c - 48)
+            significant += 1
+          }
+          end += 1
+        }
+        if (input.charCodeAt(end) === 46) {
+          // Task 2 E3c: unsigned plain `int.frac` — cursorNumber's step-2c block verbatim (same
+          // runs, tail rules and parseFloat round-trip), so the node and hotEnd equal what the
+          // general cursor would produce for this cell.
+          let f = end + 1
+          while (f < len && isDigit(input.charCodeAt(f))) f += 1
+          const tail = f < len ? input.charCodeAt(f) : -1
+          if (f > end + 1 && tail !== 101 && tail !== 69 && (tail < 0 || !isIdentPart(tail))) {
+            const text = input.slice(at, f)
+            const num = Number.parseFloat(text)
+            hotNode = { type: 'number', value: num.toString() === text ? num : text }
+            hotEnd = f
+          }
+        } else if (significant < 16 && end < len) {
+          const nx = input.charCodeAt(end)
+          if (nx !== 101 && nx !== 69 && !isIdentPart(nx)) {
+            hotNode = { type: 'number', value }
+            hotEnd = end
+          }
+        }
+      } else if (code === 39 || code === 34) {
+        const quoted = scanQuoted(input, at, code)
+        if (quoted !== null) {
+          hotNode = code === 39
+            ? { type: 'single_quote_string', value: quoted.value }
+            : { type: 'double_quote_string', value: quoted.value }
+          hotEnd = quoted.end
+        }
+      } else if (code === 63) {
+        hotNode = { type: 'origin', value: '?' }
+        hotEnd = at + 1
+      } else if (code === 43 || code === 45) {
+        // Task 2 E3c: signed plain `int.frac` only — the same cursorNumber step-2c block with the
+        // sign inside the sliced text. Bare signed ints, `- .`, spaced or doubled signs, exponents
+        // and identifier-touching tails all decline here and keep the general cursor path, which
+        // owns their unaryNode/scanNumber shapes. Ordered after `?` and the quotes so the E3a
+        // dispatch stays identical for those cells (params regression, see the report).
+        const a = at + 1
+        const first = input.charCodeAt(a)
+        if (first >= 48 && first <= 57) {
+          let d = a + 1
+          while (d < len && isDigit(input.charCodeAt(d))) d += 1
+          if (input.charCodeAt(d) === 46) {
+            let f = d + 1
+            while (f < len && isDigit(input.charCodeAt(f))) f += 1
+            const tail = f < len ? input.charCodeAt(f) : -1
+            if (f > d + 1 && tail !== 101 && tail !== 69 && (tail < 0 || !isIdentPart(tail))) {
+              const text = input.slice(at, f)
+              const num = Number.parseFloat(text)
+              hotNode = { type: 'number', value: num.toString() === text ? num : text }
+              hotEnd = f
+            }
+          }
+        }
+      } else if (isIdentStart(code)) {
+        let end = at + 1
+        while (end < len && isIdentPart(input.charCodeAt(end))) end += 1
+        if (wordIs(input, at, end, 'null')) {
+          hotNode = { type: 'null', value: null }
+          hotEnd = end
+        } else if (wordIs(input, at, end, 'default')) {
+          hotNode = { type: 'origin', value: 'default' }
+          hotEnd = end
+        }
+      }
+      if (hotNode !== null) {
+        let g = hotEnd
+        let gc = input.charCodeAt(g)
+        if (gc !== 44 && gc !== 41) {
+          g = skipSpace(input, hotEnd)
+          gc = input.charCodeAt(g)
+        }
+        if (gc === 44) {
+          cells.push(hotNode)
+          pos = g + 1
+          continue
+        }
+        if (gc === 41) {
+          cells.push(hotNode)
+          closePos = g
+          sink.push({ type: 'expr_list', value: cells, prefix: null })
+          break
+        }
+      }
       const node = cursorCell(input, at)
       if (node !== null) {
         cells.push(node)

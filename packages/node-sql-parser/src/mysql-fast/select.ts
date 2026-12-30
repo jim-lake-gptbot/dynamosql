@@ -1344,8 +1344,12 @@ function gCountGroup(p: FastSelectParser, ctx: FromCtx): GroupNode | NoMatch | n
     p.index += d
     const joins: FromItem[] = []
     if (gTableRefTail(p, ctx, joins, false) === NO_MATCH) return NO_MATCH
-    // The group's tableList merge through `joins` does not carry a derived item's inner names.
-    if (joins.some((item) => isDerived(item))) return p.fail('derived-after-group', p.current())
+    // A derived item in `joins` merges its inner names through addDerivedNames, which walks the
+    // group's joins (collectTables' derived-first pass). One trailing derived operand without a
+    // column alias list is pinned against Peggy (join-group-alias regression); a second derived
+    // operand or an aliased-column list keeps declining, as its merge is unmodeled.
+    if (joins.some((item) => isDerived(item) && item.column_aliases !== undefined)) return p.fail('derived-alias-list', p.current())
+    if (joins.filter((item) => isDerived(item)).length > 1) return p.fail('derived-after-group', p.current())
     return { expr: items, parentheses: { length: d }, joins }
   }
   return null
@@ -1493,8 +1497,11 @@ function gTableRefTail(p: FastSelectParser, ctx: FromCtx, items: FromItem[], mem
       if (isDerived(joined) && joined.column_aliases !== undefined && (joinOperatorAt(p) !== null || isOp(p.current(), ','))) {
         return p.fail('derived-not-last', p.current())
       }
-      // A derived operand after a join group is not pinned against the baseline.
-      if (isDerived(joined) && isGroup(items[items.length - 1])) return p.fail('derived-after-group', p.current())
+      // A derived operand after a join group is not pinned against the baseline. An empty list is
+      // the group's trailing `joins` tail (gCountGroup / gLeadingNested / the alternative-4
+      // attempt): the preceding structure there is the group itself, which is pinned for a single
+      // trailing derived operand below, so the check tests the list's own last item only.
+      if (items.length > 0 && isDerived(joined) && isGroup(items[items.length - 1])) return p.fail('derived-after-group', p.current())
       items.push(joined)
       continue
     }
@@ -1784,9 +1791,10 @@ function gLeadingNested(p: FastSelectParser, ctx: FromCtx): GroupNode | NoMatch 
   if (nested === NO_MATCH) return NO_MATCH
   const joins: FromItem[] = []
   if (gTableRefTail(p, ctx, joins, false) === NO_MATCH) return NO_MATCH
-  // A derived or ODBC item after the group is not pinned in `joins`, as its tableList merge
-  // through the group is unmodeled there.
-  if (joins.some((item) => isDerived(item))) return p.fail('derived-after-group', p.current())
+  // A derived item in `joins` follows the same pinned rule as the count-group route above; an
+  // ODBC item still declines, as its merge through the group is unmodeled there.
+  if (joins.some((item) => isDerived(item) && item.column_aliases !== undefined)) return p.fail('derived-alias-list', p.current())
+  if (joins.filter((item) => isDerived(item)).length > 1) return p.fail('derived-after-group', p.current())
   nested.joins = joins
   return nested
 }
@@ -2653,6 +2661,10 @@ function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: b
       tableList: [],
     }
   }
+  // Operand tables read so far (a column-clause scalar subquery) register in the grammar before
+  // any FROM name; names read after FROM (a WHERE or HAVING operand) register after the derived
+  // ones. collectTables splits the parse-ordered list at this count.
+  const preFromSubqueryCount = p.subqueryTables.length
   let from: FromItem[] | null = null
   if (isWord(p.current(), 'FROM')) {
     p.index += 1
@@ -2839,7 +2851,7 @@ function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: b
     collate: stmtCollate,
     ...(pendingTail !== undefined ? { pendingTail } : {}),
     columnList: finalList,
-    tableList: collectTables(allFrom, p.subqueryTables),
+    tableList: collectTables(allFrom, p.subqueryTables, preFromSubqueryCount),
   }
 }
 
@@ -3023,7 +3035,7 @@ function finishColumnList(p: ParseContext, from: FromItem[] | null, groupAliases
 // tableList in the grammar is a Set of `select::<db or null>::<table>` strings. A derived
 // table contributes the inner select's tables. Peggy's order puts every derived table's inner
 // names first, in FROM order, and then the plain table names, also in FROM order.
-function collectTables(from: FromItem[] | null, subqueryTables: readonly string[] = []): string[] {
+function collectTables(from: FromItem[] | null, subqueryTables: readonly string[] = [], preFromCount = 0): string[] {
   // A Set-backed list has the same first-wins order an array keeps with a membership test. FROM
   // lists are tiny (the grammar's table refs run to single digits), so the linear scan beats the
   // Set construction, and the array is already in final form: no Array.from copy.
@@ -3031,9 +3043,14 @@ function collectTables(from: FromItem[] | null, subqueryTables: readonly string[
   const add = (name: string): void => {
     if (!names.includes(name)) names.push(name)
   }
+  // A subquery operand read before the FROM clause (a scalar in the column clause) registers its
+  // tables at that point in the grammar, ahead of every FROM name: the first `preFromCount`
+  // entries of the parse-ordered operand list sit before the derived names below.
+  for (const name of subqueryTables.slice(0, preFromCount)) add(name)
   for (const item of from ?? []) addDerivedNames(item, add)
-  // IN subquery tables follow the derived tables and come before the plain tables.
-  for (const name of subqueryTables) add(name)
+  // IN subquery tables from the clauses after FROM follow the derived tables and come before the
+  // plain tables.
+  for (const name of subqueryTables.slice(preFromCount)) add(name)
   // A join group's plain tables sit in FROM order with the plain tables; the group's derived
   // members were already added by the first pass (Peggy's global set takes every derived
   // table_stmt's names before the plain table_list entries it reaches afterwards).
@@ -3152,15 +3169,16 @@ export function parseSelectFromSeed(stream: TokenStream, seed: CteSeed, index: n
 // (...) SELECT ... [ON DUPLICATE KEY UPDATE ...]`. `start` is the WITH token index; the source may
 // stop before an ON DUPLICATE tail like parseSelectBeforeOnDuplicate does. `aliases` collects the
 // names Peggy's global tableAlias holds by the time the tail parses: the CTE-body aliases and the
-// last branch's FROM aliases.
+// FROM aliases of every chain branch (not just the last one's, as the INSERT collision guards
+// read the whole map; the join-group-alias regression).
 export function parseCteSourceBeforeOnDuplicate(stream: TokenStream, start: number, aliases: string[]): (SelectParse & { end: number }) | SelectDecline {
   const started = readCteSeed(stream, start)
   if ('decline' in started) return started
-  const end: { index: number, parser?: FastSelectParser } = { index: 0 }
+  const end: { index: number, parser?: FastSelectParser, aliases: string[] } = { index: 0, aliases: [] }
   const parsed = parseSelectFromSeed(stream, started.seed, started.index, end, true)
   if ('decline' in parsed) return parsed
   aliases.push(...started.seed.aliases.keys())
-  if (end.parser !== undefined) aliases.push(...end.parser.tableAliases)
+  aliases.push(...end.aliases)
   return { ...parsed, end: end.index }
 }
 
@@ -3352,7 +3370,7 @@ function parseCte(p: FastSelectParser, recursive: boolean, prevAliases: Map<stri
 // FROM items the earlier branches left. Peggy's lists are one cumulative set, so the entries
 // carry over in order. Only the last branch keeps an ORDER BY or LIMIT (checked when the branch
 // stops). A branch with a derived table or a subquery declines.
-function parseUnionChain(stream: TokenStream, start: number, seed: CteSeed | null, end: { index: number, parser?: FastSelectParser } | null = null, stopAtOnDuplicate = false): SelectParse | SelectDecline {
+function parseUnionChain(stream: TokenStream, start: number, seed: CteSeed | null, end: { index: number, parser?: FastSelectParser, aliases?: string[] } | null = null, stopAtOnDuplicate = false): SelectParse | SelectDecline {
   return parseUnionChainAt(stream, start, seed, false, end, null, false, stopAtOnDuplicate)
 }
 
@@ -3371,7 +3389,7 @@ function parseUnionChainAt(
   start: number,
   seed: CteSeed | null,
   parenClose: boolean,
-  end: { index: number, parser?: FastSelectParser } | null,
+  end: { index: number, parser?: FastSelectParser, aliases?: string[] } | null,
   first: { parser: FastSelectParser, result: SelectBody | SelectParse } | null = null,
   parenLock = false,
   stopAtOnDuplicate = false,
@@ -3407,6 +3425,9 @@ function parseUnionChainAt(
     if (end !== null) {
       end.index = parser.index
       end.parser = parser
+      // Every branch's registered aliases live in Peggy's one global tableAlias for the whole
+      // statement, not just the last branch's (the INSERT ... SELECT alias-target collision check).
+      if (end.aliases !== undefined) for (const name of parser.tableAliases) end.aliases.push(name)
     }
     // A branch subquery (WP-C3b B4) merges through the same per-branch collectTables pass the
     // derived tables use: the branch's inner names land between its derived and plain names, in
@@ -4151,10 +4172,14 @@ export function parseSelectAt(stream: TokenStream, start: number, aliases?: stri
 // The source is a full set_op_stmt (grammar `insert_value_clause`), so a UNION chain is read here
 // too; the chain branches merge their lists as the SELECT route does (WP-C3b B11).
 export function parseSelectBeforeOnDuplicate(stream: TokenStream, start: number, aliases: string[]): (SelectParse & { end: number }) | SelectDecline {
-  const end: { index: number, parser?: FastSelectParser } = { index: 0 }
+  // The INSERT route's alias-collision guards read every alias Peggy's global tableAlias holds by
+  // the time the tail parses, so the union chain collects all branches' table aliases, not just
+  // the last branch's (an earlier branch's alias colliding with the INSERT target otherwise
+  // reaches the fast lists with the wrong rewrite; the join-group-alias regression).
+  const end: { index: number, parser?: FastSelectParser, aliases: string[] } = { index: 0, aliases: [] }
   const parsed = parseUnionChain(stream, start, null, end, true)
   if ('decline' in parsed) return parsed
-  if (end.parser !== undefined) aliases.push(...end.parser.tableAliases)
+  aliases.push(...end.aliases)
   return { ...parsed, end: end.index }
 }
 
