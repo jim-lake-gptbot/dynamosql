@@ -63,13 +63,15 @@ export async function multipleUpdate(
           if (!column) {
             throw new SQLError({ err: 'column_not_found', args: [set.column] });
           }
-          new_row[set.column] = Storage.storeCell(set.value, column, {
+          new_row[column.name_lc] = Storage.storeCell(set.value, column, {
             strict: session.strictMode,
             singleRow: false,
             ignore: !!ignore,
             timeZone: session.timeZone,
           });
-          if (!cellValueEqual(old_row[set.column], new_row[set.column])) {
+          if (
+            !cellValueEqual(old_row[column.name_lc], new_row[column.name_lc])
+          ) {
             changed = true;
           }
         }

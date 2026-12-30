@@ -63,7 +63,7 @@ export interface FromSourcesParams {
 export interface FromSources {
   sourceMap: SourceMap;
   tableInfoMap: TableInfoMap;
-  iterOrder: OrderBySpec | undefined;
+  orderMap: Map<From, OrderBySpec>;
   laterals: Map<From, LateralSource>;
 }
 
@@ -85,11 +85,11 @@ export async function loadFromSources(
   } = params;
   const from = ast.type === 'update' ? ast.table : ast.from;
   const sourceMap: SourceMap = new Map();
-  let iterOrder: OrderBySpec | undefined;
+  const orderMap = new Map<From, OrderBySpec>();
   const tableInfoMap: TableInfoMap = new Map();
   const laterals = new Map<From, LateralSource>();
   if (!Array.isArray(from) || from.length === 0) {
-    return { sourceMap, tableInfoMap, iterOrder, laterals };
+    return { sourceMap, tableInfoMap, orderMap, laterals };
   }
   if (
     !from.every(
@@ -166,8 +166,8 @@ export async function loadFromSources(
       rowKeyFroms,
     };
     const result = await group.engine.getRowList(opts);
-    for (const order of result.orderMap.values()) {
-      iterOrder = order;
+    for (const [item, spec] of result.orderMap) {
+      orderMap.set(item, spec);
     }
     for (const [f, item] of result.sourceMap) {
       sourceMap.set(f, item);
@@ -403,7 +403,7 @@ export async function loadFromSources(
       }
     }
   });
-  return { sourceMap, tableInfoMap, iterOrder, laterals };
+  return { sourceMap, tableInfoMap, orderMap, laterals };
 }
 
 function _columnOwners(

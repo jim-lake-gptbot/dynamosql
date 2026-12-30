@@ -526,7 +526,7 @@ export async function iterQuery(
         }
       }
 
-      const { sourceMap, tableInfoMap, iterOrder, laterals } =
+      const { sourceMap, tableInfoMap, orderMap, laterals } =
         await loadFromSources({
           ast,
           session,
@@ -549,7 +549,7 @@ export async function iterQuery(
         requestSets,
         columnRefMap,
         subqueryValues,
-        iterOrder,
+        orderMap,
         lockStage,
       });
     },
@@ -567,7 +567,7 @@ interface EvaluateReturnParams {
   requestSets: Map<From, Set<string>>;
   columnRefMap: Map<ColumnRef, ColumnRefInfo>;
   subqueryValues: SubqueryValues;
-  iterOrder: OrderBySpec | undefined;
+  orderMap: Map<From, OrderBySpec>;
   isWrite?: boolean;
   isIgnore?: boolean;
   lockStage?: LockStage;
@@ -593,7 +593,7 @@ async function _evaluateReturn(
     columnRefMap,
     tableInfoMap,
     subqueryValues,
-    iterOrder,
+    orderMap,
     isWrite,
     isIgnore,
     lockStage,
@@ -860,6 +860,16 @@ async function _evaluateReturn(
 
   let resultIter: AsyncIterable<SourceRow[]> = group_iter;
   if (ast.orderby) {
+    // the join walk interleaves batches and null-fills late, so only a lone source preserves its engine stream order
+    const driver =
+      Array.isArray(from) && from.length === 1 ? from[0] : undefined;
+    const iterOrder =
+      driver !== undefined &&
+      !isGrouped &&
+      windows.length === 0 &&
+      !havingFilter
+        ? orderMap.get(driver)
+        : undefined;
     resultIter = sort({
       iter: resultIter,
       orderby: ast.orderby,

@@ -16,6 +16,7 @@ import { baseKeyNames, encodeRowKey, keySchema } from './row_key';
 
 import type {
   FromJoin,
+  OrderBySpec,
   RowListParams,
   RowListResult,
   QueryTableInfo,
@@ -32,8 +33,12 @@ export async function getRowList(
   ensureDynamodb(params);
   const sourceMap: RowListResult['sourceMap'] = new Map();
   const tableInfoMap: RowListResult['tableInfoMap'] = new Map();
+  const orderMap: RowListResult['orderMap'] = new Map();
   const tasks = params.list.map(async (from) => {
-    const { resultIter, tableInfo } = await _getFromTable({ ...params, from });
+    const { resultIter, tableInfo, orderSpec } = await _getFromTable({
+      ...params,
+      from,
+    });
     const stats = tableIoFor(
       from.db ?? params.session.getCurrentDatabase(),
       from.table,
@@ -41,13 +46,17 @@ export async function getRowList(
     );
     sourceMap.set(from, countReads(resultIter, stats));
     tableInfoMap.set(from, tableInfo);
+    if (orderSpec) {
+      orderMap.set(from, orderSpec);
+    }
   });
   await Promise.all(tasks);
-  return { sourceMap, tableInfoMap, orderMap: new Map() };
+  return { sourceMap, tableInfoMap, orderMap };
 }
 interface InteralGetResult {
   resultIter: AsyncIterable<Row[]>;
   tableInfo: QueryTableInfo;
+  orderSpec?: OrderBySpec;
 }
 async function _getFromTable(
   params: RowListParams & { from: FromJoin }
@@ -63,6 +72,7 @@ async function _getFromTable(
     requestAll,
     columnRefMap,
     subqueryValues,
+    orderBy,
     nullableFroms,
     rowKeyFroms,
   } = params;
@@ -104,6 +114,24 @@ async function _getFromTable(
       context: { session, signal, from, columnRefMap, subqueryValues },
     });
     access = `${plan.mode} ${table}`;
+    const requested = orderBy?.get(from);
+    const only = requested?.[0];
+    let forward: boolean | undefined;
+    let orderSpec: OrderBySpec | undefined;
+    if (requested && only && requested.length === 1 && plan.mode === 'query') {
+      const column_lc = only.column.toLowerCase();
+      if (range_name && column_lc === range_name.toLowerCase()) {
+        forward = only.direction === 'DESC' ? false : undefined;
+        orderSpec = requested;
+      } else if (hash_name && column_lc === hash_name.toLowerCase()) {
+        // every query row matches the pinned hash value, so hash order holds trivially
+        orderSpec = requested;
+      }
+    }
+    if (!orderSpec && plan.mode === 'query' && range_name) {
+      // a forward query scan is always ordered by the range key, requested or not
+      orderSpec = [{ column: range_name, direction: 'ASC' }];
+    }
     const iter =
       plan.mode === 'get'
         ? (async function* () {
@@ -128,6 +156,7 @@ async function _getFromTable(
               projection: plan.projection,
               names: plan.names,
               values: plan.values,
+              forward,
               signal,
             })
           : dynamodb.scanIter({
@@ -203,6 +232,7 @@ async function _getFromTable(
     return {
       resultIter: _makeIter(),
       tableInfo: { isCaseSensitive: true, is_open: true, columns },
+      orderSpec,
     };
   } catch (err: unknown) {
     throw _fixErr(err, table, access);

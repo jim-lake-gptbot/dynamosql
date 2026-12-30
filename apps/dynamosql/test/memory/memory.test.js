@@ -443,6 +443,11 @@ describe('Temp', function () {
     });
   }
   runTests(
+    'memory_update_case.sql',
+    path.join(__dirname, 'memory_update_case.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
     'memory_store_convert.sql',
     path.join(__dirname, 'memory_store_convert.sql'),
     { checkChanged: true, verify_field_types: true }

@@ -278,7 +278,7 @@ async function openRowList(
     const promise: OrderPromise | undefined =
       promised !== undefined
         ? promised.get(from)
-        : choice.kind === 'stream' && choice.ordered !== undefined
+        : choice.kind === 'stream'
           ? {
               indexUuid: choice.encoder.index.index_uuid,
               forward: choice.forward,
@@ -287,12 +287,18 @@ async function openRowList(
     if (promise !== undefined) {
       promises.set(from, promise);
     }
-    if (
-      promised === undefined &&
-      promise !== undefined &&
-      orderSpec !== undefined
-    ) {
-      orderMap.set(from, orderSpec);
+    if (promised === undefined && choice.kind === 'stream') {
+      // orderMap states the stream's real order: a honored spec may skip equality-pinned columns, else it is the full index order
+      const direction: OrderDirection = choice.forward ? 'ASC' : 'DESC';
+      orderMap.set(
+        from,
+        choice.ordered === undefined || orderSpec === undefined
+          ? choice.encoder.columns.map((column) => ({
+              column: column.column_name,
+              direction,
+            }))
+          : orderSpec
+      );
     }
     sourceMap.set(
       from,
