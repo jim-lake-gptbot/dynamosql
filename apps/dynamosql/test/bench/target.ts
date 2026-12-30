@@ -65,6 +65,7 @@ async function makeDynamosqlMemory(): Promise<Target> {
 
 async function makeMysqlMemory(): Promise<Target> {
   const conn = mysql.createConnection({
+    socketPath: process.env.DB_SOCKET,
     host: process.env.DB_HOST ?? 'localhost',
     port: parseInt(process.env.DB_PORT ?? '3306'),
     user: process.env.DB_USER ?? 'root',
