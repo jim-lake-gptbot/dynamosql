@@ -82,6 +82,16 @@ export class FastSelectParser extends ParseContext {
   sawJsonTable = false
   // FROM items of the UNION branches parsed before the current one, in order.
   chainFrom: FromItem[] = []
+  // Count of subquery-table names registered before THIS select's FROM clause (a scalar subquery in
+  // the column clause). parseSelect sets it at the FROM boundary; the union chain passes it to
+  // collectTables per branch so a pre-FROM name sorts ahead of the branch's derived names instead of
+  // landing after them (chainTableList would otherwise drop the split and misorder e before c/a).
+  unionPreFromCount = 0
+  // When false, this select's parse skips building the tableList (the AST-only route discards it, and
+  // astify never reads tableList). It gates ONLY the list-building expressions (collectTables /
+  // chainTableList), never a decline, so the accepted/declined set and the AST are unchanged; it just
+  // keeps tableList work off the astify/astOnly hot path. Defaults true (the public parse route).
+  buildTableList = true
   // Set by the parenthesized-union route's chain: its last branch ends at the closing
   // parenthesis, and Peggy's set_op_chain accepts a locking clause on such a node (it has
   // `_close_parens`), unlike a branch followed by an unparenthesized operand.
@@ -2355,7 +2365,11 @@ export function parseDmlSubquery(p: ParseContext): ExprResult {
   } else {
     for (const entry of inner.columnList) p.addColumnEntry(entry)
     p.mergingSubquery = false
-    for (const name of collectTables(operand.from)) {
+    // The operand's OWN nested operand names (inner.subqueryTables — an IN subquery inside the
+    // operand's WHERE) register in Peggy's global set before the operand's plain FROM names, as on
+    // the SELECT operand route (collectTables order). Dropping them lost `select::null::v` for
+    // `UPDATE t SET a = (SELECT b FROM u WHERE x IN (SELECT c FROM v))` (b43).
+    for (const name of collectTables(operand.from, inner.subqueryTables)) {
       if (!p.dmlSubqueryTables.includes(name)) p.dmlSubqueryTables.push(name)
     }
   }
@@ -2663,8 +2677,10 @@ function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: b
   }
   // Operand tables read so far (a column-clause scalar subquery) register in the grammar before
   // any FROM name; names read after FROM (a WHERE or HAVING operand) register after the derived
-  // ones. collectTables splits the parse-ordered list at this count.
+  // ones. collectTables splits the parse-ordered list at this count. The union chain reads the same
+  // split back off the parser (chainTableList passes it per branch), so record it on the instance.
   const preFromSubqueryCount = p.subqueryTables.length
+  p.unionPreFromCount = preFromSubqueryCount
   let from: FromItem[] | null = null
   if (isWord(p.current(), 'FROM')) {
     p.index += 1
@@ -2851,7 +2867,7 @@ function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: b
     collate: stmtCollate,
     ...(pendingTail !== undefined ? { pendingTail } : {}),
     columnList: finalList,
-    tableList: collectTables(allFrom, p.subqueryTables, preFromSubqueryCount),
+    tableList: p.buildTableList ? collectTables(allFrom, p.subqueryTables, preFromSubqueryCount) : [],
   }
 }
 
@@ -3084,10 +3100,10 @@ function addDerivedNames(item: FromItem, add: (name: string) => void): void {
 // A scan failure always declines, even when the parser reached what looked like the end of
 // the input. The failure is found by reading to the end, so a successful parse also checks
 // that the rest of the input scans cleanly.
-export function parseSelectWithoutFrom(input: string): SelectParse | SelectDecline {
+export function parseSelectWithoutFrom(input: string, buildTableList = true): SelectParse | SelectDecline {
   const stream = new TokenStream(input)
   if (isWord(stream.at(0), 'WITH')) return parseWithClause(stream)
-  return parseUnionChain(stream, 0, null)
+  return parseUnionChain(stream, 0, null, null, false, buildTableList)
 }
 
 // The CTEs of a WITH clause that the outer statement reads. Their column entries and table names
@@ -3370,8 +3386,8 @@ function parseCte(p: FastSelectParser, recursive: boolean, prevAliases: Map<stri
 // FROM items the earlier branches left. Peggy's lists are one cumulative set, so the entries
 // carry over in order. Only the last branch keeps an ORDER BY or LIMIT (checked when the branch
 // stops). A branch with a derived table or a subquery declines.
-function parseUnionChain(stream: TokenStream, start: number, seed: CteSeed | null, end: { index: number, parser?: FastSelectParser, aliases?: string[] } | null = null, stopAtOnDuplicate = false): SelectParse | SelectDecline {
-  return parseUnionChainAt(stream, start, seed, false, end, null, false, stopAtOnDuplicate)
+function parseUnionChain(stream: TokenStream, start: number, seed: CteSeed | null, end: { index: number, parser?: FastSelectParser, aliases?: string[] } | null = null, stopAtOnDuplicate = false, buildTableList = true): SelectParse | SelectDecline {
+  return parseUnionChainAt(stream, start, seed, false, end, null, false, stopAtOnDuplicate, false, buildTableList)
 }
 
 // True for a branch that ran to the end of its select, which carries the column and table lists.
@@ -3394,6 +3410,7 @@ function parseUnionChainAt(
   parenLock = false,
   stopAtOnDuplicate = false,
   allowValuesCall = false,
+  buildTableList = true,
 ): SelectParse | SelectDecline {
   const branches: SelectBody[] = []
   const ops: SetOp[] = []
@@ -3414,6 +3431,7 @@ function parseUnionChainAt(
       parser.parenLockOk = parenLock
       parser.stopAtOnDuplicate = stopAtOnDuplicate
       parser.allowValuesCall = allowValuesCall
+      parser.buildTableList = buildTableList
       for (const entry of carried) parser.addColumnEntry(entry)
       // A WITH seed's CTE-body alias names stay in Peggy's global tableAlias for the whole
       // statement; the chain branches' final rewrite must see them (wave 2h).
@@ -3427,7 +3445,13 @@ function parseUnionChainAt(
       end.parser = parser
       // Every branch's registered aliases live in Peggy's one global tableAlias for the whole
       // statement, not just the last branch's (the INSERT ... SELECT alias-target collision check).
-      if (end.aliases !== undefined) for (const name of parser.tableAliases) end.aliases.push(name)
+      // A subquery operand's aliases are in the same global map by the time the INSERT target
+      // registers, so their keys are collected too: an operand alias equal to the insert target
+      // rewrites the insert column entries in Peggy (b50), a shape the fast path does not model.
+      if (end.aliases !== undefined) {
+        for (const name of parser.tableAliases) end.aliases.push(name)
+        for (const key of parser.subqueryAliases.keys()) end.aliases.push(key)
+      }
     }
     // A branch subquery (WP-C3b B4) merges through the same per-branch collectTables pass the
     // derived tables use: the branch's inner names land between its derived and plain names, in
@@ -3442,7 +3466,13 @@ function parseUnionChainAt(
       }
       chainSubAliases.set(key, table)
     }
-    (result as SelectBody & { subTables?: string[] }).subTables = parser.subqueryTables.slice()
+    if (buildTableList) {
+      // Only the full parse route reads the per-branch subquery tables (chainTableList merges them).
+      // The AST-only route gates chainTableList off, so skip the capture too — no decline depends on it.
+      const metaBody = result as SelectBody & { subTables?: string[], subTablesPreFrom?: number }
+      metaBody.subTables = parser.subqueryTables.slice()
+      metaBody.subTablesPreFrom = parser.unionPreFromCount
+    }
     if (stopsAtUnion || branches.length > 0) {
       if (parser.sawJsonTable) {
         return { decline: { reason: 'union-json-table', pos: null, token: null } }
@@ -3493,7 +3523,7 @@ function parseUnionChainAt(
     for (let i = all.length - 2; i >= 0; i -= 1) {
       all[i].next = { op: ops[i], body: all[i + 1] }
     }
-    return { ...all[0], columnList: result.columnList, tableList: chainTableList(all) }
+    return { ...all[0], columnList: result.columnList, tableList: buildTableList ? chainTableList(all) : [] }
   }
 }
 
@@ -3502,12 +3532,18 @@ function parseUnionChainAt(
 // derived-first names (collectTables) in branch order, deduplicated across the whole chain. The
 // last branch's own collectTables(allFrom) would hoist a later branch's derived name over an
 // earlier branch's plain one, so the chain merges the per-branch lists instead. A branch's
-// subquery names (attached as `subTables` in parseUnionChainAt) sit between its derived and plain
-// names, as they do in the single-select collectTables.
+// subquery names (attached as `subTables` in parseUnionChainAt) split at its pre-FROM count: names
+// read before the FROM clause (a column-clause scalar subquery) lead the branch ahead of its derived
+// names, exactly as the single-select collectTables orders them; names read after FROM sit between
+// the derived and plain names. Dropping that split (the old preFromCount=0) hoisted a later derived
+// name over an earlier pre-FROM one, misordering `e` behind `c` for
+// `SELECT (SELECT ... FROM e) FROM a JOIN (SELECT ... FROM c) y USING(id) UNION ALL SELECT 1`.
 function chainTableList(all: SelectBody[]): string[] {
   const names: string[] = []
   for (const body of all) {
-    for (const name of collectTables(body.from, (body as SelectBody & { subTables?: string[] }).subTables ?? [])) {
+    const typed = body as SelectBody & { subTables?: string[], subTablesPreFrom?: number }
+    const pre = typed.subTablesPreFrom ?? 0
+    for (const name of collectTables(body.from, typed.subTables ?? [], pre)) {
       if (!names.includes(name)) names.push(name)
     }
   }
@@ -3546,6 +3582,7 @@ function parseParenTail(
   innerFroms: FromItem[],
   innerChain: boolean,
   start: number,
+  buildTableList = true,
 ): ParenUnionParse | SelectDecline {
   const tail = new FastSelectParser(stream)
   tail.index = start
@@ -3585,7 +3622,7 @@ function parseParenTail(
     ...(limit !== null ? { _limit: limit } : {}),
     ...(lock !== null ? { _locking_read: lock } : {}),
   } as unknown as SelectAst
-  return { tableList: collectTables(innerFroms), columnList: tail.columnList, ast }
+  return { tableList: buildTableList ? collectTables(innerFroms) : [], columnList: tail.columnList, ast }
 }
 
 // The FROM items of a UNION chain result, walking the branch links.
@@ -3621,13 +3658,14 @@ function parenHeadAst(inner: SelectParse, innerChain: boolean): { top: Record<st
   return { top, link: last }
 }
 
-export function parseParenUnion(input: string): ParenUnionParse | SelectDecline {
+export function parseParenUnion(input: string, buildTableList = true): ParenUnionParse | SelectDecline {
   const stream = new TokenStream(input)
   if (!isOp(stream.at(0), '(')) return { decline: { reason: 'paren-union-start', pos: null, token: null } }
   const first = new FastSelectParser(stream)
   first.index = 1
   first.unionMember = true
   first.unionIndex = 0
+  first.buildTableList = buildTableList
   // A parenthesized operand may keep its own locking clause (set_op_chain allows it on a node
   // that carries parentheses_symbol or _close_parens), as does the last branch inside `( A UNION B )`.
   first.parenLockOk = true
@@ -3651,7 +3689,7 @@ export function parseParenUnion(input: string): ParenUnionParse | SelectDecline 
     innerParser = first
   } else {
     const end: { index: number, parser?: FastSelectParser } = { index: first.index }
-    const chain = parseUnionChainAt(stream, 1, null, true, end, { parser: first, result: firstResult }, true)
+    const chain = parseUnionChainAt(stream, 1, null, true, end, { parser: first, result: firstResult }, true, false, false, buildTableList)
     if ('decline' in chain) return chain
     if (end.parser === undefined || !isOp(stream.at(end.index), ')')) {
       const token = stream.at(end.index)
@@ -3668,7 +3706,7 @@ export function parseParenUnion(input: string): ParenUnionParse | SelectDecline 
   // ORDER BY, LIMIT or locking clause), follows it.
   let next = closeIndex + 1
   if (isParenTailStart(stream.at(next))) {
-    return parseParenTail(stream, innerParser, inner, innerRaw, innerFroms, innerChain, next)
+    return parseParenTail(stream, innerParser, inner, innerRaw, innerFroms, innerChain, next, buildTableList)
   }
   if (!isSetOpWord(stream.at(next))) return { decline: { reason: 'paren-union-only', pos: null, token: null } }
   let op: SetOp = setOpFromWord(stream.at(next))
@@ -3679,11 +3717,12 @@ export function parseParenUnion(input: string): ParenUnionParse | SelectDecline 
     op = isWord(stream.at(next), 'ALL') ? 'union all' : 'union distinct'
     next += 1
   }
-  if (isWord(stream.at(next), 'SELECT')) return parseParenBareUnion(stream, inner, innerRaw, innerFroms, innerChain, innerChain ? null : first, next, op)
+  if (isWord(stream.at(next), 'SELECT')) return parseParenBareUnion(stream, inner, innerRaw, innerFroms, innerChain, innerChain ? null : first, next, op, buildTableList)
   if (!isOp(stream.at(next), '(')) return { decline: { reason: 'paren-union-branch', pos: null, token: null } }
   const second = new FastSelectParser(stream)
   second.index = next + 1
   second.chainFrom = innerFroms
+  second.buildTableList = buildTableList
   // The last parenthesized branch keeps a locking clause of its own, like the first (see above).
   second.parenLockOk = true
   for (const entry of innerRaw) second.addColumnEntry(entry)
@@ -3748,7 +3787,7 @@ export function parseParenUnion(input: string): ParenUnionParse | SelectDecline 
     ...(limit !== null ? { _limit: limit } : {}),
     ...(lock !== null ? { _locking_read: lock } : {}),
   } as unknown as SelectAst
-  return { tableList: collectTables(chainFrom), columnList: tail.columnList, ast }
+  return { tableList: buildTableList ? collectTables(chainFrom) : [], columnList: tail.columnList, ast }
 }
 
 // `(SELECT ...) UNION [ALL | DISTINCT] SELECT ...`: a parenthesized first branch and a bare last
@@ -3765,10 +3804,12 @@ function parseParenBareUnion(
   firstParser: FastSelectParser | null,
   next: number,
   op: SetOp,
+  buildTableList = true,
 ): ParenUnionParse | SelectDecline {
   const second = new FastSelectParser(stream)
   second.index = next
   second.chainFrom = innerFroms
+  second.buildTableList = buildTableList
   for (const entry of innerRaw) second.addColumnEntry(entry)
   const secondResult = second.parseSelect()
   if (secondResult === NO_MATCH) return { decline: second.decline ?? stream.failed }
@@ -3804,7 +3845,7 @@ function parseParenBareUnion(
     ...(orderby !== null ? { _orderby: orderby } : {}),
     ...(limit !== null ? { _limit: limit } : {}),
   } as unknown as SelectAst
-  return { tableList: collectTables(chainFrom), columnList: secondResult.columnList, ast }
+  return { tableList: buildTableList ? collectTables(chainFrom) : [], columnList: secondResult.columnList, ast }
 }
 
 // ---------------------------------------------------------------------------
@@ -3859,6 +3900,7 @@ function chainBranchGuard(parser: FastSelectParser, body: SelectBody): SelectDec
 function chainReadBare(
   stream: TokenStream, i: number, carried: ColumnListEntry[], fromSoFar: FromItem[],
   aliases: Map<string, string> | null, branchCount: number, closeStop: boolean,
+  buildTableList = true,
 ): { operand: ChainOperand, stoppedAtSetOp: boolean } | SelectDecline {
   const parser = new FastSelectParser(stream)
   parser.index = i
@@ -3866,6 +3908,7 @@ function chainReadBare(
   parser.unionIndex = branchCount
   parser.chainFrom = [...fromSoFar]
   parser.parenLockOk = closeStop
+  parser.buildTableList = buildTableList
   for (const entry of carried) parser.addColumnEntry(entry)
   if (aliases !== null) for (const [key, table] of aliases) parser.bodyAliases.set(key, table)
   const result = parser.parseSelect(false, closeStop)
@@ -3888,10 +3931,11 @@ function chainReadBare(
 function chainReadSelectStmt(
   stream: TokenStream, i: number, carried: ColumnListEntry[], fromSoFar: FromItem[],
   aliases: Map<string, string> | null, branchCount: number, depth: number,
+  buildTableList = true,
 ): { body: SelectParse, parser: FastSelectParser, end: number } | null {
   if (depth >= MAX_GROUP_DEPTH) return null
   if (isOp(stream.at(i), '(')) {
-    const inner = chainReadSelectStmt(stream, i + 1, carried, fromSoFar, aliases, branchCount, depth + 1)
+    const inner = chainReadSelectStmt(stream, i + 1, carried, fromSoFar, aliases, branchCount, depth + 1, buildTableList)
     if (inner === null || !isOp(stream.at(inner.end), ')')) return null
     inner.body.symbolMark = true
     return { body: inner.body, parser: inner.parser, end: inner.end + 1 }
@@ -3903,6 +3947,7 @@ function chainReadSelectStmt(
   parser.unionIndex = branchCount
   parser.chainFrom = [...fromSoFar]
   parser.parenLockOk = true
+  parser.buildTableList = buildTableList
   for (const entry of carried) parser.addColumnEntry(entry)
   if (aliases !== null) for (const [key, table] of aliases) parser.bodyAliases.set(key, table)
   const result = parser.parseSelect(false, true)
@@ -3915,10 +3960,11 @@ function chainReadSelectStmt(
 function chainReadParen(
   stream: TokenStream, i: number, first: boolean, carried: ColumnListEntry[], fromSoFar: FromItem[],
   aliases: Map<string, string> | null, branchCount: number, depth: number,
+  buildTableList = true,
 ): ChainOperand | SelectDecline {
   if (depth >= MAX_GROUP_DEPTH) return { decline: null }
   const trySingle = (forHead: boolean): ChainOperand | null => {
-    const single = chainReadSelectStmt(stream, i + 1, carried, fromSoFar, aliases, branchCount, depth + 1)
+    const single = chainReadSelectStmt(stream, i + 1, carried, fromSoFar, aliases, branchCount, depth + 1, buildTableList)
     if (single === null || !isOp(stream.at(single.end), ')')) return null
     const body = single.body
     if (forHead) {
@@ -3930,7 +3976,7 @@ function chainReadParen(
     return { bodies: [body], parsers: [single.parser], ops: [], lastParser: single.parser, end: single.end + 1, froms: body.from !== null ? [...body.from] : [] }
   }
   const tryChain = (): ChainOperand | null => {
-    const parts = chainOperands(stream, i + 1, true, carried, fromSoFar, aliases, branchCount, depth + 1)
+    const parts = chainOperands(stream, i + 1, true, carried, fromSoFar, aliases, branchCount, depth + 1, buildTableList)
     if ('decline' in parts) return null
     if (parts.bodies.length < 2 || !isOp(stream.at(parts.end), ')')) return null
     parts.bodies[0].openMark = (parts.bodies[0].openMark ?? 0) + 1
@@ -3954,6 +4000,7 @@ function chainOperands(
   stream: TokenStream, start: number, closeStop: boolean,
   seedEntries: ColumnListEntry[], seedFroms: FromItem[],
   aliases: Map<string, string> | null, baseIndex: number, depth: number,
+  buildTableList = true,
 ): ChainParts | SelectDecline {
   const bodies: SelectBody[] = []
   const parsers: FastSelectParser[] = []
@@ -3967,11 +4014,11 @@ function chainOperands(
     const tok = stream.at(index)
     let operand: ChainOperand
     if (tok !== undefined && isOp(tok, '(')) {
-      const read = chainReadParen(stream, index, first, carried, fromSoFar, aliases, bodies.length + baseIndex, depth)
+      const read = chainReadParen(stream, index, first, carried, fromSoFar, aliases, bodies.length + baseIndex, depth, buildTableList)
       if ('decline' in read) return read
       operand = read
     } else {
-      const read = chainReadBare(stream, index, carried, fromSoFar, aliases, bodies.length + baseIndex, closeStop)
+      const read = chainReadBare(stream, index, carried, fromSoFar, aliases, bodies.length + baseIndex, closeStop, buildTableList)
       if ('decline' in read) return read
       operand = read.operand
       if (!read.stoppedAtSetOp && operand.bodies.length === 1) {
@@ -4028,6 +4075,9 @@ export interface SetChainOpts {
   aliases?: Map<string, string> | null
   seedEntries?: ColumnListEntry[]
   seedFroms?: FromItem[]
+  // False in the AST-only route: the branch parsers skip building the tableList (which selectAst /
+  // astify never reads). Gates only list construction, never a decline, so routing and the AST hold.
+  buildTableList?: boolean
 }
 
 export function parseSetOpChain(input: string, opts: SetChainOpts = {}): SetChainParse | SelectDecline {
@@ -4036,7 +4086,8 @@ export function parseSetOpChain(input: string, opts: SetChainOpts = {}): SetChai
 }
 
 export function parseSetOpChainAt(stream: TokenStream, start: number, opts: SetChainOpts = {}): SetChainParse | SelectDecline {
-  const parts = chainOperands(stream, start, opts.expectClose === true, opts.seedEntries ?? [], opts.seedFroms ?? [], opts.aliases ?? null, 0, 0)
+  const buildTableList = opts.buildTableList !== false
+  const parts = chainOperands(stream, start, opts.expectClose === true, opts.seedEntries ?? [], opts.seedFroms ?? [], opts.aliases ?? null, 0, 0, buildTableList)
   if ('decline' in parts) return parts
   if (parts.bodies.length === 0) return { decline: null }
   // A chain of more than one select node must keep the branch guards (subqueries, derived tables,
@@ -4162,7 +4213,10 @@ export function parseSelectAt(stream: TokenStream, start: number, aliases?: stri
   if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) {
     return { decline: stream.failed }
   }
-  if (aliases) aliases.push(...parser.tableAliases)
+  // Subquery operand aliases are in Peggy's one global tableAlias too (see the union chain above):
+  // an operand alias equal to the INSERT target makes Peggy rewrite the insert column entries, a
+  // shape the fast path declines instead of modeling (b50).
+  if (aliases) aliases.push(...parser.tableAliases, ...parser.subqueryAliases.keys())
   return result
 }
 

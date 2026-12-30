@@ -104,6 +104,13 @@ const FAST_SQL = [
   'SELECT * FROM (a NATURAL JOIN b) WHERE a.x > 1',
   'SELECT a.id, c.z FROM (a JOIN b ON a.id = b.id) LEFT JOIN c ON b.id = c.id WHERE b.y > 2 ORDER BY a.id',
   'SELECT * FROM (a JOIN b ON a.id = b.id JOIN c ON b.id = c.id) ORDER BY a.id',
+  // Moved from the fallback controls (2026-12-30 adjudication): these forms are now taken by the
+  // fast route with exact parse/astify and metadata parity to the reference (agent2b probes).
+  'SELECT * FROM (a) JOIN b ON a.id = b.id',
+  'SELECT * FROM (a STRAIGHT_JOIN b ON a.id = b.id) ORDER BY a.id',
+  'SELECT * FROM (a JOIN b ON a.id = b.id) STRAIGHT_JOIN c ON b.id = c.id ORDER BY a.id',
+  'SELECT * FROM (a JOIN b ON a.id = b.id), c ORDER BY a.id',
+  'SELECT * FROM ((a JOIN b ON a.id = b.id)) ORDER BY a.id',
 ]
 for (const sql of FAST_SQL) {
   const seen = routeEvents(sql)
@@ -115,18 +122,8 @@ for (const sql of FAST_SQL) {
 
 // Fallback controls. These must reach Peggy, and their results must still match.
 const FALLBACK_SQL = [
-  // A parenthesized single table declines.
-  'SELECT * FROM (a) JOIN b ON a.id = b.id',
-  // A STRAIGHT_JOIN inside a leading group is not modeled.
-  'SELECT * FROM (a STRAIGHT_JOIN b ON a.id = b.id) ORDER BY a.id',
-  // A STRAIGHT_JOIN after a leading group is not modeled.
-  'SELECT * FROM (a JOIN b ON a.id = b.id) STRAIGHT_JOIN c ON b.id = c.id ORDER BY a.id',
   // A trailing alias on the group declines.
   'SELECT * FROM (a JOIN b ON a.id = b.id) AS g ORDER BY a.id',
-  // A comma after a leading group declines.
-  'SELECT * FROM (a JOIN b ON a.id = b.id), c ORDER BY a.id',
-  // A nested group at the start of a leading group declines.
-  'SELECT * FROM ((a JOIN b ON a.id = b.id)) ORDER BY a.id',
 ]
 for (const sql of FALLBACK_SQL) {
   const seen = routeEvents(sql)

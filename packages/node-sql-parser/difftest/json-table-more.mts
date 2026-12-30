@@ -50,12 +50,14 @@ const MOVED_SQL: readonly string[] = [
   "SELECT * FROM JSON_TABLE('[{\"id\":2}]', '$[*]' COLUMNS (id INT PATH '$.id')) jt JOIN jt_mem.t USING (id)",
   "SELECT jt.n, tb.id FROM JSON_TABLE('[1,2]', '$[*]' COLUMNS (n INT PATH '$')) AS jt JOIN tb ON tb.id = jt.n ORDER BY jt.n",
   "SELECT jt.n, tb.id FROM JSON_TABLE('[1,2]', '$[*]' COLUMNS (n INT PATH '$')) AS jt LEFT JOIN tb ON tb.id = jt.n ORDER BY jt.n",
+  // Derived table with a JSON_TABLE inside (#28, moved from the declined neighbours on
+  // 2026-12-30): the fast route now takes it with exact parse/astify/tableList/columnList parity
+  // to the reference (agent2b probes).
+  "SELECT x.v FROM (SELECT v FROM JSON_TABLE('[3,1,2]', '$[*]' COLUMNS (v INT PATH '$')) t ORDER BY v) x",
 ]
 
 // Neighbours that stay on Peggy. Each is valid MySQL and each must reach Peggy and match it.
 const DECLINED_SQL: readonly string[] = [
-  // Derived table and subquery contexts (#28, #29).
-  "SELECT x.v FROM (SELECT v FROM JSON_TABLE('[3,1,2]', '$[*]' COLUMNS (v INT PATH '$')) t ORDER BY v) x",
   // A JSON_TABLE joined to a table that is not the single left operand.
   "SELECT * FROM t NATURAL JOIN JSON_TABLE('[{\"a\":1}]', '$[*]' COLUMNS (a INT PATH '$.a')) jt",
   // Double-quoted document.
@@ -110,8 +112,8 @@ for (const sql of MOVED_SQL) {
   }
 }
 
-// 2. Neighbours: must reach Peggy. The derived-table neighbour (#28) is known to differ from the
-//    baseline in tableList and columnList on the candidate's fallback, so only its route is pinned.
+// 2. Neighbours: must reach Peggy. The derived-table neighbour (#28) moved to MOVED_SQL on
+//    2026-12-30 after its metadata diverged no more; it now carries full parity assertions.
 for (const sql of DECLINED_SQL) {
   for (const api of ['astify', 'parse'] as const) {
     const seen = run(api, sql, true)

@@ -99,6 +99,10 @@ const FAST_SQL = [
   'SELECT * FROM ta NATURAL LEFT JOIN (tb NATURAL JOIN tc) ORDER BY ta.x, tb.y, tc.z',
   'SELECT * FROM ta JOIN (tb NATURAL JOIN tc) ON ta.id = tb.id ORDER BY ta.x, tb.y, tc.z',
   'SELECT ta.x AS a_x, tb.y AS b_y, tc.z AS c_z FROM ta JOIN (tb NATURAL JOIN tc) ON ta.id = tb.id ORDER BY a_x, b_y, c_z',
+  // STRAIGHT_JOIN inside a NATURAL operand group is now modeled (2026-12-30 adjudication): exact
+  // parse/astify and metadata parity to the reference (agent2b probes). MySQL 8.4 parses the shape
+  // (its complaint on the sample tables, 1052, is a column-ambiguity error, not a syntax one).
+  'SELECT * FROM ta NATURAL JOIN (tb STRAIGHT_JOIN tc ON tb.id = tc.id)',
 ]
 for (const sql of FAST_SQL) {
   const seen = routeEvents(sql)
@@ -110,8 +114,6 @@ for (const sql of FAST_SQL) {
 
 // Fallback controls. These must reach Peggy, and their results must still match.
 const FALLBACK_SQL = [
-  // A STRAIGHT_JOIN inside a group is not modeled.
-  'SELECT * FROM ta NATURAL JOIN (tb STRAIGHT_JOIN tc ON tb.id = tc.id)',
   // A derived table as a NATURAL operand.
   'SELECT * FROM ta NATURAL JOIN (SELECT id FROM tb) s',
   // A STRAIGHT_JOIN between a plain table and a derived operand.

@@ -32,10 +32,10 @@
   },
   "fixtures": {
     "file": "bench/fixture-manifest.json",
-    "identitySha256": "044d2de9a5074b26e880d7112b938d38aacc8a151e2a4da35da61fab33f94190",
+    "identitySha256": "de5c283a423d52c408ac3720a7b3a6e6aab3e516c965654319beec44466cf837",
     "referenceFile": "bench/reference/mysql.mjs",
     "referenceSha256": "1af061ff247e9694fb9a9fb8e25a7d8b781279e9592d9e1cb7160ed80698b5ae",
-    "calls": 3862
+    "calls": 4351
   },
   "grammar": {
     "entry": "pegjs/mysql.pegjs",

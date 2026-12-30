@@ -345,12 +345,16 @@ for (const sql of ELIGIBLE) {
   }
 }
 // Supported subquery and derived-table forms take the fast route with no restart. Each must hit ast.
+// The mixed bare-star column lists were near misses once; the fast route now handles them with
+// exact parse/astify parity to the reference, so the route pin follows the behavior.
 const MUST_HIT_AST = new Set([
   'SELECT a FROM t WHERE b IN (SELECT c FROM u)',
   'SELECT a FROM t WHERE b IN (1, 2) AND c NOT IN (SELECT d FROM u)',
   'SELECT a FROM t WHERE EXISTS (SELECT c FROM u WHERE u.x = t.a)',
   'SELECT (SELECT c FROM u) FROM t',
   'SELECT a FROM (SELECT b FROM u) AS d',
+  'SELECT *, a FROM t',
+  'SELECT a, * FROM t',
 ])
 let mustHitCount = 0
 for (const sql of NEARMISS) {

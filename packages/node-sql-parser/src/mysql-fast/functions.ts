@@ -9,7 +9,7 @@ import { WINDOW_FUNCTIONS, parseOverClause, startsWithOver } from './window'
 import { parseOrderByClause } from './orderby'
 import { numericLiteral } from './number'
 import { parseCollateSuffix } from './collate'
-import type { Token, WordToken } from './scanner'
+import type { DeclineInfo, Token, WordToken } from './scanner'
 
 // Function-call forms: the generic function list, aggregates, CAST, CASE and INTERVAL.
 // Each takes the per-call context. Expressions inside the call go through p.parseExpr(),
@@ -60,82 +60,132 @@ export const fastProbe = { substringFirstArg: 0 }
 
 // SUBSTRING(str FROM pos [FOR len]) and SUBSTRING(str, pos [, len]) — the grammar's
 // substring_func_clause (pegjs/mysql.pegjs:5820) and the generic func_call branch for the comma
-// form. The call is speculative: on any mismatch the index and the decline are restored and null
-// is returned, so the generic path runs unchanged and stays the decline authority for malformed
-// shapes. The first argument is parsed exactly once here and the delimiter (comma or FROM) picks
-// the form, which keeps nested SUBSTRING calls linear; fastProbe counts this site.
+// form. The first argument is parsed exactly once here, at the shared site fastProbe counts; the
+// delimiter (comma, FROM, or the closing paren) then picks the form. A shape the special FROM form
+// does not build — the comma form, the single-argument form, and every non-FROM tail — is the
+// generic call form, and it is produced by REUSING the already-parsed first argument
+// (genericCallTail) rather than by rewinding and re-parsing the whole call.
+//
+// Rewinding-and-reparsing was the source of an exponential blowup: when the leaf of a nested
+// SUBSTRING forces a decline (for example a reserved word like GROUPING, which only has meaning
+// under WITH ROLLUP and which the fast path declines), the inner subtree was re-parsed once per
+// nesting level on the way back out, costing 2^depth visits. Parsing the first argument once and
+// reusing it makes the shared site linear in depth even across a declining leaf, and a first-argument
+// parse failure is returned as NO_MATCH directly (no re-entry) because the generic path would parse
+// the same first argument and decline identically.
+//
 // The FROM form's node keys follow the grammar action: the name is the fixed lowercase origin
 // 'substring', the separator is the string ' FROM ' without a FOR part, or the fixed-uppercase
 // origin pair [FROM, FOR] with one. Both forms attach the shared jsonb_expr COLLATE suffix as the
 // node's final key, the same single slot the comma form gets through finishSimpleCall; the FROM
-// form reads no OVER, because the grammar's clause hardcodes over null.
+// form reads no OVER, because the grammar's clause hardcodes over null. On any FROM-form mismatch
+// the decline is handed to genericCallTail with the index restored to just after the first
+// argument and p.decline restored to its entry value, so the reported first decline is the same the
+// generic re-parse produced (the FROM token is neither a comma nor a closing paren), preserving the
+// generic path as the decline authority without re-parsing the first-argument subtree.
 function tryParseSubstringCall(p: ParseContext, nameToken: WordToken): ExprResult | null {
   const start = p.index
   const hadDecline = p.decline
-  const failToGeneric = (): null => {
+  p.index += 2 // SUBSTRING (
+  fastProbe.substringFirstArg += 1
+
+  // SUBSTRING() with no arguments: the shared first-argument site has nothing parsed, so hand the
+  // empty call to the generic path. There is no nested subtree to re-parse, so delegating is linear.
+  if (isOp(p.current(), ')')) {
     p.index = start
     p.decline = hadDecline
     return null
   }
-  p.index += 2 // SUBSTRING (
-  fastProbe.substringFirstArg += 1
   const str = p.parseExpr()
-  if (str === NO_MATCH) return failToGeneric()
+  if (str === NO_MATCH) {
+    // The first argument did not parse. The generic path would call p.parseExpr on the very same
+    // token and decline identically, and its argument guard would reject a row here too, so the
+    // decline already recorded at this parse is the correct first decline. Return NO_MATCH without
+    // rewinding and re-entering: parseFunction sees a non-null result and stops, so a failing leaf
+    // does not re-parse each enclosing SUBSTRING's inner subtree.
+    p.index = start
+    return NO_MATCH
+  }
   const next = p.current()
   if (next !== undefined && next.kind === 'word' && next.upper === 'FROM') {
-    return tryParseSubstringFromForm(p, str, failToGeneric)
+    return tryParseSubstringFromForm(p, nameToken, str, start, hadDecline)
   }
-  if (isOp(next, ',')) {
-    // The comma form reproduces parseArg's row-constructor guard on the first argument, so a
-    // row like SUBSTRING((a, b), 1) declines through the generic path with the same first decline.
-    const node = str as unknown as { type: string, parentheses?: boolean }
-    if (node.type === 'expr_list' && node.parentheses === true) return failToGeneric()
-    const args: Expr[] = [str]
-    for (;;) {
-      p.index += 1 // the comma
-      const arg = parseArg(p)
-      if (arg === NO_MATCH) return failToGeneric()
-      args.push(arg as Expr)
-      if (!isOp(p.current(), ',')) break
-    }
-    const tail = finishSimpleCall(p, nameToken, args)
-    if (tail === NO_MATCH) return failToGeneric()
-    return tail
-  }
-  return failToGeneric()
+  // Comma form, single-argument form, and any non-FROM tail: the generic call form built from the
+  // already-parsed first argument. p.decline is restored to its entry value first, exactly as the
+  // old failToGeneric rewind did, so the generic tail re-derives the same decline for malformed
+  // shapes (or a row first argument) instead of inheriting a decline from a recovered speculative
+  // parse inside the first argument.
+  p.decline = hadDecline
+  return genericCallTail(p, nameToken, str, start + 2)
 }
 
-// The FROM form, entered with `str` parsed and the FROM token current. Shares the closing-paren
-// and COLLATE-suffix handling shape with the generic call tail, but the grammar's substring node
-// hardcodes over null, so no OVER clause is read.
+// The generic call tail with the first argument `first` already parsed and the index sitting just
+// after it. This reproduces parseArgList + finishSimpleCall for `name(first [, arg]...)` without
+// re-parsing `first`: the row-constructor guard parseArg applies to the first argument, the
+// comma-separated remaining arguments (parsed fresh, as the generic path does), then the shared
+// closing-paren / OVER / COLLATE tail. It is shared by the SUBSTRING site and the ADDDATE/SUBDATE
+// rewind in parseDateIntervalFunction, both of which otherwise rewound and re-parsed `first` through
+// parseSimpleCall. `firstTokIndex` is the index of `first`'s first token, used as the decline
+// position for the first-argument row guard.
+function genericCallTail(
+  p: ParseContext,
+  nameToken: WordToken,
+  first: Expr,
+  firstTokIndex: number,
+): ExprResult {
+  const node = first as unknown as { type: string, parentheses?: boolean }
+  if (node.type === 'expr_list' && node.parentheses === true) return p.fail('function-row-argument', p.tokenAt(firstTokIndex))
+  const args: Expr[] = [first]
+  while (isOp(p.current(), ',')) {
+    p.index += 1
+    const arg = parseArg(p)
+    if (arg === NO_MATCH) return NO_MATCH
+    args.push(arg as Expr)
+  }
+  return finishSimpleCall(p, nameToken, args)
+}
+
+// The FROM form, entered with `str` parsed and the FROM token current. Shares the closing-paren and
+// COLLATE-suffix handling shape with the generic call tail, but the grammar's substring node
+// hardcodes over null, so no OVER clause is read. A mismatch hands the call to genericCallTail
+// (reusing `str`) with the index restored to the FROM token and the decline restored to `hadDecline`,
+// which is what the pre-reuse rewind-then-reparse produced.
 function tryParseSubstringFromForm(
   p: ParseContext,
+  nameToken: WordToken,
   str: Expr,
-  failToGeneric: () => null,
-): ExprResult | null {
+  start: number,
+  hadDecline: DeclineInfo | null,
+): ExprResult {
+  const fromIndex = p.index // the FROM token, immediately after `str`
+  const toGeneric = (): ExprResult => {
+    p.index = fromIndex
+    p.decline = hadDecline
+    return genericCallTail(p, nameToken, str, start + 2)
+  }
   p.index += 1 // FROM
   const pos = p.parseExpr()
-  if (pos === NO_MATCH) return failToGeneric()
+  if (pos === NO_MATCH) return toGeneric()
   const forTok = p.current()
   const args: Expr[] = [str, pos as Expr]
   let separator: unknown = ' FROM '
   if (forTok !== undefined && forTok.kind === 'word' && forTok.upper === 'FOR') {
     p.index += 1
     const len = p.parseExpr()
-    if (len === NO_MATCH) return failToGeneric()
+    if (len === NO_MATCH) return toGeneric()
     args.push(len as Expr)
     separator = [
       { type: 'origin', value: 'FROM' },
       { type: 'origin', value: 'FOR' },
     ]
   }
-  if (!isOp(p.current(), ')')) return failToGeneric()
+  if (!isOp(p.current(), ')')) return toGeneric()
   p.index += 1
-  // A COLLATE suffix lands after `separator`, as jsonb_expr attaches it. Anything the shared
-  // suffix reader declines rewinds to the generic path, which stays the decline authority for
-  // malformed text after the clause.
+  // A COLLATE suffix lands after `separator`, as jsonb_expr attaches it. Anything the shared suffix
+  // reader declines falls back to the generic tail (which sees the FROM token and declines there),
+  // keeping the generic path the decline authority for malformed text after the clause.
   const collate = parseCollateSuffix(p)
-  if (collate === NO_MATCH) return failToGeneric()
+  if (collate === NO_MATCH) return toGeneric()
   return {
     type: 'function',
     name: { name: [{ type: 'origin', value: 'substring' }] },
@@ -251,20 +301,29 @@ function parseCharFunction(p: ParseContext, nameToken: WordToken): ExprResult {
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
   if (usingForm) {
+    // A COLLATE suffix lands on the CHAR(... USING cs) node, as jsonb_expr attaches it.
+    const suffix = parseCollateSuffix(p)
+    if (suffix === NO_MATCH) return NO_MATCH
     return {
       type: 'function',
       name: { name: [{ type: 'default', value: nameToken.upper }] },
       args: { type: 'expr_list', value: args },
       over: null,
+      ...(suffix === null ? {} : { collate: suffix }),
     } as unknown as Expr
   }
   const over = parseOverClause(p)
   if (over === NO_MATCH) return NO_MATCH
+  // jsonb_expr reads the COLLATE suffix into the function node; a COLLATE after an OVER declines.
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  if (suffix !== null && over !== null) return p.fail('collate', p.current())
   return {
     type: 'function',
     name: { name: [{ type: 'default', value: nameToken.text }] },
     args: { type: 'expr_list', value: args },
     over,
+    ...(suffix === null ? {} : { collate: suffix }),
   } as unknown as Expr
 }
 
@@ -278,11 +337,16 @@ export function parseDefaultFunction(p: ParseContext, nameToken: WordToken): Exp
   p.index += 1
   const over = parseOverClause(p)
   if (over === NO_MATCH) return NO_MATCH
+  // jsonb_expr reads the COLLATE suffix into the function node; a COLLATE after an OVER declines.
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  if (suffix !== null && over !== null) return p.fail('collate', p.current())
   return {
     type: 'function',
     name: { name: [{ type: 'default', value: nameToken.text }] },
     args: { type: 'expr_list', value: args },
     over,
+    ...(suffix === null ? {} : { collate: suffix }),
   } as unknown as Expr
 }
 
@@ -333,11 +397,15 @@ function parseNiladicCall(
   const over = parseOverClause(p)
   if (over === NO_MATCH) return NO_MATCH
   if (over !== null) return p.fail('function', nameToken)
+  // jsonb_expr reads the COLLATE suffix into the parenthesized call node.
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
   return {
     type: 'function',
     name: { name: [{ type: parenNameType, value: nameToken.upper }] },
     args: { type: 'expr_list', value: args },
     over,
+    ...(suffix === null ? {} : { collate: suffix }),
   } as unknown as Expr
 }
 
@@ -350,24 +418,33 @@ function parseDateIntervalFunction(p: ParseContext, nameToken: WordToken): ExprR
   const first = p.parseExpr()
   if (first === NO_MATCH) return NO_MATCH
   if (!isOp(p.current(), ',')) return p.fail('unexpected-token', p.current())
+  const commaIndex = p.index // the comma that follows the first argument
   p.index += 1
   if (!isWord(p.current(), 'INTERVAL')) {
     // ADDDATE and SUBDATE take any second argument in Peggy and build a plain function call.
-    // DATE_ADD and DATE_SUB throw on one, so those decline.
+    // DATE_ADD and DATE_SUB throw on one, so those decline. The call is rebuilt from the ALREADY
+    // parsed first argument (genericCallTail) instead of rewinding to `start` and re-running
+    // parseSimpleCall, which re-parsed the whole first-argument subtree and made nested ADDDATE /
+    // SUBDATE calls cost 2^depth visits (measured). Rewinding to the comma and running the shared
+    // generic tail yields the identical node and the identical first-argument row-guard decline.
     if (nameToken.upper !== 'ADDDATE' && nameToken.upper !== 'SUBDATE') return p.fail('date-interval-argument', p.current())
-    p.index = start
-    return parseSimpleCall(p, nameToken)
+    p.index = commaIndex
+    return genericCallTail(p, nameToken, first, start + 2)
   }
   const interval = parseIntervalExpr(p)
   if (interval === NO_MATCH) return NO_MATCH
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
   if (startsWithOver(p.current())) return p.fail('window', p.current())
+  // A COLLATE suffix lands on the date-interval call node, as jsonb_expr attaches it.
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
   return {
     type : 'function',
     name : { name: [{ type: 'default', value: nameToken.text }] },
     args : { type: 'expr_list', value: [first, interval] },
     over : null,
+    ...(suffix === null ? {} : { collate: suffix }),
   } as unknown as Expr
 }
 
@@ -400,11 +477,16 @@ export function parseAggregate(p: ParseContext, nameToken: WordToken): ExprResul
     p.index += 1
     const starOver = parseOverClause(p)
     if (starOver === NO_MATCH) return NO_MATCH
+    // jsonb_expr reads a COLLATE suffix into the aggr node; after an OVER it declines.
+    const starSuffix = parseCollateSuffix(p)
+    if (starSuffix === NO_MATCH) return NO_MATCH
+    if (starSuffix !== null && starOver !== null) return p.fail('collate', p.current())
     return {
       type: 'aggr_func',
       name,
       args: { expr: { type: 'star', value: '*' } },
       over: starOver,
+      ...(starSuffix === null ? {} : { collate: starSuffix }),
     } as unknown as Expr
   }
   // count_only_arg. DISTINCT takes a comma list; `COUNT(a, b)` without it is a grammar error.
@@ -424,11 +506,15 @@ export function parseAggregate(p: ParseContext, nameToken: WordToken): ExprResul
       p.index += 1
       const allStarOver = parseOverClause(p)
       if (allStarOver === NO_MATCH) return NO_MATCH
+      const allStarSuffix = parseCollateSuffix(p)
+      if (allStarSuffix === NO_MATCH) return NO_MATCH
+      if (allStarSuffix !== null && allStarOver !== null) return p.fail('collate', p.current())
       return {
         type: 'aggr_func',
         name,
         args: { expr: { type: 'star', value: '*' } },
         over: allStarOver,
+        ...(allStarSuffix === null ? {} : { collate: allStarSuffix }),
       } as unknown as Expr
     }
   }
@@ -454,12 +540,22 @@ export function parseAggregate(p: ParseContext, nameToken: WordToken): ExprResul
   p.index += 1
   const over = parseOverClause(p)
   if (over === NO_MATCH) return NO_MATCH
+  // jsonb_expr reads the COLLATE suffix into the aggr node after `over`; after an OVER it declines.
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  if (suffix !== null && over !== null) return p.fail('collate', p.current())
   // COUNT keeps the orderby and separator keys that its grammar rule always sets. SUM, AVG,
   // MIN and MAX do not have them.
   const args = name === 'COUNT'
     ? { distinct, expr, orderby: null, separator: null }
     : (distinct ? { distinct, expr } : { expr })
-  return { type: 'aggr_func', name, args, over } as unknown as Expr
+  return {
+    type: 'aggr_func',
+    name,
+    args,
+    over,
+    ...(suffix === null ? {} : { collate: suffix }),
+  } as unknown as Expr
 }
 
 // aggr_fun_stat for BIT_OR, BIT_AND and BIT_XOR, and aggr_fun_json for JSON_ARRAYAGG and
@@ -495,7 +591,17 @@ export function parseStatAggregate(p: ParseContext, nameToken: WordToken): ExprR
   p.index += 1
   const over = parseOverClause(p)
   if (over === NO_MATCH) return NO_MATCH
-  return { type: 'aggr_func', name, args, over } as unknown as Expr
+  // jsonb_expr reads the COLLATE suffix into the aggr node after `over`; after an OVER it declines.
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  if (suffix !== null && over !== null) return p.fail('collate', p.current())
+  return {
+    type: 'aggr_func',
+    name,
+    args,
+    over,
+    ...(suffix === null ? {} : { collate: suffix }),
+  } as unknown as Expr
 }
 
 // GROUP_CONCAT(... ) from aggr_fun_count. Shape: [DISTINCT] expr [, expr ...] [ORDER BY items]
@@ -545,8 +651,18 @@ export function parseGroupConcat(p: ParseContext): ExprResult {
   p.index += 1
   const over = parseOverClause(p)
   if (over === NO_MATCH) return NO_MATCH
+  // jsonb_expr reads the COLLATE suffix into the aggr node after `over`; after an OVER it declines.
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  if (suffix !== null && over !== null) return p.fail('collate', p.current())
   const args = { distinct, expr, orderby, separator }
-  return { type: 'aggr_func', name: 'GROUP_CONCAT', args, over } as unknown as Expr
+  return {
+    type: 'aggr_func',
+    name: 'GROUP_CONCAT',
+    args,
+    over,
+    ...(suffix === null ? {} : { collate: suffix }),
+  } as unknown as Expr
 }
 
 // cast_expr for CHAR, SIGNED, UNSIGNED, DECIMAL, DATE, DATETIME, DOUBLE, TIME and JSON. DECIMAL(p[,s]),
@@ -853,6 +969,10 @@ export function parseJsonValue(p: ParseContext, nameToken: WordToken): ExprResul
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
   if (startsWithOver(p.current())) return p.fail('window', p.current())
+  // A COLLATE suffix lands on the json_value node as a direct `collate` key after `over`, as
+  // jsonb_expr attaches it (b30 ORDER BY JSON_VALUE(...) COLLATE).
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
   return {
     type : 'function',
     name : { name: [{ type: 'default', value: nameToken.text }] },
@@ -861,6 +981,7 @@ export function parseJsonValue(p: ParseContext, nameToken: WordToken): ExprResul
     on_empty: onEmpty,
     on_error: onError,
     over : null,
+    ...(suffix === null ? {} : { collate: suffix }),
   } as unknown as Expr
 }
 
@@ -984,7 +1105,10 @@ export function parseExtract(p: ParseContext): ExprResult {
   const args = castType === null
     ? { field: field.text, source }
     : { field: field.text, cast_type: castType, source }
-  return { type: 'extract', args } as unknown as Expr
+  // A COLLATE suffix lands on the extract node, as jsonb_expr attaches it after the rule's keys.
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
+  return (suffix === null ? { type: 'extract', args } : { type: 'extract', args, collate: suffix }) as unknown as Expr
 }
 
 // The generic func_call branch for a schema-qualified name: `db.f(args)`. proc_func_name takes a
@@ -1037,11 +1161,15 @@ export function parseDateTrunc(p: ParseContext, nameToken: WordToken): ExprResul
   p.index += 1
   if (!isOp(p.current(), ')')) { p.index = start; return p.fail('function', nameToken) }
   p.index += 1
+  // A COLLATE suffix lands on the date_trunc node, as jsonb_expr attaches it.
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
   return {
     type: 'function',
     name: { name: [{ type: 'origin', value: 'date_trunc' }] },
     args: { type: 'expr_list', value: [first, { type: 'origin', value: field.text }] },
     over: null,
+    ...(suffix === null ? {} : { collate: suffix }),
   } as unknown as Expr
 }
 
@@ -1076,8 +1204,125 @@ function isConvertOperand(node: unknown): boolean {
     CONVERT_LEAVES.has((n.left as { type: string }).type) && CONVERT_LEAVES.has((n.right as { type: string }).type)
 }
 
+// The proc_additive_expr chain of convert_args' comma branch, replayed token-wise to collect the
+// column_list registrations its column_ref alternatives make before the branch fails. Ordered
+// choice and backtracking follow the grammar: proc_primary = proc_func_call_args / literal /
+// var_decl / column_ref / proc_fun_call_without_args / '?' / ( proc_additive ). The function-name
+// parts and the qualified column parts accept any word (no reserved check, as proc_func_name and
+// column_without_kw do); a single bare column part must not be a reserved word.
+function probeConvertProcEntries(p: ParseContext, start: number): string[] {
+  const adds: string[] = []
+  const at = (i: number) => p.tokenAt(i)
+  const isNamePart = (t: ReturnType<typeof at>): boolean =>
+    t !== undefined && (t.kind === 'word' || t.kind === 'qident')
+  const nameText = (t: Exclude<ReturnType<typeof at>, undefined>): string =>
+    t.kind === 'qident' ? t.value : t.text
+  const funcNameEnd = (i: number): number => {
+    const first = at(i)
+    if (!isNamePart(first)) return -1
+    let j = i + 1
+    if (isOp(at(j), '.')) {
+      const second = at(j + 1)
+      if (!isNamePart(second)) return i + 1 // `a.`: the name rule fails, nothing consumed here
+      j += 2
+    }
+    return j
+  }
+  const primary = (i: number): number => {
+    const t = at(i)
+    if (t === undefined) return -1
+    // proc_func_call_args: name ( list? )
+    const nEnd = funcNameEnd(i)
+    if (nEnd >= 0 && isOp(at(nEnd), '(')) {
+      let j = nEnd + 1
+      const head = primary(j)
+      if (head >= 0) {
+        j = head
+        for (;;) {
+          if (!isOp(at(j), ',')) break
+          const next = primary(j + 1)
+          if (next < 0) break
+          j = next
+        }
+      }
+      if (isOp(at(j), ')')) return j + 1
+    }
+    if (t.kind === 'number' || t.kind === 'string' || t.kind === 'dq' || t.kind === 'lit' || t.kind === 'var') return i + 1
+    if (t.kind === 'word' && (t.upper === 'TRUE' || t.upper === 'FALSE' || t.upper === 'NULL')) return i + 1
+    // column_ref: 1-3 dotted parts (the last part is any name). A single bare part must not be
+    // reserved; dotted chains take their table parts from ident_name, which accepts any word.
+    if (isNamePart(t)) {
+      const parts: NonNullable<ReturnType<typeof at>>[] = [t]
+      let k = i
+      while (parts.length < 3 && isOp(at(k + 1), '.')) {
+        const part = at(k + 2)
+        if (!isNamePart(part)) break
+        parts.push(part as NonNullable<ReturnType<typeof at>>)
+        k += 2
+      }
+      const firstWordOk = t.kind === 'qident' || (t.kind === 'word' && !RESERVED_WORDS.has(t.upper))
+      if (firstWordOk || parts.length > 1) {
+        const column = nameText(parts[parts.length - 1])
+        if (parts.length === 1) adds.push(`select${QSEP}null${QSEP}${escData(column)}`)
+        else if (parts.length === 2) {
+          const table = nameText(parts[0])
+          adds.push(`select${QSEP}${escData(table)}${QSEP}${escData(column)}`)
+        } else {
+          const db = nameText(parts[0])
+          const table = nameText(parts[1])
+          adds.push(`select${QSEP}${escData(db)}${QSEP}${escData(table)}${QSEP}${escData(column)}`)
+        }
+        return k + 1
+      }
+    }
+    // proc_fun_call_without_args: a bare or dotted name, no column registration.
+    if (nEnd >= 0) return nEnd
+    if (t.kind === 'param') return i + 1
+    if (isOp(t, '(')) {
+      const inner = additive(i + 1)
+      if (inner >= 0 && isOp(at(inner), ')')) return inner + 1
+    }
+    return -1
+  }
+  const multiplicative = (i: number): number => {
+    let j = primary(i)
+    if (j < 0) return -1
+    for (;;) {
+      const t = at(j)
+      if (!(isOp(t, '*') || isOp(t, '/') || isOp(t, '%') || isWord(t, 'DIV') || isWord(t, 'MOD'))) break
+      const next = primary(j + 1)
+      if (next < 0) break
+      j = next
+    }
+    return j
+  }
+  const additive = (i: number): number => {
+    let j = multiplicative(i)
+    if (j < 0) return -1
+    for (;;) {
+      const t = at(j)
+      if (!(isOp(t, '+') || isOp(t, '-'))) break
+      const next = multiplicative(j + 1)
+      if (next < 0) break
+      j = next
+    }
+    return j
+  }
+  additive(start)
+  return adds
+}
+
 export function parseConvert(p: ParseContext): ExprResult {
   p.index += 2
+  // convert_args tries the comma form first (`proc_additive_expr COMMA cast_target_base`). Its
+  // proc chain reaches `column_ref` (whose rule action registers the name in the global column
+  // list) whenever the function-call alternative fails inside the operand — a star argument
+  // (`CONVERT(COUNT(*) USING …)`, b65) or a cast-style tail (`CONVERT(CAST(x AS CHAR) USING …)`,
+  // b39). The comma branch then fails and the USING alternative re-parses the operand for real,
+  // but those registrations stay in Peggy's one global set, ahead of the operand's own entries.
+  // The probe replays that token-wise; it moves no parser state.
+  const operandColStart = p.columnList.length
+  const phantom = p.collectMeta ? probeConvertProcEntries(p, p.index) : []
   const operand = p.parseAdditiveExpr()
   if (operand === NO_MATCH) return NO_MATCH
   if (isWord(p.current(), 'USING')) {
@@ -1091,6 +1336,15 @@ export function parseConvert(p: ParseContext): ExprResult {
     p.index += 1
     const collate = parseCollateSuffix(p)
     if (collate === NO_MATCH) return NO_MATCH
+    if (phantom.length > 0) {
+      // Register the failed comma attempt ahead of the operand's own entries. Re-adding through
+      // addColumnEntry keeps the dedup (entries already present before the CONVERT stay first,
+      // and the operand's entries dedup against the probe's).
+      const operandAdds = p.columnList.slice(operandColStart)
+      p.truncateColumnList(operandColStart)
+      for (const entry of phantom) p.addColumnEntry(entry)
+      for (const entry of operandAdds) p.addColumnEntry(entry)
+    }
     const suffixed = { ...(operand as object), suffix: `USING ${charTok.upper}` } as unknown as Expr
     return convertNode([suffixed], collate)
   }
@@ -1249,12 +1503,17 @@ export function parseTimestampDiff(p: ParseContext, nameToken: WordToken): ExprR
   if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
   p.index += 1
   if (startsWithOver(p.current())) return p.fail('window', p.current())
+  // A COLLATE suffix lands on the timestampdiff/timestampadd node as a direct `collate` key after
+  // `over`, as jsonb_expr attaches it (b31 ORDER BY TIMESTAMPDIFF(...) COLLATE).
+  const suffix = parseCollateSuffix(p)
+  if (suffix === NO_MATCH) return NO_MATCH
   return {
     type : 'function',
     name : { name: [{ type: 'default', value: nameToken.text }] },
     args : { type: 'expr_list', value: args },
     over : null,
-  }
+    ...(suffix === null ? {} : { collate: suffix }),
+  } as unknown as Expr
 }
 
 // INSERT(str, pos, len, newstr) and INTERVAL(n, a, b, ...). The baseline takes any number of

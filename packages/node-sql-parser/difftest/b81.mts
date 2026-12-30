@@ -22,7 +22,8 @@
 //   - ADD column9x INT and ADD column9x INT FIRST: accepted, and the table gets column column9x.
 //   - CHANGE column1 COLUMN y INT and CHANGE column9x COLUMN y INT: rejected (1064).
 //   - ALTER column1 SET DEFAULT (2), ALTER column1 SET DEFAULT 2 and ALTER column9x SET DEFAULT (2):
-//     accepted. Both parsers reject the first two. The fast path declines the column9x form, so the
+//     accepted. The reference now accepts all three, and the fast path handles the column1 forms
+//     with exact parse/astify parity (must-hit pins); the column9x form still declines, so the
 //     candidate returns Peggy's tree for it. That is equal to frozen Peggy.
 //   - DROP column1 and ADD column1 INT: accepted. Peggy and the fast path agree.
 //   - CHANGE column1 y INT AFTER column1: MySQL gives 1054 (the old name no longer exists after the
@@ -244,14 +245,17 @@ const MUST_HIT = [
   'ALTER TABLE t ADD column9x INT FIRST',
   'ALTER TABLE t ADD column1 INT',
   'ALTER TABLE t ADD column9 INT AFTER column1',
+  // ALTER SET DEFAULT on the column1 names: MySQL accepts them and the reference accepts them too,
+  // so they are must-hit parity pins, not must-decline controls (the must-decline group requires
+  // Peggy to reject).
+  'ALTER TABLE t ALTER column1 SET DEFAULT (2)',
+  'ALTER TABLE t ALTER column1 SET DEFAULT 2',
 ]
 
 // Must-decline controls: Peggy rejects each one, so the fast path must return UNSUPPORTED.
 const MUST_DECLINE = [
   'ALTER TABLE t CHANGE column1 COLUMN y INT',
   'ALTER TABLE t CHANGE column9x COLUMN y INT',
-  'ALTER TABLE t ALTER column1 SET DEFAULT (2)',
-  'ALTER TABLE t ALTER column1 SET DEFAULT 2',
 ]
 
 const groups = buildInputs()

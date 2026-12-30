@@ -101,6 +101,11 @@ const FAST_SQL = [
   'SELECT t.a FROM (SELECT 1 a UNION DISTINCT SELECT 2) t',
   'SELECT t.a FROM (SELECT 1 a UNION SELECT 2 UNION ALL SELECT 3) AS t',
   'SELECT t.a FROM (SELECT 1 a UNION SELECT 2) t WHERE t.a > 0',
+  // Moved from the fallback controls (2026-12-30 adjudication): the UNION chain as a JOIN operand
+  // and the branch-local IN subquery are now taken by the fast path with exact parse/astify and
+  // tableList/columnList parity to the reference (agent2b probes + the union-parity run).
+  'SELECT u.a FROM (SELECT 1 a) s JOIN (SELECT 2 a UNION SELECT 3) u ON u.a = s.a',
+  'SELECT t.a FROM (SELECT 1 a UNION SELECT 2 FROM u WHERE u.b IN (SELECT 1)) t',
 ]
 for (const sql of FAST_SQL) {
   const seen = routeEvents(sql)
@@ -119,10 +124,6 @@ const FALLBACK_SQL = [
   'SELECT t.a FROM (SELECT 1 a UNION SELECT 2) t (x)',
   // Parenthesized branch.
   'SELECT t.a FROM (SELECT 1 a UNION (SELECT 2)) t',
-  // Derived chain as a JOIN operand.
-  'SELECT u.a FROM (SELECT 1 a) s JOIN (SELECT 2 a UNION SELECT 3) u ON u.a = s.a',
-  // Subquery inside a chain branch.
-  'SELECT t.a FROM (SELECT 1 a UNION SELECT 2 FROM u WHERE u.b IN (SELECT 1)) t',
 ]
 for (const sql of FALLBACK_SQL) {
   const seen = routeEvents(sql)

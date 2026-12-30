@@ -113,6 +113,10 @@ const FAST_SQL = [
   "SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH \"$\")) AS jt",
   // Plain table then JSON_TABLE join (MySQL 8.4 accepts it).
   "SELECT 1 FROM t JOIN JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) jt ON jt.v = t.a",
+  // Moved from the fallback controls (2026-12-30 adjudication): a derived table whose body joins a
+  // JSON_TABLE is now taken by the fast route with exact parse/astify and metadata parity to the
+  // reference (agent2b probes).
+  "SELECT x.v FROM (SELECT v FROM JSON_TABLE('[3,1,2]', '$[*]' COLUMNS (v INT PATH '$')) t) x",
 ]
 for (const sql of FAST_SQL) {
   const seen = routeEvents(sql)
@@ -144,8 +148,6 @@ const FALLBACK_SQL = [
   "SELECT * FROM t NATURAL JOIN JSON_TABLE('[{\"a\":1}]', '$[*]' COLUMNS (a INT PATH '$.a')) jt",
   // A third join after a JSON_TABLE join: the fast path declines a second join after JSON_TABLE.
   "SELECT a.v FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) a JOIN JSON_TABLE('[2]', '$[*]' COLUMNS (w INT PATH '$')) b ON a.v = b.w JOIN t ON t.a = a.v",
-  // JSON_TABLE inside a derived table.
-  "SELECT x.v FROM (SELECT v FROM JSON_TABLE('[3,1,2]', '$[*]' COLUMNS (v INT PATH '$')) t) x",
   // Unsupported column type.
   "SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v BIT(4) PATH '$')) AS jt",
 ]

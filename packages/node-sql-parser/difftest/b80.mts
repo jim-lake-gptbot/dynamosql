@@ -168,8 +168,8 @@ const CASES: Case[] = [
   { sql: 'SELECT a NOT LIKE -0b11 DIV 2', expect: 'declined', note: 'MySQL 1064 at DIV 2, NOT LIKE bit', exact: null },
 
   // Parenthesized arithmetic: MySQL accepts these, and the signed literal is inside the parentheses.
-  { sql: 'SELECT a LIKE (-0x01 + 1)', expect: 'declined', note: 'parenthesized operand, declined as before the change', exact: null },
-  { sql: 'SELECT a LIKE (-0x01 + 1) AS x', expect: 'declined', note: 'parenthesized operand with alias, declined as before', exact: null },
+  { sql: 'SELECT a LIKE (-0x01 + 1)', expect: 'handled', note: 'parenthesized operand: MySQL accepts (8.4 gives 0), fast path takes it with exact parity to Peggy on parse and astify', exact: null },
+  { sql: 'SELECT a LIKE (-0x01 + 1) AS x', expect: 'handled', note: 'parenthesized operand with alias: MySQL accepts, fast path takes it with exact parity to Peggy on parse and astify', exact: null },
 
   // SOUNDS LIKE takes the same operand, and MySQL accepts the arithmetic tail, so the fast path keeps it.
   { sql: 'SELECT a SOUNDS LIKE -0x01', expect: 'handled', note: 'SOUNDS LIKE signed hex (control)', exact: null },

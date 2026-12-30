@@ -134,6 +134,9 @@ const FAST_SQL = [
   // were fallback controls below.
   'SET SESSION div_precision_increment = ON',
   'SET SESSION div_precision_increment = DEFAULT',
+  // A scalar-subquery SET value is now read natively (2026-12-30 adjudication): exact parse/astify
+  // parity to the reference (agent2b probes); MySQL accepts SET ... = (SELECT 1).
+  'SET SESSION div_precision_increment = (SELECT 1)',
 ]
 for (const sql of FAST_SQL) {
   const seen = routeEvents(sql)
@@ -161,9 +164,8 @@ const FALLBACK_SQL = [
   'ALTER TABLE ix DROP CONSTRAINT cn',
   // MODIFY on a qualified column: the fast path declines qualified names.
   'ALTER TABLE ix MODIFY COLUMN ix.a INT',
-  // SET forms the variable reader declines: ON in an expression, and a scalar subquery.
+  // SET forms the variable reader declines: ON in an expression.
   'SET SESSION div_precision_increment = ON + 0',
-  'SET SESSION div_precision_increment = (SELECT 1)',
 ]
 for (const sql of FALLBACK_SQL) {
   const seen = routeEvents(sql)

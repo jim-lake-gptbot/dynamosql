@@ -1,7 +1,7 @@
 // Permanent deterministic differential SQL generator for the MySQL fast parser.
 //
-// Composes VALID MySQL from grammar fragments (no string-cutting) in three families
-// (join, substr, insert), plus pinned probes and meaningful malformed neighbors, and runs every
+// Composes VALID MySQL from grammar fragments (no string-cutting) in four families
+// (join, substr, insert, union), plus pinned probes and meaningful malformed neighbors, and runs every
 // statement through the CURRENT src/mysql-fast.ts tree (esbuild bundle wrapped with a fake Peggy
 // that throws on fallback, i.e. MYSQL_FAST_ONLY_TRAP semantics) and the Peggy reference
 // (bench/reference/mysql.mjs), comparing per the encode() contract from regression-cases.mts:
@@ -17,6 +17,7 @@
 //   route-split         one route accepted, the other declined                  — failure
 //   over-accept         fast accepts what Peggy rejects (malformed neighbor)    — failure
 //   reuse-divergence    same good statement behaves differently right after a throwing neighbor — failure
+//   native-regression   an expected-native pinned UNION metadata case declined / diverged        — failure
 // Mismatch/fast-throw failures are greedily minimized by dropping optional fragments (each shrink
 // step re-renders through the same family builder; the failure class must persist); minimal
 // reproducers are saved with provenance and the first divergence path.
@@ -25,13 +26,13 @@
 // text with retained provenance. Same args => same statement set and same ID set.
 //
 // Modes: --smoke (DEFAULT, seconds), --full (bounded exhaustive fragment cross, thousands of
-// statements). Env COMBINATIONS=full selects full too. Flags: --family join,substr,insert,probe
+// statements). Env COMBINATIONS=full selects full too. Flags: --family join,substr,insert,union,probe
 // --ids id,id (replay-only: regenerates the full index, runs just those IDs) --limit n
 // --out dir --seed n --dump-sql file --dump-only.
 // Debug env COMBINATIONS_FAST_BUNDLE=<mjs> compares a prebuilt fast bundle instead of bundling
 // src/ (used to replay pinned IDs against the pre-fix tree); default always bundles src/mysql-fast.ts.
 // Default out dir: bench-results/agentC/combinations-<timestamp>/.
-// Exit 0 only when mismatch+fast-throw+over-accept+route-split+reuse-divergence are all zero.
+// Exit 0 only when mismatch+fast-throw+over-accept+route-split+reuse-divergence+native-regression=0.
 //
 // Usage (from the package dir):
 //   node --import tsx difftest/combinations.mts
@@ -78,8 +79,8 @@ for (let i = 0; i < args.length; i += 1) {
 if (limit !== null && !(Number.isInteger(limit) && limit > 0)) throw new Error('--limit needs a positive integer')
 if (!Number.isInteger(seed)) throw new Error('--seed needs an integer')
 if (familyFilter !== null) {
-  const bad = familyFilter.filter((f) => !['join', 'substr', 'insert', 'probe'].includes(f))
-  if (bad.length > 0) throw new Error(`--family: unknown family ${bad.join(', ')} (join, substr, insert, probe)`)
+  const bad = familyFilter.filter((f) => !['join', 'substr', 'insert', 'union', 'probe'].includes(f))
+  if (bad.length > 0) throw new Error(`--family: unknown family ${bad.join(', ')} (join, substr, insert, union, probe)`)
 }
 
 // ---------------------------------------------------------------- PRNG + stable IDs
@@ -190,7 +191,7 @@ function firstDivergence(a: any, b: any, p = ''): { path: string, cand: string, 
 const COLLATION: Record<string, string> = { bin: 'utf8mb4_bin', general: 'utf8mb4_general_ci' }
 
 interface Spec {
-  fam: 'join' | 'substr' | 'insert' | 'probe'
+  fam: 'join' | 'substr' | 'insert' | 'union' | 'probe'
   opts: Record<string, string>
   sql: string
   pinned: boolean
@@ -475,6 +476,50 @@ const INSERT_FAMILY: FamilyDef = {
   render: renderInsert,
 }
 
+// ---- union family -------------------------------------------------
+// Top-level UNION / UNION ALL chains, each branch a single-column SELECT verified in MySQL 8.4
+// (zz_parser_chk_1b, 2026-12-30). Every branch projects exactly one INT column, so the cross is all
+// type-compatible for the set operation. The scalar branches exercise the chainTableList
+// encounter-order metadata bug: a scalar subquery in the select list (tables `e`/`c`) is read BEFORE
+// the FROM clause and must sort ahead of the branch's derived names within its branch (and ahead of a
+// later branch's names across the whole chain), e.g. `SELECT (SELECT MAX(id) FROM e) FROM a JOIN
+// (SELECT id FROM c) y USING(id) UNION ALL SELECT 1` → e,c,a. The b1/b2 shapes put tables in the
+// first branch, a later branch, or both (repeated names dedup keeping first encounter); the join-on
+// / join-using / derived-using shapes cover JOIN ... ON and JOIN ... USING inside a branch.
+const UNION_BRANCH: Record<string, string> = {
+  'plain-a': 'SELECT a.id FROM a',
+  'plain-c': 'SELECT c.id FROM c',
+  'plain-b': 'SELECT b.id FROM b',
+  'join-on': 'SELECT a.id FROM a JOIN b ON a.id = b.id',
+  'join-using': 'SELECT a.id FROM a JOIN c USING(id)',
+  'derived-using': 'SELECT a.id FROM a JOIN (SELECT id FROM c) y USING(id)',
+  'scalar-a': 'SELECT (SELECT MAX(id) FROM e) FROM a',
+  'scalar-derived': 'SELECT (SELECT MAX(id) FROM e) FROM a JOIN (SELECT id FROM c) y USING(id)',
+  one: 'SELECT 1',
+}
+
+function renderUnion(opts: Record<string, string>): string | null {
+  const b1 = UNION_BRANCH[opts.b1]
+  const b2 = UNION_BRANCH[opts.b2]
+  if (b1 === undefined || b2 === undefined) return null
+  if (opts.op !== 'UNION' && opts.op !== 'UNION ALL') return null
+  if (opts.semi !== 'none' && opts.semi !== 'semi') return null
+  let sql = `${b1} ${opts.op} ${b2}`
+  if (opts.semi === 'semi') sql += ';'
+  return sql
+}
+
+const UNION_FAMILY: FamilyDef = {
+  tag: 'union',
+  dims: [
+    { key: 'b1', values: ['plain-a', 'plain-c', 'plain-b', 'join-on', 'join-using', 'derived-using', 'scalar-a', 'scalar-derived', 'one'] },
+    { key: 'b2', values: ['plain-a', 'plain-c', 'plain-b', 'join-on', 'join-using', 'derived-using', 'scalar-a', 'scalar-derived', 'one'] },
+    { key: 'op', values: ['UNION', 'UNION ALL'] },
+    { key: 'semi', values: ['none', 'semi'] },
+  ],
+  render: renderUnion,
+}
+
 // ---- pinned members ------------------------------------------------
 // The five live bug cases on the current tree (TODO_STATUS / bench-results/repro-step1.mjs),
 // verbatim, so their exact stable IDs land in failures.json while the bugs are open.
@@ -510,6 +555,20 @@ const PINNED_EXTRA: { fam: Spec['fam'], sql: string, note: string }[] = [
   { fam: 'insert', sql: "INSERT INTO t (a) (SELECT id FROM u) ON DUPLICATE KEY UPDATE a = VALUES(a)", note: 'paren-select + ODKU' },
 ]
 
+// Expected-native UNION metadata cases. Every one MUST stay native (accepted on both the full-parse
+// and the astOnly route) AND deep-equal Peggy's tableList/columnList/ast on the current tree. A plain
+// decline (or any non-parity bucket) on these is a metadata REGRESSION, not an acceptable gap, so the
+// run loop records them as a `native-regression` failure. These are the minimal reproducers pinned
+// into --smoke; the exact bug statement from the brief is included verbatim (with its newlines).
+const PINNED_UNION_NATIVE: { fam: Spec['fam'], sql: string, note: string }[] = [
+  { fam: 'union', sql: 'SELECT (SELECT MAX(id) FROM e)\nFROM a JOIN (SELECT id FROM c) y USING(id)\nUNION ALL SELECT 1', note: 'union-metadata-bug (exact repro: pre-FROM scalar e before derived c and plain a)' },
+  { fam: 'union', sql: 'SELECT (SELECT MAX(id) FROM e) FROM a JOIN (SELECT id FROM c) y USING(id) UNION ALL SELECT 1', note: 'union-metadata-bug single-line (e,c,a)' },
+  { fam: 'union', sql: 'SELECT (SELECT MAX(id) FROM e) FROM a JOIN (SELECT id FROM c) y USING(id) UNION ALL SELECT b.id FROM b', note: 'union-metadata-bug later-branch table (e,c,a,b)' },
+  { fam: 'union', sql: 'SELECT (SELECT MAX(id) FROM e) FROM a UNION ALL SELECT c.id FROM c', note: 'pre-FROM scalar first branch, table later branch (e,a,c)' },
+  { fam: 'union', sql: 'SELECT a.id FROM a JOIN (SELECT id FROM c) y USING(id) UNION ALL SELECT (SELECT MAX(id) FROM e) FROM b', note: 'pre-FROM scalar in LATER branch (c,a,e,b)' },
+  { fam: 'union', sql: 'SELECT a.id FROM a UNION SELECT a.id FROM a JOIN c USING(id)', note: 'repeated table a across branches, join USING in branch (a,c)' },
+]
+
 // Meaningful malformed neighbors. All are MySQL 1064 syntax rejects (checked 2026-12-29), so a
 // fast-path acceptance is a failure and a fast decline is parity with Peggy's rejection. Each has
 // a paired good statement: after processing the neighbor the harness re-runs the good one on the
@@ -533,10 +592,15 @@ const NEIGHBORS: { fam: Spec['fam'], sql: string, after: string }[] = [
   { fam: 'insert', sql: 'INSERT INTO t (a) ON DUPLICATE KEY UPDATE a=1', after: 'INSERT INTO t (a) VALUES (1) ON DUPLICATE KEY UPDATE a=1' },
   { fam: 'insert', sql: 'REPLACE INTO t (a) VALUES (1) ON DUPLICATE KEY UPDATE a=1', after: 'REPLACE INTO t (a) VALUES (1)' },
   { fam: 'insert', sql: 'INSERT INTO (a) VALUES (1)', after: 'INSERT INTO t (a) VALUES (1)' },
+  { fam: 'union', sql: 'SELECT id FROM a UNION', after: 'SELECT (SELECT MAX(id) FROM e) FROM a JOIN (SELECT id FROM c) y USING(id) UNION ALL SELECT 1' },
+  { fam: 'union', sql: 'SELECT id FROM a UNION ALL', after: 'SELECT (SELECT MAX(id) FROM e) FROM a JOIN (SELECT id FROM c) y USING(id) UNION ALL SELECT b.id FROM b' },
+  { fam: 'union', sql: 'SELECT id FROM a UNION UNION SELECT id FROM b', after: 'SELECT (SELECT MAX(id) FROM e) FROM a UNION ALL SELECT c.id FROM c' },
+  { fam: 'union', sql: 'SELECT id FROM a UNION SELECT', after: 'SELECT a.id FROM a JOIN (SELECT id FROM c) y USING(id) UNION ALL SELECT (SELECT MAX(id) FROM e) FROM b' },
+  { fam: 'union', sql: 'SELECT (SELECT id FROM e) FROM a JOIN (SELECT id FROM c) y USING UNION ALL SELECT 1', after: 'SELECT a.id FROM a UNION SELECT a.id FROM a JOIN c USING(id)' },
 ]
 
-const FAMILIES: FamilyDef[] = [JOIN_FAMILY, SUBSTR_FAMILY, INSERT_FAMILY]
-const ALL_TAGS: Spec['fam'][] = ['join', 'substr', 'insert', 'probe']
+const FAMILIES: FamilyDef[] = [JOIN_FAMILY, SUBSTR_FAMILY, INSERT_FAMILY, UNION_FAMILY]
+const ALL_TAGS: Spec['fam'][] = ['join', 'substr', 'insert', 'union', 'probe']
 
 function dimRank(fam: FamilyDef, opts: Record<string, string>): number {
   let r = 0
@@ -627,9 +691,14 @@ function addEntry(famTag: Spec['fam'], opts: Record<string, string>, sql: string
   if (pinned) pinnedOrder.push(entry)
 }
 
+// SQL texts pinned as expected-native: the run loop turns any non-parity bucket here into a hard
+// `native-regression` failure, so a plain decline on these UNION metadata cases fails the matrix.
+const EXPECT_NATIVE = new Set<string>()
+
 for (const p of PINNED_BUGS) addEntry(p.fam, { pinned: p.note }, p.sql, true, false, null, p.note)
 for (const p of PINNED_PROBES) addEntry('probe', { pinned: p.note }, p.sql, true, false, null, p.note)
 for (const p of PINNED_EXTRA) addEntry(p.fam, { pinned: p.note }, p.sql, true, false, null, p.note)
+for (const p of PINNED_UNION_NATIVE) { addEntry(p.fam, { pinned: p.note }, p.sql, true, false, null, p.note); EXPECT_NATIVE.add(p.sql) }
 for (const n of NEIGHBORS) addEntry(n.fam, { neighbor: 'true' }, n.sql, true, true, n.after, 'malformed neighbor')
 for (const famDef of FAMILIES) for (const s of enumerateFamily(famDef)) addEntry(famDef.tag, s.opts, s.sql, false, false, null)
 
@@ -657,9 +726,9 @@ if (idFilter !== null) {
   if (familyFilter !== null) pool = pool.filter((e) => familyFilter!.includes(e.spec.fam))
   if (mode === 'smoke') {
     const rnd = mulberry32(seed)
-    const targets: Record<string, number> = { join: 46, substr: 38, insert: 38 }
+    const targets: Record<string, number> = { join: 46, substr: 38, insert: 38, union: 16 }
     const picked: Entry[] = []
-    for (const famTag of ['join', 'substr', 'insert', 'probe']) {
+    for (const famTag of ['join', 'substr', 'insert', 'union', 'probe']) {
       const list = pool.filter((e) => e.spec.fam === famTag)
       if (list.length === 0) continue
       const pins = list.filter((e) => e.spec.pinned)
@@ -679,7 +748,7 @@ if (idFilter !== null) {
   }
 }
 if (limit !== null) selected = selected.slice(0, limit)
-const SMOKE_CAP = 140
+const SMOKE_CAP = 165
 if (mode === 'smoke' && idFilter === null && familyFilter === null && limit === null && selected.length > SMOKE_CAP) {
   selected = selected.slice(0, SMOKE_CAP)
 }
@@ -838,7 +907,7 @@ function classifyCached(sql: string): CompareResult {
   return r
 }
 
-const FAILURE_CLASSES = new Set(['mismatch', 'fast-throw', 'over-accept', 'route-split', 'reuse-divergence'])
+const FAILURE_CLASSES = new Set(['mismatch', 'fast-throw', 'over-accept', 'route-split', 'reuse-divergence', 'native-regression'])
 
 function failureRecord(entry: Entry, r: CompareResult, minimized: boolean, originalId?: string): Record<string, unknown> {
   const div = r.divergences[0]
@@ -898,6 +967,27 @@ for (const entry of selected) {
   bump(tally, r.bucket)
   perFamily[entry.spec.fam] = perFamily[entry.spec.fam] ?? {}
   bump(perFamily[entry.spec.fam], r.bucket)
+  // Expected-native UNION metadata cases must stay native AND deep-equal Peggy. A plain decline
+  // (or any non-parity bucket) is a metadata regression, not a tolerated gap: count it as a failure.
+  if (EXPECT_NATIVE.has(entry.spec.sql) && r.bucket !== 'parity') {
+    bump(tally, 'native-regression')
+    bump(perFamily[entry.spec.fam], 'native-regression')
+    failures[`native:${entry.id}`] = {
+      id: `native:${entry.id}`,
+      family: entry.spec.fam,
+      sql: entry.spec.sql,
+      class: 'native-regression',
+      expected: 'parity (native on both routes + deep-equal peggy)',
+      got: r.bucket,
+      provenance: entry.via,
+      pinned: true,
+      peggy: r.peggyOk ? 'accepted' : r.peggyError,
+      fullRoute: r.full,
+      astRoute: r.ast,
+      firstDivergence: r.divergences[0] ?? null,
+      allDivergences: r.divergences,
+    }
+  }
   if (r.full.reason !== undefined) bump(declineReasons, entry.spec.neighbor ? `neighbor:${r.full.reason}` : r.full.reason)
   if (FAILURE_CLASSES.has(r.bucket)) {
     const rec = failureRecord(entry, r, false)

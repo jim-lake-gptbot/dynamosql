@@ -18,7 +18,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { CANDIDATE_BUILD, buildFastBundle } from './build-candidate.mts'
 import { loadReference } from '../bench/select.mjs'
-import { isSelect, isDropTable, isDropDatabase } from '../test/types/mysql/types.guard.ts'
+import { isSelect, isDropTable, isDropDatabase, isDropIndex } from '../test/types/mysql/types.guard.ts'
 import { eachAst } from './guard-util.mts'
 import { recordTypesIssue } from './types-issue.mts'
 import { mismatchWriter } from './mismatch-output.mts'
@@ -77,9 +77,11 @@ function firstDiff(a: any, b: any, where = '$'): string | null {
 
 const isStringArray = (value: unknown): boolean => Array.isArray(value) && value.every((item) => typeof item === 'string')
 
-// The guard for a handled result depends on its statement type.
+// The guard for a handled result depends on its statement type. DROP INDEX carries a column_ref
+// name and a table part (its own DropIndex type), so it routes separately from DROP TABLE.
 function guardFor(ast: any): boolean {
   if (ast && typeof ast === 'object' && ast.type === 'drop') {
+    if (ast.keyword === 'index') return isDropIndex(ast)
     return typeof ast.name === 'string' ? isDropDatabase(ast) : isDropTable(ast)
   }
   return isSelect(ast)

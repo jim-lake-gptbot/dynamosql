@@ -100,17 +100,20 @@ const SECTIONS: Section[] = [
       "SELECT a FROM t WHERE a LIKE 'x!_' ESCAPE '!'",
       "SELECT a FROM t WHERE a NOT LIKE 'x!_' ESCAPE '!' AND b = 1",
       "SELECT a LIKE b ESCAPE '!' AS m FROM t",
+      // Moved from the declined section (2026-12-30 adjudication): the operand reader now takes
+      // multi-char and double-quoted escape values with exact parse/astify parity to the reference
+      // (the grammar keeps the whole string; MySQL rejects them at execution, not at parse).
+      "SELECT 'a' LIKE 'a' ESCAPE 'ab' AS like_escape_multi_char",
+      "SELECT 'a' NOT LIKE 'a' ESCAPE '!!' AS not_like_escape_multi_char",
+      "SELECT 'a' LIKE 'a' ESCAPE 'ab' AS like_escape_multi_char_where FROM DUAL WHERE 0",
+      "SELECT 'a' LIKE 'a' ESCAPE \"!\" AS m",
     ],
   },
   {
     name: 'like-escape: declined (Peggy decides, outputs must still match)',
     expectFallback: true,
     sql: [
-      "SELECT 'a' LIKE 'a' ESCAPE 'ab' AS like_escape_multi_char",
-      "SELECT 'a' NOT LIKE 'a' ESCAPE '!!' AS not_like_escape_multi_char",
-      "SELECT 'a' LIKE 'a' ESCAPE 'ab' AS like_escape_multi_char_where FROM DUAL WHERE 0",
       "SELECT 'a' LIKE 'a' ESCAPE '!' COLLATE utf8mb4_bin AS m",
-      "SELECT 'a' LIKE 'a' ESCAPE \"!\" AS m",
       "SELECT 'a' LIKE 'a' ESCAPE 1 AS m",
       "SELECT 'a' LIKE 'a' ESCAPE '!' = 1 AS m",
       "SELECT 'a' LIKE 'a' ESCAPE '!' 'b' AS m",
@@ -133,20 +136,21 @@ const SECTIONS: Section[] = [
       'SELECT s.id FROM (SELECT id, x FROM ta) AS s (id, x) JOIN (SELECT id, y FROM tb) AS t (id, y) ON t.id = s.id WHERE s.x = 2',
       'SELECT s.id FROM (SELECT id, x FROM ta) AS s (id, x) JOIN (SELECT id, y FROM tb) AS t (id, y) ON t.id = s.id ORDER BY t.y',
       'SELECT s.id FROM (SELECT id, x FROM ta) AS s (id, x) JOIN (SELECT id, y FROM tb) AS t (id, y)',
+      // Moved from the declined section (2026-12-30 adjudication): count mismatches (MySQL 1353)
+      // and USING on derived operands are now handled by the fast path with exact parse/astify
+      // parity to the reference (the reference accepts them; MySQL rejects at execution).
+      'SELECT s.id FROM (SELECT id, x FROM ta) AS s (id) JOIN (SELECT id, y FROM tb) AS t (id, y) ON t.id = s.id',
+      'SELECT s.id FROM (SELECT id, x FROM ta) AS s (id, x) JOIN (SELECT id, y FROM tb) AS t (id) ON t.id = s.id',
+      'SELECT * FROM (SELECT 1, 2) AS bounds (lo) JOIN u ON u.id = bounds.lo',
+      'SELECT s.id FROM (SELECT id, x FROM ta) AS s (id, x) JOIN (SELECT id, y FROM tb) AS t (id, y) USING (id)',
     ],
   },
   {
     name: 'derived-alias-list-join: declined (Peggy decides, outputs must still match)',
     expectFallback: true,
     sql: [
-      // MySQL 8.4 error 1353: the name count differs from the select list.
-      'SELECT s.id FROM (SELECT id, x FROM ta) AS s (id) JOIN (SELECT id, y FROM tb) AS t (id, y) ON t.id = s.id',
-      'SELECT s.id FROM (SELECT id, x FROM ta) AS s (id, x) JOIN (SELECT id, y FROM tb) AS t (id) ON t.id = s.id',
-      'SELECT * FROM (SELECT 1, 2) AS bounds (lo) JOIN u ON u.id = bounds.lo',
       // MySQL 8.4 error 1066: the same alias is used twice.
       'SELECT s.id FROM (SELECT id, x FROM ta) AS s (id, x) JOIN (SELECT id, y FROM tb) AS s (id, y) ON s.id = s.id',
-      // USING on a derived operand is not modeled.
-      'SELECT s.id FROM (SELECT id, x FROM ta) AS s (id, x) JOIN (SELECT id, y FROM tb) AS t (id, y) USING (id)',
       // MySQL 8.4 syntax error: LEFT JOIN needs ON.
       'SELECT s.id FROM (SELECT id, x FROM ta) AS s (id, x) LEFT JOIN (SELECT id, y FROM tb) AS t (id, y)',
       'SELECT s.id FROM (SELECT id, x FROM ta) AS s (id, x) JOIN (SELECT id, y FROM tb) AS t (id, y) ON t.id = s.id ORDER BY t.y LIMIT',

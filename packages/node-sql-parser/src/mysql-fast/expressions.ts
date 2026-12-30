@@ -385,7 +385,7 @@ function parseLikeRight(p: ParseContext, left: Expr, operator: string): ExprResu
     if (next !== undefined && !passes && mayExtend(next)) return p.fail('like-operand', next)
   }
   if (pattern.kind !== 'string' && pattern.kind !== 'dq') {
-    const operand = parseLikeOperand(p)
+    const operand = parseLikeOperand(p, operator === 'SOUNDS LIKE')
     if (operand === NO_MATCH) return NO_MATCH
     return binaryNode(operator, left, operand)
   }
@@ -446,7 +446,18 @@ function parseLikeEscape(p: ParseContext): LikeEscape | NoMatch {
 // expression path (parenthesized column, subquery or row constructor), and a following comparison
 // nests into the operand. A non-parenthesized tail that the operator loops could extend declines
 // after an unparenthesized operand, as Peggy's nesting would differ from this flat read.
-function parseLikeOperand(p: ParseContext): Expr | NoMatch {
+function parseLikeOperand(p: ParseContext, sounds = false): Expr | NoMatch {
+  // sounds_like_op_right takes `right:bit_or_expr` and has no escape clause, unlike like_op_right's
+  // comparison_expr + escape_op. A parenthesized operand therefore does not fold a following
+  // comparison (the outer comparison loop reads it: `a SOUNDS LIKE (b) <> 1` is `<>` over the
+  // SOUNDS node), and a following ESCAPE is a Peggy error, so the input declines to Peggy.
+  if (sounds) {
+    const operand = parseBitOr(p)
+    if (operand === NO_MATCH) return NO_MATCH
+    if (isRow(operand)) return p.fail('like-operand', p.current())
+    if (isWord(p.current(), 'ESCAPE')) return p.fail('sounds-escape', p.current())
+    return operand
+  }
   if (isOp(p.current(), '(')) {
     const parenthesized = parseComparison(p)
     if (parenthesized === NO_MATCH) return NO_MATCH

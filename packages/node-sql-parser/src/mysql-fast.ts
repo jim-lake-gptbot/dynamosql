@@ -386,13 +386,17 @@ function finishPrepared(prepared: Prepared, diag: Diag | undefined, publicLists:
 // Every statement result leaves here. Internal columnList entries are QSEP-joined; the public
 // result uses `::` and drops duplicates by that text.
 function tryFastStatement(input: string, lead: LeadKeyword | null, diag: Diag | undefined, publicLists: boolean): FastResult | Unsupported {
-  const result = tryFastStatementInner(input, lead, diag)
+  // publicLists is false only for astOnly/astify, which reads the ast alone: tableList work is off
+  // that hot path (buildTableList gates only list construction, never a decline, so the AST and the
+  // accept/decline set are unchanged). columnList work stays — finishColumnList's alias-conflict
+  // decline depends on it, and that decline shapes routing.
+  const result = tryFastStatementInner(input, lead, diag, publicLists)
   if (!publicLists || result === UNSUPPORTED || !('columnList' in result)) return result
   result.columnList = publicColumnList(result.columnList)
   return result
 }
 
-function tryFastStatementInner(input: string, lead: LeadKeyword | null, diag?: Diag): FastResult | Unsupported {
+function tryFastStatementInner(input: string, lead: LeadKeyword | null, diag?: Diag, buildTableList = true): FastResult | Unsupported {
   if (lead === 'EXPLAIN') return tryExplain(input, diag)
   if (lead === 'DROP') return tryDrop(input, diag)
   if (lead === 'ALTER') return tryAlter(input, diag)
@@ -411,11 +415,11 @@ function tryFastStatementInner(input: string, lead: LeadKeyword | null, diag?: D
   if (lead === 'VALUES' || lead === 'VALUE') return tryValues(input, diag)
   if (lead === 'LOAD') return tryLoadData(input, diag)
   if (lead === null && startsWithParen(input)) {
-    const paren = parseParenUnion(input)
+    const paren = parseParenUnion(input, buildTableList)
     if ('decline' in paren) {
       // Wave 2i: the generalized chain engine accepts the paren-start shapes the two-branch
       // route declines. If it declines too, the original decline reason and position stand.
-      const chain = parseSetOpChain(input)
+      const chain = parseSetOpChain(input, { buildTableList })
       if ('decline' in chain) {
         const { reason, pos, token } = paren.decline ?? { reason: 'unknown', pos: null, token: null }
         return declineWith(diag, reason, pos, token)
@@ -426,9 +430,9 @@ function tryFastStatementInner(input: string, lead: LeadKeyword | null, diag?: D
   }
   if (lead === 'WITH') return tryWithStatement(input, diag)
   if (lead !== 'SELECT') return declineWith(diag, 'not-select', null, null)
-  const parsed: SelectParse | SelectDecline = parseSelectWithoutFrom(input)
+  const parsed: SelectParse | SelectDecline = parseSelectWithoutFrom(input, buildTableList)
   if ('decline' in parsed) {
-    const chain = parseSetOpChain(input)
+    const chain = parseSetOpChain(input, { buildTableList })
     if ('decline' in chain) {
       const { reason, pos, token } = parsed.decline ?? { reason: 'unknown', pos: null, token: null }
       return declineWith(diag, reason, pos, token)

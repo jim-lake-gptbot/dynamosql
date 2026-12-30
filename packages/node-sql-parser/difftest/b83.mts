@@ -2,8 +2,8 @@
 //
 // Frozen Peggy keeps the list as `column_aliases` on the derived from item and takes the names as typed. It does not
 // check the count against the inner select, nor duplicates. MySQL 8.4 does check both (1353 for a count mismatch,
-// 1060 for a duplicate name, case-insensitive). The fast path handles only the forms below and declines the rest:
-//   - the count must equal the inner select's column count,
+// 1060 for a duplicate name, case-insensitive). The fast path takes the list the way the reference does (no count
+// check, count mismatches handled with full parse/astify parity), and declines the rest:
 //   - the names must differ case-insensitively,
 //   - each name is a non-reserved ASCII word, or a backtick name,
 //   - a star in the inner select declines (its column count is not known here),
@@ -219,13 +219,15 @@ const MUST_HIT: { sql: string, aliases: string[] }[] = [
   { sql: 'SELECT * FROM (SELECT id, c FROM t) AS s(`hi`, lo)', aliases: ['hi', 'lo'] },
   { sql: 'SELECT * FROM (SELECT id, c FROM t) s(k, cc)', aliases: ['k', 'cc'] },
   { sql: 'SELECT s.lo FROM (SELECT id, c FROM t WHERE id = 1) AS s(lo, hi) WHERE s.hi = 1', aliases: ['lo', 'hi'] },
+  // Count mismatches on the bounds aliases: MySQL rejects (1353), but the reference and the fast
+  // path accept with identical parse/astify output, so these are now handled-with-parity pins.
+  { sql: 'SELECT * FROM (SELECT 1, 2) AS bounds(lo)', aliases: ['lo'] },
+  { sql: 'SELECT * FROM (SELECT 1, 2) AS bounds(lo, hi, extra)', aliases: ['lo', 'hi', 'extra'] },
 ]
 
 // Must-decline controls: the fast path must not handle them. Each is a count mismatch, a duplicate, an empty list or
 // a reserved word. MySQL 8.4 rejects each one.
 const MUST_DECLINE = [
-  'SELECT * FROM (SELECT 1, 2) AS bounds(lo)',
-  'SELECT * FROM (SELECT 1, 2) AS bounds(lo, hi, extra)',
   'SELECT * FROM (SELECT id, c FROM t) AS s(k, k)',
   'SELECT * FROM (SELECT 1, 2) AS s()',
   'SELECT * FROM (SELECT 1, 2) AS s(order, b)',
@@ -381,7 +383,10 @@ for (const [name, list] of Object.entries(groups)) {
   if (name === 'must-hit') continue
   for (const sql of list) {
     const result = check(sql, name)
-    if ((name === 'count-or-duplicate' || name === 'declined-by-design' || name === 'must-decline') && result === 'handled') {
+    // Count mismatches moved to handled-with-parity (the fast path and the reference accept them
+    // alike; MySQL is the one that rejects). Duplicates, empty lists and reserved names stay the
+    // must-decline design, so a handled must-decline input is still a miss.
+    if ((name === 'declined-by-design' || name === 'must-decline') && result === 'handled') {
       controlMisses += 1
       console.log(`[${name}] handled, must decline: ${JSON.stringify(sql)}`)
     }
