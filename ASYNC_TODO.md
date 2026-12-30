@@ -1,75 +1,70 @@
-# Reduce async overhead in writes
+# Finish write-path correctness and performance after 33c824d8
 
-Implement all five items below in `apps/dynamosql`. Read the root and package `AGENTS.md` and `docs/GET_VALUE.md` first. Run commands from `apps/dynamosql`. Source paths below are relative to `src/lib`. Start from the current branch and record the starting SHA. The code references were checked at `30979f8`.
+Implement the four changes below. Read the root and package `AGENTS.md` first. Run commands in `apps/dynamosql`. Source paths below start at `src/lib`. Keep the existing expression compiler, statement-local reuse, lock fast path and public async interfaces. Leave the parser, SELECT pipeline, lock scheduling and native DynamoDB atomic updates alone.
 
-## What is already reused
+## Establish a baseline
 
-`select_handler.ts` compiles projections and keys outside the row loop. Follow its `static`, `row`, and `async` dispatch. Leave that pipeline alone. `helpers/run_value.ts` calls `compileAsync` on every `evaluateCell` call. In `expression/value/get_value.ts`, that builds a new compile state and calls `compileNode` through `getValueAsync`. The subquery map holds resolved subquery values. It does not cache general evaluators.
-
-Optimize two different cases. A literal in a VALUES list is usually visited once for evaluation. Avoid awaiting it. A WHERE predicate, SET expression or default can run thousands of times with one binding. Reuse the compiled evaluator and supply fresh row data.
-
-## Measure before editing production code
-
-In `test/bench/scenarios/insert.ts` add `batch_duplicate_update`. The existing duplicate benchmark issues separate statements. Use the existing seed and issue one 1,000-row statement against existing IDs 0 through 999. Vary the incoming values and update using both the old and incoming row, e.g. `val = val + VALUES(grp) + 1`. Use the case's `reset` hook to restore seed data outside timing after warmup and between rounds. Use this identical benchmark change for both revisions.
+Record the starting SHA and Node version. Before editing production code, run the following benchmark once. Save the JSON path printed by the runner. Repeat on the finished code with identical settings.
 
 ```sh
 cases=insert/single_loop,insert/batch_100,insert/batch_1000,insert/on_duplicate_key_update,insert/batch_duplicate_update,insert/replace,update/full_table
 npm run bench -- --scenario="$cases" --scale=small --rounds=5
 ```
 
-Save the printed JSON path. Repeat after implementation on the same machine and Node version. Use `npm run bench:compare -- <before.json> <after.json>` with the actual paths. Check that all seven cases ran successfully with matching work. Compare median round wall time and spread, excluding seed time. Use just the affected cases for experiments. Treat await counts as code observations, never as measured speedups.
+The previous run reported 14.1 ms for batch duplicate updates and 39.9 ms for full-table UPDATE. Its sampled full-table heap increase rose from 17.6 to about 57 MB. Measure a fresh baseline. Those numbers came from another run and do not establish the cause.
 
-## 1. Evaluate synchronous INSERT cells inline
+## 1. Make later assignments read converted values
 
-- In `insert_handler.ts`, cover SET and both VALUES paths, with and without column references. Keep INSERT SELECT on its existing path.
-- Compile each supplied expression once at its current evaluation point. Read `compiled.value` for `static`, call a `row` function synchronously and await only an `async` function. Preserve `value ?? null`. Reuse the existing compiler and conversions. Calling `staticCell` and then recompiling on a miss doubles work.
-- Remove the unconditional promise per synchronous row too. One option is to keep an outer async statement loop and do the dispatch inside it. If using a helper that can return a promise, make the helper synchronous on ordinary input and branch at its caller. An unconditional await of a plain value still yields.
-- Preserve DEFAULT omission, left-to-right references to previously converted cells, strict/IGNORE behavior and error order. If an expression suspends, resume exactly once at that position. Never replay earlier assignments or parallelize cells.
+Start with a MySQL comparison in `test/memory/memory_write_paths.sql`. Check both statements separately. Use fresh starting rows so the old value, raw expression and stored value are all distinguishable.
 
-## 2. Reuse repeated expressions within one binding
-
-- In `helpers/duplicate_update.ts`, prepare the synthetic table and SET evaluators once per active duplicate-update loop. Use this in `engine/{memory,raw,mvcc}/insert.ts` where they call `evaluateDuplicateUpdate`. Leave raw native atomic updates alone. Bind after alias rewriting. Keep the same synthetic `from` identity, supply each current existing row and incoming `insertRow`, and retain `VALUES()` support. See `expression/value/func_values.ts`.
-- In `helpers/column_default.ts`, reuse compiled defaults per filler. Only evaluate targeted defaults in order, with the current row. Preserve statement time. Avoid an unconditional await for synchronous fills in INSERT, UPDATE and `engine/memory/alter.ts`. The current no-filler ALTER path is already synchronous.
-- In `update_handler.ts`, prepare SET items per target outside the matched-row loop. In `engine/mvcc/helpers/match_rows.ts`, reuse the WHERE evaluator over live versions. In `engine/mvcc/update.ts`, reuse SET evaluators while retaining the updated row after each assignment. Keep MVCC plans local to each planner attempt. Preserve existing fallback and retry behavior.
-- Initialize lazily where eager preparation would change errors for unused defaults, no conflicts, zero matches or skipped rows. Preserve binding and evaluation errors at their current points. Only static results are reusable values. Evaluate volatile functions, variables, assignments and async operands at each original use. Never share mutable operand slots across concurrent executions, sessions or retries. No global cache or SQL-text cache.
-
-## 3. Skip empty subquery work
-
-In `insert_handler.ts` the prepass awaits `select_handler.ts::collectScalarSubqueries` for every SET or VALUES cell, even a number. Give known scalar leaves a synchronous exit at the caller. A narrow leaf check with the existing collector for all other inputs is sufficient. Check for subquery wrappers before assuming a missing `type` means a leaf. Avoid a second full tree walk. Preserve the prepass order, subquery identity, scalar cardinality errors, EXISTS, IN/NOT IN, nested expressions, lock ledger and cancellation. Keep other callers working.
-
-## 4. Grant uncontended MEMORY insert locks synchronously
-
-Run the same benchmark after steps 1–3 and save its JSON before this step. In `engine/memory/insert.ts` each successful insert, replace or duplicate update currently awaits `_lockRecord`, which awaits `lockRows`. These are alternative branches.
-
-Add an internal single-key exclusive-lock path in `engine/memory/row_lock.ts`. Reuse the current table resolution, transaction checks, ownership tracking and grant logic. A conservative shortcut handles an absent lock state or an already covered X lock. Delegate other cases to the existing wait path, including upgrades and queued waiters. Return synchronously on success and await only actual pending work at the three call sites. Acquire before mutation. Preserve timeouts, deadlock victim rollback, interruption, release on transaction end and queue order. Leave multi-key, NOWAIT and SKIP LOCKED semantics intact. Do not batch or parallelize lock requests.
-
-## 5. Preserve the async contract and verify
-
-Keep `engine/index.ts` signatures, public promise rejection behavior, streaming, real I/O and cancellation intact. No public sync API. Check the synchronous path end to end for wrappers that still force a yield. Compare the intermediate and final runs using the same insert cases to isolate the lock change. Simplify or drop changes that add complexity without a repeatable benefit.
-
-Add focused behavioral coverage where missing. Use real SQL and existing fixtures. Check mixed literal and async cells with a side effect before suspension, scalar subqueries and errors, prior-column references, dynamic defaults, repeated duplicate keys with different incoming values, zero matches and multi-row updates. Verify lock waits with two connections, release, rollback, timeout, deadlock and abort using existing suites. Never assert internal call counts or timing.
-
-Iterate with narrow npm tests only. Choose the relevant subset of these patterns and check the log for selected tests.
-
-```sh
-npm test -- --grep 'insert_scalar_subquery|memory_insert_default|memory_default_expr|memory_alter_default|update_default|on_duplicate|mvcc_boot_duplicate_update'
-npm test -- --grep 'Record locks on primary key|Row lock rule|Statement abort and timeout'
+```sql
+CREATE TEMPORARY TABLE carry_test (id INT PRIMARY KEY, v INT, s VARCHAR(20));
+INSERT INTO carry_test VALUES (1, 3, 'a'), (2, 4, 'b');
+UPDATE carry_test SET v = '007', s = v WHERE id = 1;
+SELECT v, s FROM carry_test WHERE id = 1;
+INSERT INTO carry_test VALUES (2, 91, 'x')
+  ON DUPLICATE KEY UPDATE v = '008', s = CONCAT(v, '/', VALUES(v));
+SELECT v, s FROM carry_test WHERE id = 2;
 ```
 
-Run the full gate once at the end after all five items. Run `npm run ts:check && npm run lint`, then `npm test`. If a relevant test is slow-only, run that subset once at the end with `npm run test:slow -- --grep '<pattern>'`. Diagnose failures from the printed logs. After fixes rerun affected checks. Report unavailable services and unverified behavior explicitly.
+Check for `(7, '7')` and `(8, '8/91')` against MySQL. Add equivalent coverage to `test/mvcc_select/mvcc_boot_dup_batch.sql` using `orders.qty` and `orders.name` inside its cleaned scratch range. Include a rounded numeric assignment and a later read after an async operand. Confirm failing cases against the baseline before fixing them.
 
-Summarize each item, benchmark results, test results and any regressions or deferred work in the implementation PR. Keep generated reports out of git.
+- In `update_handler.ts::_multipleUpdate`, the working row currently receives the raw expression result. In `helpers/duplicate_update.ts::prepareDuplicateUpdate` both the synchronous and resumed paths do the same. Apply the destination column's write conversion before a subsequent expression reads it. Preserve evaluation order, conversion errors, DEFAULT dependencies, IGNORE, session time zone and strict mode.
+- Use the actual engine semantics. MEMORY uses `Storage.storeCell`, MVCC uses `convertAssigned`. See `engine/mvcc/update.ts::singleUpdate` for the order. Avoid converting the same assignment twice or changing how open RAW attributes are represented. Keep incoming `VALUES()` and alias data separate from the working row. Preserve original rows for comparison and other join targets.
+- Keep compilation lazy and local to the binding or MVCC planner attempt. Reuse evaluators, evaluate each assignment exactly once, and preserve intermediate errors even if the same column is assigned again.
 
-## Status 2026-12-30 (implemented in working tree on master at 3a87fc3b, uncommitted)
+## 2. Count changes from the final row
 
-1. DONE — `run_value.ts` `evaluateCellValue`/`evaluateCompiled` sync static/row dispatch; `insert_handler.ts` SET + both VALUES paths compile once at the evaluation point and branch on `instanceof Promise`; INSERT SELECT untouched; DEFAULT omission, prior-column refs, strict/IGNORE, error order preserved.
-2. DONE — `prepareDuplicateUpdate` per-loop plan used by `engine/{memory,raw,mvcc}/insert.ts` (raw native atomic paths untouched, `VALUES()` kept); column defaults compiled once per filler with sync fills in INSERT/UPDATE/`memory/alter.ts`; `update_handler.ts` SET items prepared per target outside the row loop; mvcc WHERE compiled once across live versions; mvcc `update.ts` SET plan per planner attempt with row carry-over retained. Lazy init everywhere eager compile would change error points; no global caches.
-3. DONE — insert prepass `isScalarLeaf` gate; leaf set verified node-type-for-node-type against `collectScalarSubqueries` (wrappers, unary_expr, function, binary_expr only); prepass order, errors, EXISTS/IN, lock ledger unchanged.
-4. DONE — `tryExclusiveRowLock` syncs absent-state and covered-X grants reusing existing table resolution/`_ended` check/grant/`onEnd` release; everything else (upgrades, queued waiters, NOWAIT/SKIP, multi-key, deadlock, timeout, abort) delegates to unchanged `lockRows`; the three `engine/memory/insert.ts` sites await only pending work.
-5. DONE — tests added untracked: `test/insert/insert_async_cells.sql`, `test/insert/insert_subquery_pred.sql`, `test/memory/memory_write_paths.sql`, `test/mvcc_select/mvcc_boot_dup_batch.{sql,test.js}`. Final full gate on the complete tree: ts:check pass, lint pass, `npm test` 27,985 pass / 0 fail / 788 skip (log `/tmp/dynamosql-test-20261230-173012-124431.txt`), `test:slow` lock subset 18/18 (`/tmp/dynamosql-slow-20261230-165458-116759.txt`).
+Compare the original row to the final converted values of distinct assigned columns. An intermediate difference alone must not count as a change or fire an automatic timestamp. Explicit timestamp assignments still win. Keep matched rows, changed rows and affected rows separate under the existing client flags.
 
-Benchmarks (`dynamosql-memory` small, rounds 5, median wall ms; before `/tmp/...-154947.json`, interim after 1–3 `/tmp/...-161555.json`, final `/tmp/...-165310.json`): batch_duplicate_update 46.1→14.1 (0.31), update/full_table 109.6→39.9 (0.36), batch_1000 0.84, replace 0.87, batch_100 0.90, single_loop/on_duplicate ≈1.0 (noise). Lock-only increment (interim→final): batch cases 0.78–0.89, rest neutral. update/full_table heap peak 17.6→~57 MB transient, retained ≈0.1.
+- Inspect the `onUpdateColumns` check in `update_handler.ts`, the sticky `changed` flags in `engine/memory/{update,insert}.ts` and the duplicate fallback in `engine/raw/insert.ts`. In a batch compare each duplicate against the state immediately before that input row. Keep prior pending writes for the same key. Check MVCC's final comparisons before changing them.
+- Test `SET v = v + 1, v = v - 1` in UPDATE and ON DUPLICATE KEY UPDATE. Check the stored row, `ROW_COUNT()`, affected rows and changed rows where available. Use an explicit old timestamp on an ON UPDATE column and verify it stays unchanged. Include a real change as a control, and a batch with both outcomes. Avoid sleeps and wall-clock assertions. Preserve the RAW engine's documented limitations.
 
-FOUND WHILE TESTING AND FIXED (both pre-existing, not caused by items 1–5; shared-code fixes, engines untouched):
-- `_multipleUpdate` in `update_handler.ts` evaluated every SET item against the pre-update row (`UPDATE t SET v = v + 1, s = CONCAT(s, ':', v)` → MySQL `a:2`, DynamoSQL `a:1`). Fixed: per-row carry of assigned values into later items, matching mvcc `singleUpdate`. Tests (red-first, then green) in `memory_write_paths.sql` and `test/update/update.sql` (raw path confirmed to flow through `_multipleUpdate`; fixtures re-synced).
-- `prepareDuplicateUpdate` in `helpers/duplicate_update.ts` had the same gap for ODKU assignments (`INSERT ... ODKU v = v + 1, s = CONCAT(s, ':', v)` → MySQL `a:2`, DynamoSQL `a:1`), affecting all engines. Fixed with one carry-threaded evaluation routine (sync path stays promise-free; `VALUES()` still reads the incoming row). Tests (red-first on memory/mvcc/raw, then green) in `memory_write_paths.sql`, `mvcc_boot_dup_batch.sql`, `on_duplicate_key_raw.sql`.
+## 3. Reduce allocations during assignment
+
+The full-table benchmark has one SET item. `_multipleUpdate` currently spreads a whole row even after the last item. The duplicate evaluator also copies the row and rebuilds a source map per assignment.
+
+- Skip carry-forward copies for a single or final assignment. For dependent assignments, initialize one private working row and source map per target row when needed, then update them in place. Never mutate the input, original comparison row or incoming values. Resolve stable column metadata once per binding.
+- Resume async evaluation by index without repeated array slices. Keep the synchronous path promise-free. Preserve statement-local evaluation order and avoid shared mutable state between rows or retries.
+- Check the measured heap effect. The benchmark samples heap periodically and at completion. Report sampled peak and post-GC retention separately. A higher sampled peak alone does not establish a leak.
+
+## 4. Remove the remaining per-row INSERT await
+
+`insert_handler.ts::evaluateInsertRow` is still async. SET and both VALUES callers still await every row. Keep the outer statement async and dispatch synchronously for ordinary rows, including rows with prior-column references. Await only actual pending work. An unconditional await on a plain object still yields.
+
+Preserve both VALUES forms, SET, REPLACE, implicit defaults, previous-column conversion, mixed sync/async ordering and error timing. Leave INSERT SELECT intact. Add a case to `test/insert/insert_async_cells.sql` with an observable side effect before suspension and a later read proving the side effect ran once. Cover a batch with a synchronous row on each side of the suspended row. Use real SQL and existing fixtures. Do not mock functions or assert timing in tests.
+
+## Verify and report
+
+During iteration run only the relevant subset of the following npm filters. Inspect the printed logs for actual selected tests. Keep fixture cleanup idempotent.
+
+```sh
+npm test -- --grep 'memory_write_paths|mvcc_boot_dup_batch|on_duplicate_key_raw|update_default'
+npm test -- --grep 'insert_async_cells|insert_subquery_pred|memory_insert_column_ref|memory_insert_default|on_duplicate_alias'
+```
+
+Run the final benchmark and use `npm run bench:compare -- <before.json> <after.json>` with the saved paths. Confirm all seven cases did equivalent work. Report median wall time, spread, sampled heap delta and retained memory. Investigate meaningful regressions and keep correctness fixes even if a performance experiment fails.
+
+Run the full gate once after all four steps with `npm run ts:check && npm run lint`, then `npm test`. Run relevant slow-only coverage once at the end if needed. After a failure diagnose the log and rerun affected checks after fixes. Report unavailable services, failures and skips honestly.
+
+In the implementation summary give the observed before/after SQL results, benchmark comparison, verification counts and any outstanding issues. Keep generated logs and benchmark JSON out of git.
