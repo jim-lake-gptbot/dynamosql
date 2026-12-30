@@ -1,7 +1,8 @@
 import { SQLError } from '@/error';
 import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import { statementTimeCell } from '@/lib/helpers/column_default';
-import { evaluateDuplicateUpdate } from '@/lib/helpers/duplicate_update';
+import { prepareDuplicateUpdate } from '@/lib/helpers/duplicate_update';
+import type { DuplicateUpdatePlan } from '@/lib/helpers/duplicate_update';
 import { tableIoFor } from '@/lib/perf';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { parallelLimit } from '@/tools/parallel_limit';
@@ -461,6 +462,7 @@ export async function insertRowList(
       }
     }
     await fetchPk(targets);
+    let duplicatePlan: DuplicateUpdatePlan | undefined;
     for (const { cellRow, image, rowId } of built) {
       const conflicts = await findConflicts(image);
       if (conflicts.length === 0) {
@@ -481,15 +483,15 @@ export async function insertRowList(
         params.on_duplicate_update !== undefined
       ) {
         const oldRow = decodeRow(table, first.image.item);
-        const sets = await evaluateDuplicateUpdate({
+        duplicatePlan ??= prepareDuplicateUpdate({
           session,
           signal,
           set: params.on_duplicate_update,
-          existing: oldRow,
-          inserted: cellRow,
           columns: engineColumns,
           isIgnore: params.is_ignore,
         });
+        const evaluated = duplicatePlan.evaluate(oldRow, cellRow);
+        const sets = evaluated instanceof Promise ? await evaluated : evaluated;
         const newRow: CellRow = { ...oldRow };
         const convertFlags = {
           strict: session.strictMode,

@@ -3,20 +3,31 @@ import { Parser } from 'node-sql-parser/build/mysql';
 import type { Session } from '@/session';
 
 import { cellConvert } from '../engine/helpers/cell_convert';
+import { compileAsync } from '../expression/value';
 import { SQLDateTime } from '../types/sql_datetime';
 
 import { buildSyntheticTable, lowerKeys } from './duplicate_update';
-import { evaluateCell } from './run_value';
+import { evaluateCompiled } from './run_value';
 import { convertString, truncateDecimalText } from './sql_conversion';
 
 import type { CellRow, CellValue, ColumnDef, Row } from '../engine';
 import type { CellConvertFlags } from '../engine/helpers/cell_convert';
+import type { GetValueResult } from '../expression';
+import type { SourceRow } from '../handler_types';
 import type { ExpressionValue, From } from 'node-sql-parser/build/mysql';
 
 const g_parser = new Parser();
 
 export interface ColumnDefaultFiller {
-  fill: (row: CellRow, targets: ReadonlySet<string>) => Promise<CellRow>;
+  fill: (
+    row: CellRow,
+    targets: ReadonlySet<string>
+  ) => CellRow | Promise<CellRow>;
+}
+
+interface DefaultEntry {
+  column: ColumnDef;
+  compiled?: GetValueResult;
 }
 
 export function createColumnDefaultFiller(params: {
@@ -44,34 +55,55 @@ export function createColumnDefaultFiller(params: {
     isWrite: true,
     isIgnore: convertFlags.ignore,
   };
+  const entries: DefaultEntry[] = dynamic.map((column) => ({ column }));
+  function apply(entry: DefaultEntry, result: CellRow): void | Promise<void> {
+    const name = entry.column.name.toLowerCase();
+    if (entry.column.defaultExpr === undefined) {
+      result[name] = statementTimeCell({
+        column: entry.column,
+        session,
+        convertFlags,
+      });
+      return;
+    }
+    const current: CellRow = {};
+    for (const col of columns) {
+      const colName = col.name.toLowerCase();
+      const cell = colName in result ? result[colName] : col.defaultValue;
+      if (cell !== undefined) {
+        current[colName] = cell;
+      }
+    }
+    const sourceRow: SourceRow = {
+      source: new Map<From, Row | null>([[from, lowerKeys(current)]]),
+      group: null,
+      result: null,
+    };
+    entry.compiled ??= compileAsync(entry.column.defaultExpr, state);
+    const value = evaluateCompiled(entry.compiled, state, sourceRow);
+    if (value instanceof Promise) {
+      return value.then((resolved) => {
+        result[name] = cellConvert(resolved, entry.column, convertFlags);
+      });
+    }
+    result[name] = cellConvert(value, entry.column, convertFlags);
+  }
   return {
-    fill: async (row, targets) => {
+    fill: (row, targets) => {
       const result: CellRow = { ...row };
-      for (const column of dynamic) {
-        const name = column.name.toLowerCase();
-        if (!targets.has(name)) {
-          continue;
-        }
-        if (column.defaultExpr !== undefined) {
-          const current: CellRow = {};
-          for (const col of columns) {
-            const colName = col.name.toLowerCase();
-            const cell = colName in result ? result[colName] : col.defaultValue;
-            if (cell !== undefined) {
-              current[colName] = cell;
+      const targeted = entries.filter((entry) =>
+        targets.has(entry.column.name.toLowerCase())
+      );
+      for (const [i, entry] of targeted.entries()) {
+        const pending = apply(entry, result);
+        if (pending !== undefined) {
+          return (async () => {
+            await pending;
+            for (const rest of targeted.slice(i + 1)) {
+              await apply(rest, result);
             }
-          }
-          const source = new Map<From, Row | null>([
-            [from, lowerKeys(current)],
-          ]);
-          const value = await evaluateCell(column.defaultExpr, state, {
-            source,
-            group: null,
-            result: null,
-          });
-          result[name] = cellConvert(value, column, convertFlags);
-        } else {
-          result[name] = statementTimeCell({ column, session, convertFlags });
+            return result;
+          })();
         }
       }
       return result;

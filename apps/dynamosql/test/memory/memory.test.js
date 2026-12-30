@@ -73,6 +73,11 @@ describe('Temp', function () {
     { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
   );
   runTests(
+    'memory_write_paths.sql',
+    path.join(__dirname, 'memory_write_paths.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
     'memory_default_expr.sql',
     path.join(__dirname, 'memory_default_expr.sql'),
     { checkChanged: true, verify_field_types: true }

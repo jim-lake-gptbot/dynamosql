@@ -45,5 +45,13 @@ SELECT id, other, comment FROM _dynamodb.foo WHERE id LIKE "odku_%" ORDER BY id;
 INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("odku_k", '9', '"a"') ON DUPLICATE KEY UPDATE other = '11', comment = '"b"';
 SELECT id, other, comment FROM _dynamodb.foo WHERE id LIKE "odku_%" ORDER BY id;
 
+-- Chained ODKU not expressible as native atomic updates: a later item reads the earlier item's new value
+INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("odku_m", '1', '"a"'), ("odku_n", '2', '"b"') ON DUPLICATE KEY UPDATE other = VALUES(other), comment = VALUES(comment);
+INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("odku_m", '9', '"n"'), ("odku_n", '9', '"m"') ON DUPLICATE KEY UPDATE other = JSON_ARRAY(other), comment = other;
+SELECT id, other, comment FROM _dynamodb.foo WHERE id IN ("odku_m", "odku_n") ORDER BY id;
+-- ODKU double assignment to the same column: the second item reads the first item's new value
+INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("odku_m", '9', '"x"') ON DUPLICATE KEY UPDATE comment = JSON_ARRAY(other), comment = JSON_ARRAY(comment);
+SELECT id, other, comment FROM _dynamodb.foo WHERE id IN ("odku_m", "odku_n") ORDER BY id;
+
 DELETE FROM _dynamodb.foo WHERE id LIKE "odku_%";
 SELECT id, other, comment FROM _dynamodb.foo WHERE id LIKE "odku_%" ORDER BY id;

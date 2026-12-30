@@ -10,9 +10,10 @@ import { createExpressionBuilder } from '@/lib/helpers/convert_dynamo_expression
 import { attributeOf } from '@/lib/helpers/convert_dynamo_expression/convert_expression';
 import {
   buildSetReferences,
-  evaluateDuplicateUpdate,
   lowerKeys,
+  prepareDuplicateUpdate,
 } from '@/lib/helpers/duplicate_update';
+import type { DuplicateUpdatePlan } from '@/lib/helpers/duplicate_update';
 import { staticCell } from '@/lib/helpers/run_value';
 import { SQLJson } from '@/lib/types/sql_json';
 import type {
@@ -194,6 +195,7 @@ export async function insertRowList(
     }
 
     let affectedRows = 0;
+    let duplicatePlan: DuplicateUpdatePlan | undefined;
     for (const row of list) {
       signal.throwIfAborted();
       const entry = state.get(_keyOf(row, primary_key));
@@ -207,15 +209,15 @@ export async function insertRowList(
         continue;
       }
       let changed = false;
-      const values = await evaluateDuplicateUpdate({
+      duplicatePlan ??= prepareDuplicateUpdate({
         session,
         signal,
         set,
-        existing: entry.cur,
-        inserted: row,
         columns: column_list,
         isIgnore: is_ignore,
       });
+      const evaluated = duplicatePlan.evaluate(entry.cur, row);
+      const values = evaluated instanceof Promise ? await evaluated : evaluated;
       for (const { column: name, value } of values) {
         const attr = findKey(entry.cur, name);
         if (!isSameCell(entry.cur[attr], value)) {

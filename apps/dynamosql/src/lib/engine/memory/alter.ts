@@ -194,7 +194,10 @@ async function modifyTableLocked(
       const targets = new Set([column.name_lc]);
       const filled: CellRow[] = [];
       for (const row of rows) {
-        const next = filler ? await filler.fill(row, targets) : row;
+        const fillResult = filler ? filler.fill(row, targets) : undefined;
+        const next =
+          (fillResult instanceof Promise ? await fillResult : fillResult) ??
+          row;
         filled.push({
           ...next,
           [column.name_lc]: next[column.name_lc] ?? fillValue,

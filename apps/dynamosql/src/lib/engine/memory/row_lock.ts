@@ -145,6 +145,31 @@ function grant(owner: Transaction, request: Request): boolean {
   return grantInto(state, owner, request.mode);
 }
 
+export function tryExclusiveRowLock(params: LockRowsParams): boolean {
+  const { session, transaction: owner, locks, wait } = params;
+  const lock = wait === 'wait' && locks.length === 1 ? locks[0] : undefined;
+  if (lock === undefined || lock.mode !== 'X') {
+    return false;
+  }
+  const key = lock.rowKeys.length === 1 ? lock.rowKeys[0] : undefined;
+  if (key === undefined) {
+    return false;
+  }
+  if (owner._ended) {
+    throw new Error('lock requested on an ended transaction');
+  }
+  const table = Storage.getTable(lock.database, lock.table, session);
+  if (!table) {
+    return false;
+  }
+  const state = g_tables.get(table)?.get(key);
+  if (state && !covers(state, owner, 'X')) {
+    return false;
+  }
+  grant(owner, { list: 0, table, key, mode: 'X' });
+  return true;
+}
+
 export async function lockRows(
   params: LockRowsParams
 ): Promise<LockRowsResult> {

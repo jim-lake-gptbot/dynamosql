@@ -1,11 +1,15 @@
 import { NoSingleOperationError } from '@/error';
 import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
-import type { EvaluationState } from '@/lib/expression/evaluate';
+import type {
+  EvaluationState,
+  GetValueResult,
+} from '@/lib/expression/evaluate';
+import { compileAsync } from '@/lib/expression/value';
 import type { SourceRow } from '@/lib/handler_types';
 import { isDefaultValue, isSelectSubquery } from '@/lib/helpers/ast_helper';
 import { statementTimeCell } from '@/lib/helpers/column_default';
 import { lowerKeys } from '@/lib/helpers/duplicate_update';
-import { evaluateCell } from '@/lib/helpers/run_value';
+import { evaluateCompiled } from '@/lib/helpers/run_value';
 import { tableIoFor } from '@/lib/perf';
 
 import { cellValueEqual } from '../helpers/cell_convert';
@@ -29,13 +33,25 @@ import {
 import type {
   CellRow,
   ChangedResult,
+  ColumnDef as EngineColumnDef,
   TableInfoMap,
   UpdateParams,
 } from '../index';
 import type { MvccContext, Snapshot } from './storage';
 import type { PlanEntry, PlanRead } from './write';
+import type { ColumnDef } from '@dynamodb/mvcc-types';
+import type { SetList } from 'node-sql-parser/build/mysql';
 
 const UPDATE_KEY_PLAN_ITEMS = 1000;
+
+interface SetPlanItem {
+  item: SetList;
+  resolved?: {
+    column: ColumnDef;
+    engineColumn?: EngineColumnDef;
+    compiled?: GetValueResult;
+  };
+}
 
 export const CONFLICT_MESSAGE =
   'mvcc update kept conflicting with other commits; retry the statement';
@@ -158,30 +174,49 @@ export async function singleUpdate(
       ignore: isIgnore,
       timeZone: session.timeZone,
     };
+    const planItems: SetPlanItem[] = set.map((item) => ({ item }));
     for (const { row, version } of matches) {
       const updatedRow: CellRow = { ...row };
       const assigned = new Set<string>();
-      for (const item of set) {
-        const column = table.columns.find(
-          (col) => col.column_name.toLowerCase() === item.column.toLowerCase()
-        );
-        if (
-          column === undefined ||
-          keyColumns.some((key) => key.column_name === column.column_name)
-        ) {
-          throw new NoSingleOperationError();
+      for (const planItem of planItems) {
+        let resolved = planItem.resolved;
+        if (resolved === undefined) {
+          const column = table.columns.find(
+            (col) =>
+              col.column_name.toLowerCase() ===
+              planItem.item.column.toLowerCase()
+          );
+          if (
+            column === undefined ||
+            keyColumns.some((key) => key.column_name === column.column_name)
+          ) {
+            throw new NoSingleOperationError();
+          }
+          resolved = { column };
+          planItem.resolved = resolved;
+        }
+        const { column } = resolved;
+        let compiled = resolved.compiled;
+        if (compiled === undefined) {
+          compiled = compileAsync(planItem.item.value, state);
+          resolved.compiled = compiled;
         }
         const sourceRow: SourceRow = {
           source: new Map([[from, lowerKeys(updatedRow)]]),
           group: null,
           result: null,
         };
-        const raw = await evaluateCell(item.value, state, sourceRow);
-        const engineColumn = engineColumns.find(
-          (col) => col.name === column.column_name
-        );
+        const evaluated = evaluateCompiled(compiled, state, sourceRow);
+        const raw = evaluated instanceof Promise ? await evaluated : evaluated;
+        let engineColumn = resolved.engineColumn;
         if (engineColumn === undefined) {
-          throw new NoSingleOperationError();
+          engineColumn = engineColumns.find(
+            (col) => col.name === column.column_name
+          );
+          if (engineColumn === undefined) {
+            throw new NoSingleOperationError();
+          }
+          resolved.engineColumn = engineColumn;
         }
         updatedRow[column.column_name] = convertAssigned(
           raw,

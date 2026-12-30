@@ -3,14 +3,14 @@ import { logger } from '@dynamosql/shared';
 import { SQLError } from '../error';
 
 import { cellConvert } from './engine/helpers/cell_convert';
-import { isDefaultValue } from './helpers/ast_helper';
+import { isDefaultValue, isSelectSubquery } from './helpers/ast_helper';
 import { createColumnDefaultFiller } from './helpers/column_default';
 import {
   buildSyntheticTable,
   rewriteSetValue,
 } from './helpers/duplicate_update';
 import { columnDefs } from './helpers/row_pipeline';
-import { evaluateCell } from './helpers/run_value';
+import { evaluateCellValue } from './helpers/run_value';
 import * as SchemaManager from './schema_manager';
 import * as SelectHandler from './select_handler';
 import * as TransactionManager from './transaction_manager';
@@ -124,20 +124,24 @@ async function _runInsert(
   let list: CellRow[];
   const subqueryValues: SubqueryValues = new Map();
   for (const item of ast.set ?? []) {
-    await SelectHandler.collectScalarSubqueries(
-      item.value,
-      params,
-      subqueryValues
-    );
+    if (!isScalarLeaf(item.value)) {
+      await SelectHandler.collectScalarSubqueries(
+        item.value,
+        params,
+        subqueryValues
+      );
+    }
   }
   if (ast.values?.type === 'values') {
     for (const row of ast.values.values) {
       for (const cell of row.value) {
-        await SelectHandler.collectScalarSubqueries(
-          cell,
-          params,
-          subqueryValues
-        );
+        if (!isScalarLeaf(cell)) {
+          await SelectHandler.collectScalarSubqueries(
+            cell,
+            params,
+            subqueryValues
+          );
+        }
       }
     }
   }
@@ -272,7 +276,8 @@ async function _runInsert(
           Object.keys(row).map((name) => name.toLowerCase())
         );
         const targets = new Set(names.filter((name) => !given.has(name)));
-        list[i] = await filler.fill(row, targets);
+        const filled = filler.fill(row, targets);
+        list[i] = filled instanceof Promise ? await filled : filled;
       }
     }
     let on_duplicate_update = ast.on_duplicate_update?.set;
@@ -397,7 +402,8 @@ async function evaluateInsertRow(
   if (!scope.hasRefs) {
     for (const { column, expr } of cells) {
       if (!isDefaultValue(expr)) {
-        obj[column] = await evaluateCell(expr, scope.state);
+        const value = evaluateCellValue(expr, scope.state);
+        obj[column] = value instanceof Promise ? await value : value;
       }
     }
     return obj;
@@ -442,7 +448,8 @@ async function evaluateInsertRow(
         throw new SQLError({ err: 'ER_NO_DEFAULT_FOR_FIELD', args: [name] });
       }
     }
-    const value = await evaluateCell(expr, scope.state, row);
+    const evaluated = evaluateCellValue(expr, scope.state, row);
+    const value = evaluated instanceof Promise ? await evaluated : evaluated;
     const def = scope.columns.find(
       (col) => col.name.toLowerCase() === column.toLowerCase()
     );
@@ -453,6 +460,23 @@ async function evaluateInsertRow(
       : value;
   }
   return obj;
+}
+
+function isScalarLeaf(expr: unknown): boolean {
+  if (typeof expr !== 'object' || expr === null) {
+    return true;
+  }
+  if (isSelectSubquery(expr)) {
+    return false;
+  }
+  if (!('type' in expr)) {
+    return true;
+  }
+  return (
+    expr.type !== 'unary_expr' &&
+    expr.type !== 'function' &&
+    expr.type !== 'binary_expr'
+  );
 }
 
 function collectRowRefs(node: unknown, refs: ColumnRef[]): void {

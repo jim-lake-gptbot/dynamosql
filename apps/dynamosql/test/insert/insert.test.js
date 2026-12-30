@@ -39,6 +39,16 @@ describe('Insert', function () {
     path.join(__dirname, 'insert_scalar_subquery_error.sql'),
     { allowedErrors: 'SAME_CODE', verify_field_types: true }
   );
+  runTests(
+    'insert_async_cells.sql',
+    path.join(__dirname, 'insert_async_cells.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'insert_subquery_pred.sql',
+    path.join(__dirname, 'insert_subquery_pred.sql'),
+    { verify_field_types: true }
+  );
   runTests('edge_cases.sql', path.join(__dirname, 'edge_cases.sql'), {
     verify_field_types: true,
   });

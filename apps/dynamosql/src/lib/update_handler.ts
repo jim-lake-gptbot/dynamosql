@@ -1,6 +1,7 @@
 import { SQLError, NoSingleOperationError } from '../error';
 
 import { cellConvert, cellValueEqual } from './engine/helpers/cell_convert';
+import { compileAsync } from './expression/value';
 import {
   getDatabaseFromUpdate,
   isBaseFrom,
@@ -13,17 +14,17 @@ import {
 import { resolveReferences } from './helpers/column_ref_helper';
 import { lowerKeys } from './helpers/duplicate_update';
 import { beginWriteTables, makeEngineGroups } from './helpers/engine_groups';
-import { evaluateCell } from './helpers/run_value';
+import { evaluateCompiled } from './helpers/run_value';
 import { runSelect } from './helpers/select_modify';
 import * as SchemaManager from './schema_manager';
 import * as SelectHandler from './select_handler';
 
 import type { CellRow, CellValue, RowKey, UpdateChange } from './engine';
-import type { SubqueryValues } from './expression';
+import type { GetValueResult, SubqueryValues } from './expression';
 import type { HandlerParams, ChangedResult } from './handler_types';
 import type { RequestInfo } from './helpers/column_ref_helper';
 import type { Transaction } from './transaction_manager';
-import type { From, Update } from 'node-sql-parser/build/mysql';
+import type { From, SetList, Update } from 'node-sql-parser/build/mysql';
 
 export interface SetListWithValue {
   column: string;
@@ -134,10 +135,23 @@ async function _multipleUpdate(
     From,
     { key: RowKey; set_list: SetListWithValue[] }[]
   >();
+  const evalState = {
+    session,
+    signal,
+    columnRefMap,
+    tableInfoMap,
+    isWrite: true,
+    isIgnore: Boolean(ast.ignore),
+    subqueryValues,
+  };
 
   for (const object of ast.table ?? []) {
     const found = result_list.find((result) => result.from === object);
     const updateList: { key: RowKey; set_list: SetListWithValue[] }[] = [];
+    const setItems = ast.set.filter(
+      (entry) => setListMap.get(entry) === object
+    );
+    const evaluators = new Map<SetList, GetValueResult>();
     const queryColumns = tableInfoMap.get(object)?.columns ?? [];
     const columnDefs = queryColumns.flatMap((col) =>
       col.mysqlType === undefined ? [] : [{ ...col, mysqlType: col.mysqlType }]
@@ -151,11 +165,11 @@ async function _multipleUpdate(
     const onUpdateColumns = columnDefs.filter(
       (column) => column.onUpdateNow === true
     );
+    const isCaseSensitive = tableInfoMap.get(object)?.isCaseSensitive === true;
     for (const { key, row } of found?.list ?? []) {
       const set_list: SetListWithValue[] = [];
-      for (const item of ast.set.filter(
-        (entry) => setListMap.get(entry) === object
-      )) {
+      let carried: CellRow | undefined;
+      for (const item of setItems) {
         let value: CellValue;
         if (isDefaultValue(item.value)) {
           const column = queryColumns.find(
@@ -183,11 +197,14 @@ async function _multipleUpdate(
                 );
               }
             }
-            const filled = await filler?.fill(
+            const filled = filler?.fill(
               current,
               new Set([column.name.toLowerCase()])
             );
-            value = filled?.[column.name.toLowerCase()] ?? null;
+            value =
+              (filled instanceof Promise ? await filled : filled)?.[
+                column.name.toLowerCase()
+              ] ?? null;
           } else if (column.defaultValue === undefined) {
             if (session.strictMode && !ast.ignore) {
               throw new SQLError({
@@ -200,20 +217,25 @@ async function _multipleUpdate(
             value = column.defaultValue;
           }
         } else {
-          value = await evaluateCell(
-            item.value,
-            {
-              session,
-              signal,
-              columnRefMap,
-              tableInfoMap,
-              isWrite: true,
-              isIgnore: Boolean(ast.ignore),
-              subqueryValues,
-            },
-            row
-          );
+          let compiled = evaluators.get(item);
+          if (compiled === undefined) {
+            compiled = compileAsync(item.value, evalState);
+            evaluators.set(item, compiled);
+          }
+          const eval_row = carried
+            ? { ...row, source: new Map(row.source).set(object, carried) }
+            : row;
+          const evaluated = evaluateCompiled(compiled, evalState, eval_row);
+          value = evaluated instanceof Promise ? await evaluated : evaluated;
         }
+        const carried_name = isCaseSensitive
+          ? (columnDefs.find((col) => col.name_lc === item.column.toLowerCase())
+              ?.name ?? item.column)
+          : item.column.toLowerCase();
+        carried = {
+          ...(carried ?? row.source.get(object)),
+          [carried_name]: value,
+        };
         set_list.push({ column: item.column, value });
       }
       if (onUpdateColumns.length > 0 && set_list.length > 0) {

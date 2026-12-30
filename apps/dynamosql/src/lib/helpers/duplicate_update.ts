@@ -1,7 +1,9 @@
 import type { Session } from '@/session';
 
+import { compileAsync } from '../expression/value';
+
 import { getFunctionName, walkColumnRefs } from './ast_helper';
-import { evaluateCell } from './run_value';
+import { evaluateCompiled } from './run_value';
 
 import type {
   CellRow,
@@ -11,6 +13,8 @@ import type {
   Row,
   TableInfoMap,
 } from '../engine';
+import type { EvaluationState, GetValueResult } from '../expression';
+import type { SourceRow } from '../handler_types';
 import type { ColumnRefInfo } from './column_ref_helper';
 import type {
   BaseFrom,
@@ -214,44 +218,79 @@ export function buildSyntheticTable(
   return { from, columnRefMap, tableInfoMap };
 }
 
-export async function evaluateDuplicateUpdate(params: {
+interface PreparedSetItem {
+  column: string;
+  expr: ExpressionValue | ExtractFunc;
+  compiled?: GetValueResult;
+}
+
+export interface DuplicateUpdatePlan {
+  evaluate: (
+    existing: Row,
+    inserted: CellRow
+  ) => DuplicateSetValue[] | Promise<DuplicateSetValue[]>;
+}
+
+export function prepareDuplicateUpdate(params: {
   session: Session;
   signal: AbortSignal;
   set: SetList[];
-  existing: Row;
-  inserted: CellRow;
   columns: readonly ColumnDef[];
   isIgnore?: boolean;
-}): Promise<DuplicateSetValue[]> {
-  const { session, signal, set, existing, inserted, columns, isIgnore } =
-    params;
+}): DuplicateUpdatePlan {
+  const { session, signal, set, columns, isIgnore } = params;
   const { from, columnRefMap, tableInfoMap } = buildSyntheticTable(
     columns,
     set.map((item) => item.value)
   );
-  const row = {
-    source: new Map<From, Row | null>([
-      [from, lowerKeys<EngineValue>(existing)],
-    ]),
-    group: null,
-    result: null,
-  };
-  const insertRow = lowerKeys(inserted);
-  const state = {
-    session,
-    signal,
-    columnRefMap,
-    tableInfoMap,
-    insertRow,
-    isWrite: true,
-    isIgnore,
-  };
-  const values: DuplicateSetValue[] = [];
-  for (const item of set) {
-    values.push({
-      column: item.column,
-      value: await evaluateCell(item.value, state, row),
-    });
+  const items: PreparedSetItem[] = set.map((item) => ({
+    column: item.column,
+    expr: item.value,
+  }));
+  function compiledFor(item: PreparedSetItem, state: EvaluationState) {
+    item.compiled ??= compileAsync(item.expr, state);
+    return item.compiled;
   }
-  return values;
+  return {
+    evaluate: (existing, inserted) => {
+      const state = {
+        session,
+        signal,
+        columnRefMap,
+        tableInfoMap,
+        insertRow: lowerKeys(inserted),
+        isWrite: true,
+        isIgnore,
+      };
+      const values: DuplicateSetValue[] = [];
+      let carried: Row = lowerKeys<EngineValue>(existing);
+      function evaluateItems(
+        list: PreparedSetItem[]
+      ): DuplicateSetValue[] | Promise<DuplicateSetValue[]> {
+        for (const [i, item] of list.entries()) {
+          const row: SourceRow = {
+            source: new Map<From, Row | null>([[from, carried]]),
+            group: null,
+            result: null,
+          };
+          const evaluated = evaluateCompiled(
+            compiledFor(item, state),
+            state,
+            row
+          );
+          if (evaluated instanceof Promise) {
+            return evaluated.then((value) => {
+              values.push({ column: item.column, value });
+              carried = { ...carried, [item.column.toLowerCase()]: value };
+              return evaluateItems(list.slice(i + 1));
+            });
+          }
+          values.push({ column: item.column, value: evaluated });
+          carried = { ...carried, [item.column.toLowerCase()]: evaluated };
+        }
+        return values;
+      }
+      return evaluateItems(items);
+    },
+  };
 }

@@ -1,4 +1,10 @@
-import { loopCount, rowValues, seedTable, TABLE_SIZES } from '../seed';
+import {
+  insertRange,
+  loopCount,
+  rowValues,
+  seedTable,
+  TABLE_SIZES,
+} from '../seed';
 
 import type { Target } from '../target';
 import type { CaseDef } from '../types';
@@ -87,6 +93,26 @@ export const cases: CaseDef[] = [
           `INSERT INTO bench_t VALUES ${rowValues(id)} ON DUPLICATE KEY UPDATE val = val + 1`
         );
       }
+    },
+  },
+  {
+    name: 'batch_duplicate_update',
+    sizes: TABLE_SIZES,
+    setup: (t, n) => seedTable(t, 'bench_t', n),
+    reset: async (t, n) => {
+      const top = Math.min(BATCH_TOTAL_ROWS, n);
+      await t.exec(`DELETE FROM bench_t WHERE id < ${top}`);
+      await insertRange(t, 'bench_t', 0, top);
+    },
+    round: async (ctx, n) => {
+      const rows: string[] = [];
+      for (let i = 0; i < BATCH_TOTAL_ROWS; i++) {
+        rows.push(rowValues(i % n));
+      }
+      await ctx.exec(
+        `INSERT INTO bench_t VALUES ${rows.join(', ')} ON DUPLICATE KEY UPDATE val = val + VALUES(grp) + 1`,
+        'batch'
+      );
     },
   },
   {

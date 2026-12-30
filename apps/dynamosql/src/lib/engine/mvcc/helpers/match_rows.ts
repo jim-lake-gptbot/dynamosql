@@ -1,9 +1,13 @@
 import type { CellRow, TableInfoMap } from '@/lib/engine';
-import type { EvaluationState } from '@/lib/expression/evaluate';
+import type {
+  EvaluationState,
+  GetValueResult,
+} from '@/lib/expression/evaluate';
+import { compileAsync } from '@/lib/expression/value';
 import type { SourceRow } from '@/lib/handler_types';
 import type { ColumnRefInfo } from '@/lib/helpers/column_ref_helper';
 import { lowerKeys } from '@/lib/helpers/duplicate_update';
-import { evaluateCell } from '@/lib/helpers/run_value';
+import { evaluateCompiled } from '@/lib/helpers/run_value';
 import { convertTruthValue } from '@/lib/helpers/sql_conversion';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { parallelLimit } from '@/tools/parallel_limit';
@@ -109,6 +113,7 @@ export async function matchingRows(params: {
     isWrite: true,
   };
   const matched: MatchedRow[] = [];
+  let compiled: GetValueResult | undefined;
   for (const version of versions) {
     if (version === undefined || version.DELETED?.BOOL === true) {
       continue;
@@ -119,8 +124,10 @@ export async function matchingRows(params: {
       group: null,
       result: null,
     };
+    compiled ??= compileAsync(where, state);
+    const value = evaluateCompiled(compiled, state, sourceRow);
     const truth = convertTruthValue(
-      await evaluateCell(where, state, sourceRow)
+      value instanceof Promise ? await value : value
     );
     if (truth === 1) {
       matched.push({ row, version });
