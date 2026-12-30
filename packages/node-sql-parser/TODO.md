@@ -1,68 +1,88 @@
-# Faster, correct MySQL astify after 9c239ae
+# MySQL astify after 679c056
 
-Work in `packages/node-sql-parser/` on `fast-parser` with Node 24. Create `TODO_STATUS.md` at the start and update it in place. Leave this plan unchanged. Follow the package instructions for MySQL 8.4 checks, scope and generated files.
+Work in `packages/node-sql-parser/` on `fast-parser` with Node 24. Implement the steps below. Create a fresh `TODO_STATUS.md` and update it in place. Leave this plan unchanged. Follow the package rules for MySQL 8.4, types and generated files.
 
-**Optimize only `Parser.astify()`.** Preserve `parse()` correctness and metadata, but do not benchmark it or optimize it separately. Aim for 100× the original Peggy baseline on the frozen workload and on mixed 1,000 and 10,000 row INSERTs. Last ARM release measurements were 18.24× overall (334.8 ms vs 6,105 ms), 24.7× on DML and 210.5× / 193.4× on bulk writes. Measure on the same host. All 28,134 accepted workload calls were native. The eight rejected inputs used Peggy. Spend no time speeding up fallback or cold DDL.
+**Optimize only public `Parser.astify()`.** Preserve `parse()` correctness including metadata. Target 100× original Peggy on the frozen workload and large multi-row INSERTs, and native coverage across valid DML. The last ARM run measured 18.39× overall (332.4 vs 6,112.8 ms), 248.9× on 1,000 mixed rows and 224.0× on 10,000. General DML was flat. All 28,134 accepted frozen calls stayed native. Prioritize common DML and protect bulk writes. Skip DDL tuning and Peggy speed work.
 
 ## Run budget
 
-- **Inner loop** — run only the failing SQL, one generator family or one affected spec and a short warmed `astify` probe. Prefer in-process source tests. Rebuild only MySQL when a bundle is needed and its inputs changed. Keep profiles, logs and snapshots under ignored `bench-results/`.
-- **One gate at the end of each numbered step**, after batching its edits. Steps 1 and 2 have narrow gates. Step 3 owns all slow release checks. Never run a full suite per fix, experiment or worker, or rerun it just to confirm another worker's result.
-- Record the input/build hashes, command, duration, exit and log once per gate. If a gate fails, reproduce with the smallest case, batch fixes and rerun only failed or invalidated checks. Reuse unaffected results. Never carry a pass across changed inputs it covers. Keep a failed or unrun release check visible.
+- **Iterate in seconds.** Use one failing SQL statement, a replay ID, an affected spec or a short warmed sample. Prefer source tests. Rebuild only MySQL when required inputs change. Keep raw evidence under ignored `bench-results/`.
+- **Batch edits first. Run each gate once at the end of its step.** Steps 1–3 have small gates. Step 4 owns all slow suites and scoring. No full baseline verification, full suite per fix, duplicate worker runs or repeated scoring.
+- Save command, inputs, build hashes, exit, duration and log per gate. On failure isolate a small reproducer, batch repairs and rerun only failed or invalidated checks. Reuse unaffected evidence. A change to a tested build invalidates its old release evidence. A failed, skipped or blocked required check keeps the release red.
 
 ## Setup once
 
 Use Bash. Save the unchanged starting bundle before edits. Save the paths and exports under `bench-results/` and restore them in each new shell. Reuse current dependencies if the lockfile matches, otherwise run `npm ci`.
 
 ```sh
-unset HINT_CAND PEGGY_BUILD MYSQL_FAST_ONLY_TRAP NODE_SQL_PARSER_BUILD NODE_SQL_PARSER_PEGGY_ONLY VERIFY_CANDIDATE_BUILD CONTROL_DIR
+unset BENCH_CORPUS_DIR COMBINATIONS_FAST_BUNDLE HINT_CAND PEGGY_BUILD MYSQL_FAST_ONLY_TRAP NODE_SQL_PARSER_BUILD NODE_SQL_PARSER_PEGGY_ONLY VERIFY_CANDIDATE_BUILD CONTROL_DIR
 npm run build:mysql
 npm run build:mysql:peggy
 npm run generate:guards:mysql
-control=$(mktemp -d "$PWD/bench-results/control-9c239ae.XXXXXX")
+mkdir -p bench-results
+control=$(mktemp -d "$PWD/bench-results/control-679c056.XXXXXX")
 cp build/mysql.js build/mysql.mjs "$control/"
 cp -R src "$control/src"
 export INSERT_CONTROL="$control/mysql.mjs" HINT_BASE="$control/mysql.js" HINT_BASE_SRC="$control/src"
 node bench/verify.mjs --level exhaustive --plan
 ```
 
-Locate the verified frozen export, previously `bench-results/control-3705605.Dn469v/test`. Set `CORPUS` to its absolute path and run `node bench/manifest.mjs verify --corpus "$CORPUS"`. Require `114df6c9b652…`, 28,142 calls and 24,941 distinct SQL strings. If unavailable, continue independent work and mark corpus checks blocked. Do not refresh committed oracles or use a drifting checkout.
+Find the frozen export (previously `bench-results/control-3705605.Dn469v/test`). Set `CORPUS` to its absolute path, `export BENCH_CORPUS_DIR="$CORPUS"` and run `node bench/manifest.mjs verify --corpus "$CORPUS"`. Require `114df6c9b652…`, 28,142 calls and 24,941 distinct SQL strings. The working tree differs. If unavailable, continue independent work and mark corpus gates blocked. Keep the original baseline and workload oracle frozen.
 
-## 1. Fix regressions and add a permanent combination test
+## 1. Bound work before fallback and fix UNION ordering
 
-Reproduce the following on the saved control first. Reuse these failures as the control evidence for gate 1. Check new SQL in a disposable MySQL 8.4 schema with suitable tables and charset. Compare AST conventions with standalone Peggy. Keep named regression cases, including cases where the old build declined safely.
+### SUBSTRING
 
-| Reproducer | Required behavior and starting point |
-| --- | --- |
-| `SELECT * FROM (a JOIN b USING(id)) JOIN (SELECT 1 AS id) y USING(id)` | No TypeError. In [select.ts](src/mysql-fast/select.ts), `gCountGroup` starts with an empty trailing join list. `gTableRefTail` passes its missing last item to `isGroup`. Handle this state explicitly. Test ON and USING. |
-| `SELECT SUBSTRING('abc' FROM 1) COLLATE utf8mb4_bin` | Put `collate` on `columns[0].expr` and leave statement `collate` null. Share suffix handling across FROM, FOR and comma forms in [functions.ts](src/mysql-fast/functions.ts). |
-| `SELECT SUBSTRING(SUBSTRING('abc',1),1)` | `tryParseSubstringFrom` reparses the first argument on the comma path. Consume it once, then dispatch by delimiter. Preserve alias and subquery state. Test depths 1, 2, 4, 8, 16 and 32. Count first-argument visits in a test-only probe and require linear growth. Use a child-process timeout for safety. Avoid deep Peggy comparisons and machine-specific millisecond assertions. |
-| `SELECT (SELECT id FROM e) FROM a JOIN (SELECT id FROM c) y USING(id)` | Preserve first-seen table order `e, c, a` in `parse()`. Check `collectTables` and operand bookkeeping. |
-| `INSERT INTO x (id) SELECT x.id FROM a x UNION ALL SELECT 1` | Check aliases from earlier UNION branches in `parseSelectBeforeOnDuplicate`. The control falls back and Peggy reports `insert::a::id`. Preserve that contract or safely decline until an intentional change is approved. |
+Reproduce on the saved control first. Wrap the source parser with a counting fallback that throws a distinct sentinel. Leave `MYSQL_FAST_ONLY_TRAP` unset for visit counts because it runs a diagnostic retry. Reset `fastProbe.substringFirstArg` before each `astOnly` call.
 
-Implement a deterministic, package-local differential generator with a small smoke mode, a family filter, replay by stable ID and a full mode. Add the full mode to the exhaustive release runner **once**, outside the default spec glob. Keep only small pinned cases in that glob. The old variant sweep cuts strings and inserts junk. It cannot substitute for composing valid SQL.
+```js
+const sql = 'SELECT ' + 'SUBSTRING('.repeat(depth) + 'GROUPING(a)' +
+  ',1)'.repeat(depth) + ' FROM t GROUP BY a WITH ROLLUP'
+```
 
-- Cross leading table, parenthesized join group and derived table with JOIN/LEFT/RIGHT, derived right operands, ON/USING, alias lists and scalar subqueries in projections. Cross SUBSTRING syntaxes with nesting, COLLATE, AS, FROM and end of statement. Cross INSERT/REPLACE sources with WITH, UNION branches, parentheses, target-name collisions and legal duplicate-key tails. Include mixed VALUES rows with expressions, comments, escaped strings, late errors and reuse after failure.
-- Use explicit small products for risky combinations and bounded pairwise coverage elsewhere. Include meaningful malformed neighbors. Deduplicate SQL, retain provenance, print counts by family and save minimal reproducers. Probe `SELECT GROUPING(a) FROM t GROUP BY a WITH ROLLUP` and `INSERT INTO t (a) (SELECT 1) ON DUPLICATE KEY UPDATE a=1`. Prefer native support for verified gaps. Report safe declines separately.
-- Compare public `astify` results directly with Peggy, including object/array shape, suffix ownership, values and ordered children. Check rejection class and position and reject unexpected runtime exceptions. Check `parse().ast` and lists for correctness. Observe native routing separately with the trap so fallback cannot hide a gap. Do not weaken guards, suppress differences or special-case fixture text.
+On 679c056, depths 4, 8, 10 and 12 cost 45, 765, 3,069 and 12,285 visits before Peggy. Stop the control early. The existing test only exercises native success.
 
-**Gate 1** — run the pinned regressions, complexity probe and bounded smoke matrix together. Demonstrate that the known bad cases fail on the control and pass on the candidate. Save failures by ID. When a new native form is unsafe, prefer a precise decline to an incorrect AST. Keep existing native fixture coverage.
+- In [functions.ts](src/mysql-fast/functions.ts), `failToGeneric` rewinds into `parseSimpleCall`, repeating a whole subtree. Parse shared arguments once. Dispatch on the delimiter, reuse parsed arguments for generic forms and propagate a definitive decline without reparsing. Preserve first diagnostics, argument guards, COLLATE, OVER, aliases and subquery state. Audit other speculative expression retries with the same test pattern. Fix measured blowups. Avoid global caches and arbitrary depth cutoffs.
+- Extend [substring-complexity.mts](difftest/substring-complexity.mts) in its timed child. Retain the native bound. Cross comma, FROM/FOR and genuinely alternating syntax with a literal, `GROUPING(a)`, `CONVERT(1, REAL)`, a malformed leaf and a late failure. Include nested one-argument calls as robustness inputs. Keep a guaranteed decline even if a valid leaf becomes native. Check depths 1, 2, 4, 8, 16, 32. Require positive first-argument visit counts bounded by a small fixed multiple of depth (e.g. 6× across retries), at most one fallback and successful parser reuse. Count actual argument work even if the implementation moves. No deep Peggy runs or timing thresholds.
+- On shallow cases compare both public APIs with standalone Peggy including ordered keys, undefined vs absent, values, error class and position. Check routing separately under the trap. Verify new valid and negative SQL against MySQL 8.4 in a disposable schema. Distinguish server validity from Peggy compatibility.
 
-## 2. Improve astify throughput
+### UNION
 
-Build a short, fixed sample of real SELECTs with and without FROM, writes and mixed bulk inserts. Warm the same inputs on control and candidate. Exclude SQL generation, module loading, traps and comparisons from timing. Consume results. Profile separately. During edits use only the affected sample, for example `node bench/insert-values.mjs mixed 10000 astify 1 --vs-control`. One pair is directional only.
+```sql
+SELECT (SELECT MAX(id) FROM e)
+FROM a JOIN (SELECT id FROM c) y USING(id)
+UNION ALL SELECT 1
+```
 
-1. Profile [scanner.ts](src/mysql-fast/scanner.ts) and [tokens.ts](src/mysql-fast/tokens.ts). Try reducing character classification, word normalization and token construction cost while preserving the uniform token shape. Retain quoted text, Unicode, comment offsets, lookahead and bounded INSERT buffering. The previous lazy parallel arrays lost 62 ms because 98% of tokens were read.
-2. Measure frequent probes in `parseWordPrimary`, `parseItem` and `current()/tokenAt()`. Try cheaper dispatch and fewer repeated reads. The previous `current()` memo regressed. In `astOnly` trace which full-route writes and restarted SELECTs build unused metadata. Skip only work proven irrelevant to acceptance, nested ASTs, errors and aliases.
-3. Protect large multi-row INSERTs. Profile `literalTupleRun` and hybrid cell resumption on mixed, varied and expression-heavy rows. Target the largest measured cost. Preserve the fast path after a general expression, exact numeric values, delimiter context and independent row objects. Direct row appends and two string shortcuts previously regressed mixed or numeric cases.
+The AST matches, but `parse().tableList` orders tables `c,e,a` instead of `e,c,a`. In [select.ts](src/mysql-fast/select.ts), `chainTableList` loses the per-branch pre-FROM count. Preserve each branch's encounter order before global deduplication. Keep metadata work off the AST-only path.
 
-**Gate 2** — run the affected correctness specs and compare the shortlisted build with the control on the fixed sample in alternating order. Include 1,000 and 10,000 row mixed writes and one expression-heavy case. Keep repeatable wins beyond noise. Revert losing experiments individually. Keep correctness fixes independently. No result caching or benchmark-specific routing.
+Extend [combinations.mts](difftest/combinations.mts) with these shallow families, first/later UNION branches, repeated table names, ON/USING and rejected neighbors. Pin minimal examples in smoke with stable IDs. Keep existing cases. Require expected native cases to stay native since a decline alone does not fail the matrix.
 
-## 3. Release gate on the final tree only
+**Gate 1** — run `node --import tsx difftest/substring-complexity.mts` and `node --import tsx difftest/combinations.mts --smoke` once after batching. Record before/after counts and exact UNION parity.
 
-Preflight with `--plan` during setup. Fix runner wiring before execution. [verify.mjs](bench/verify.mjs) already includes standard checks in exhaustive mode. Its eight focused regressions overlap group B. Schedule each identical suite once, keeping distinct builds and negative controls. Ensure tests wait for their required builds. Forward the verified corpus to workers that default to the working tree. Check the legacy `115990` variant constant against the pinned manifest and variant rules before the sweep. Preserve independent count and coverage assertions. Never derive a pass threshold from candidate successes.
+## 2. Repair the five failed release stages
 
-**Gate 3** — run `npm run verify:mysql:exhaustive` on the final tree including the full combination matrix. Do not separately run standard verification, the entire fast spec glob, type tests, mocha, differential groups or route reports already covered. Run only missing checks below, once each. Fail on new round-trip IDs beyond `alter-partition-ops.sql#47–49`, `alter.sql#420` and `set.sql#214`. Check actual output even when a script exits zero.
+679c056 passed 25/30. Reuse prior logs and `bench-results/mismatches/` when present. Extract the smallest failing assertions from the listed scripts if logs are missing. Do not start by running either group.
+
+- `reference`, `difftest-refresh`, `reference-quick-selftest` — [identity.json](bench/reference/identity.json) pins fixture identity `044d2de9…` (3,862 calls), while the tracked fixture manifest reports `de5c283a…`. Trace the fixture changes. Use `buildFixtureManifest()` and `diffManifest()` from [fixture-manifest.mjs](bench/fixture-manifest.mjs) against the unchanged reference bundle (`1af061ff…`). Review input and expectation deltas against the previous matching fixture set. Keep new regression SQL in the generator or specs unless fixture coverage requires an addition. If adding fixtures, verify the starting manifest first, regenerate it with the same Peggy bundle and review the exact new entries. Once fresh and tracked agree and the changes are explained, regenerate only the stale fixture binding in `identity.json` from those verified fields, including call count. Check that all other identity fields, the bundle, workload oracle and baseline remain byte-identical. If evidence conflicts, report it and keep the gate red. Never copy a hash just to pass or accept an unreviewed refresh.
+- `difftest-a` — b3, b30, b31, b39. Start with `SELECT CONVERT(CAST(x AS CHAR)USING n)` and compare the column list.
+- `difftest-b` — b43, b46, b47, b50, b65, b79, b80, b81, b83, b84, peggy-recover, union-derived, json-table, json-table-more, alter-scanner, grouped-derived, derived-more.
+
+For each failure compare control, candidate and independent Peggy. Fix genuine parser or harness errors at their source. Replace stale expected declines only with explicit native assertions and exact parity on both APIs. Keep negative controls meaningful. Never drop cases, broaden tolerances, hide failures behind Peggy or classify an existing failure as a pass.
+
+**Gate 2** — run only the minimized assertions and `node bench/reference.mjs verify --quick` once. Save a disposition per failed suite. Leave full refresh and differential groups to step 4.
+
+## 3. Improve common DML astify throughput
+
+1. Freeze a small representative sample from the verified corpus before tuning. Include SELECT with/without FROM, joins, expressions, UPDATE, DELETE, INSERT and REPLACE. Record IDs and weights. Compare warm control and candidate on identical SQL, consume results and exclude generation, loading, diagnostics and comparisons. Profile CPU and allocations separately. Rank costs by total time across calls.
+2. Implement and measure a structural experiment on the hottest family. First choice if token costs dominate is a fused scanner and parser for common identifier projections, qualified names and simple comparisons. Read ordinary spans directly, materialize the final nodes once and resume the existing parser at a safe boundary. Preserve quoting, escapes, Unicode, offsets, hints, precedence, lookahead and aliases. Decide eligibility cheaply, avoid duplicate work on misses, and measure hit rate, miss cost and total savings. Compare with a second approach targeting the next largest measured cost if the first loses. No SQL-specific routing, result caching, shared mutable nodes or public AST changes.
+3. Protect the inlined `literalTupleRun` in [insert.ts](src/mysql-fast/insert.ts). Target expression-heavy VALUES where the previous gain was only 1%. Measure resumption after a general cell and transitions back to literal scanning. Check numeric precision, signed decimals, placeholders, escaping, independent rows, late errors and bounded buffering. Preserve native coverage and add paired tests for the inlined and general paths. Avoid retrying the failed quote jump, token memoization and dispatch-only edits without new evidence.
+
+**Gate 3** — batch affected specs and one alternating control/candidate comparison on the fixed sample, mixed 1k/10k and expression-heavy 10k. Use `node bench/insert-values.mjs mixed 10000 astify 3 --vs-control` and the equivalent for other shapes. Keep only repeatable improvements above noise without material regressions. Revert losing experiments individually and retain correctness fixes. Record measured limits even if neither experiment wins.
+
+## 4. Release gate and score
+
+**Gate 4** — run `npm run verify:mysql:exhaustive` on the final tree including the full combination matrix. Require every stage to pass, including the five above. Verify 124,705 variants (5 × 24,941), no new mismatches, exceptions or lost native cases, and inspect actual matrix decline counts. Do not separately run standard verification, the entire fast spec glob, type tests, mocha, differential groups or route reports already covered. Run only missing checks below, once each. Fail on new round-trip IDs beyond `alter-partition-ops.sql#47–49`, `alter.sql#420` and `set.sql#214`. Check actual output even when a script exits zero.
 
 ```sh
 node --import tsx bench/corpus-types.mts
@@ -75,7 +95,7 @@ node bench/dml-routes.mjs --require-native > "$control/dml-final.json"
 node bench/dml-audit.mjs --corpus "$CORPUS" --out "$control/audit-final"
 ```
 
-Require all 2,373 existing DML fixtures plus additions native, exact workload parity and no new accepted workload fallbacks. Verify that `audit.json` names the final bundle hash and that `unexpectedReleaseThrows`, `parityDiffs` and `peggyNondet` are empty. Compare trapped IDs with the eight rejected IDs. Do not infer universal coverage from these totals.
+Require all 2,373 existing DML fixtures and new supported DML cases to run natively. Require exact workload parity and zero fallback on accepted workload calls. Verify that `audit.json` names the final bundle hash and that `unexpectedReleaseThrows`, `parityDiffs` and `peggyNondet` are empty. Compare trapped IDs with the eight rejected IDs. Do not infer universal coverage from these totals.
 
 **Score once after correctness passes.** Run serially on an idle host. Use a verified baseline sidecar or create it once with `node bench/mysql.mjs --oracle-baseline --corpus "$CORPUS"`. Use the same fixed audit IDs for both builds. Record any failed command and mark its score missing. The insert harness includes the saved control via `INSERT_CONTROL`.
 
@@ -95,4 +115,4 @@ done
 npm run bench:time -- --corpus "$CORPUS" --expect baseline --passes-per-sample 4 --out "$control/full-final.json"
 ```
 
-Keep `TODO_STATUS.md` short. Report revision and hashes, host, gate results and elapsed time, minimized failures, native misses, experiments kept/reverted, `astify` medians and spread, control deltas, original speedups and remaining gap to 100×. Distinguish subset timings from the paired full benchmark. List blocked checks and the largest remaining measured costs. No repeated progress logs.
+Keep `TODO_STATUS.md` short. Report revision and hashes, host, gate results and elapsed time, minimized failures, native misses, experiments kept/reverted, `astify` medians and spread, control deltas, original speedups and remaining gap to 100×. Distinguish subset timings from the paired full benchmark. List blocked checks and the largest remaining measured costs. Give an explicit release verdict and list outstanding failures. No repeated progress logs.
