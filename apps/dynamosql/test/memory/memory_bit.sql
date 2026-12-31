@@ -42,5 +42,15 @@ INSERT INTO bit_max (b) VALUES (b'1111111111111111111111111111111111111111111111
 SELECT b + 0 AS p0, b - 1 AS m1, b * 1 AS t1, CAST(b AS UNSIGNED) AS c, b = 18446744073709551615 AS eq FROM bit_max;
 SELECT b DIV 1 AS d1, b % 2 AS md FROM bit_max;
 SELECT b'111' + 0 AS lit, b'111' + 1 AS lit1, b'111' - 8 AS litm FROM bit_max;
+INSERT IGNORE INTO bit_w (id, b8) VALUES (5, CAST('12' AS JSON));
+INSERT IGNORE INTO bit_w (id, b1) VALUES (6, CAST('1' AS JSON));
+SELECT id, HEX(b1) AS h1, HEX(b8) AS h8 FROM bit_w WHERE id IN (5, 6) ORDER BY id;
+CREATE TEMPORARY TABLE bit_str (id INT PRIMARY KEY, b8 BIT(8), b16 BIT(16), b64 BIT(64));
+INSERT INTO bit_str (id, b8, b16, b64) VALUES (1, '5', '12', '1e2');
+INSERT INTO bit_str (id, b8, b64) VALUES (2, '0', CAST('"a"' AS JSON));
+INSERT INTO bit_str (id, b8, b16, b64) VALUES (3, '', '', CAST('[1]' AS JSON));
+INSERT INTO bit_str (id, b8, b16) VALUES (4, 12.7, b'011');
+UPDATE bit_str SET b16 = '5' WHERE id = 4;
+SELECT id, HEX(b8) AS h8, HEX(b16) AS h16, HEX(b64) AS h64 FROM bit_str ORDER BY id;
 USE _dynamodb;
 DROP DATABASE mem_bit_db;

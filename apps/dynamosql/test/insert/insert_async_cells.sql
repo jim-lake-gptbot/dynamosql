@@ -13,6 +13,11 @@ INSERT INTO ac (id, a, b, label) VALUES (5, 50, a + 1, 'sync'), (6, 60, SLEEP(0)
 INSERT INTO ac SET id = 8, a = SLEEP(0) + 3, b = a * 2, label = CONCAT('set', b);
 REPLACE INTO ac (id, a, b, label) VALUES (6, 61, SLEEP(0), CONCAT('r', a));
 REPLACE INTO ac (id, a, b, label) VALUES (7, 71, a, 'r7');
+-- side effect (GET_LOCK) in an earlier cell must be visible to a later cell after the row suspends on an async cell
+INSERT INTO ac (id, a, b, label) VALUES (9, GET_LOCK('iac_lk2', 0), SLEEP(0), IF(RELEASE_LOCK('iac_lk2') = 1, 'released', 'notheld'));
+-- batch with fully synchronous rows on each side of the row that suspends mid row
+INSERT INTO ac (id, a, b, label) VALUES (10, 100, a + 1, 'sync_a'), (11, IS_USED_LOCK('iac_lk2') IS NULL, SLEEP(0), IF(a = 1, 'susp', 'bad')), (12, 120, a - 119, 'sync_b');
+SELECT IS_USED_LOCK('iac_lk2') IS NULL AS lock2_free;
 SELECT id, a, b, label FROM ac ORDER BY id;
 SET @pre = @pre + 1;
 SELECT @pre AS state_after;

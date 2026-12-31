@@ -1,18 +1,25 @@
 import { SQLError } from '@/error';
 import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
 import { statementTimeCell } from '@/lib/helpers/column_default';
-import { prepareDuplicateUpdate } from '@/lib/helpers/duplicate_update';
+import {
+  lowerKeys,
+  prepareDuplicateUpdate,
+} from '@/lib/helpers/duplicate_update';
 import type { DuplicateUpdatePlan } from '@/lib/helpers/duplicate_update';
 import { tableIoFor } from '@/lib/perf';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { parallelLimit } from '@/tools/parallel_limit';
 
-import { cellConvert, cellValueEqual } from '../helpers/cell_convert';
+import { cellConvert } from '../helpers/cell_convert';
 
 import { toTableInfo } from './catalog';
 import { deleteRowWrites } from './delete';
 import { readVersions } from './helpers/match_rows';
-import { changedRow, convertAssigned } from './helpers/update_rows';
+import {
+  changedRow,
+  convertAssigned,
+  createEqualers,
+} from './helpers/update_rows';
 import { physicalId } from './identity';
 import { decodeRow } from './select';
 import {
@@ -213,6 +220,7 @@ export async function insertRowList(
     }
 
     const engineColumns = toTableInfo(table).column_list;
+    const equalers = createEqualers(engineColumns, session, signal);
     const pending = new Map<string, PendingRow>();
     const owners = new Map<string, string>();
     const reads: PlanRead[] = [];
@@ -371,10 +379,11 @@ export async function insertRowList(
     }
 
     const built: Built[] = [];
-    for (const [index, given] of params.list.entries()) {
+    for (const [index, givenRow] of params.list.entries()) {
+      const given = lowerKeys(givenRow);
       const cellRow: CellRow = {};
       for (const column of engineColumns) {
-        const value = given[column.name];
+        const value = given[column.name.toLowerCase()];
         const mvccColumn = table.columns.find(
           (col) => col.column_name === column.name
         );
@@ -386,7 +395,7 @@ export async function insertRowList(
         ) {
           cellRow[column.name] = String(value);
         } else if (value !== undefined) {
-          cellRow[column.name] = cellConvert(value, column, {
+          cellRow[column.name] = convertAssigned(value, column, {
             strict: session.strictMode,
             singleRow: params.single_row ?? false,
             ignore: params.is_ignore ?? false,
@@ -483,6 +492,12 @@ export async function insertRowList(
         params.on_duplicate_update !== undefined
       ) {
         const oldRow = decodeRow(table, first.image.item);
+        const convertFlags = {
+          strict: session.strictMode,
+          singleRow: params.single_row ?? false,
+          ignore: Boolean(params.is_ignore),
+          timeZone: session.timeZone,
+        };
         duplicatePlan ??= prepareDuplicateUpdate({
           session,
           signal,
@@ -493,12 +508,6 @@ export async function insertRowList(
         const evaluated = duplicatePlan.evaluate(oldRow, cellRow);
         const sets = evaluated instanceof Promise ? await evaluated : evaluated;
         const newRow: CellRow = { ...oldRow };
-        const convertFlags = {
-          strict: session.strictMode,
-          singleRow: params.single_row ?? false,
-          ignore: Boolean(params.is_ignore),
-          timeZone: session.timeZone,
-        };
         const assigned = new Set<string>();
         for (const { column, value } of sets) {
           const engineColumn = engineColumns.find(
@@ -514,9 +523,12 @@ export async function insertRowList(
           );
           assigned.add(engineColumn.name);
         }
-        const assignedChanged = [...assigned].some(
-          (name) => !cellValueEqual(oldRow[name], newRow[name])
-        );
+        const assignedChanged = [...assigned].some((name) => {
+          const equal = equalers.get(name);
+          const a = oldRow[name];
+          const b = newRow[name];
+          return equal === undefined ? a !== b : !equal(a, b);
+        });
         if (assignedChanged) {
           for (const column of engineColumns) {
             if (column.onUpdateNow && !assigned.has(column.name)) {
@@ -528,7 +540,13 @@ export async function insertRowList(
             }
           }
         }
-        const changed = changedRow(table, first.image.item, oldRow, newRow);
+        const changed = changedRow(
+          table,
+          first.image.item,
+          oldRow,
+          newRow,
+          equalers
+        );
         if (changed === undefined) {
           affectedRows += 1;
           continue;
@@ -553,6 +571,11 @@ export async function insertRowList(
         setImage(first.rowId, undefined);
         const clash = (await findConflicts(updated))[0];
         if (clash !== undefined) {
+          if (params.is_ignore) {
+            setImage(first.rowId, first.image);
+            affectedRows += 1;
+            continue;
+          }
           throw duplicateError(clash);
         }
         setImage(
@@ -574,9 +597,12 @@ export async function insertRowList(
         encoders.secondary.filter((encoder) => encoder.index.unique).length;
       const same =
         keyCount === 1 &&
-        Object.keys(oldRow).every((name) =>
-          cellValueEqual(oldRow[name], cellRow[name])
-        );
+        Object.keys(oldRow).every((name) => {
+          const equal = equalers.get(name);
+          const a = oldRow[name];
+          const b = cellRow[name];
+          return equal === undefined ? a === b : equal(a, b);
+        });
       const victims = new Set(conflicts.map((conflict) => conflict.rowId));
       for (const victim of victims) {
         setImage(victim, undefined);

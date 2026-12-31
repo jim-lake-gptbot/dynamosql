@@ -1,7 +1,12 @@
 import type { COLLATIONS } from '@/constants/mysql';
+import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
 import type { Session } from '@/session';
 
-import type { TableInfoMap } from '../engine';
+import { SQLJson } from '../types/sql_json';
+
+import { chooseCompare } from './value/func_comparison';
+
+import type { CellValue, ColumnDef, TableInfoMap } from '../engine';
 import type {
   SourceRow,
   SourceRowResult,
@@ -13,6 +18,7 @@ import type { ColumnRefInfo } from '../helpers/column_ref_helper';
 import type { MysqlValue } from '../types/value_type';
 import type { ExprResult } from './collation/types';
 import type { MysqlTypeInfo } from './mysql_type';
+import type { CompileState } from './value/types';
 import type {
   AggrFunc,
   ColumnRef,
@@ -45,6 +51,104 @@ export function isStrictWrite(state: EvaluationState): boolean {
     state.isIgnore !== true
   );
 }
+
+export type ValueEqual = (
+  a: CellValue | undefined,
+  b: CellValue | undefined
+) => boolean;
+
+// Change detection per column; text and binary compare as stored bytes, not by collation, unlike SQL `=`.
+export function createValueEqual(
+  column: ColumnDef,
+  session: Session,
+  signal: AbortSignal
+): ValueEqual {
+  const mysqlType = column.mysqlType;
+  const family = FAMILY_BY_MYSQL_TYPE[mysqlType];
+  if (
+    mysqlType === 'ENUM' ||
+    mysqlType === 'SET' ||
+    family === 'char' ||
+    family === 'varchar' ||
+    family === 'text' ||
+    family === 'binary'
+  ) {
+    return (a, b) => {
+      if (a === b) {
+        return true;
+      }
+      if (a === null || b === null || a === undefined || b === undefined) {
+        return false;
+      }
+      return _bytesEqual(a, b);
+    };
+  }
+  const name_lc = column.name.toLowerCase();
+  const from = { db: null, table: null, as: null } as unknown as From;
+  const ref: ColumnRef = { type: 'column_ref', table: null, column: name_lc };
+  const columnRefMap = new Map<ColumnRef, ColumnRefInfo>([[ref, { from }]]);
+  const tableInfoMap: TableInfoMap = new Map([
+    [
+      from,
+      {
+        isCaseSensitive: false,
+        is_open: false,
+        columns: [{ ...column, name_lc }],
+      },
+    ],
+  ]);
+  const state: CompileState = {
+    session,
+    signal,
+    columnRefMap,
+    tableInfoMap,
+    operands: [],
+    scope: null,
+  };
+  const compare = chooseCompare(ref, ref, state);
+  const isJson = mysqlType === 'JSON';
+  return (a, b) => {
+    if (a === b) {
+      return true;
+    }
+    if (a === null || b === null || a === undefined || b === undefined) {
+      return false;
+    }
+    return (
+      compare(isJson ? _jsonValue(a) : a, isJson ? _jsonValue(b) : b) === 0
+    );
+  };
+}
+
+function _bytesEqual(a: MysqlValue, b: MysqlValue): boolean {
+  if (typeof a === 'string' && typeof b === 'string') {
+    return a === b;
+  }
+  const left = Buffer.isBuffer(a) ? a : Buffer.from(String(a));
+  const right = Buffer.isBuffer(b) ? b : Buffer.from(String(b));
+  return Buffer.compare(left, right) === 0;
+}
+
+function _jsonValue(value: MysqlValue): MysqlValue {
+  if (value instanceof SQLJson) {
+    return value;
+  }
+  const text =
+    typeof value === 'string'
+      ? value
+      : Buffer.isBuffer(value)
+        ? value.toString('utf8')
+        : undefined;
+  if (text === undefined) {
+    return value;
+  }
+  try {
+    return new SQLJson(JSON.parse(text));
+  } catch {
+    return value;
+  }
+}
+
 export type RowFunc = (state: EvaluationState, row: SourceRow) => MysqlValue;
 export type AsyncFunc = (
   state: EvaluationState,

@@ -1,11 +1,13 @@
 import { SQLError, NoSingleOperationError } from '../error';
 
-import { cellConvert, cellValueEqual } from './engine/helpers/cell_convert';
+import { cellConvert } from './engine/helpers/cell_convert';
+import { createValueEqual } from './expression';
 import { compileAsync } from './expression/value';
 import {
   getDatabaseFromUpdate,
   isBaseFrom,
   isDefaultValue,
+  walkColumnRefs,
 } from './helpers/ast_helper';
 import {
   createColumnDefaultFiller,
@@ -20,11 +22,16 @@ import * as SchemaManager from './schema_manager';
 import * as SelectHandler from './select_handler';
 
 import type { CellRow, CellValue, RowKey, UpdateChange } from './engine';
-import type { GetValueResult, SubqueryValues } from './expression';
-import type { HandlerParams, ChangedResult } from './handler_types';
+import type { GetValueResult, SubqueryValues, ValueEqual } from './expression';
+import type { HandlerParams, ChangedResult, SourceRow } from './handler_types';
 import type { RequestInfo } from './helpers/column_ref_helper';
 import type { Transaction } from './transaction_manager';
-import type { From, SetList, Update } from 'node-sql-parser/build/mysql';
+import type {
+  ColumnRef,
+  From,
+  SetList,
+  Update,
+} from 'node-sql-parser/build/mysql';
 
 export interface SetListWithValue {
   column: string;
@@ -74,7 +81,8 @@ async function _runUpdate(
     table,
     signal,
   });
-  if (ast.table.length === 1) {
+  // the single-row fast path plans exact keys and ignores ORDER BY/LIMIT
+  if (ast.table.length === 1 && !ast.orderby && !ast.limit) {
     const opts = {
       dynamodb,
       session,
@@ -166,14 +174,66 @@ async function _multipleUpdate(
       (column) => column.onUpdateNow === true
     );
     const isCaseSensitive = tableInfoMap.get(object)?.isCaseSensitive === true;
+    const columnMap = new Map(
+      columnDefs.map((column) => [column.name_lc, column])
+    );
+    const equalers = new Map<string, ValueEqual>(
+      columnDefs.map((column) => [
+        column.name_lc,
+        createValueEqual(column, session, signal),
+      ])
+    );
+    const plans = setItems.map((item) => {
+      const name_lc = item.column.toLowerCase();
+      const column = columnMap.get(name_lc);
+      return {
+        item,
+        column,
+        name_lc,
+        carried: isCaseSensitive ? (column?.name ?? item.column) : name_lc,
+        hasLaterReader: false,
+      };
+    });
+    const refs = setItems.map((item) => {
+      const names = new Set<string>();
+      let any_name = false;
+      walkColumnRefs(item.value, (node) => {
+        const name = (node as ColumnRef).column;
+        if (typeof name === 'string') {
+          names.add(name.toLowerCase());
+        } else {
+          any_name = true;
+        }
+      });
+      return { names, any_name };
+    });
+    plans.forEach((plan, i) => {
+      plan.hasLaterReader = refs.some(
+        (read, j) => j > i && (read.any_name || read.names.has(plan.name_lc))
+      );
+    });
+    const trackFinal =
+      onUpdateColumns.length > 0 ||
+      setItems.some((item) => isDefaultValue(item.value));
     for (const { key, row } of found?.list ?? []) {
       const set_list: SetListWithValue[] = [];
-      let carried: CellRow | undefined;
-      for (const item of setItems) {
+      const finalCells = trackFinal ? new Map<string, CellValue>() : undefined;
+      let working: CellRow | undefined;
+      let eval_row: SourceRow | undefined;
+      for (const plan of plans) {
+        const item = plan.item;
         let value: CellValue;
+        if (plan.hasLaterReader && eval_row === undefined) {
+          working = { ...row.source.get(object) };
+          eval_row = {
+            source: new Map(row.source).set(object, working),
+            group: null,
+            result: null,
+          };
+        }
         if (isDefaultValue(item.value)) {
           const column = queryColumns.find(
-            (col) => col.name_lc === item.column.toLowerCase()
+            (col) => col.name_lc === plan.name_lc
           );
           if (!column) {
             throw new SQLError({
@@ -185,17 +245,8 @@ async function _multipleUpdate(
             const current: CellRow = lowerKeys<CellValue>(
               row.source.get(object) ?? {}
             );
-            for (const prior of set_list) {
-              const priorColumn = columnDefs.find(
-                (col) => col.name.toLowerCase() === prior.column.toLowerCase()
-              );
-              if (priorColumn) {
-                current[prior.column.toLowerCase()] = cellConvert(
-                  prior.value,
-                  priorColumn,
-                  updateConvertFlags
-                );
-              }
+            for (const [name, converted] of finalCells ?? []) {
+              current[name] = converted;
             }
             const filled = filler?.fill(
               current,
@@ -222,41 +273,35 @@ async function _multipleUpdate(
             compiled = compileAsync(item.value, evalState);
             evaluators.set(item, compiled);
           }
-          const eval_row = carried
-            ? { ...row, source: new Map(row.source).set(object, carried) }
-            : row;
-          const evaluated = evaluateCompiled(compiled, evalState, eval_row);
+          const evaluated = evaluateCompiled(
+            compiled,
+            evalState,
+            eval_row ?? row
+          );
           value = evaluated instanceof Promise ? await evaluated : evaluated;
         }
-        const carried_name = isCaseSensitive
-          ? (columnDefs.find((col) => col.name_lc === item.column.toLowerCase())
-              ?.name ?? item.column)
-          : item.column.toLowerCase();
-        carried = {
-          ...(carried ?? row.source.get(object)),
-          [carried_name]: value,
-        };
+        if (trackFinal || plan.hasLaterReader) {
+          const column = plan.column;
+          const converted =
+            column === undefined
+              ? value
+              : cellConvert(value, column, updateConvertFlags);
+          finalCells?.set(plan.name_lc, converted);
+          if (working) {
+            working[plan.carried] = converted;
+          }
+        }
         set_list.push({ column: item.column, value });
       }
-      if (onUpdateColumns.length > 0 && set_list.length > 0) {
+      if (finalCells !== undefined && set_list.length > 0) {
         const old_row = lowerKeys<CellValue>(row.source.get(object) ?? {});
-        const changed = set_list.some((item) => {
-          const name = item.column.toLowerCase();
-          const column = columnDefs.find((col) => col.name_lc === name);
-          return (
-            column !== undefined &&
-            !cellValueEqual(
-              old_row[name],
-              cellConvert(item.value, column, updateConvertFlags)
-            )
-          );
+        const changed = [...finalCells].some(([name, converted]) => {
+          const equal = equalers.get(name);
+          return equal !== undefined && !equal(old_row[name], converted);
         });
         if (changed) {
           for (const column of onUpdateColumns) {
-            const assigned = set_list.some(
-              (item) => item.column.toLowerCase() === column.name_lc
-            );
-            if (!assigned) {
+            if (!finalCells.has(column.name_lc)) {
               set_list.push({
                 column: column.name,
                 value: statementTimeCell({

@@ -33,3 +33,6 @@ SELECT id, other, comment FROM _dynamodb.foo ORDER BY id;
 UPDATE _dynamodb.foo SET comment = '"4 comment"', other = '4' WHERE id = "4";
 UPDATE _dynamodb.foo SET comment = '"112 comment"', other = '222' WHERE id = "112";
 SELECT id, other, comment FROM _dynamodb.foo ORDER BY id;
+-- Multi-table UPDATE matching one target row through two join rows counts the row once (raw)
+UPDATE _dynamodb.foo, _dynamodb.bar SET foo.comment = '"111 comment"' WHERE foo.id = "111" AND bar.id IN ("111", "114");
+SELECT id, other, comment FROM _dynamodb.foo WHERE id = "111";

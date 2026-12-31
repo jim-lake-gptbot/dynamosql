@@ -4,10 +4,13 @@ import type {
   CellValue,
   ColumnDef as EngineColumn,
 } from '@/lib/engine';
-import { cellConvert, cellValueEqual } from '@/lib/engine/helpers/cell_convert';
 import type { CellConvertFlags } from '@/lib/engine/helpers/cell_convert';
+import { cellConvert } from '@/lib/engine/helpers/cell_convert';
 import { physicalId } from '@/lib/engine/mvcc/identity';
 import { encodeRow } from '@/lib/engine/mvcc/values';
+import { createValueEqual } from '@/lib/expression';
+import type { ValueEqual } from '@/lib/expression';
+import type { Session } from '@/session';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 
 import { firstVisibleVersion } from '../storage';
@@ -96,15 +99,32 @@ export function convertAssigned(
   return converted;
 }
 
+export function createEqualers(
+  columns: readonly EngineColumn[],
+  session: Session,
+  signal: AbortSignal
+): Map<string, ValueEqual> {
+  return new Map(
+    columns.map((column) => [
+      column.name,
+      createValueEqual(column, session, signal),
+    ])
+  );
+}
+
 export function changedRow(
   table: TableDef,
   version: ItemRecord,
   row: CellRow,
-  updatedRow: CellRow
+  updatedRow: CellRow,
+  columnEqual: ReadonlyMap<string, ValueEqual>
 ): ChangedRow | undefined {
-  const changedColumns = table.columns.filter(
-    (col) => !cellValueEqual(row[col.column_name], updatedRow[col.column_name])
-  );
+  const changedColumns = table.columns.filter((col) => {
+    const a = row[col.column_name];
+    const b = updatedRow[col.column_name];
+    const equal = columnEqual.get(col.column_name);
+    return equal === undefined ? a !== b : !equal(a, b);
+  });
   if (changedColumns.length === 0) {
     return undefined;
   }

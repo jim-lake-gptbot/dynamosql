@@ -65,7 +65,8 @@ async function _runDelete(
     signal,
   });
 
-  if (fromList.length === 1) {
+  // the single-row fast path plans exact keys and ignores ORDER BY/LIMIT
+  if (fromList.length === 1 && !ast.orderby && !ast.limit) {
     try {
       const opts = {
         dynamodb,

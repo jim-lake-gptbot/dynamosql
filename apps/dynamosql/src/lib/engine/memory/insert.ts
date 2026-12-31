@@ -1,12 +1,15 @@
 import { SQLError } from '@/error';
+import { createValueEqual } from '@/lib/expression';
+import type { ValueEqual } from '@/lib/expression';
 import { statementTimeCell } from '@/lib/helpers/column_default';
-import { prepareDuplicateUpdate } from '@/lib/helpers/duplicate_update';
+import {
+  lowerKeys,
+  prepareDuplicateUpdate,
+} from '@/lib/helpers/duplicate_update';
 import type { DuplicateUpdatePlan } from '@/lib/helpers/duplicate_update';
 import type { HashUniqueMakeKeyResult } from '@/lib/helpers/hash_unique_index';
 import { tableIoFor } from '@/lib/perf';
 import type { Transaction } from '@/lib/transaction_manager';
-
-import { cellValueEqual } from '../helpers/cell_convert';
 
 import { lockRows, tryExclusiveRowLock } from './row_lock';
 import * as Storage from './storage';
@@ -71,15 +74,18 @@ export async function insertRowList(
   let generatedId: bigint | undefined;
   let counter = BigInt(view.data.nextAutoIncrement);
   let duplicatePlan: DuplicateUpdatePlan | undefined;
+  const equalers = new Map<string, ValueEqual>(
+    view.data.column_list.map((column) => [
+      column.name_lc,
+      createValueEqual(column, session, signal),
+    ])
+  );
 
   try {
-    for (const row of list) {
+    for (const givenRow of list) {
+      const row = lowerKeys(givenRow);
       for (const name of Object.keys(row)) {
-        if (
-          !view.data.column_list.some(
-            (col) => col.name_lc === name.toLowerCase()
-          )
-        ) {
+        if (!view.data.column_list.some((col) => col.name_lc === name)) {
           throw new SQLError({ err: 'column_not_found', args: [name] });
         }
       }
@@ -156,9 +162,12 @@ export async function insertRowList(
           state.data.indexList.filter((index) => index.unique).length;
         const same =
           unique_count === 1 &&
-          Object.keys(old_row).every((key) =>
-            cellValueEqual(old_row[key], cellRow[key])
-          );
+          Object.keys(old_row).every((key) => {
+            const equal = equalers.get(key);
+            return equal === undefined
+              ? old_row[key] === cellRow[key]
+              : equal(old_row[key], cellRow[key]);
+          });
         for (const key of conflicts.slice(1)) {
           Storage.removeRow(state, key);
         }
@@ -185,14 +194,7 @@ export async function insertRowList(
         const evaluated = duplicatePlan.evaluate(old_row, cellRow);
         const sets = evaluated instanceof Promise ? await evaluated : evaluated;
         const new_row: CellRow = { ...old_row };
-        const convertFlags = {
-          strict: session.strictMode,
-          singleRow: single_row ?? false,
-          ignore: !!is_ignore,
-          timeZone: session.timeZone,
-        };
         const assigned = new Set<string>();
-        let changed = false;
         for (const { column: set_column, value } of sets) {
           const name = set_column.toLowerCase();
           const column = view.data.column_list.find(
@@ -201,11 +203,16 @@ export async function insertRowList(
           if (!column) {
             throw new SQLError({ err: 'column_not_found', args: [set_column] });
           }
-          const stored = Storage.storeCell(value, column, convertFlags);
+          const stored = Storage.storeCell(value, column, flags);
           new_row[name] = stored;
           assigned.add(name);
-          if (!cellValueEqual(old_row[name], stored)) {
+        }
+        let changed = false;
+        for (const name of assigned) {
+          const equal = equalers.get(name);
+          if (equal === undefined || !equal(old_row[name], new_row[name])) {
             changed = true;
+            break;
           }
         }
         if (changed) {
@@ -214,13 +221,17 @@ export async function insertRowList(
               new_row[column.name_lc] = statementTimeCell({
                 column,
                 session,
-                convertFlags,
+                convertFlags: flags,
               });
             }
           }
         }
         if (Storage.findConflicts(state, new_row, primary_key, target).length) {
-          throw Storage.duplicateEntryError(state, new_row, primary_key);
+          if (!is_ignore) {
+            throw Storage.duplicateEntryError(state, new_row, primary_key);
+          }
+          affectedRows += 1;
+          continue;
         }
         Storage.replaceRow(state, target, new_row, primary_key);
         affectedRows += changed ? 2 : 1;

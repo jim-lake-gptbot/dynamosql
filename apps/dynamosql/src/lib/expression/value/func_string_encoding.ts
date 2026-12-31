@@ -22,6 +22,7 @@ import {
   convertNum,
   convertString,
 } from '@/lib/helpers/sql_conversion';
+import { SQLJson } from '@/lib/types/sql_json';
 import type { MysqlValue } from '@/lib/types/value_type';
 
 import { getExprCoercibility, getExprCollation } from '../collation';
@@ -108,7 +109,12 @@ export function bytesOf(
   const info = getExprMysqlType(expr, state);
   const { timeZone } = state.session;
   if (FAMILY_BY_MYSQL_TYPE[info.type] === 'binary') {
-    return (value) => (value === null ? null : Buffer.from(value as string));
+    return (value) =>
+      value === null
+        ? null
+        : Buffer.from(
+            value instanceof SQLJson ? String(value) : (value as string)
+          );
   }
   const decimals = info.type === 'DECIMAL' ? info.scale : undefined;
   const encoding = textEncoding(getExprCollation(expr, state));

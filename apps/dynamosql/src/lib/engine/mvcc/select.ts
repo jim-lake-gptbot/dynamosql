@@ -8,6 +8,7 @@ import { isColumnRef } from '@/lib/helpers/ast_helper';
 import { countReads, tableIoFor } from '@/lib/perf';
 import { SQLDate } from '@/lib/types/sql_date';
 import { SQLDateTime } from '@/lib/types/sql_datetime';
+import { SQLJson } from '@/lib/types/sql_json';
 import { SQLTime } from '@/lib/types/sql_time';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 import { parallelLimit } from '@/tools/parallel_limit';
@@ -1222,9 +1223,17 @@ export function decodeRow(
         case 'DECIMAL':
           value = decimalText(column, decodeDecimalCoefficient(bytes));
           break;
-        case 'JSON':
-          value = zstdDecompressSync(bytes).toString('utf8');
+        case 'JSON': {
+          const text = zstdDecompressSync(bytes).toString('utf8');
+          try {
+            value = new SQLJson(JSON.parse(text));
+          } catch {
+            throw new Error(
+              `mvcc ${def.dynamodb_table} row column ${column.column_name} has invalid JSON`
+            );
+          }
           break;
+        }
         default:
           value = Buffer.from(bytes);
       }

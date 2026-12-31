@@ -173,8 +173,8 @@ export function convertDateTimeOrDate(
   params: ConvertDateTimeParams
 ): SQLDateTime | SQLDate | null {
   const { decimals, timeZone } = params;
-  const value = _unwrapJsonScalar(params.value);
-  if (value === null) {
+  const value = _coerceTemporalOperand(params.value);
+  if (value === null || value === undefined) {
     return null;
   } else if (value instanceof SQLDateTime) {
     return value.clone({ decimals });
@@ -185,6 +185,12 @@ export function convertDateTimeOrDate(
   } else {
     let convert_result: ConvertTimeResult | undefined;
     if (typeof value === 'string') {
+      if (
+        params.value instanceof SQLJson &&
+        !_isFullTemporalText(value, JSON_DATE_FULL)
+      ) {
+        return null;
+      }
       convert_result = _stringToDateTime(value);
       if (convert_result === undefined) {
         convert_result = _stringToDate(value);
@@ -209,8 +215,8 @@ export function convertDateTimeOrDate(
 }
 export function convertDateTime(params: ConvertDateTimeParams) {
   const { decimals, timeZone } = params;
-  const value = _unwrapJsonScalar(params.value);
-  if (value === null) {
+  const value = _coerceTemporalOperand(params.value);
+  if (value === null || value === undefined) {
     return null;
   } else if (value instanceof SQLDateTime) {
     return value.clone({ decimals });
@@ -221,6 +227,12 @@ export function convertDateTime(params: ConvertDateTimeParams) {
   } else {
     let convert_result: ConvertTimeResult | undefined;
     if (typeof value === 'string') {
+      if (
+        params.value instanceof SQLJson &&
+        !_isFullTemporalText(value, JSON_DATE_FULL)
+      ) {
+        return null;
+      }
       convert_result =
         _stringToDateTime(value) ??
         _stringToDate(value) ??
@@ -240,8 +252,8 @@ export interface ConvertDateParams {
 }
 export function convertDate(params: ConvertDateParams): SQLDate | null {
   const { timeZone } = params;
-  const value = _unwrapJsonScalar(params.value);
-  if (value === null) {
+  const value = _coerceTemporalOperand(params.value);
+  if (value === null || value === undefined) {
     return null;
   } else if (value instanceof SQLDate) {
     return value;
@@ -252,6 +264,12 @@ export function convertDate(params: ConvertDateParams): SQLDate | null {
   } else {
     let convert_result: ConvertTimeResult | undefined;
     if (typeof value === 'string') {
+      if (
+        params.value instanceof SQLJson &&
+        !_isFullTemporalText(value, JSON_DATE_FULL)
+      ) {
+        return null;
+      }
       convert_result =
         _stringToDateTime(value) ??
         _stringToDate(value) ??
@@ -270,6 +288,26 @@ const DAY_TIME_REGEX =
   /^(-)?([0-9]+)\s+([0-9]*)(:([0-9]{1,2}))?(:([0-9]{1,2}))?(\.[0-9]+)?/;
 const TIME_REGEX = /^(-)?([0-9]*):([0-9]{1,2})(:([0-9]{1,2}))?(\.[0-9]+)?/;
 
+const JSON_TIME_FULL = [
+  new RegExp(TIME_REGEX.source + '$'),
+  new RegExp(DAY_TIME_REGEX.source + '$'),
+  new RegExp(DT_RS + '$'),
+  new RegExp(DATETIME4_RS + '$'),
+  new RegExp(DATETIME2_RS + '$'),
+];
+const JSON_DATE_FULL = [
+  new RegExp(DATE_RS + '$'),
+  new RegExp(DATE4_RS + '$'),
+  new RegExp(DATE2_RS + '$'),
+  new RegExp(DT_RS + '$'),
+  new RegExp(DATETIME4_RS + '$'),
+  new RegExp(DATETIME2_RS + '$'),
+];
+function _isFullTemporalText(text: string, list: RegExp[]): boolean {
+  const trimmed = text.trim();
+  return list.some((re) => re.test(trimmed));
+}
+
 export interface ConvertTimeParams {
   value: MysqlValue;
   decimals?: number;
@@ -277,7 +315,7 @@ export interface ConvertTimeParams {
   strict?: boolean;
 }
 export function convertTime(params: ConvertTimeParams): SQLTime | null {
-  const value = _unwrapJsonScalar(params.value);
+  const value = _coerceTemporalOperand(params.value);
   let { decimals } = params;
   if (value instanceof SQLTime) {
     if (decimals === undefined || value.getDecimals() === decimals) {
@@ -289,6 +327,10 @@ export function convertTime(params: ConvertTimeParams): SQLTime | null {
     const time = (value.getTime() % DAY) + value.getFraction();
     return createSQLTime({ time, decimals: value.getDecimals() });
   } else if (typeof value === 'string') {
+    const json = params.value instanceof SQLJson;
+    if (json && !_isFullTemporalText(value, JSON_TIME_FULL)) {
+      return null;
+    }
     let time = stringToTime(value);
     if (time === undefined) {
       const result = _stringToDateTime(value);
@@ -296,14 +338,14 @@ export function convertTime(params: ConvertTimeParams): SQLTime | null {
         time = (result.time % DAY) + (result.fraction ?? 0);
       }
     }
-    if (time === undefined) {
+    if (time === undefined && !json) {
       const num = parseFloat(value);
       if (!isNaN(num)) {
-        time = _numToTime(num);
+        time = _numToTime(num, true);
       }
     }
 
-    if (time === undefined) {
+    if (time === undefined || (json && Math.abs(time) > MAX_TIME_SECONDS)) {
       return null;
     } else {
       _assertTimeInRange(time, params.strict);
@@ -313,7 +355,10 @@ export function convertTime(params: ConvertTimeParams): SQLTime | null {
       });
     }
   } else if (typeof value === 'number') {
-    const time = _numToTime(value);
+    const time = _numToTime(value, params.strict !== undefined);
+    if (time === undefined) {
+      return null;
+    }
     _assertTimeInRange(time, params.strict);
     decimals ??= getDecimals(value, 6);
     return createSQLTime({ time, decimals });
@@ -336,6 +381,9 @@ export function stringToTime(value: string): number | undefined {
     const mins = parseInt(match[5] ?? '0');
     const secs = parseInt(match[7] ?? '0');
     const fraction = parseFloat('0' + (match[8] ?? ''));
+    if (mins > 59 || secs >= 60) {
+      return NaN;
+    }
     ret = days * DAY + hours * HOUR + mins * MINUTE + secs + fraction;
     if (negative) {
       ret = -ret;
@@ -349,6 +397,9 @@ export function stringToTime(value: string): number | undefined {
       const mins = parseInt(match[3]);
       const secs = parseInt(match[5] ?? '0');
       const fraction = parseFloat('0' + (match[6] ?? ''));
+      if (mins > 59 || secs >= 60) {
+        return NaN;
+      }
       ret = hours * HOUR + mins * MINUTE + secs + fraction;
       if (negative) {
         ret = -ret;
@@ -445,12 +496,25 @@ function _numToDateTime(number: unknown): ConvertTimeResult | undefined {
   }
   return ret;
 }
-function _numToTime(number: number): number {
-  const hours = Math.floor(number / 10000);
-  number -= hours * 10000;
-  const minutes = Math.floor(number / 100);
-  number -= minutes * 100;
-  return hours * HOUR + minutes * MINUTE + number;
+function _numToTime(
+  number: number,
+  allowOverflow: boolean
+): number | undefined {
+  const negative = number < 0;
+  let rest = Math.abs(number);
+  const hours = Math.floor(rest / 10000);
+  rest -= hours * 10000;
+  const minutes = Math.floor(rest / 100);
+  rest -= minutes * 100;
+  if (
+    minutes > 59 ||
+    rest >= 60 ||
+    (!allowOverflow && hours > MAX_TIME_SECONDS / HOUR)
+  ) {
+    return undefined;
+  }
+  const time = hours * HOUR + minutes * MINUTE + rest;
+  return negative ? -time : time;
 }
 export function getDecimals(value: MysqlValue, max?: number): number {
   let ret = 0;
@@ -513,12 +577,12 @@ function _isToNumber(value: unknown): value is ToNumber {
     typeof value.toNumber === 'function'
   );
 }
-function _unwrapJsonScalar(value: MysqlValue): MysqlValue {
-  if (
-    value instanceof SQLJson &&
-    (typeof value.node === 'string' || typeof value.node === 'number')
-  ) {
-    return value.node;
+function _coerceTemporalOperand(value: MysqlValue): MysqlValue | undefined {
+  if (Buffer.isBuffer(value)) {
+    return value.toString();
+  }
+  if (value instanceof SQLJson) {
+    return typeof value.node === 'string' ? value.node : undefined;
   }
   return value;
 }

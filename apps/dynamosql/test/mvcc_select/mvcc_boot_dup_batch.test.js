@@ -5,6 +5,6 @@ describe('mvcc boot duplicate batch updates', function () {
   runTests(
     'mvcc_boot_dup_batch.sql',
     path.join(__dirname, 'mvcc_boot_dup_batch.sql'),
-    { verify_field_types: true }
+    { checkChanged: true, verify_field_types: true }
   );
 });

@@ -67,6 +67,26 @@ SELECT JSON_ARRAY(id, flag) AS json_value FROM json_mixed WHERE id = 1;
 INSERT INTO json_temp (id, doc) VALUES (4, JSON_ARRAY('stored', 1));
 SELECT id, doc AS json_value FROM json_temp WHERE id = 4;
 
+-- Stored JSON surface: every scalar kind, SQL NULL vs JSON null, casts and comparisons
+INSERT INTO json_temp (id, doc) VALUES (40, '{"a":1}'), (41, '[1,2]'), (42, '"s"'), (43, 'true'), (44, 'null'), (45, '123'), (46, '12.5'), (47, NULL), (48, '{"a":1}'), (49, '{"b":[1,{"c":2}]}'), (50, '"13.5"');
+SELECT id, doc IS NULL AS isn, JSON_TYPE(doc) AS jt, JSON_LENGTH(doc) AS jl FROM json_temp WHERE id >= 40 ORDER BY id;
+SELECT id FROM json_temp WHERE doc = CAST('{"a":1}' AS JSON) ORDER BY id;
+SELECT id FROM json_temp WHERE doc <> CAST('true' AS JSON) AND doc IS NOT NULL ORDER BY id;
+SELECT id, doc LIKE '%"s"%' AS lk, doc IN (CAST('123' AS JSON), CAST('"s"' AS JSON)) AS inm FROM json_temp WHERE id >= 40 ORDER BY id;
+SELECT id FROM json_temp WHERE id BETWEEN 40 AND 43 ORDER BY doc;
+SELECT JSON_TYPE(doc) AS jt, COUNT(*) AS c FROM json_temp WHERE id >= 40 GROUP BY doc ORDER BY jt;
+SELECT COUNT(DISTINCT doc) AS nd FROM json_temp WHERE id >= 40;
+SELECT id, CAST(doc AS CHAR) = doc AS same, JSON_VALID(CAST(doc AS CHAR)) AS jv, CAST(doc AS UNSIGNED) AS u, CAST(doc AS SIGNED) AS sg FROM json_temp WHERE id >= 40 ORDER BY id;
+SELECT id, JSON_TYPE(CAST(CONCAT(doc, '') AS JSON)) AS jk, COALESCE(doc, CAST('{}' AS JSON)) AS co FROM json_temp WHERE id IN (46, 47) ORDER BY id;
+SELECT id, JSON_UNQUOTE(doc) AS ju, JSON_QUOTE(CAST(doc AS CHAR)) AS jq FROM json_temp WHERE id IN (42, 44, 45, 50) ORDER BY id;
+SELECT id, JSON_KEYS(doc) AS jk, JSON_EXTRACT(doc, '$') AS je FROM json_temp WHERE id = 49;
+SELECT id, doc <=> CAST('null' AS JSON) AS nul_eq, doc <=> NULL AS null_eq FROM json_temp WHERE id IN (44, 47) ORDER BY id;
+-- Generated JSON default through the expression surface
+CREATE TEMPORARY TABLE json_dflt (id INT PRIMARY KEY, js JSON DEFAULT (JSON_ARRAY(1, 2)));
+INSERT INTO json_dflt (id) VALUES (1), (2);
+INSERT INTO json_dflt (id, js) VALUES (3, DEFAULT);
+SELECT id, js = CAST('[1,2]' AS JSON) AS is_default, JSON_TYPE(js) AS jt, JSON_LENGTH(js) AS jl FROM json_dflt ORDER BY id;
+
 -- Cleanup
 USE _dynamodb;
 DROP DATABASE mem_json_test;

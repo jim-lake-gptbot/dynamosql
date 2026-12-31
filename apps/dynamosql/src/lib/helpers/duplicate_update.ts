@@ -1,5 +1,6 @@
 import type { Session } from '@/session';
 
+import { cellConvert } from '../engine/helpers/cell_convert';
 import { compileAsync } from '../expression/value';
 
 import { getFunctionName, walkColumnRefs } from './ast_helper';
@@ -13,7 +14,8 @@ import type {
   Row,
   TableInfoMap,
 } from '../engine';
-import type { EvaluationState, GetValueResult } from '../expression';
+import type { CellConvertFlags } from '../engine/helpers/cell_convert';
+import type { GetValueResult } from '../expression';
 import type { SourceRow } from '../handler_types';
 import type { ColumnRefInfo } from './column_ref_helper';
 import type {
@@ -222,6 +224,8 @@ interface PreparedSetItem {
   column: string;
   expr: ExpressionValue | ExtractFunc;
   compiled?: GetValueResult;
+  columnDef?: ColumnDef;
+  name_lc?: string;
 }
 
 export interface DuplicateUpdatePlan {
@@ -239,6 +243,12 @@ export function prepareDuplicateUpdate(params: {
   isIgnore?: boolean;
 }): DuplicateUpdatePlan {
   const { session, signal, set, columns, isIgnore } = params;
+  const convertFlags: CellConvertFlags = {
+    strict: session.strictMode,
+    singleRow: false,
+    ignore: Boolean(isIgnore),
+    timeZone: session.timeZone,
+  };
   const { from, columnRefMap, tableInfoMap } = buildSyntheticTable(
     columns,
     set.map((item) => item.value)
@@ -247,10 +257,7 @@ export function prepareDuplicateUpdate(params: {
     column: item.column,
     expr: item.value,
   }));
-  function compiledFor(item: PreparedSetItem, state: EvaluationState) {
-    item.compiled ??= compileAsync(item.expr, state);
-    return item.compiled;
-  }
+  const lastItem = items[items.length - 1];
   return {
     evaluate: (existing, inserted) => {
       const state = {
@@ -262,35 +269,49 @@ export function prepareDuplicateUpdate(params: {
         isWrite: true,
         isIgnore,
       };
+      const working: Row = lowerKeys<EngineValue>(existing);
+      const source: SourceRow = {
+        source: new Map<From, Row | null>([[from, working]]),
+        group: null,
+        result: null,
+      };
       const values: DuplicateSetValue[] = [];
-      let carried: Row = lowerKeys<EngineValue>(existing);
-      function evaluateItems(
-        list: PreparedSetItem[]
-      ): DuplicateSetValue[] | Promise<DuplicateSetValue[]> {
-        for (const [i, item] of list.entries()) {
-          const row: SourceRow = {
-            source: new Map<From, Row | null>([[from, carried]]),
-            group: null,
-            result: null,
-          };
-          const evaluated = evaluateCompiled(
-            compiledFor(item, state),
-            state,
-            row
+      function assign(item: PreparedSetItem, raw: CellValue): void {
+        if (item.name_lc === undefined) {
+          item.name_lc = item.column.toLowerCase();
+          item.columnDef = columns.find(
+            (column) => column.name.toLowerCase() === item.name_lc
           );
+        }
+        const column = item.columnDef;
+        // Only a later item can read the working copy, so the final item skips conversion
+        const carried =
+          column === undefined || item === lastItem
+            ? raw
+            : cellConvert(raw, column, convertFlags);
+        working[item.name_lc] = carried;
+        values.push({ column: item.column, value: raw });
+      }
+      function evaluateItems(
+        start: number
+      ): DuplicateSetValue[] | Promise<DuplicateSetValue[]> {
+        for (const [i, item] of items.entries()) {
+          if (i < start) {
+            continue;
+          }
+          item.compiled ??= compileAsync(item.expr, state);
+          const evaluated = evaluateCompiled(item.compiled, state, source);
           if (evaluated instanceof Promise) {
             return evaluated.then((value) => {
-              values.push({ column: item.column, value });
-              carried = { ...carried, [item.column.toLowerCase()]: value };
-              return evaluateItems(list.slice(i + 1));
+              assign(item, value);
+              return evaluateItems(i + 1);
             });
           }
-          values.push({ column: item.column, value: evaluated });
-          carried = { ...carried, [item.column.toLowerCase()]: evaluated };
+          assign(item, evaluated);
         }
         return values;
       }
-      return evaluateItems(items);
+      return evaluateItems(0);
     },
   };
 }

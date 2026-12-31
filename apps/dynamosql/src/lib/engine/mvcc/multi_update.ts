@@ -9,6 +9,7 @@ import { readVersions } from './helpers/match_rows';
 import {
   changedRow,
   convertAssigned,
+  createEqualers,
   sameKeyUpdate,
   uniqueConflict,
 } from './helpers/update_rows';
@@ -91,6 +92,7 @@ export async function multipleUpdate(
       const keyType = encoders.primary.key.type;
       const keyColumns = primaryColumnsOf(table);
       const engineColumns = toTableInfo(table).column_list;
+      const equalers = createEqualers(engineColumns, session, signal);
       const dataTable = table.dynamodb_table;
 
       const lookups: KeyLookup[] = [];
@@ -157,7 +159,7 @@ export async function multipleUpdate(
             }
           );
         }
-        const changed = changedRow(table, version, row, updatedRow);
+        const changed = changedRow(table, version, row, updatedRow, equalers);
         if (changed === undefined) {
           continue;
         }

@@ -68,16 +68,6 @@ export const NON_STRING_TYPES = new Set<MysqlType>([
 ]);
 const NUMERIC_PREFIX = /^\s*([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?/;
 
-export function cellValueEqual(
-  a: CellValue | undefined,
-  b: CellValue | undefined
-): boolean {
-  if (a instanceof SQLJson && b instanceof SQLJson) {
-    return a.toString() === b.toString();
-  }
-  return a === b;
-}
-
 export function cellConvert(
   result: CellValue,
   column: ColumnDef,
@@ -109,6 +99,16 @@ export function cellConvert(
     case 'INT':
     case 'INTEGER':
     case 'BIGINT': {
+      if (value instanceof SQLJson) {
+        const node = value.node;
+        if (typeof node === 'number') {
+          value = node;
+        } else if (typeof node === 'boolean') {
+          value = node ? 1 : 0;
+        } else if (typeof node === 'string') {
+          value = node;
+        }
+      }
       const [signedMin, signedMax] = INT_RANGE[mysqlType];
       const min = column.unsigned ? 0n : signedMin;
       const max = column.unsigned ? signedMax * 2n + 1n : signedMax;
@@ -163,13 +163,22 @@ export function cellConvert(
     }
     case 'TIME': {
       const fsp = column.fsp ?? 0;
+      if (
+        (typeof value === 'string' || Buffer.isBuffer(value)) &&
+        String(value).trim() === ''
+      ) {
+        return new SQLTime({ time: 0, decimals: fsp });
+      }
       const time = convertTime({
         value,
         decimals: fsp,
         timeZone: flags.timeZone,
         strict,
       });
-      if (time === null && typeof value === 'string') {
+      if (time === null) {
+        if (value instanceof SQLJson) {
+          return null;
+        }
         if (strict) {
           throw new SQLError({ err: 'ER_TRUNCATED_WRONG_VALUE' });
         }
@@ -179,6 +188,16 @@ export function cellConvert(
     }
     case 'DECIMAL':
     case 'NUMERIC': {
+      if (value instanceof SQLJson) {
+        const node = value.node;
+        if (typeof node === 'number') {
+          value = node;
+        } else if (typeof node === 'boolean') {
+          value = node ? 1 : 0;
+        } else if (typeof node === 'string') {
+          value = node.trim();
+        }
+      }
       const precision = column.precision ?? 10;
       const scale = column.scale ?? 0;
       const signedParts = column.unsigned ? _numericParts(String(value)) : null;
@@ -218,6 +237,16 @@ export function cellConvert(
     case 'DOUBLE':
     case 'FLOAT':
     case 'REAL': {
+      if (value instanceof SQLJson) {
+        const node = value.node;
+        if (typeof node === 'boolean') {
+          value = node ? 1 : 0;
+        } else if (node === '') {
+          value = 0;
+        } else if (typeof node !== 'number' && typeof node !== 'string') {
+          return 0;
+        }
+      }
       let double: number;
       if (typeof value === 'number') {
         double = value;
@@ -235,7 +264,7 @@ export function cellConvert(
           if (strict) {
             throw new SQLError({ err: truncatedErr });
           }
-          return column.nullable ? null : 0;
+          return value instanceof SQLJson ? 0 : column.nullable ? null : 0;
         }
         if (!parts.complete && strict) {
           throw new SQLError({ err: truncatedErr });
@@ -285,7 +314,9 @@ export function cellConvert(
       }
       const year = _scaledInteger(value, 0, strict, 'WARN_DATA_TRUNCATED');
       const isTwoDigit =
-        year >= 0n && year < 100n && (year > 0n || typeof value === 'string');
+        year >= 0n &&
+        year < 100n &&
+        (year > 0n || typeof value === 'string' || value instanceof SQLJson);
       if (isTwoDigit) {
         return Number(year) + (year < 70n ? 2000 : 1900);
       }
@@ -299,18 +330,22 @@ export function cellConvert(
     }
     case 'BIT': {
       const bitCount = typeof column.length === 'number' ? column.length : 1;
-      const bits = Buffer.isBuffer(value)
-        ? BigInt(`0x${value.toString('hex') || '0'}`)
-        : _scaledInteger(value, 0, strict, 'WARN_DATA_TRUNCATED');
       const maxBits = 2n ** BigInt(bitCount) - 1n;
+      let bits: bigint;
+      if (typeof value === 'string' || value instanceof SQLJson) {
+        bits = BigInt(`0x${Buffer.from(String(value)).toString('hex') || '0'}`);
+      } else if (Buffer.isBuffer(value)) {
+        bits = BigInt(`0x${value.toString('hex') || '0'}`);
+      } else {
+        bits = _scaledInteger(value, 0, strict, 'WARN_DATA_TRUNCATED');
+      }
       if (bits >= 0n && bits <= maxBits) {
         return bits <= MAX_SAFE_BIG ? Number(bits) : bits;
       }
       if (strict) {
         throw new SQLError({ err: 'ER_DATA_TOO_LONG' });
       }
-      const truncated = BigInt.asUintN(bitCount, bits);
-      return truncated <= MAX_SAFE_BIG ? Number(truncated) : truncated;
+      return maxBits <= MAX_SAFE_BIG ? Number(maxBits) : maxBits;
     }
     case 'ENUM': {
       const members = column.members ?? [];
@@ -318,20 +353,24 @@ export function cellConvert(
       const text = (
         Buffer.isBuffer(value) ? value.toString('utf8') : String(value)
       ).replace(/ +$/, '');
-      const folded = foldString(text, collation);
-      const match = members.find(
-        (member) => foldString(member, collation) === folded
-      );
-      if (match !== undefined) {
-        return match;
+      const isRawNumber =
+        typeof value === 'number' || typeof value === 'bigint';
+      if (!isRawNumber) {
+        const folded = foldString(text, collation);
+        const match = members.find(
+          (member) => foldString(member, collation) === folded
+        );
+        if (match !== undefined) {
+          return match;
+        }
       }
       let position: number | null = null;
       if (typeof value === 'number') {
         position = Math.trunc(value);
       } else if (typeof value === 'bigint') {
         position = Number(value);
-      } else if (typeof value === 'string' && /^\s*\d+\s*$/.test(value)) {
-        position = Number(value);
+      } else if (/^\s*\d+\s*$/.test(text)) {
+        position = Number(text);
       }
       const byPosition = position === null ? undefined : members[position - 1];
       if (byPosition !== undefined) {
@@ -351,39 +390,56 @@ export function cellConvert(
         bitmask = Math.trunc(value);
       } else if (typeof value === 'bigint') {
         bitmask = Number(value);
-      } else if (typeof value === 'string' && /^\s*\d+\s*$/.test(value)) {
-        bitmask = Number(value);
       }
-      if (bitmask !== null) {
-        if (bitmask < 0 || bitmask >= 2 ** members.length) {
+      if (bitmask === null) {
+        const text = Buffer.isBuffer(value)
+          ? value.toString('utf8')
+          : String(value);
+        const parts = text === '' ? [] : text.split(',');
+        const indices = parts.map((part) => {
+          const folded = foldString(part.replace(/ +$/, ''), collation);
+          return members.findIndex(
+            (member) => foldString(member, collation) === folded
+          );
+        });
+        if (indices.every((index) => index >= 0)) {
+          for (const index of indices) {
+            picked.add(index);
+          }
+        } else if (/^\d+$/.test(text)) {
+          bitmask = Number(text);
+        } else {
+          for (const index of indices) {
+            if (index >= 0) {
+              picked.add(index);
+            }
+          }
           if (strict) {
             throw new SQLError({ err: 'WARN_DATA_TRUNCATED' });
           }
-          return '';
+        }
+      }
+      if (bitmask !== null) {
+        let mask = bitmask;
+        const limit = 2 ** members.length;
+        if (mask < 0 || mask >= limit) {
+          if (strict) {
+            throw new SQLError({ err: 'WARN_DATA_TRUNCATED' });
+          }
+          // MySQL saturates out-of-double-range values to BIGINT before masking
+          mask = Number.isSafeInteger(mask)
+            ? ((mask % limit) + limit) % limit
+            : Number(
+                (((mask > 0 ? 2n ** 63n - 1n : -(2n ** 63n)) % BigInt(limit)) +
+                  BigInt(limit)) %
+                  BigInt(limit)
+              );
         }
         members.forEach((_member, index) => {
-          if (Math.floor(bitmask / 2 ** index) % 2 === 1) {
+          if (Math.floor(mask / 2 ** index) % 2 === 1) {
             picked.add(index);
           }
         });
-      } else {
-        const text = (
-          Buffer.isBuffer(value) ? value.toString('utf8') : String(value)
-        ).replace(/ +$/, '');
-        const parts = text === '' ? [] : text.split(',');
-        for (const part of parts) {
-          const folded = foldString(part.replace(/ +$/, ''), collation);
-          const index = members.findIndex(
-            (member) => foldString(member, collation) === folded
-          );
-          if (index < 0) {
-            if (strict) {
-              throw new SQLError({ err: 'WARN_DATA_TRUNCATED' });
-            }
-            return '';
-          }
-          picked.add(index);
-        }
       }
       return members.filter((_member, index) => picked.has(index)).join(',');
     }
@@ -405,6 +461,9 @@ export function cellConvert(
     }
     default: {
       const { length } = column;
+      if (value instanceof SQLJson) {
+        value = String(value);
+      }
       const isNumeric = typeof value === 'number' || typeof value === 'bigint';
       if (typeof length !== 'number') {
         return isNumeric ? String(value) : value;

@@ -10,6 +10,7 @@ import type {
 import type { OrderedNullableKeyPart } from '@/lib/helpers/ordered_nullable_index';
 import type { OrderedUniqueKey } from '@/lib/helpers/ordered_unique_index';
 import type { Transaction } from '@/lib/transaction_manager';
+import { SQLJson } from '@/lib/types/sql_json';
 import type { Session } from '@/session';
 
 import { cellConvert } from '../helpers/cell_convert';
@@ -45,7 +46,7 @@ export function storeCell(
   if (zero_value === undefined || converted !== null) {
     return converted;
   }
-  if (cell === null) {
+  if (cell === null || cell instanceof SQLJson) {
     return column.nullable ? null : zero_value;
   }
   if (flags.strict && !flags.ignore) {

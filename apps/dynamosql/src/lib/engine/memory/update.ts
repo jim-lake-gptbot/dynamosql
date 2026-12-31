@@ -1,9 +1,9 @@
 import { logger } from '@dynamosql/shared';
 
 import { SQLError, NoSingleOperationError } from '@/error';
+import { createValueEqual } from '@/lib/expression';
+import type { ValueEqual } from '@/lib/expression';
 import { tableIoFor } from '@/lib/perf';
-
-import { cellValueEqual } from '../helpers/cell_convert';
 
 import * as Storage from './storage';
 
@@ -18,7 +18,7 @@ export async function singleUpdate(
 export async function multipleUpdate(
   params: MultiUpdateParams
 ): Promise<ChangedResult> {
-  const { session, list, ignore, transaction } = params;
+  const { session, list, ignore, transaction, signal } = params;
 
   let affectedRows = 0;
   let changedRows = 0;
@@ -46,6 +46,12 @@ export async function multipleUpdate(
       forks.set(key, fork);
     }
     const { view, state } = fork;
+    const equalers = new Map<string, ValueEqual>(
+      view.data.column_list.map((column) => [
+        column.name_lc,
+        createValueEqual(column, session, signal),
+      ])
+    );
 
     for (const update of update_list) {
       const { set_list } = update;
@@ -54,7 +60,7 @@ export async function multipleUpdate(
 
       if (old_row) {
         const new_row = Object.assign({}, old_row);
-        let changed = false;
+        const assigned = new Set<string>();
 
         for (const set of set_list) {
           const column = view.data.column_list.find(
@@ -69,10 +75,18 @@ export async function multipleUpdate(
             ignore: !!ignore,
             timeZone: session.timeZone,
           });
+          assigned.add(column.name_lc);
+        }
+
+        let changed = false;
+        for (const name_lc of assigned) {
+          const equal = equalers.get(name_lc);
           if (
-            !cellValueEqual(old_row[column.name_lc], new_row[column.name_lc])
+            equal === undefined ||
+            !equal(old_row[name_lc], new_row[name_lc])
           ) {
             changed = true;
+            break;
           }
         }
 

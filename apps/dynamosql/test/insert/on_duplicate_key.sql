@@ -62,3 +62,49 @@ SELECT * FROM odku_mem_pkchg ORDER BY id;
 INSERT INTO odku_mem_pkchg (id, v) VALUES (1, 1) ON DUPLICATE KEY UPDATE id = 7;
 SELECT * FROM odku_mem_pkchg ORDER BY id;
 
+
+-- Memory engine: INSERT IGNORE whose ODKU assignment collides with a different row's unique index: MySQL skips the update and counts 1
+CREATE TEMPORARY TABLE odku_u (id INT PRIMARY KEY, u INT UNIQUE, v INT DEFAULT 0);
+INSERT INTO odku_u VALUES (1,10,0),(2,20,0);
+INSERT IGNORE INTO odku_u VALUES (1,31,0) ON DUPLICATE KEY UPDATE u = 20;
+SELECT ROW_COUNT() AS affected;
+SELECT * FROM odku_u ORDER BY id;
+INSERT IGNORE INTO odku_u VALUES (1,40,1),(3,30,2) ON DUPLICATE KEY UPDATE u = 20, v = VALUES(v);
+SELECT ROW_COUNT() AS affected;
+SELECT * FROM odku_u ORDER BY id;
+INSERT IGNORE INTO odku_u VALUES (1,41,5),(3,31,6) ON DUPLICATE KEY UPDATE u = 99, v = VALUES(v);
+SELECT ROW_COUNT() AS affected;
+SELECT * FROM odku_u ORDER BY id;
+INSERT IGNORE INTO odku_u VALUES (1,42,7) ON DUPLICATE KEY UPDATE u = 10, v = VALUES(v);
+SELECT ROW_COUNT() AS affected;
+SELECT * FROM odku_u ORDER BY id;
+
+-- Memory engine: AUTO_INCREMENT with the ODKU collision-skip path. The skipped row's generated
+-- id is consumed and never reported; LAST_INSERT_ID keeps its previous value when nothing inserts
+CREATE TEMPORARY TABLE odku_ai (id INT AUTO_INCREMENT PRIMARY KEY, code INT UNIQUE, v INT);
+INSERT INTO odku_ai (code, v) VALUES (10, 1), (20, 2);
+SELECT LAST_INSERT_ID() AS lseed;
+INSERT IGNORE INTO odku_ai (id, code, v) VALUES (1, 10, 5) ON DUPLICATE KEY UPDATE code = 20;
+SELECT ROW_COUNT() AS rc_explicit, LAST_INSERT_ID() AS lid_explicit;
+INSERT IGNORE INTO odku_ai (code, v) VALUES (10, 7) ON DUPLICATE KEY UPDATE code = 20;
+SELECT ROW_COUNT() AS rc_generated, LAST_INSERT_ID() AS lid_generated;
+SELECT id, code, v FROM odku_ai ORDER BY id;
+INSERT INTO odku_ai (code, v) VALUES (99, 9);
+SELECT LAST_INSERT_ID() AS probe_after_skip;
+-- batch with a skip in the middle, also inserting fresh rows
+INSERT IGNORE INTO odku_ai (code, v) VALUES (40, 4), (10, 8), (50, 6) ON DUPLICATE KEY UPDATE code = 20;
+SELECT ROW_COUNT() AS rc_batch, LAST_INSERT_ID() AS lid_batch;
+SELECT code, v FROM odku_ai ORDER BY code, v;
+INSERT IGNORE INTO odku_ai (code, v) VALUES (10, 10), (70, 7) ON DUPLICATE KEY UPDATE code = 20;
+SELECT ROW_COUNT() AS rc_skipfirst;
+SELECT code, v FROM odku_ai ORDER BY code, v;
+INSERT INTO odku_ai (code, v) VALUES (98, 8);
+SELECT LAST_INSERT_ID() AS probe_total;
+
+-- Memory engine: SELECT-sourced ODKU with a post-update unique collision honors IGNORE like VALUES
+INSERT IGNORE INTO odku_u SELECT 1, 32, 8 ON DUPLICATE KEY UPDATE u = 20;
+SELECT ROW_COUNT() AS affected;
+SELECT * FROM odku_u ORDER BY id;
+INSERT IGNORE INTO odku_u SELECT 1, 33, 8 ON DUPLICATE KEY UPDATE u = 99, v = VALUES(v);
+SELECT ROW_COUNT() AS affected;
+SELECT * FROM odku_u ORDER BY id;

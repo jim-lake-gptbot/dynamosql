@@ -61,3 +61,28 @@ SELECT LOCATE('É', 'é') AS r FROM binary_string_functions.bu;
 DROP TEMPORARY TABLE binary_string_functions.bu;
 SELECT id, LPAD(vb, 700, X'00') = LPAD(vb, 700, X'00') AS a, LENGTH(REPEAT(vb, 100)) AS b, EXPORT_SET(5, vb, 'n', ',', 3) AS c FROM binary_string_functions.bt ORDER BY id;
 SELECT GROUP_CONCAT(vb ORDER BY id) AS a FROM binary_string_functions.bt;
+-- JSON operand values stored in string and binary columns
+DROP TEMPORARY TABLE IF EXISTS binary_string_functions.bj;
+CREATE TEMPORARY TABLE binary_string_functions.bj (id INT PRIMARY KEY, vb VARBINARY(64), vc VARCHAR(64), bn BINARY(8), bj JSON);
+INSERT INTO binary_string_functions.bj VALUES (1, CAST('"x"' AS JSON), CAST('"x"' AS JSON), CAST('"x"' AS JSON), CAST('"x"' AS JSON)), (2, CAST('12' AS JSON), CAST('12' AS JSON), CAST('12' AS JSON), CAST('12' AS JSON)), (3, CAST('true' AS JSON), CAST('true' AS JSON), CAST('true' AS JSON), CAST('true' AS JSON)), (4, CAST('null' AS JSON), CAST('null' AS JSON), CAST('null' AS JSON), CAST('null' AS JSON)), (5, CAST('1.5' AS JSON), CAST('1.5' AS JSON), CAST('1.5' AS JSON), CAST('1.5' AS JSON)), (6, CAST('""' AS JSON), CAST('""' AS JSON), CAST('""' AS JSON), CAST('""' AS JSON)), (7, CAST('"é"' AS JSON), CAST('"é"' AS JSON), CAST('"é"' AS JSON), CAST('"é"' AS JSON)), (8, CAST('{"a":1}' AS JSON), CAST('{"a":1}' AS JSON), CAST('{"a":1}' AS JSON), CAST('{"a":1}' AS JSON)), (9, CAST('[1,2]' AS JSON), CAST('[1,2]' AS JSON), CAST('[1,2]' AS JSON), CAST('[1,2]' AS JSON));
+SELECT id, HEX(vb) AS h, CAST(vb AS CHAR) AS c, CAST(vb AS BINARY) AS b FROM binary_string_functions.bj WHERE id <= 7 ORDER BY id;
+SELECT id, LENGTH(vb) AS l, OCTET_LENGTH(vb) AS o, CHAR_LENGTH(vb) AS ch, BIT_LENGTH(vb) AS bl FROM binary_string_functions.bj WHERE id <= 7 ORDER BY id;
+SELECT id, CONCAT('a', vb) AS cat, CONCAT_WS('-', 'a', vb) AS ws, SUBSTRING(vb, 1, 3) AS s, LEFT(vb, 2) AS lf, RIGHT(vb, 2) AS rt FROM binary_string_functions.bj WHERE id <= 7 ORDER BY id;
+SELECT id, MD5(vb) AS m, SHA1(vb) AS sh, CRC32(vb) AS cr, TO_BASE64(vb) AS t FROM binary_string_functions.bj WHERE id <= 7 ORDER BY id;
+SELECT id, ASCII(vb) AS a, ORD(vb) AS o, UPPER(vb) AS u, REVERSE(vb) AS rv, QUOTE(vb) AS q FROM binary_string_functions.bj WHERE id <= 7 ORDER BY id;
+SELECT id, REPLACE(vb, 'x', 'y') AS rp, LOCATE('x', vb) AS lo, SUBSTRING_INDEX(vb, '"', 2) AS si, LPAD(vb, 5, '*') AS lp, TRIM(vb) AS tb FROM binary_string_functions.bj WHERE id <= 7 ORDER BY id;
+SELECT id, HEX(bn) AS h, CAST(bn AS CHAR) AS c, LENGTH(bn) AS l FROM binary_string_functions.bj WHERE id <= 4 ORDER BY id;
+SELECT id, HEX(bj) AS h, CAST(bj AS CHAR) AS c FROM binary_string_functions.bj WHERE id <= 7 ORDER BY id;
+SELECT id, vb = X'227822' AS bx, vb = '"x"' AS bs, vb <=> vc AS pv, HEX(vb) = HEX(vc) AS hv FROM binary_string_functions.bj ORDER BY id;
+SELECT id, HEX(vb) IS NOT NULL AS h, LENGTH(vb) > 0 AS l, ASCII(vb) AS a, LEFT(vb, 2) = X'7B22' AS ob, RIGHT(vb, 1) = X'7D' AS cb, CONCAT(vb, vc) IS NOT NULL AS cc, MD5(vb) IS NOT NULL AS m FROM binary_string_functions.bj WHERE id = 8;
+SELECT id, HEX(vb) IS NOT NULL AS h, ASCII(vb) AS a, LEFT(vb, 2) = X'5B31' AS ob, RIGHT(vb, 1) = X'5D' AS cb FROM binary_string_functions.bj WHERE id = 9;
+SELECT id, HEX(bj) IS NOT NULL AS h, CAST(bj AS CHAR) IS NOT NULL AS c, LENGTH(CAST(bj AS CHAR)) > 0 AS l, CONCAT('a', bj) IS NOT NULL AS cc, HEX(vb) = HEX(bj) AS hv FROM binary_string_functions.bj ORDER BY id;
+-- JSON operand in binary columns with non-strict mode
+SET SESSION sql_mode = '';
+DROP TEMPORARY TABLE IF EXISTS binary_string_functions.bjn;
+CREATE TEMPORARY TABLE binary_string_functions.bjn (vb VARBINARY(64), vc VARCHAR(64));
+INSERT INTO binary_string_functions.bjn VALUES (CAST('"x"' AS JSON), CAST('"x"' AS JSON)), (CAST('12' AS JSON), CAST('12' AS JSON)), (CAST('null' AS JSON), CAST('null' AS JSON));
+SELECT HEX(vb) AS h, CAST(vb AS CHAR) AS c, LENGTH(vb) AS l, CONCAT('a', vb) AS cat, HEX(vb) = HEX(vc) AS hv FROM binary_string_functions.bjn;
+SET SESSION sql_mode = 'STRICT_TRANS_TABLES,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,TRADITIONAL,NO_ENGINE_SUBSTITUTION';
+DROP TEMPORARY TABLE binary_string_functions.bjn;
+DROP TEMPORARY TABLE binary_string_functions.bj;

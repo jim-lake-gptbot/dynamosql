@@ -97,10 +97,19 @@ export function castHandler(
         };
       } else {
         const isDouble = operandInfo.type === 'DOUBLE';
+        const isJson = operandFamily === 'json';
         const top = isDouble || !unsigned ? INT_MAX : UINT_MAX;
         convert = (value) => {
           if (value === null) {
             return null;
+          }
+          if (
+            isJson &&
+            value instanceof SQLJson &&
+            typeof value.node === 'string'
+          ) {
+            const exact = convertBigInt(value.node.trim());
+            return exact === null ? null : wrap(exact, UINT_MAX);
           }
           const num = convertNum(value) ?? 0;
           if (isDouble && num < -9223372036854775808) {
@@ -108,7 +117,8 @@ export function castHandler(
           }
           const magnitude = Math.abs(num);
           const floor = Math.floor(magnitude);
-          const isHalfToEven = isDouble && magnitude - floor === 0.5;
+          const isHalfToEven =
+            (isDouble || isJson) && magnitude - floor === 0.5;
           const roundedMagnitude = isHalfToEven
             ? floor + (floor % 2)
             : Math.round(magnitude);
@@ -276,7 +286,10 @@ export function castHandler(
     info.type === 'JSON' ||
     info.type === 'VARCHAR' ||
     info.type === 'LONGTEXT' ||
-    info.type === 'VARBINARY'
+    info.type === 'VARBINARY' ||
+    info.type === 'DATE' ||
+    info.type === 'DATETIME' ||
+    info.type === 'TIME'
       ? getValue(expr.expr, state)
       : numericOperandValue(expr.expr, state, castLabel);
   if (operand.kind === 'static') {

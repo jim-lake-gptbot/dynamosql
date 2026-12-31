@@ -12,14 +12,13 @@ import { lowerKeys } from '@/lib/helpers/duplicate_update';
 import { evaluateCompiled } from '@/lib/helpers/run_value';
 import { tableIoFor } from '@/lib/perf';
 
-import { cellValueEqual } from '../helpers/cell_convert';
-
 import { primaryColumnsOf, toTableInfo } from './catalog';
 import { planExactKeys } from './helpers/key_plan';
 import { matchingRows } from './helpers/match_rows';
 import {
   changedRow,
   convertAssigned,
+  createEqualers,
   sameKeyUpdate,
 } from './helpers/update_rows';
 import { tableEncoders } from './storage';
@@ -142,6 +141,7 @@ export async function singleUpdate(
     matchedRows = matches.length;
 
     const engineColumns = toTableInfo(table).column_list;
+    const equalers = createEqualers(engineColumns, session, signal);
     const tableInfoMap: TableInfoMap = new Map([
       [
         from,
@@ -226,9 +226,12 @@ export async function singleUpdate(
         assigned.add(column.column_name);
       }
       if (
-        [...assigned].some(
-          (name) => !cellValueEqual(row[name], updatedRow[name])
-        )
+        [...assigned].some((name) => {
+          const equal = equalers.get(name);
+          const a = row[name];
+          const b = updatedRow[name];
+          return equal === undefined ? a !== b : !equal(a, b);
+        })
       ) {
         for (const column of engineColumns) {
           if (column.onUpdateNow && !assigned.has(column.name)) {
@@ -240,7 +243,7 @@ export async function singleUpdate(
           }
         }
       }
-      const changed = changedRow(table, version, row, updatedRow);
+      const changed = changedRow(table, version, row, updatedRow, equalers);
       if (changed === undefined) {
         continue;
       }

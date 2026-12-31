@@ -208,7 +208,6 @@ export async function insertRowList(
         affectedRows += 1;
         continue;
       }
-      let changed = false;
       duplicatePlan ??= prepareDuplicateUpdate({
         session,
         signal,
@@ -218,14 +217,18 @@ export async function insertRowList(
       });
       const evaluated = duplicatePlan.evaluate(entry.cur, row);
       const values = evaluated instanceof Promise ? await evaluated : evaluated;
+      const before: Record<string, CellRow[string] | undefined> = {};
       for (const { column: name, value } of values) {
         const attr = findKey(entry.cur, name);
-        if (!isSameCell(entry.cur[attr], value)) {
-          changed = true;
-          entry.changed[attr] = value;
+        if (!(attr in before)) {
+          before[attr] = entry.cur[attr];
         }
         entry.cur[attr] = value;
+        entry.changed[attr] = value;
       }
+      const changed = Object.entries(before).some(
+        ([attr, old]) => !isSameCell(old, entry.cur[attr])
+      );
       affectedRows += changed ? 2 : 1;
     }
 

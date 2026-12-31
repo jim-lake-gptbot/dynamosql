@@ -181,6 +181,7 @@ async function _runInsert(
     },
     from: synthetic.from,
     columns: column_list,
+    byName: new Map(column_list.map((col) => [col.name.toLowerCase(), col])),
     hasRefs: synthetic.columnRefMap.size > 0,
     flags: convertFlags,
   };
@@ -191,7 +192,8 @@ async function _runInsert(
       column: item.column,
       expr: item.value,
     }));
-    list = [await evaluateInsertRow(cells, scope)];
+    const result = evaluateInsertRow(cells, scope);
+    list = [result instanceof Promise ? await result : result];
   } else if (ast.values && ast.values.type === 'select') {
     const opts = {
       ast: ast.values,
@@ -214,7 +216,8 @@ async function _runInsert(
       names.forEach((name: string, i: number) => {
         const def = defs[i];
         if (def && i < row.length) {
-          obj[name] = row[i] ?? null;
+          const target = scope.byName.get(name.toLowerCase());
+          obj[target?.name ?? name] = row[i] ?? null;
         }
       });
       return obj;
@@ -231,7 +234,8 @@ async function _runInsert(
           column: name,
           expr: row.value[j],
         }));
-        list.push(await evaluateInsertRow(cells, scope));
+        const result = evaluateInsertRow(cells, scope);
+        list.push(result instanceof Promise ? await result : result);
       }
     }
   } else {
@@ -253,7 +257,8 @@ async function _runInsert(
                 expr: row.value[j],
               }))
             : [];
-        list.push(await evaluateInsertRow(cells, scope));
+        const result = evaluateInsertRow(cells, scope);
+        list.push(result instanceof Promise ? await result : result);
       }
     }
   }
@@ -390,23 +395,19 @@ interface InsertScope {
   state: EvaluationState;
   from: From;
   columns: readonly ColumnDef[];
+  byName: Map<string, ColumnDef>;
   hasRefs: boolean;
   flags: CellConvertFlags;
 }
 
-async function evaluateInsertRow(
+function evaluateInsertRow(
   cells: InsertCell[],
   scope: InsertScope
-): Promise<CellRow> {
+): CellRow | Promise<CellRow> {
   const obj: CellRow = {};
+  const pending = cells[Symbol.iterator]();
   if (!scope.hasRefs) {
-    for (const { column, expr } of cells) {
-      if (!isDefaultValue(expr)) {
-        const value = evaluateCellValue(expr, scope.state);
-        obj[column] = value instanceof Promise ? await value : value;
-      }
-    }
-    return obj;
+    return evalPlainCells(pending, scope, obj);
   }
   const current: CellRow = {};
   for (const col of scope.columns) {
@@ -424,6 +425,39 @@ async function evaluateInsertRow(
     group: null,
     result: null,
   };
+  return evalRefCells(pending, scope, obj, current, assigned, row);
+}
+
+function evalPlainCells(
+  cells: IterableIterator<InsertCell>,
+  scope: InsertScope,
+  obj: CellRow
+): CellRow | Promise<CellRow> {
+  for (const { column, expr } of cells) {
+    if (isDefaultValue(expr)) {
+      continue;
+    }
+    const def = scope.byName.get(column.toLowerCase());
+    const value = evaluateCellValue(expr, scope.state);
+    if (value instanceof Promise) {
+      return value.then((resolved) => {
+        obj[def?.name ?? column] = resolved;
+        return evalPlainCells(cells, scope, obj);
+      });
+    }
+    obj[def?.name ?? column] = value;
+  }
+  return obj;
+}
+
+function evalRefCells(
+  cells: IterableIterator<InsertCell>,
+  scope: InsertScope,
+  obj: CellRow,
+  current: CellRow,
+  assigned: Set<string>,
+  row: SourceRow
+): CellRow | Promise<CellRow> {
   for (const { column, expr } of cells) {
     if (isDefaultValue(expr)) {
       continue;
@@ -432,7 +466,7 @@ async function evaluateInsertRow(
     collectRowRefs(expr, refs);
     for (const ref of refs) {
       const name = ref.column.toLowerCase();
-      const def = scope.columns.find((col) => col.name.toLowerCase() === name);
+      const def = scope.byName.get(name);
       if (!def) {
         throw new SQLError({ err: 'column_not_found', args: [name] });
       }
@@ -449,15 +483,24 @@ async function evaluateInsertRow(
       }
     }
     const evaluated = evaluateCellValue(expr, scope.state, row);
-    const value = evaluated instanceof Promise ? await evaluated : evaluated;
-    const def = scope.columns.find(
-      (col) => col.name.toLowerCase() === column.toLowerCase()
-    );
-    obj[column] = value;
+    const target = scope.byName.get(column.toLowerCase());
+    if (evaluated instanceof Promise) {
+      return evaluated.then((value) => {
+        obj[target?.name ?? column] = value;
+        assigned.add(column.toLowerCase());
+        current[column.toLowerCase()] =
+          target && !(target.autoIncrement && value === null)
+            ? cellConvert(value, target, scope.flags)
+            : value;
+        return evalRefCells(cells, scope, obj, current, assigned, row);
+      });
+    }
+    obj[target?.name ?? column] = evaluated;
     assigned.add(column.toLowerCase());
-    current[column.toLowerCase()] = def
-      ? cellConvert(value, def, scope.flags)
-      : value;
+    current[column.toLowerCase()] =
+      target && !(target.autoIncrement && evaluated === null)
+        ? cellConvert(evaluated, target, scope.flags)
+        : evaluated;
   }
   return obj;
 }
