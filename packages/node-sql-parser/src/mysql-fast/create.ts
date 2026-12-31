@@ -1,7 +1,12 @@
 import { NO_MATCH, selectAst } from './ast'
 import type { ExprResult, NoMatch, SelectAst, SelectParse } from './ast'
 import { ParseContext } from './context'
-import { TokenStream, isOp, isWord } from './tokens'
+import { TokenStream } from './tokens'
+import {
+  C_AS, C_AUTO_INCREMENT, C_COMMENT, C_CREATE, C_DATABASE, C_EOF, C_ENGINE, C_EXISTS, C_FAIL,
+  C_IF, C_IGNORE, C_INDEX, C_LP, C_NOT, C_REPLACE, C_SCHEMA, C_SELECT, C_TABLE, C_TEMPORARY,
+  C_UNIQUE,
+} from './codes'
 import { parseSelectAt, parseSelectChainAt, parseSetOpChainAt } from './select'
 import { parseTableName } from './insert'
 import { parseCreateBody, parseTableOptions } from './create-table'
@@ -9,7 +14,7 @@ import type { CreateNode } from './create-table'
 import { parseExpression } from './expressions'
 import { parseCreateDatabase, parseCreateIndex } from './create-db-index'
 import type { CreateDatabaseParse, CreateIndexParse } from './create-db-index'
-import type { DeclineInfo, Token } from './scanner'
+import type { DeclineInfo } from './scanner'
 
 // CREATE TABLE ... AS SELECT for the subset:
 //   CREATE [TEMPORARY] TABLE [IF NOT EXISTS] [db.]tbl [AS] SELECT ...
@@ -25,6 +30,18 @@ import type { DeclineInfo, Token } from './scanner'
 // and table_options are null when absent. The `as` value is the lowercase keyword. tableList is
 // the select's tables followed by `create::<db>::<table>`. columnList is the select's list, since
 // the CREATE action adds no entries of its own.
+
+// v2 stream reads (port-ddl): every keyword tested here (CREATE/DATABASE/SCHEMA/UNIQUE/INDEX/
+// TEMPORARY/TABLE/IF/NOT/EXISTS/AS/SELECT/IGNORE/REPLACE/ENGINE/AUTO_INCREMENT/COMMENT) carries a
+// dedicated code, so C_WORD/C_EOF/C_FAIL ordinals can never match them; the `( SELECT` tail scans
+// read codes only and no longer materialize the rest of the stream.
+
+// The EOF-or-scan-failure end of the stream — what the old `p.atEnd()` / `token === undefined`
+// tests meant.
+function streamEnded(p: ParseContext): boolean {
+  const code = p.code()
+  return code === C_EOF || code === C_FAIL
+}
 
 export interface CreateAst {
   type: 'create'
@@ -55,32 +72,32 @@ class CreateParser extends ParseContext {
 
 // Reads the whole CREATE statement. Returns NO_MATCH with the first decline recorded on p.
 function parseCreateStatement(p: ParseContext): CreateParse | NoMatch {
-  if (!isWord(p.current(), 'CREATE')) return p.fail('not-create', p.current())
+  if (p.code() !== C_CREATE) return p.failAt('not-create', p.index)
   p.index += 1
-  if (isWord(p.current(), 'DATABASE') || isWord(p.current(), 'SCHEMA')) return parseCreateDatabase(p)
-  if (isWord(p.current(), 'UNIQUE') || isWord(p.current(), 'INDEX')) return parseCreateIndex(p)
+  if (p.code() === C_DATABASE || p.code() === C_SCHEMA) return parseCreateDatabase(p)
+  if (p.code() === C_UNIQUE || p.code() === C_INDEX) return parseCreateIndex(p)
   let temporary: CreateAst['temporary'] = null
-  if (isWord(p.current(), 'TEMPORARY')) {
+  if (p.code() === C_TEMPORARY) {
     temporary = 'temporary'
     p.index += 1
   }
-  if (!isWord(p.current(), 'TABLE')) return p.fail('create-kind', p.current())
+  if (p.code() !== C_TABLE) return p.failAt('create-kind', p.index)
   p.index += 1
   let ifNotExists: CreateAst['if_not_exists'] = null
-  if (isWord(p.current(), 'IF') && isWord(p.peekAt(1), 'NOT') && isWord(p.peekAt(2), 'EXISTS')) {
+  if (p.code() === C_IF && p.peekCode(1) === C_NOT && p.peekCode(2) === C_EXISTS) {
     ifNotExists = 'IF NOT EXISTS'
     p.index += 3
   }
   const name = parseTableName(p)
   if (name === NO_MATCH) return NO_MATCH
-  if (isCtasOptionStart(p.current())) return parseOptionsSelect(p, name, temporary, ifNotExists)
+  if (isCtasOptionStartCode(p.code())) return parseOptionsSelect(p, name, temporary, ifNotExists)
   let asKeyword: CreateAst['as'] = null
-  if (isWord(p.current(), 'AS')) {
+  if (p.code() === C_AS) {
     asKeyword = 'as'
     p.index += 1
   }
-  if (isOp(p.current(), '(')) return parseParenthesizedSelect(p, name, temporary, ifNotExists, asKeyword)
-  if (!isWord(p.current(), 'SELECT')) return p.fail('create-select', p.current())
+  if (p.code() === C_LP) return parseParenthesizedSelect(p, name, temporary, ifNotExists, asKeyword)
+  if (p.code() !== C_SELECT) return p.failAt('create-select', p.index)
   // The select reads to the end of the input, so the statement must end after it.
   const body = parseSelectChainAt(p.stream, p.index)
   if ('decline' in body) {
@@ -93,9 +110,9 @@ function parseCreateStatement(p: ParseContext): CreateParse | NoMatch {
 // A table option (ENGINE, AUTO_INCREMENT, COMMENT), IGNORE or REPLACE straight after the name starts
 // the no-column-list form: CREATE TABLE t [options] [IGNORE | REPLACE] [AS] SELECT ... Peggy keeps
 // the options as table_options and leaves create_definitions null. AS is read after the options.
-function isCtasOptionStart(token: Token | undefined): boolean {
-  return isWord(token, 'ENGINE') || isWord(token, 'AUTO_INCREMENT') || isWord(token, 'COMMENT') ||
-    isWord(token, 'IGNORE') || isWord(token, 'REPLACE')
+function isCtasOptionStartCode(code: number): boolean {
+  return code === C_ENGINE || code === C_AUTO_INCREMENT || code === C_COMMENT ||
+    code === C_IGNORE || code === C_REPLACE
 }
 
 function parseOptionsSelect(
@@ -105,32 +122,32 @@ function parseOptionsSelect(
   ifNotExists: CreateAst['if_not_exists'],
 ): CreateParse | NoMatch {
   let tableOptions: CreateAst['table_options'] = null
-  if (!isWord(p.current(), 'IGNORE') && !isWord(p.current(), 'REPLACE')) {
+  if (p.code() !== C_IGNORE && p.code() !== C_REPLACE) {
     const options = parseTableOptions(p)
     if (options === NO_MATCH) return NO_MATCH
     tableOptions = options
   }
-  if (p.atEnd()) return p.fail('create-tail', p.current())
+  if (streamEnded(p)) return p.failAt('create-tail', p.index)
   let ignoreReplace: CreateAst['ignore_replace'] = null
-  if (isWord(p.current(), 'IGNORE')) {
+  if (p.code() === C_IGNORE) {
     ignoreReplace = 'ignore'
     p.index += 1
-  } else if (isWord(p.current(), 'REPLACE')) {
+  } else if (p.code() === C_REPLACE) {
     ignoreReplace = 'replace'
     p.index += 1
   }
   let asKeyword: CreateAst['as'] = null
-  if (isWord(p.current(), 'AS')) {
+  if (p.code() === C_AS) {
     asKeyword = 'as'
     p.index += 1
   }
-  if (!isWord(p.current(), 'SELECT')) return p.fail('create-tail', p.current())
+  if (p.code() !== C_SELECT) return p.failAt('create-tail', p.index)
   // Peggy's nested select differs from this path when the select has a subquery or derived table,
   // so any `( SELECT` in the tail declines, as in parseColumnSelectTail.
   for (let i = p.index; ; i += 1) {
-    const token = p.stream.at(i)
-    if (token === undefined) break
-    if (isOp(token, '(') && isWord(p.stream.at(i + 1), 'SELECT')) return p.fail('create-tail-subquery', token)
+    const code = p.stream.codeAt(i)
+    if (code === C_EOF || code === C_FAIL) break
+    if (code === C_LP && p.stream.codeAt(i + 1) === C_SELECT) return p.failAt('create-tail-subquery', i)
   }
   // The select reads to the end of the input, so the statement must end after it.
   const body = parseSelectChainAt(p.stream, p.index)
@@ -170,8 +187,8 @@ function parseParenthesizedSelect(
   ifNotExists: CreateAst['if_not_exists'],
   asKeyword: CreateAst['as'],
 ): CreateParse | NoMatch {
-  if (!isWord(p.peekAt(1), 'SELECT')) {
-    if (asKeyword !== null) return p.fail('create-paren-not-select', p.peekAt(1))
+  if (p.peekCode(1) !== C_SELECT) {
+    if (asKeyword !== null) return p.failAt('create-paren-not-select', p.index + 1)
     return parseColumnDefinitions(p, name, temporary, ifNotExists)
   }
   const chain = parseSetOpChainAt(p.stream, p.index)
@@ -193,7 +210,7 @@ function parseColumnDefinitions(
 ): CreateParse | NoMatch {
   const body = parseCreateBody(p)
   if (body === NO_MATCH) return NO_MATCH
-  if (!p.atEnd()) return parseColumnSelectTail(p, name, temporary, ifNotExists, body.definitions, body.tableOptions)
+  if (!streamEnded(p)) return parseColumnSelectTail(p, name, temporary, ifNotExists, body.definitions, body.tableOptions)
   return {
     tableList: [`create::${name.db}::${name.table}`],
     columnList: p.columnList,
@@ -224,25 +241,25 @@ function parseColumnSelectTail(
   tableOptions: CreateAst['table_options'],
 ): CreateParse | NoMatch {
   let ignoreReplace: CreateAst['ignore_replace'] = null
-  if (isWord(p.current(), 'IGNORE')) {
+  if (p.code() === C_IGNORE) {
     ignoreReplace = 'ignore'
     p.index += 1
-  } else if (isWord(p.current(), 'REPLACE')) {
+  } else if (p.code() === C_REPLACE) {
     ignoreReplace = 'replace'
     p.index += 1
   }
   let asKeyword: CreateAst['as'] = null
-  if (isWord(p.current(), 'AS')) {
+  if (p.code() === C_AS) {
     asKeyword = 'as'
     p.index += 1
   }
-  if (!isWord(p.current(), 'SELECT')) return p.fail('create-tail', p.current())
+  if (p.code() !== C_SELECT) return p.failAt('create-tail', p.index)
   // Peggy's nested select sees the CREATE column entries, which this path does not reproduce. A
   // subquery anywhere in the tail declines.
   for (let i = p.index; ; i += 1) {
-    const token = p.stream.at(i)
-    if (token === undefined) break
-    if (isOp(token, '(') && isWord(p.stream.at(i + 1), 'SELECT')) return p.fail('create-tail-subquery', token)
+    const code = p.stream.codeAt(i)
+    if (code === C_EOF || code === C_FAIL) break
+    if (code === C_LP && p.stream.codeAt(i + 1) === C_SELECT) return p.failAt('create-tail-subquery', i)
   }
   const body = parseSelectAt(p.stream, p.index)
   if ('decline' in body) {
@@ -306,7 +323,7 @@ export function parseCreateTable(input: string): CreateParse | { decline: Declin
   const parser = new CreateParser(stream)
   const result = parseCreateStatement(parser)
   if (result === NO_MATCH) return { decline: parser.decline ?? stream.failed }
-  if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) {
+  if (stream.streamFailedAfterDrain() !== null) {
     return { decline: stream.failed }
   }
   return result

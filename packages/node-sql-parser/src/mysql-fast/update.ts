@@ -2,14 +2,34 @@ import { QSEP } from './ast'
 import { NO_MATCH, entryQualSegment, entryIsFourParts, entryIsThreeParts, escData, isGroup } from './ast'
 import type { ColumnListEntry, CteNode, Expr, ExprResult, FromItem, GroupNode, LimitNode, NoMatch, OrderByItem } from './ast'
 import { ParseContext } from './context'
-import { TokenStream, isOp, isWord } from './tokens'
+import { TokenStream } from './tokens'
+import {
+  C_COMMA, C_DELETE, C_DELAYED, C_DOT, C_EQ, C_EOF, C_FAIL, C_HIGH_PRIORITY, C_IGNORE, C_INSERT,
+  C_LIMIT, C_LOW_PRIORITY, C_ORDER, C_QUICK, C_REPLACE, C_SELECT, C_SET, C_UPDATE, C_WHERE,
+} from './codes'
 import { parseAdditive, parseExpression } from './expressions'
-import { identAt } from './insert'
+import { identAtIndex } from './insert'
 import { buildAliasMap, FastSelectParser, groupTables, parseDmlFromList, parseDmlSubquery, parseLimitClause, parseOrderByClause, parseWhere } from './select'
 import type { CteSeed } from './select'
 import type { DeclineInfo } from './scanner'
-import { isHintVerbToken } from './hints'
 import type { OptimizerHintItem } from './hints'
+
+// v2 stream reads (port-dml, patterns per bench-results/port-ef): predicate reads via
+// p.codeAt/code/peekCode, declines via p.failAt, name payloads via insert.ts identAtIndex. The
+// five hint verbs and every modifier/clause keyword used here carry dedicated codes.
+
+// The EOF-or-scan-failure end of the stream — what the old `p.atEnd()` / `token === undefined`
+// tests meant.
+function streamEnded(p: ParseContext): boolean {
+  const code = p.code()
+  return code === C_EOF || code === C_FAIL
+}
+
+// hints.ts isHintVerbToken over a resolved code: the five hint verbs are all dedicated, so a
+// C_WORD / C_EOF / C_FAIL ordinal can never match — the old word-kind check is implied.
+function isHintVerbCode(code: number): boolean {
+  return code === C_SELECT || code === C_INSERT || code === C_REPLACE || code === C_UPDATE || code === C_DELETE
+}
 
 // UPDATE for the fast path, following Peggy's update_stmt:
 //   UPDATE [hint] [WITH cte] [LOW_PRIORITY]* [IGNORE?] table_ref_list SET set_list
@@ -74,38 +94,38 @@ export interface UpdateParse {
 // other qualifier declines, and so does a fourth name part. VALUES(col) parses as a function call
 // in the value only, while the flag is set here.
 export function parseSetItem(p: ParseContext, names: string[], tables: string[]): SetItem | NoMatch {
-  const name = identAt(p, p.current())
+  const name = identAtIndex(p, p.index)
   if (name === NO_MATCH) return NO_MATCH
   p.index += 1
   let column = name
   let table: string | null = null
   let db: string | undefined
-  if (isOp(p.current(), '.')) {
+  if (p.code() === C_DOT) {
     // A dot after the first name starts `tbl.col =` or `db.tbl.col =`; the second dot decides.
-    if (isOp(p.peekAt(2), '.')) {
+    if (p.peekCode(2) === C_DOT) {
       // `db.tbl.col`: the middle part must be a real table name. The `db` part is kept as written.
-      const second = identAt(p, p.peekAt(1))
+      const second = identAtIndex(p, p.index + 1)
       if (second === NO_MATCH) return NO_MATCH
-      if (!tables.includes(second)) return p.fail('set-qualifier', p.peekAt(2))
+      if (!tables.includes(second)) return p.failAt('set-qualifier', p.index + 2)
       // Past the first dot, the middle name and the second dot; the column name is current then.
       p.index += 3
-      const third = identAt(p, p.current())
+      const third = identAtIndex(p, p.index)
       if (third === NO_MATCH) return NO_MATCH
       p.index += 1
       column = third
       table = second
       db = name
     } else {
-      if (!names.includes(name)) return p.fail('set-qualifier', p.current())
+      if (!names.includes(name)) return p.failAt('set-qualifier', p.index)
       p.index += 1
-      const second = identAt(p, p.current())
+      const second = identAtIndex(p, p.index)
       if (second === NO_MATCH) return NO_MATCH
       p.index += 1
       column = second
       table = name
     }
   }
-  if (!isOp(p.current(), '=')) return p.fail('set-form', p.current())
+  if (p.code() !== C_EQ) return p.failAt('set-form', p.index)
   p.index += 1
   const saved = p.allowValuesCall
   p.allowValuesCall = true
@@ -208,18 +228,18 @@ function parseUpdateAfterList(
   const names = [...map.keys()]
   const tables: string[] = []
   for (const table of map.values()) if (!tables.includes(table)) tables.push(table)
-  if (!isWord(p.current(), 'SET')) return p.fail('update-form', p.current())
+  if (p.code() !== C_SET) return p.failAt('update-form', p.index)
   p.index += 1
   const set: SetItem[] = []
   for (;;) {
     const item = parseSetItem(p, names, tables)
     if (item === NO_MATCH) return NO_MATCH
     set.push(item)
-    if (!isOp(p.current(), ',')) break
+    if (p.code() !== C_COMMA) break
     p.index += 1
   }
   let where: Expr | null = null
-  if (isWord(p.current(), 'WHERE')) {
+  if (p.code() === C_WHERE) {
     p.index += 1
     const parsed = parseWhere(p)
     if (parsed === NO_MATCH) return NO_MATCH
@@ -228,8 +248,9 @@ function parseUpdateAfterList(
   let orderby: OrderByItem[] | null = null
   let limit: LimitNode | null = null
   if (!single) {
-    if (isWord(p.current(), 'ORDER') || isWord(p.current(), 'LIMIT')) {
-      return p.fail('multi-table-clause', p.current())
+    const tailCode = p.code()
+    if (tailCode === C_ORDER || tailCode === C_LIMIT) {
+      return p.failAt('multi-table-clause', p.index)
     }
   } else {
     const order = parseOrderByClause(p)
@@ -239,7 +260,7 @@ function parseUpdateAfterList(
     if (limitClause === NO_MATCH) return NO_MATCH
     limit = limitClause
   }
-  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
   // The alias rewrite order the reader models is: check the qualifiers, then rename every alias
   // key. A subquery merged inner entries that the grammar's one global map has not gone through
   // the same refresh points, so a rewrite (or a derived table) alongside a subquery declines,
@@ -293,20 +314,21 @@ function parseUpdateAfterList(
 // Reads the rest of the statement after the verb, modifiers and hint. The table list always goes
 // through the shared table_ref_list reader, so one path models every target shape.
 function parseUpdateStatementBody(p: FastSelectParser, hints: OptimizerHintItem[] | null, seed: CteSeed | null): UpdateParse | NoMatch {
-  if (!isWord(p.current(), 'UPDATE')) return p.fail('not-update', p.current())
+  if (p.code() !== C_UPDATE) return p.failAt('not-update', p.index)
   p.index += 1
   // Modifiers before the table list, in Peggy's order: any number of dml_priority words, then at
   // most one IGNORE. LOW_PRIORITY lands in `priority`; QUICK, HIGH_PRIORITY and DELAYED decline
   // (the grammar reads them as priorities too, and the fast path does not reproduce that). IGNORE
   // out of order ends the run and then fails as the table name, because it is a reserved word.
+  // All five modifier words carry dedicated codes, so these are the exact old tests.
   const priority: string[] = []
   let ignore: 'ignore' | null = null
   for (;;) {
-    const modifier = p.current()
-    if (isWord(modifier, 'QUICK') || isWord(modifier, 'HIGH_PRIORITY') || isWord(modifier, 'DELAYED')) return p.fail('modifier', modifier)
-    if (isWord(modifier, 'LOW_PRIORITY') && ignore === null) {
+    const modifier = p.code()
+    if (modifier === C_QUICK || modifier === C_HIGH_PRIORITY || modifier === C_DELAYED) return p.failAt('modifier', p.index)
+    if (modifier === C_LOW_PRIORITY && ignore === null) {
       priority.push('low_priority')
-    } else if (isWord(modifier, 'IGNORE') && ignore === null) {
+    } else if (modifier === C_IGNORE && ignore === null) {
       ignore = 'ignore'
     } else {
       break
@@ -320,8 +342,10 @@ function parseUpdateStatementBody(p: FastSelectParser, hints: OptimizerHintItem[
 
 // Reads the whole UPDATE statement. Returns NO_MATCH with the first decline recorded on p.
 function parseUpdateStatement(p: FastSelectParser): UpdateParse | NoMatch {
-  // The hint comment right after the verb. It is read before any modifier, as in Peggy.
-  const hints = isHintVerbToken(p.current()) ? p.stream.readHints(p.index) : null
+  // The hint comment right after the verb. It is read before any modifier, as in Peggy. The code
+  // read fills the verb ordinal first, exactly like the old p.current() did, so readHints sees a
+  // count covering p.index.
+  const hints = isHintVerbCode(p.code()) ? p.stream.readHints(p.index) : null
   return parseUpdateStatementBody(p, hints, null)
 }
 
@@ -348,7 +372,7 @@ export function parseUpdateTable(input: string): UpdateParse | { decline: Declin
   const parser = new UpdateParser(stream)
   const result = parseUpdateStatement(parser)
   if (result === NO_MATCH) return { decline: parser.decline ?? stream.failed }
-  if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) {
+  if (stream.streamFailedAfterDrain() !== null) {
     return { decline: stream.failed }
   }
   return result
@@ -361,10 +385,11 @@ export function parseUpdateWithSeed(stream: TokenStream, seed: CteSeed, index: n
   const parser = new UpdateParser(stream)
   parser.index = index
   for (const entry of seed.entries) parser.addColumnEntry(entry)
-  const hints = isHintVerbToken(parser.current()) ? stream.readHints(index) : null
+  // Same shape as parseUpdateStatement: the code read fills the verb ordinal before readHints.
+  const hints = isHintVerbCode(parser.code()) ? stream.readHints(index) : null
   const result = parseUpdateStatementBody(parser, hints, seed)
   if (result === NO_MATCH) return { decline: parser.decline ?? stream.failed }
-  if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) {
+  if (stream.streamFailedAfterDrain() !== null) {
     return { decline: stream.failed }
   }
   return result

@@ -6,14 +6,17 @@ import type { OptimizerHintItem } from './hints'
 import { ParseContext } from './context'
 import { parseCteSourceBeforeOnDuplicate, parseDmlSubquery, parseSelectBeforeOnDuplicate, parseSetOpChainAt } from './select'
 import { parsePartitionList } from './partition'
-import { TokenStream, isOp, isWord } from './tokens'
-import RESERVED_WORDS from './reserved-words'
+import { TokenStream } from './tokens'
+import {
+  CODE_IS_WORD, CODE_UPPER, C_AS, C_COMMA, C_DEFAULT, C_DELETE, C_DELAYED, C_DOT, C_DUPLICATE, C_EQ,
+  C_EOF, C_FAIL, C_HIGH_PRIORITY, C_IGNORE, C_INSERT, C_INTO, C_KEY, C_LOW_PRIORITY, C_LP, C_ON,
+  C_QIDENT, C_REPLACE, C_ROW, C_RP, C_SELECT, C_SET, C_UPDATE, C_VALUE, C_VALUES, C_WITH,
+} from './codes'
 import { OBJECT_PROTOTYPE_NAMES } from './constants'
 import { parseExpression } from './expressions'
 import { numericLiteral } from './number'
 import { isDigit, isIdentPart, isIdentStart, scanNumber, scanQuoted, skipSpace } from './scanner'
-import type { DeclineInfo, Token } from './scanner'
-import { isHintVerbToken } from './hints'
+import type { DeclineInfo } from './scanner'
 
 // INSERT and REPLACE for the subset:
 //   INSERT [LOW_PRIORITY | HIGH_PRIORITY | DELAYED]* [IGNORE] [INTO] tbl [PARTITION (name [, name]*)]
@@ -35,7 +38,28 @@ import { isHintVerbToken } from './hints'
 // on REPLACE. Peggy throws on a width mismatch, so the error must come from Peggy.
 
 // QUICK is not an INSERT modifier in MySQL 8.4 (1064), so it is absent here and declines.
-const PRIORITY_WORDS: ReadonlySet<string> = new Set(['LOW_PRIORITY', 'HIGH_PRIORITY', 'DELAYED'])
+// The three priority words LOW_PRIORITY / HIGH_PRIORITY / DELAYED all carry dedicated codes in the
+// frozen codebook, so the old PRIORITY_WORDS set test ports to direct code comparisons at its site.
+
+// — v2 stream reads for this ported module (port-dml, patterns per bench-results/port-ef). Predicate
+// reads go to p.codeAt/code/peekCode against the codes.ts constants; payload reads to the lazy
+// textAt/upperAt/valueAt/partsAt accessors; declines to p.failAt. The direct VALUES cursor below
+// (cursorIntRun/cursorNumber/cursorCell/cursorTail and the literalTupleRun cell scanner) keeps its
+// raw-character logic VERBATIM — it never touches the token API — and the stream interactions stay
+// at the existing seekTo/compactKeepLast call sites with the same p.index arithmetic.
+
+// The EOF-or-scan-failure end of the stream — what the old `p.atEnd()` / `token === undefined`
+// tests meant. codeAt never allocates, and C_EOF/C_FAIL are neither a word class nor an op code.
+function streamEnded(p: ParseContext): boolean {
+  const code = p.code()
+  return code === C_EOF || code === C_FAIL
+}
+
+// hints.ts isHintVerbToken over a resolved code: the five hint verbs are all dedicated, so a
+// C_WORD / C_EOF / C_FAIL ordinal can never match — the old word-kind check is implied.
+function isHintVerbCode(code: number): boolean {
+  return code === C_SELECT || code === C_INSERT || code === C_REPLACE || code === C_UPDATE || code === C_DELETE
+}
 
 // The prefixes the Insert_Replace type in types/mysql.d.ts allows for INSERT. Any other
 // modifier combination declines, because its output would fail the type guard.
@@ -161,43 +185,42 @@ export interface InsertParse {
   ast: InsertAst
 }
 
-// Bare non-reserved word, or backtick identifier. A name containing ':' declines, because the
-// column-list rewrite splits entries on QSEP.
-export function identAt(p: ParseContext, token: Token | undefined): string | NoMatch {
-  if (token?.kind === 'word') {
-    if (RESERVED_WORDS.has(token.upper)) return p.fail('reserved-word', token)
-    return token.text
-  }
-  if (token?.kind === 'qident') {
-    if (token.value.includes(':')) return p.fail('ident-colon', token)
-    return token.value
-  }
-  return p.fail('identifier', token)
-}
+// The ident-former-known-as-bridge identAt was removed in cleanup: zero importers remain after
+// every grammar module ported to ordinals (see port-ddl residue audit).
 
-// Peggy's table_base starts with KW_DUAL with no word-boundary check, so a bare table name
-// whose text starts with DUAL (dualas, dualx, DUAL_t) makes the reference fail wherever a
-// table_ref is parsed: SELECT/JOIN, UPDATE, DELETE, SHOW, DROP and CTAS FROM. INSERT and
-// CREATE TABLE names do not reach table_base, and the baseline accepts them. Backtick names
-// are not affected. Callers check the first name part with this before reading the name.
-export function isDualPrefix(token: Token | undefined): boolean {
-  return token?.kind === 'word' && token.upper.startsWith('DUAL')
+// The identAt decision over a stream ordinal (port-dml): word class via CODE_IS_WORD with the
+// reserved test via isReservedAt (the same RESERVED_WORDS membership — port-ef/wordmap verified
+// dedicated equality), a qident's unescaped value via valueAt, and p.failAt diagnostics matching
+// the old fail(token) branch for word / qident / EOF-fail / other-token targets alike.
+export function identAtIndex(p: ParseContext, index: number): string | NoMatch {
+  const stream = p.stream
+  const code = stream.codeAt(index)
+  if (CODE_IS_WORD[code] === 1) {
+    if (stream.isReservedAt(index)) return p.failAt('reserved-word', index)
+    return stream.textAt(index)
+  }
+  if (code === C_QIDENT) {
+    const value = stream.valueAt(index)
+    if (value.includes(':')) return p.failAt('ident-colon', index)
+    return value
+  }
+  return p.failAt('identifier', index)
 }
 
 // `tbl` or `db.tbl`. Peggy also accepts a variable here, which declines. The dotted part uses
 // table_ident_without_dq, which has no reserved-word check (`db.table` is legal); the leading
 // part keeps the reserved-word rule of table_ident.
 export function parseTableName(p: ParseContext): { db: string | null, table: string } | NoMatch {
-  const first = identAt(p, p.current())
+  const first = identAtIndex(p, p.index)
   if (first === NO_MATCH) return NO_MATCH
   p.index += 1
-  if (!isOp(p.current(), '.')) return { db: null, table: first }
+  if (p.code() !== C_DOT) return { db: null, table: first }
   p.index += 1
-  const secondTok = p.current()
-  const second = secondTok?.kind === 'word' ? secondTok.text : identAt(p, secondTok)
+  const secondCode = p.code()
+  const second = CODE_IS_WORD[secondCode] === 1 ? p.stream.textAt(p.index) : identAtIndex(p, p.index)
   if (second === NO_MATCH) return NO_MATCH
   p.index += 1
-  if (isOp(p.current(), '.')) return p.fail('table-ref', p.current())
+  if (p.code() === C_DOT) return p.failAt('table-ref', p.index)
   return { db: first, table: second }
 }
 
@@ -205,19 +228,19 @@ export function parseTableName(p: ParseContext): { db: string | null, table: str
 function parseColumnList(p: ParseContext): string[] | NoMatch {
   p.index += 1
   const columns: string[] = []
-  if (isOp(p.current(), ')')) {
+  if (p.code() === C_RP) {
     p.index += 1
     return columns
   }
   for (;;) {
-    const name = identAt(p, p.current())
+    const name = identAtIndex(p, p.index)
     if (name === NO_MATCH) return NO_MATCH
     columns.push(name)
     p.index += 1
-    if (!isOp(p.current(), ',')) break
+    if (p.code() !== C_COMMA) break
     p.index += 1
   }
-  if (!isOp(p.current(), ')')) return p.fail('column-list', p.current())
+  if (p.code() !== C_RP) return p.failAt('column-list', p.index)
   p.index += 1
   return columns
 }
@@ -477,8 +500,10 @@ function finishRow(p: ParseContext, values: Expr[], scanCells: boolean): ExprLis
   if (scanCells) {
     for (;;) {
       // A bare DEFAULT item is the baseline's origin node. Other DEFAULT uses decline in parseExpr.
-      const next = p.peekAt(1)
-      if (isWord(p.current(), 'DEFAULT') && (isOp(next, ',') || isOp(next, ')'))) {
+      // (peekCode first fills index+1 exactly like the old peekAt(1) did, keeping the scan-failure
+      // timing of this pair.)
+      const next = p.peekCode(1)
+      if (p.code() === C_DEFAULT && (next === C_COMMA || next === C_RP)) {
         values.push({ type: 'origin', value: 'default' })
         p.index += 1
       } else {
@@ -486,11 +511,11 @@ function finishRow(p: ParseContext, values: Expr[], scanCells: boolean): ExprLis
         if (value === NO_MATCH) return NO_MATCH
         values.push(value)
       }
-      if (!isOp(p.current(), ',')) break
+      if (p.code() !== C_COMMA) break
       p.index += 1
     }
   }
-  if (!isOp(p.current(), ')')) return p.fail('row', p.current())
+  if (p.code() !== C_RP) return p.failAt('row', p.index)
   p.index += 1
   return { type: 'expr_list', value: values, prefix: null }
 }
@@ -524,9 +549,9 @@ function generalCell(p: ParseContext, at: number): Expr | NoMatch {
   }
   // The peek and the DEFAULT exemption in finishRow's exact order and buffering, so a scan failure
   // at the peeked position lands in stream.failed at the same moment as today.
-  const next = p.peekAt(1)
+  const next = p.peekCode(1)
   let value: ExprResult
-  if (isWord(p.current(), 'DEFAULT') && (isOp(next, ',') || isOp(next, ')'))) {
+  if (p.code() === C_DEFAULT && (next === C_COMMA || next === C_RP)) {
     // A bare DEFAULT whose delimiter the cursor could not reach without a token skip (a comment
     // between word and delimiter is the only way here): finishRow's origin node, word consumed.
     p.index += 1
@@ -536,20 +561,18 @@ function generalCell(p: ParseContext, at: number): Expr | NoMatch {
     if (expr === NO_MATCH) return NO_MATCH
     value = expr
   }
-  const gate = p.current()
-  // The op test is inlined instead of isOp because isOp's type predicate removes OperatorToken
-  // from `gate` on its false side, collapsing the twice-neguated type to never at the position
-  // reads below. isOp(g, t) is exactly `g.kind === 'op' && g.text === t`, so the decision and the
-  // decline recorded are unchanged.
-  const gateOp = gate !== undefined && gate.kind === 'op' ? gate : null
-  if (!gateOp || gateOp.text !== ',') {
-    if (!gateOp || gateOp.text !== ')') return p.fail('row', gate)
+  // The old code inlined isOp over the gate token to keep TypeScript happy about the position
+  // reads; over codes the gate is just the delimiter comparison, and the positions come from
+  // startAt/endAt (the old token.pos/token.end of an op token are exactly these spans).
+  const gate = p.code()
+  if (gate !== C_COMMA) {
+    if (gate !== C_RP) return p.failAt('row', p.index)
     GEN.resume = -1
-    GEN.close = gateOp.pos
+    GEN.close = p.stream.startAt(p.index)
     return value
   }
   GEN.close = -1
-  GEN.resume = gateOp.end
+  GEN.resume = p.stream.endAt(p.index)
   p.index += 1
   return value
 }
@@ -563,9 +586,8 @@ function generalCell(p: ParseContext, at: number): Expr | NoMatch {
 function hybridCell(p: ParseContext, cells: Expr[], at: number): number | NoMatch {
   if (cells.length === 0) {
     p.stream.seekTo(p.index, at)
-    const closeTok = p.current()
-    if (isOp(closeTok, ')')) {
-      GEN.close = closeTok.pos
+    if (p.code() === C_RP) {
+      GEN.close = p.stream.startAt(p.index)
       GEN.resume = -1
       GEN.tokenClose = 1
       return 0
@@ -606,8 +628,7 @@ function literalTupleRun(p: ParseContext, input: string, sink: ExprListNode[],
       // with the other prev class). The read at p.index lands `(` in the slot under the cursor,
       // keeping the buffer.length == p.index invariant intact.
       p.stream.seekTo(p.index, open)
-      const openTok = p.current()
-      if (!isOp(openTok, '(')) return p.fail('row', openTok)
+      if (p.code() !== C_LP) return p.failAt('row', p.index)
       p.index += 1
       anchored = true
     }
@@ -755,19 +776,21 @@ function literalTupleRun(p: ParseContext, input: string, sink: ExprListNode[],
   // stream state a single-row close leaves. A buffered unconsumed `)` from a general close is
   // dropped by the seek and re-lexed at the identical position.
   p.stream.seekTo(p.index, closePos)
-  if (!isOp(p.current(), ')')) return p.fail('row', p.current())
+  if (p.code() !== C_RP) return p.failAt('row', p.index)
   p.index += 1
   return first
 }
 
 export function parseRow(p: ParseContext, sink?: ExprListNode[]): ExprListNode | NoMatch {
-  const open = p.current()
-  if (!isOp(open, '(')) return p.fail('row', open)
+  if (p.code() !== C_LP) return p.failAt('row', p.index)
+  // The open paren's char end must be captured BEFORE the compaction below shifts the ordinals —
+  // the old code held the materialized Token object across it, whose .end is a stable char offset.
+  const openEnd = p.stream.endAt(p.index)
   p.index += 1
   p.index -= p.stream.compactKeepLast()
   const input = p.stream.source
   const values: Expr[] = []
-  let pos = open.end
+  let pos = openEnd
   let started = false
   for (;;) {
     const at = skipSpace(input, pos)
@@ -777,9 +800,10 @@ export function parseRow(p: ParseContext, sink?: ExprListNode[]): ExprListNode |
         // Abandon (unchanged standalone route): the cursor consumed nothing at `at`; the ordinary
         // reader sees exactly what it saw before. !started keeps the original empty-row guard:
         // `()` closes with no cell attempted, while `(1,)` stays a decline because the loop must
-        // see the bare `)`.
+        // see the bare `)`. (When started is true the short-circuit skips this fill, but finishRow
+        // reads p.index at its first loop step anyway, so the filled state is identical.)
         p.stream.seekTo(p.index, at)
-        return finishRow(p, values, started || !isOp(p.current(), ')'))
+        return finishRow(p, values, started || p.code() !== C_RP)
       }
       // Hybrid cell (Task 3 E3): empty-row guard and one general cell through the stream, then
       // resume the cursor at the delimiter the parser itself found. A decline declines exactly
@@ -852,19 +876,19 @@ function parseAssignedValue(p: ParseContext, rowAlias: string | null, selectQual
 // one-part `tbl.col` target is modeled (WP-C3b B5: `ON DUPLICATE KEY UPDATE uu.id = DEFAULT`).
 // A two-part `db.tbl.col` target keeps declining, as does a non-ident after the dot.
 function parseAssignment(p: ParseContext, rowAlias: string | null, selectQualifiers: readonly string[]): InsertSetItem | NoMatch {
-  let column = identAt(p, p.current())
+  let column = identAtIndex(p, p.index)
   if (column === NO_MATCH) return NO_MATCH
   p.index += 1
   let table: string | null = null
-  if (isOp(p.current(), '.')) {
-    if (isOp(p.peekAt(2), '.')) return p.fail('set-qualifier', p.peekAt(2))
-    const name = identAt(p, p.peekAt(1))
+  if (p.code() === C_DOT) {
+    if (p.peekCode(2) === C_DOT) return p.failAt('set-qualifier', p.index + 2)
+    const name = identAtIndex(p, p.index + 1)
     if (name === NO_MATCH) return NO_MATCH
     p.index += 2
     table = column
     column = name
   }
-  if (!isOp(p.current(), '=')) return p.fail('set-form', p.current())
+  if (p.code() !== C_EQ) return p.failAt('set-form', p.index)
   p.index += 1
   const value = parseAssignedValue(p, rowAlias, selectQualifiers)
   if (value === NO_MATCH) return NO_MATCH
@@ -878,7 +902,7 @@ function parseAssignmentList(p: ParseContext, rowAlias: string | null, selectQua
     const item = parseAssignment(p, rowAlias, selectQualifiers)
     if (item === NO_MATCH) return NO_MATCH
     items.push(item)
-    if (!isOp(p.current(), ',')) break
+    if (p.code() !== C_COMMA) break
     p.index += 1
   }
   return items
@@ -890,15 +914,15 @@ function parseRowAlias(p: ParseContext): RowAlias | NoMatch {
   // Peggy's alias name is `ident_name / quoted_ident`, so it also accepts backtick/double-quoted
   // and digit-initial names. The fast path keeps the conservative subset: a bare non-reserved
   // word, matching the names the fixtures exercise. Anything else declines to Peggy.
-  if (p.current()?.kind !== 'word') return p.fail('row-alias-name', p.current())
-  const name = identAt(p, p.current())
+  if (CODE_IS_WORD[p.code()] !== 1) return p.failAt('row-alias-name', p.index)
+  const name = identAtIndex(p, p.index)
   if (name === NO_MATCH) return NO_MATCH
   p.index += 1
   let columns: string[] | null = null
-  if (isOp(p.current(), '(')) {
+  if (p.code() === C_LP) {
     const list = parseColumnList(p)
     if (list === NO_MATCH) return NO_MATCH
-    if (list.length === 0) return p.fail('row-alias-columns', p.current())
+    if (list.length === 0) return p.failAt('row-alias-columns', p.index)
     columns = list
   }
   return { name, columns }
@@ -908,13 +932,13 @@ function parseRowAlias(p: ParseContext): RowAlias | NoMatch {
 // after ON declines. REPLACE takes no ODKU, and Peggy throws on it. `rowAlias` is the insert's
 // `AS alias` — read before ON in both the VALUES/VALUE and SET forms — or null.
 function parseOnDuplicate(p: ParseContext, isReplace: boolean, rowAlias: RowAlias | null, selectQualifiers: readonly string[]): OnDuplicateUpdate | NoMatch {
-  if (isReplace) return p.fail('replace-on-duplicate', p.current())
+  if (isReplace) return p.failAt('replace-on-duplicate', p.index)
   p.index += 1
-  if (!isWord(p.current(), 'DUPLICATE')) return p.fail('on-duplicate', p.current())
+  if (p.code() !== C_DUPLICATE) return p.failAt('on-duplicate', p.index)
   p.index += 1
-  if (!isWord(p.current(), 'KEY')) return p.fail('on-duplicate', p.current())
+  if (p.code() !== C_KEY) return p.failAt('on-duplicate', p.index)
   p.index += 1
-  if (!isWord(p.current(), 'UPDATE')) return p.fail('on-duplicate', p.current())
+  if (p.code() !== C_UPDATE) return p.failAt('on-duplicate', p.index)
   p.index += 1
   const set = parseAssignmentList(p, rowAlias?.name ?? null, selectQualifiers)
   if (set === NO_MATCH) return NO_MATCH
@@ -923,34 +947,37 @@ function parseOnDuplicate(p: ParseContext, isReplace: boolean, rowAlias: RowAlia
 
 // Reads the whole INSERT or REPLACE statement. Returns NO_MATCH with the first decline recorded on p.
 function parseInsertStatement(p: ParseContext): InsertParse | NoMatch {
-  // The hint comment right after the verb. It is read before any modifier, as in Peggy.
-  const hints = isHintVerbToken(p.current()) ? p.stream.readHints(p.index) : null
+  // The hint comment right after the verb. It is read before any modifier, as in Peggy. The code
+  // read fills the verb ordinal first, exactly like the old p.current() did, so readHints sees a
+  // count covering p.index.
+  const hints = isHintVerbCode(p.code()) ? p.stream.readHints(p.index) : null
   return parseInsertStatementBody(p, hints)
 }
 
 function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | null): InsertParse | NoMatch {
-  const verb = p.current()
-  const isReplace = isWord(verb, 'REPLACE')
-  if (!isReplace && !isWord(verb, 'INSERT')) return p.fail('not-insert', verb)
+  const verbCode = p.code()
+  const isReplace = verbCode === C_REPLACE
+  if (!isReplace && verbCode !== C_INSERT) return p.failAt('not-insert', p.index)
   p.index += 1
   const modifiers: string[] = []
   // At most one priority keyword, before IGNORE. MySQL 8.4 rejects a second one and any priority
   // after IGNORE (1064), so the fast path declines when a priority word appears in another place.
-  const first = p.current()
-  if (first?.kind === 'word' && PRIORITY_WORDS.has(first.upper)) {
-    modifiers.push(first.upper.toLowerCase())
+  // All three priority words carry dedicated codes, so this is the exact PRIORITY_WORDS test.
+  const firstCode = p.code()
+  if (firstCode === C_LOW_PRIORITY || firstCode === C_HIGH_PRIORITY || firstCode === C_DELAYED) {
+    modifiers.push((CODE_UPPER[firstCode] as string).toLowerCase())
     p.index += 1
   }
-  if (!isReplace && isWord(p.current(), 'IGNORE')) {
+  if (!isReplace && p.code() === C_IGNORE) {
     modifiers.push('ignore')
     p.index += 1
   }
-  if (isWord(p.current(), 'INTO')) {
+  if (p.code() === C_INTO) {
     modifiers.push('into')
     p.index += 1
   }
   const prefix = modifiers.join(' ')
-  if (!(isReplace ? REPLACE_PREFIXES : ALLOWED_PREFIXES).has(prefix)) return p.fail('modifier-form', p.current())
+  if (!(isReplace ? REPLACE_PREFIXES : ALLOWED_PREFIXES).has(prefix)) return p.failAt('modifier-form', p.index)
   const name = parseTableName(p)
   if (name === NO_MATCH) return NO_MATCH
   // `PARTITION (name, ...)` sits between the table name and the column list, SET, VALUE/VALUES or
@@ -958,36 +985,36 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
   const partition = parsePartitionList(p)
   if (partition === NO_MATCH) return NO_MATCH
   let columns: string[] | null = null
-  if (isOp(p.current(), '(')) {
+  if (p.code() === C_LP) {
     const list = parseColumnList(p)
     if (list === NO_MATCH) return NO_MATCH
     columns = list
   }
   const table = name.table
-  if (isWord(p.current(), 'SET')) {
-    if (columns !== null) return p.fail('insert-form', p.current())
+  if (p.code() === C_SET) {
+    if (columns !== null) return p.failAt('insert-form', p.index)
     p.index += 1
     const set = parseAssignmentList(p, null, [table])
     if (set === NO_MATCH) return NO_MATCH
     // `AS alias` sits between the SET list and ON DUPLICATE, inside the ODKU node, as in the
     // VALUES path. Peggy throws on REPLACE with an alias and on an alias without the ODKU tail.
     let rowAlias: RowAlias | null = null
-    if (isWord(p.current(), 'AS')) {
-      if (isReplace) return p.fail('replace-row-alias', p.current())
+    if (p.code() === C_AS) {
+      if (isReplace) return p.failAt('replace-row-alias', p.index)
       p.index += 1
       const alias = parseRowAlias(p)
       if (alias === NO_MATCH) return NO_MATCH
       rowAlias = alias
     }
-    const hasTail = isWord(p.current(), 'ON')
-    if (rowAlias !== null && !hasTail) return p.fail('row-alias-without-odku', p.current())
-    if (!hasTail && !p.atEnd()) return p.fail('trailing-token', p.current())
+    const hasTail = p.code() === C_ON
+    if (rowAlias !== null && !hasTail) return p.failAt('row-alias-without-odku', p.index)
+    if (!hasTail && !streamEnded(p)) return p.failAt('trailing-token', p.index)
     let onDuplicate: OnDuplicateUpdate | null = null
     if (hasTail) {
       const tail = parseOnDuplicate(p, isReplace, rowAlias, [table])
       if (tail === NO_MATCH) return NO_MATCH
       onDuplicate = tail
-      if (!p.atEnd()) return p.fail('trailing-token', p.current())
+      if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
     }
     if (OBJECT_PROTOTYPE_NAMES.has(table)) return p.fail('prototype-name', null)
     p.addColumnEntry(`insert${QSEP}${escData(table)}${QSEP}(.*)`)
@@ -1001,13 +1028,14 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
       ast,
     }
   }
-  if (isWord(p.current(), 'SELECT') || isWord(p.current(), 'WITH')) {
+  const sourceCode = p.code()
+  if (sourceCode === C_SELECT || sourceCode === C_WITH) {
     // The select may end before a top-level ON DUPLICATE KEY UPDATE. Peggy throws on REPLACE with
     // that tail, so REPLACE declines there. Any other tail after the select declines. A WITH source
     // (`insert_value_clause` → set_op_stmt, which takes the WITH prefix; WP-C3b B6) is read through
     // the same route with the CTE seed.
     const aliases: string[] = []
-    const body = isWord(p.current(), 'WITH')
+    const body = sourceCode === C_WITH
       ? parseCteSourceBeforeOnDuplicate(p.stream, p.index, aliases)
       : parseSelectBeforeOnDuplicate(p.stream, p.index, aliases)
     if ('decline' in body) {
@@ -1022,7 +1050,7 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
     // The select's entries come first in the baseline lists, then the ODKU entries, then the insert's entries.
     for (const entry of body.columnList) p.addColumnEntry(entry)
     let onDuplicate: OnDuplicateUpdate | null = null
-    if (isWord(p.current(), 'ON')) {
+    if (p.code() === C_ON) {
       // The unqualified-column marker is the string 'null'. A select alias named exactly `null` makes
       // Peggy drop ODKU entries that the fast path keeps, so that shape declines here. MySQL 8.4
       // rejects some of these statements and accepts the rest. Peggy answers.
@@ -1031,7 +1059,7 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
       if (tail === NO_MATCH) return NO_MATCH
       onDuplicate = tail
     }
-    if (!p.atEnd()) return p.fail('trailing-token', p.current())
+    if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
     if (columns === null || columns.length === 0) {
       p.addColumnEntry(`insert${QSEP}${escData(table)}${QSEP}(.*)`)
     } else {
@@ -1050,7 +1078,7 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
   // The parenthesized-operand source (WP-C3b B12): `INSERT INTO t (id) (SELECT ...) UNION ALL
   // (SELECT ...)`. The set-op chain engine models set_op_stmt's parenthesized operands; it ends
   // at the input end, so a source with a trailing ON DUPLICATE tail keeps declining here.
-  if (isOp(p.current(), '(')) {
+  if (p.code() === C_LP) {
     const chain = parseSetOpChainAt(p.stream, p.index)
     if ('decline' in chain) {
       if (!p.decline) p.decline = chain.decline ?? { reason: 'insert-form', pos: null, token: null }
@@ -1066,7 +1094,7 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
     } else {
       for (const column of columns) p.addColumnEntry(`insert${QSEP}${escData(table)}${QSEP}${escData(column)}`)
     }
-    if (!p.atEnd()) return p.fail('trailing-token', p.current())
+    if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
     const ast: InsertSelectAst | ReplaceSelectAst = isReplace
       ? { type: 'replace', ...(hints ? { optimizer_hints: hints } : {}), table: [{ db: name.db, table, as: null }], columns, partition, prefix, on_duplicate_update: null, values: chain.ast }
       : { type: 'insert', ...(hints ? { optimizer_hints: hints } : {}), table: [{ db: name.db, table, as: null }], columns, values: chain.ast, partition, prefix, on_duplicate_update: null }
@@ -1077,7 +1105,8 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
     }
   }
   // VALUE (singular) is a VALUES synonym (grammar `insert_value_clause`), same node.
-  if (!isWord(p.current(), 'VALUES') && !isWord(p.current(), 'VALUE')) return p.fail('insert-form', p.current())
+  const valuesCode = p.code()
+  if (valuesCode !== C_VALUES && valuesCode !== C_VALUE) return p.failAt('insert-form', p.index)
   p.index += 1
   // The literal tuple run commits its rows to a per-frame scratch list (see literalTupleRun for
   // why not straight into `rows`); the frame's first row is the returned node. Copying after each
@@ -1092,7 +1121,7 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
     // A ROW-prefixed row also ends any previous run, so the prefix applies to the frame's first
     // row only; run rows after it are plain `(` tuples with `prefix: null`. The prefix is stamped
     // on the returned first row before it is committed, as are the scratch run rows right after.
-    const rowPrefix = isWord(p.current(), 'ROW') ? 'row' as const : null
+    const rowPrefix = p.code() === C_ROW ? 'row' as const : null
     if (rowPrefix !== null) p.index += 1
     runRows.length = 0
     const row = parseRow(p, runRows)
@@ -1100,39 +1129,39 @@ function parseInsertStatementBody(p: ParseContext, hints: OptimizerHintItem[] | 
     if (rowPrefix !== null) row.prefix = rowPrefix
     rows.push(row)
     for (let i = 0; i < runRows.length; i++) rows.push(runRows[i])
-    if (!isOp(p.current(), ',')) break
+    if (p.code() !== C_COMMA) break
     p.index += 1
   }
   // `AS alias` sits before ON DUPLICATE KEY UPDATE (grammar `on_duplicate_update_stmt`), and only
   // INSERT takes it. Peggy throws on an alias with no ON, and on an alias after REPLACE.
   let rowAlias: RowAlias | null = null
-  if (isWord(p.current(), 'AS')) {
-    if (isReplace) return p.fail('replace-row-alias', p.current())
+  if (p.code() === C_AS) {
+    if (isReplace) return p.failAt('replace-row-alias', p.index)
     p.index += 1
     const alias = parseRowAlias(p)
     if (alias === NO_MATCH) return NO_MATCH
     rowAlias = alias
   }
-  const hasTail = isWord(p.current(), 'ON')
-  if (rowAlias !== null && !hasTail) return p.fail('row-alias-without-odku', p.current())
-  if (!hasTail && !p.atEnd()) return p.fail('trailing-token', p.current())
+  const hasTail = p.code() === C_ON
+  if (rowAlias !== null && !hasTail) return p.failAt('row-alias-without-odku', p.index)
+  if (!hasTail && !streamEnded(p)) return p.failAt('trailing-token', p.index)
   // Peggy checks each row's width against the column count and throws on a mismatch.
   if (columns !== null) {
     for (const row of rows) {
-      if (row.value.length !== columns.length) return p.fail('value-count', p.current())
+      if (row.value.length !== columns.length) return p.failAt('value-count', p.index)
     }
   }
   if (OBJECT_PROTOTYPE_NAMES.has(table)) return p.fail('prototype-name', null)
   // A qualified column reference inside VALUES adds a select:: entry that Peggy rewrites by table
   // alias. That rewrite is not replayed here, so such an entry declines. An unqualified reference is
   // kept as written. This check runs before the ODKU tail, so the tail's entries never reach it.
-  if (p.outerQualifiedEntries > 0) return p.fail('value-column-ref', p.current())
+  if (p.outerQualifiedEntries > 0) return p.failAt('value-column-ref', p.index)
   let onDuplicate: OnDuplicateUpdate | null = null
   if (hasTail) {
     const tail = parseOnDuplicate(p, isReplace, rowAlias, [table])
     if (tail === NO_MATCH) return NO_MATCH
     onDuplicate = tail
-    if (!p.atEnd()) return p.fail('trailing-token', p.current())
+    if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
   }
   if (columns === null || columns.length === 0) {
     p.addColumnEntry(`insert${QSEP}${escData(table)}${QSEP}(.*)`)
@@ -1167,7 +1196,7 @@ export function parseInsertTable(input: string): InsertParse | { decline: Declin
   const parser = new InsertParser(stream)
   const result = parseInsertStatement(parser)
   if (result === NO_MATCH) return { decline: parser.decline ?? stream.failed }
-  if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) {
+  if (stream.streamFailedAfterDrain() !== null) {
     return { decline: stream.failed }
   }
   return result

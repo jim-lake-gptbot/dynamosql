@@ -2,9 +2,12 @@ import { QSEP, escData } from './ast'
 import { NO_MATCH } from './ast'
 import type { NoMatch } from './ast'
 import type { ParseContext } from './context'
-import { identAt, parseTableName } from './insert'
-import RESERVED_WORDS from './reserved-words'
-import { isOp, isWord } from './tokens'
+import { identAtIndex, parseTableName } from './insert'
+import {
+  C_ASC, C_BINARY, C_BTREE, C_CHARSET, C_COLLATE, C_COMMA, C_DEFAULT, C_DESC, C_DOT, C_EOF,
+  C_EQ, C_EXISTS, C_FAIL, C_GO, C_HASH, C_IF, C_INDEX, C_CHARACTER, C_LP, C_MINUS, C_NOT, C_ON,
+  C_QIDENT, C_RP, C_SCHEMA, C_SET, C_UNIQUE, C_USING, CODE_IS_WORD,
+} from './codes'
 
 // CREATE DATABASE / CREATE SCHEMA and CREATE [UNIQUE] INDEX for the subset:
 //   CREATE {DATABASE | SCHEMA} [IF NOT EXISTS] [db.]name
@@ -21,6 +24,17 @@ import { isOp, isWord } from './tokens'
 //
 // The database node keeps the Peggy key `db` with an undefined value when the name is not
 // qualified. The index node has tableList [] and no CREATE entry, as the baseline does.
+
+// v2 stream reads (port-ddl): every keyword tested here carries a dedicated code (BTREE, HASH,
+// BINARY, GO, MINUS included), so C_WORD/C_EOF/C_FAIL ordinals can never match them; name payloads
+// go through insert.ts identAtIndex.
+
+// The EOF-or-scan-failure end of the stream — what the old `p.atEnd()` / `token === undefined`
+// tests meant.
+function streamEnded(p: ParseContext): boolean {
+  const code = p.code()
+  return code === C_EOF || code === C_FAIL
+}
 
 export interface NamePart {
   type: 'default' | 'backticks_quote_string'
@@ -103,22 +117,23 @@ export interface CreateIndexParse {
 }
 
 // A bare non-reserved word or a backtick identifier, as a Peggy name part. The word or quoted
-// value keeps the text as typed.
-function namePart(p: ParseContext, token: ReturnType<ParseContext['current']>): NamePart | NoMatch {
-  const value = identAt(p, token)
+// value keeps the text as typed. The kind test is the ordinal's own code, matching the token
+// identAtIndex accepted.
+function namePartAt(p: ParseContext, index: number): NamePart | NoMatch {
+  const value = identAtIndex(p, index)
   if (value === NO_MATCH) return NO_MATCH
-  return { type: token?.kind === 'qident' ? 'backticks_quote_string' : 'default', value }
+  return { type: p.stream.codeAt(index) === C_QIDENT ? 'backticks_quote_string' : 'default', value }
 }
 
 // True when the current token can start a create_option_character_set (grammar :2524/2525): the
 // keyword itself, or DEFAULT followed by one. Used to keep unknown trailing tokens on the old
 // `create-database-trailing` decline.
 function startsCreateDbOption(p: ParseContext): boolean {
-  const token = p.current()
-  if (isWord(token, 'CHARACTER') || isWord(token, 'CHARSET') || isWord(token, 'COLLATE')) return true
-  if (isWord(token, 'DEFAULT')) {
-    const next = p.peekAt(1)
-    return isWord(next, 'CHARACTER') || isWord(next, 'CHARSET') || isWord(next, 'COLLATE')
+  const code = p.code()
+  if (code === C_CHARACTER || code === C_CHARSET || code === C_COLLATE) return true
+  if (code === C_DEFAULT) {
+    const nextCode = p.peekCode(1)
+    return nextCode === C_CHARACTER || nextCode === C_CHARSET || nextCode === C_COLLATE
   }
   return false
 }
@@ -127,39 +142,40 @@ function startsCreateDbOption(p: ParseContext): boolean {
 // MINUS as the grammar's stated exceptions. Quoted values are unmodeled and decline. The caller's
 // reason label names the site. Shared with the ALTER CONVERT reader.
 export function charsetValueText(p: ParseContext, reason: string): string | NoMatch {
-  const token = p.current()
-  if (token?.kind !== 'word') return p.fail(reason, token)
-  if (RESERVED_WORDS.has(token.upper) && token.upper !== 'BINARY' && token.upper !== 'GO' && token.upper !== 'MINUS') {
-    return p.fail(reason, token)
+  const code = p.code()
+  if (CODE_IS_WORD[code] !== 1) return p.failAt(reason, p.index)
+  if (p.stream.isReservedAt(p.index) && code !== C_BINARY && code !== C_GO && code !== C_MINUS) {
+    return p.failAt(reason, p.index)
   }
+  const text = p.stream.textAt(p.index)
   p.index += 1
-  return token.text
+  return text
 }
 
 // One create_db_definition option. The two-word `CHARACTER SET` keyword requires its second word, so
 // any other use of CHARACTER declines. The optional `=` sets symbol.
 function parseCreateDbOption(p: ParseContext): CreateDbOption | NoMatch {
   let keyword = ''
-  if (isWord(p.current(), 'DEFAULT')) {
+  if (p.code() === C_DEFAULT) {
     keyword = 'default '
     p.index += 1
   }
-  const kw = p.current()
-  if (isWord(kw, 'CHARACTER')) {
-    if (!isWord(p.peekAt(1), 'SET')) return p.fail('create-db-option', p.peekAt(1))
+  const kwCode = p.code()
+  if (kwCode === C_CHARACTER) {
+    if (p.peekCode(1) !== C_SET) return p.failAt('create-db-option', p.index + 1)
     keyword += 'character set'
     p.index += 2
-  } else if (isWord(kw, 'CHARSET')) {
+  } else if (kwCode === C_CHARSET) {
     keyword += 'charset'
     p.index += 1
-  } else if (isWord(kw, 'COLLATE')) {
+  } else if (kwCode === C_COLLATE) {
     keyword += 'collate'
     p.index += 1
   } else {
-    return p.fail('create-db-option', kw)
+    return p.failAt('create-db-option', p.index)
   }
   let symbol: CreateDbOption['symbol'] = null
-  if (isOp(p.current(), '=')) {
+  if (p.code() === C_EQ) {
     symbol = '='
     p.index += 1
   }
@@ -170,21 +186,21 @@ function parseCreateDbOption(p: ParseContext): CreateDbOption | NoMatch {
 
 // CREATE DATABASE or CREATE SCHEMA. The current token is DATABASE or SCHEMA.
 export function parseCreateDatabase(p: ParseContext): CreateDatabaseParse | NoMatch {
-  const isSchema = isWord(p.current(), 'SCHEMA')
+  const isSchema = p.code() === C_SCHEMA
   p.index += 1
   let ifNotExists: CreateDatabaseAst['if_not_exists'] = null
-  if (isWord(p.current(), 'IF') && isWord(p.peekAt(1), 'NOT') && isWord(p.peekAt(2), 'EXISTS')) {
+  if (p.code() === C_IF && p.peekCode(1) === C_NOT && p.peekCode(2) === C_EXISTS) {
     ifNotExists = 'IF NOT EXISTS'
     p.index += 3
   }
-  const first = namePart(p, p.current())
+  const first = namePartAt(p, p.index)
   if (first === NO_MATCH) return NO_MATCH
   p.index += 1
   let db: NamePart | undefined
   let last = first
-  if (isOp(p.current(), '.')) {
+  if (p.code() === C_DOT) {
     p.index += 1
-    const second = namePart(p, p.current())
+    const second = namePartAt(p, p.index)
     if (second === NO_MATCH) return NO_MATCH
     p.index += 1
     db = first
@@ -194,8 +210,8 @@ export function parseCreateDatabase(p: ParseContext): CreateDatabaseParse | NoMa
   // name. The list is only present when it parses to the end; any other token keeps the original
   // `create-database-trailing` decline.
   let definitions: CreateDbOption[] | null = null
-  while (!p.atEnd()) {
-    if (!startsCreateDbOption(p)) return p.fail('create-database-trailing', p.current())
+  while (!streamEnded(p)) {
+    if (!startsCreateDbOption(p)) return p.failAt('create-database-trailing', p.index)
     const option = parseCreateDbOption(p)
     if (option === NO_MATCH) return NO_MATCH
     if (definitions === null) definitions = []
@@ -211,31 +227,31 @@ export function parseCreateDatabase(p: ParseContext): CreateDatabaseParse | NoMa
 // USING BTREE or USING HASH. The current token is USING.
 function parseIndexUsing(p: ParseContext): CreateIndexUsing | NoMatch {
   p.index += 1
-  const token = p.current()
-  if (isWord(token, 'BTREE')) {
+  const code = p.code()
+  if (code === C_BTREE) {
     p.index += 1
     return { keyword: 'using', type: 'btree' }
   }
-  if (isWord(token, 'HASH')) {
+  if (code === C_HASH) {
     p.index += 1
     return { keyword: 'using', type: 'hash' }
   }
-  return p.fail('index-using', token)
+  return p.failAt('index-using', p.index)
 }
 
 // One key part: a plain column with an optional ASC or DESC. Each name is recorded in the column
 // list, as a column reference in the baseline.
 function parseIndexColumn(p: ParseContext): CreateIndexColumn | NoMatch {
-  const column = identAt(p, p.current())
+  const column = identAtIndex(p, p.index)
   if (column === NO_MATCH) return NO_MATCH
   p.index += 1
-  if (isOp(p.current(), '.')) return p.fail('index-column-qualified', p.current())
-  if (isOp(p.current(), '(')) return p.fail('index-prefix-length', p.current())
+  if (p.code() === C_DOT) return p.failAt('index-column-qualified', p.index)
+  if (p.code() === C_LP) return p.failAt('index-prefix-length', p.index)
   let orderBy: CreateIndexColumn['order_by'] = null
-  if (isWord(p.current(), 'ASC')) {
+  if (p.code() === C_ASC) {
     orderBy = 'asc'
     p.index += 1
-  } else if (isWord(p.current(), 'DESC')) {
+  } else if (p.code() === C_DESC) {
     orderBy = 'desc'
     p.index += 1
   }
@@ -246,44 +262,44 @@ function parseIndexColumn(p: ParseContext): CreateIndexColumn | NoMatch {
 // CREATE [UNIQUE] INDEX. The current token is UNIQUE or INDEX.
 export function parseCreateIndex(p: ParseContext): CreateIndexParse | NoMatch {
   let indexType: CreateIndexAst['index_type'] = null
-  if (isWord(p.current(), 'UNIQUE')) {
+  if (p.code() === C_UNIQUE) {
     indexType = 'unique'
     p.index += 1
   }
-  if (!isWord(p.current(), 'INDEX')) return p.fail('create-index-kind', p.current())
+  if (p.code() !== C_INDEX) return p.failAt('create-index-kind', p.index)
   p.index += 1
-  const index = identAt(p, p.current())
+  const index = identAtIndex(p, p.index)
   if (index === NO_MATCH) return NO_MATCH
   p.index += 1
   let indexUsing: CreateIndexUsing | null = null
-  if (isWord(p.current(), 'USING')) {
+  if (p.code() === C_USING) {
     const using = parseIndexUsing(p)
     if (using === NO_MATCH) return NO_MATCH
     indexUsing = using
   }
-  if (!isWord(p.current(), 'ON')) return p.fail('create-index-on', p.current())
+  if (p.code() !== C_ON) return p.failAt('create-index-on', p.index)
   p.index += 1
   const table = parseTableName(p)
   if (table === NO_MATCH) return NO_MATCH
-  if (!isOp(p.current(), '(')) return p.fail('create-index-paren', p.current())
+  if (p.code() !== C_LP) return p.failAt('create-index-paren', p.index)
   p.index += 1
   const columns: CreateIndexColumn[] = []
   for (;;) {
     const column = parseIndexColumn(p)
     if (column === NO_MATCH) return NO_MATCH
     columns.push(column)
-    if (!isOp(p.current(), ',')) break
+    if (p.code() !== C_COMMA) break
     p.index += 1
   }
-  if (!isOp(p.current(), ')')) return p.fail('create-index-paren', p.current())
+  if (p.code() !== C_RP) return p.failAt('create-index-paren', p.index)
   p.index += 1
   const options: CreateIndexUsing[] = []
-  while (isWord(p.current(), 'USING')) {
+  while (p.code() === C_USING) {
     const using = parseIndexUsing(p)
     if (using === NO_MATCH) return NO_MATCH
     options.push(using)
   }
-  if (!p.atEnd()) return p.fail('create-index-trailing', p.current())
+  if (!streamEnded(p)) return p.failAt('create-index-trailing', p.index)
   // A trailing USING promotes to index_using when no leading USING was present.
   let finalUsing = indexUsing
   let finalOptions = options

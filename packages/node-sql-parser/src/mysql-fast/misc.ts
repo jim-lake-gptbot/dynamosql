@@ -1,10 +1,15 @@
 import { NO_MATCH, varNode } from './ast'
 import type { Expr, ExprResult, NoMatch, VarNode } from './ast'
 import { ParseContext } from './context'
-import { TokenStream, isOp, isWord } from './tokens'
+import { TokenStream } from './tokens'
 import type { StreamMode } from './tokens'
-import type { DeclineInfo, Token } from './scanner'
-import { identAt } from './insert'
+import {
+  C_ASSIGN, C_BEGIN, C_COMMIT, C_COMMA, C_CONSISTENT, C_DEFAULT, C_DOT, C_DQ, C_EQ, C_EOF,
+  C_FAIL, C_GLOBAL, C_LOCAL, C_OFF, C_ON, C_ONLY, C_PERSIST, C_PERSIST_ONLY, C_READ, C_RELEASE,
+  C_SAVEPOINT, C_SESSION, C_SET, C_STR, C_TO, C_USE, C_VAR, C_WITH, C_WORK, C_WORD, CODE_IS_WORD,
+} from './codes'
+import type { DeclineInfo, VariableToken } from './scanner'
+import { identAtIndex } from './insert'
 import { parseExpression, isRejectedSystemVariable } from './expressions'
 import { parseDmlSubquery } from './select'
 
@@ -27,6 +32,19 @@ import { parseDmlSubquery } from './select'
 // Declines: ON, OFF and DEFAULT values after a `@` target, a dotted or
 // quoted plain SET name, the SET forms NAMES, CHARACTER SET, TRANSACTION, PASSWORD and ROLE, a
 // trailing `;`, and a READ ONLY mixed with a READ WRITE.
+
+// v2 stream reads (port-ddl, patterns per bench-results/port-ef): predicate reads via
+// p.codeAt/code/peekCode, declines via p.failAt, var payloads via stream.varAt (never a
+// materialized token). The five SET scopes, ON/OFF/DEFAULT, READ/ONLY/WITH/CONSISTENT, WORK, TO,
+// SAVEPOINT, BEGIN/COMMIT/RELEASE/USE/SET are dedicated; TRANSACTION, ROLLBACK, START and WRITE
+// overflow the codebook (wordmap.mts), so they are C_WORD + upperAt compares — intended.
+
+// The EOF-or-scan-failure end of the stream — what the old `p.atEnd()` / `token === undefined`
+// tests meant.
+function streamEnded(p: ParseContext): boolean {
+  const code = p.code()
+  return code === C_EOF || code === C_FAIL
+}
 
 export interface UseParse {
   tableList: string[]
@@ -96,7 +114,7 @@ function runMisc<T>(
   const parser = new MiscParser(stream)
   const result = parse(parser)
   if (result === NO_MATCH) return { decline: parser.decline ?? stream.failed }
-  if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) {
+  if (stream.streamFailedAfterDrain() !== null) {
     return { decline: stream.failed }
   }
   return result
@@ -105,12 +123,12 @@ function runMisc<T>(
 // USE db. The name follows the same rules as a table name: a bare non-reserved word or a
 // backtick identifier.
 function parseUseStatement(p: MiscParser): UseParse | NoMatch {
-  if (!isWord(p.current(), 'USE')) return p.fail('not-use', p.current())
+  if (p.code() !== C_USE) return p.failAt('not-use', p.index)
   p.index += 1
-  const db = identAt(p, p.current())
+  const db = identAtIndex(p, p.index)
   if (db === NO_MATCH) return NO_MATCH
   p.index += 1
-  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
   return {
     tableList: [`use::${db}::null`],
     columnList: p.columnList,
@@ -127,14 +145,14 @@ const SET_OTHER_FORMS: ReadonlySet<string> = new Set([
   'NAMES', 'CHARACTER', 'CHARSET', 'TRANSACTION', 'PASSWORD', 'ROLE', 'DEFAULT',
 ])
 
-function setScopeOf(token: Token | undefined): SetScope | null {
-  if (token?.kind !== 'word') return null
-  switch (token.upper) {
-    case 'GLOBAL': return 'GLOBAL'
-    case 'SESSION': return 'SESSION'
-    case 'LOCAL': return 'LOCAL'
-    case 'PERSIST': return 'PERSIST'
-    case 'PERSIST_ONLY': return 'PERSIST_ONLY'
+// The five scope words are all dedicated codes, so the old word-kind gate is implied.
+function setScopeOfCode(code: number): SetScope | null {
+  switch (code) {
+    case C_GLOBAL: return 'GLOBAL'
+    case C_SESSION: return 'SESSION'
+    case C_LOCAL: return 'LOCAL'
+    case C_PERSIST: return 'PERSIST'
+    case C_PERSIST_ONLY: return 'PERSIST_ONLY'
     default: return null
   }
 }
@@ -142,13 +160,15 @@ function setScopeOf(token: Token | undefined): SetScope | null {
 // A plain variable name. Peggy reads the name as ident_name, so reserved words are accepted.
 // A name that starts with NAMES or CHARSET and is longer also declines: Peggy splits it there.
 function parseSetName(p: MiscParser): string | NoMatch {
-  const token = p.current()
-  if (token?.kind !== 'word') return p.fail('set-name', token)
-  if (SET_OTHER_FORMS.has(token.upper) || token.upper.startsWith('NAMES') || token.upper.startsWith('CHARSET')) {
-    return p.fail('set-form', token)
+  const code = p.code()
+  if (CODE_IS_WORD[code] !== 1) return p.failAt('set-name', p.index)
+  const upper = p.stream.upperAt(p.index)
+  if (SET_OTHER_FORMS.has(upper) || upper.startsWith('NAMES') || upper.startsWith('CHARSET')) {
+    return p.failAt('set-form', p.index)
   }
+  const text = p.stream.textAt(p.index)
   p.index += 1
-  return token.text
+  return text
 }
 
 // The value of a SET assignment. ON, OFF and DEFAULT are values only when nothing else follows
@@ -158,16 +178,18 @@ function parseSetName(p: MiscParser): string | NoMatch {
 // The value rule is the same for both symbols: `SET x := ON` gives the bool node (grammar
 // set_stmt_sys_value), while `SET @x := ON` declines, as `SET @x = ON` does.
 function parseSetValue(p: MiscParser, userVariable: boolean): ExprResult {
-  const token = p.current()
-  const isSetWord = isWord(token, 'ON') || isWord(token, 'OFF') || isWord(token, 'DEFAULT')
+  const code = p.code()
+  const isSetWord = code === C_ON || code === C_OFF || code === C_DEFAULT
   if (!isSetWord) return p.parseExpr()
-  if (userVariable && !isWord(token, 'DEFAULT')) return p.fail('set-value', token)
-  const next = p.peekAt(1)
-  if (next !== undefined && !isOp(next, ',')) return p.fail('set-value', token)
+  if (userVariable && code !== C_DEFAULT) return p.failAt('set-value', p.index)
+  const nextCode = p.peekCode(1)
+  if (nextCode !== C_EOF && nextCode !== C_FAIL && nextCode !== C_COMMA) return p.failAt('set-value', p.index)
   p.index += 1
-  if (token?.kind !== 'word') return p.fail('set-value', token)
-  if (token.upper === 'DEFAULT') return { type: 'origin', value: 'default' }
-  return { type: 'bool', value: token.upper === 'ON' }
+  // Kept dead word-class guard from the old `token?.kind !== 'word'` re-test: the dedicated codes
+  // above make it unreachable, but it stays as a table read so the decline text remains identical.
+  if (CODE_IS_WORD[code] !== 1) return p.failAt('set-value', p.index - 1)
+  if (code === C_DEFAULT) return { type: 'origin', value: 'default' }
+  return { type: 'bool', value: code === C_ON }
 }
 
 // `name = expr`, `name := expr`, `@name = expr` or `@name := expr`. Peggy's set_stmt_assign takes
@@ -176,22 +198,25 @@ function parseSetValue(p: MiscParser, userVariable: boolean): ExprResult {
 // MySQL rejects a `@` or `@@` target after a scope keyword, and an `@@` target that the
 // expression parser also declines.
 function parseSetAssign(p: MiscParser, scope: SetScope | null): SetAssign | NoMatch {
-  const token = p.current()
+  const code = p.code()
   let left: SetVar
-  if (token?.kind === 'var') {
-    if (scope !== null) return p.fail('set-scope-variable', token)
-    if (isRejectedSystemVariable(token)) return p.fail('system-variable-form', token)
+  if (code === C_VAR) {
+    if (scope !== null) return p.failAt('set-scope-variable', p.index)
+    // The var fields arrive from the stream's lazy decode, never a materialized token (port-dml
+    // feeds the same exported wrappers this way).
+    const v = p.stream.varAt(p.index)
+    if (isRejectedSystemVariable(v as unknown as VariableToken)) return p.failAt('system-variable-form', p.index)
     p.index += 1
-    left = varNode(token.prefix, token.name, token.members, token.varForm, token.quote)
+    left = varNode(v.prefix, v.name, v.members, v.varForm, v.quote)
   } else {
     const name = parseSetName(p)
     if (name === NO_MATCH) return NO_MATCH
-    if (isOp(p.current(), '.')) return p.fail('set-qualifier', p.current())
+    if (p.code() === C_DOT) return p.failAt('set-qualifier', p.index)
     left = { type: 'var', name, members: [], prefix: null }
   }
   let symbol: SetAssign['symbol'] = '='
-  if (isOp(p.current(), ':=')) symbol = ':='
-  else if (!isOp(p.current(), '=')) return p.fail('set-form', p.current())
+  if (p.code() === C_ASSIGN) symbol = ':='
+  else if (p.code() !== C_EQ) return p.failAt('set-form', p.index)
   p.index += 1
   const value = parseSetValue(p, left.prefix === '@')
   if (value === NO_MATCH) return NO_MATCH
@@ -206,19 +231,19 @@ function parseSetAssign(p: MiscParser, scope: SetScope | null): SetAssign | NoMa
 // A leading scope word is always a scope, as in Peggy, so `SET session = 1` declines
 // instead of parsing `session` as a variable name.
 function parseSetStatement(p: MiscParser): SetParse | NoMatch {
-  if (!isWord(p.current(), 'SET')) return p.fail('not-set', p.current())
+  if (p.code() !== C_SET) return p.failAt('not-set', p.index)
   p.index += 1
-  const scope = setScopeOf(p.current())
+  const scope = setScopeOfCode(p.code())
   if (scope !== null) p.index += 1
   const items: SetAssign[] = []
   for (;;) {
     const item = parseSetAssign(p, scope)
     if (item === NO_MATCH) return NO_MATCH
     items.push(item)
-    if (!isOp(p.current(), ',')) break
+    if (p.code() !== C_COMMA) break
     p.index += 1
   }
-  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
   return {
     tableList: [...p.dmlSubqueryTables],
     columnList: p.columnList,
@@ -232,24 +257,27 @@ export function parseSetText(input: string): SetParse | { decline: DeclineInfo |
 
 // One START TRANSACTION mode. The mode text is normalized, as Peggy does.
 function parseTransactionMode(p: MiscParser): TransactionMode | NoMatch {
-  const token = p.current()
-  if (isWord(token, 'READ')) {
-    const next = p.peekAt(1)
-    if (isWord(next, 'ONLY')) {
+  const code = p.code()
+  if (code === C_READ) {
+    const nextCode = p.peekCode(1)
+    if (nextCode === C_ONLY) {
       p.index += 2
       return { type: 'origin', value: 'read only' }
     }
-    if (isWord(next, 'WRITE')) {
+    // WRITE overflows the codebook (g2): generic word + memoized upper, one slice.
+    if (nextCode === C_WORD && p.stream.upperAt(p.index + 1) === 'WRITE') {
       p.index += 2
       return { type: 'origin', value: 'read write' }
     }
-    return p.fail('transaction-mode', next)
+    return p.failAt('transaction-mode', p.index + 1)
   }
-  if (isWord(token, 'WITH') && isWord(p.peekAt(1), 'CONSISTENT') && isWord(p.peekAt(2), 'SNAPSHOT')) {
+  // SNAPSHOT overflows the codebook (g2) as well.
+  if (code === C_WITH && p.peekCode(1) === C_CONSISTENT && p.peekCode(2) === C_WORD &&
+    p.stream.upperAt(p.index + 2) === 'SNAPSHOT') {
     p.index += 3
     return { type: 'origin', value: 'with consistent snapshot' }
   }
-  return p.fail('transaction-mode', token)
+  return p.failAt('transaction-mode', p.index)
 }
 
 // A comma-separated mode list. Peggy throws when it mixes READ ONLY and READ WRITE, so that
@@ -260,7 +288,7 @@ function parseTransactionModes(p: MiscParser): TransactionMode[] | NoMatch {
     const mode = parseTransactionMode(p)
     if (mode === NO_MATCH) return NO_MATCH
     modes.push(mode)
-    if (!isOp(p.current(), ',')) break
+    if (p.code() !== C_COMMA) break
     p.index += 1
   }
   const access = new Set(modes.map(mode => mode.value).filter(value => value.startsWith('read ')))
@@ -270,21 +298,23 @@ function parseTransactionModes(p: MiscParser): TransactionMode[] | NoMatch {
 
 // START TRANSACTION [modes]. A bare START declines.
 function parseStartTransaction(p: MiscParser): TransactionParse | NoMatch {
-  const keyword = p.current()
-  if (!isWord(keyword, 'TRANSACTION')) return p.fail('start-form', keyword)
+  // TRANSACTION overflows the codebook (g2); the keyword echo is its memoized upper.
+  const code = p.code()
+  if (code !== C_WORD || p.stream.upperAt(p.index) !== 'TRANSACTION') return p.failAt('start-form', p.index)
+  const keywordUpper = p.stream.upperAt(p.index)
   p.index += 1
   let modes: TransactionMode[] | null = null
-  const first = p.current()
-  if (isWord(first, 'READ') || isWord(first, 'WITH')) {
+  const first = p.code()
+  if (first === C_READ || first === C_WITH) {
     const parsed = parseTransactionModes(p)
     if (parsed === NO_MATCH) return NO_MATCH
     modes = parsed
   }
-  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
   return {
     tableList: [],
     columnList: [],
-    ast: { type: 'transaction', expr: { action: { type: 'origin', value: 'start' }, keyword: keyword.upper, modes } },
+    ast: { type: 'transaction', expr: { action: { type: 'origin', value: 'start' }, keyword: keywordUpper, modes } },
   }
 }
 
@@ -292,12 +322,11 @@ function parseStartTransaction(p: MiscParser): TransactionParse | NoMatch {
 function parseBegin(p: MiscParser): TransactionParse | NoMatch {
   p.index += 1
   let keyword: string | null = null
-  const work = p.current()
-  if (isWord(work, 'WORK')) {
-    keyword = work.upper
+  if (p.code() === C_WORK) {
+    keyword = p.stream.upperAt(p.index)
     p.index += 1
   }
-  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
   return {
     tableList: [],
     columnList: [],
@@ -306,33 +335,33 @@ function parseBegin(p: MiscParser): TransactionParse | NoMatch {
 }
 
 // COMMIT or ROLLBACK, with optional WORK and an optional TO [SAVEPOINT] name. The action keeps
-// the typed text.
-function parseEnd(p: MiscParser, action: Token): TransactionParse | NoMatch {
+// the typed text. `actionIndex` is the COMMIT/ROLLBACK ordinal, captured before the increment.
+function parseEnd(p: MiscParser, actionIndex: number): TransactionParse | NoMatch {
   p.index += 1
   let keyword: string | null = null
-  const work = p.current()
-  if (isWord(work, 'WORK')) {
-    keyword = work.upper
+  if (p.code() === C_WORK) {
+    keyword = p.stream.upperAt(p.index)
     p.index += 1
   }
   let savepoint: string | null = null
-  if (isWord(p.current(), 'TO')) {
+  if (p.code() === C_TO) {
     p.index += 1
-    if (isWord(p.current(), 'SAVEPOINT')) p.index += 1
+    if (p.code() === C_SAVEPOINT) p.index += 1
     // A savepoint name that starts with SAVEPOINT and is longer declines. Peggy splits it there,
-    // so `savepoint1` is a syntax error and `savepoint_foo` gives the name `_foo`.
-    const first = p.current()
-    if (first?.kind === 'word' && first.upper.startsWith('SAVEPOINT')) return p.fail('savepoint-name', first)
-    const name = identAt(p, p.current())
+    // so `savepoint1` is a syntax error and `savepoint_foo` gives the name `_foo`. The old test
+    // matched ANY word kind, so the exact C_SAVEPOINT code counts here too — keep the class test.
+    const firstCode = p.code()
+    if (CODE_IS_WORD[firstCode] === 1 && p.stream.upperAt(p.index).startsWith('SAVEPOINT')) return p.failAt('savepoint-name', p.index)
+    const name = identAtIndex(p, p.index)
     if (name === NO_MATCH) return NO_MATCH
     p.index += 1
     savepoint = name
   }
-  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
   return {
     tableList: [],
     columnList: [],
-    ast: { type: 'transaction', expr: { action: { type: 'origin', value: action.text }, keyword, savepoint } },
+    ast: { type: 'transaction', expr: { action: { type: 'origin', value: p.stream.textAt(actionIndex) }, keyword, savepoint } },
   }
 }
 
@@ -344,25 +373,29 @@ function parseEnd(p: MiscParser, action: Token): TransactionParse | NoMatch {
 function parseSavepoint(p: MiscParser, release: boolean): TransactionParse | NoMatch {
   p.index += 1
   if (release) {
-    if (!isWord(p.current(), 'SAVEPOINT')) return p.fail('release-form', p.current())
+    if (p.code() !== C_SAVEPOINT) return p.failAt('release-form', p.index)
     p.index += 1
   }
-  const token = p.current()
+  const code = p.code()
   let name: string | NoMatch
-  if (token?.kind === 'string') {
-    name = token.text === `'${token.value}'` && token.value.length > 0 && !token.value.includes("'")
-      ? token.value
-      : p.fail('savepoint-name', token)
-  } else if (token?.kind === 'dq') {
-    name = token.text === `"${token.value}"` && token.value.length > 0 && !token.value.includes('"')
-      ? token.value
-      : p.fail('savepoint-name', token)
+  const stream = p.stream
+  if (code === C_STR) {
+    // The scanner only assigns C_STR to a `'`-initial string, so the old `text === "'"+value+"'"`
+    // check (grammar content-class round-trip) still has to run: it declines values that absorbed
+    // doubled-quote or escape decoding.
+    const text = stream.textAt(p.index)
+    const value = stream.valueAt(p.index)
+    name = text === `'${value}'` && value.length > 0 && !value.includes("'") ? value : p.failAt('savepoint-name', p.index)
+  } else if (code === C_DQ) {
+    const text = stream.textAt(p.index)
+    const value = stream.valueAt(p.index)
+    name = text === `"${value}"` && value.length > 0 && !value.includes('"') ? value : p.failAt('savepoint-name', p.index)
   } else {
-    name = identAt(p, token)
+    name = identAtIndex(p, p.index)
   }
   if (name === NO_MATCH) return NO_MATCH
   p.index += 1
-  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
   return {
     tableList: [],
     columnList: [],
@@ -371,16 +404,18 @@ function parseSavepoint(p: MiscParser, release: boolean): TransactionParse | NoM
 }
 
 function parseTransactionStatement(p: MiscParser): TransactionParse | NoMatch {
-  const token = p.current()
-  if (isWord(token, 'BEGIN')) return parseBegin(p)
-  if ((isWord(token, 'COMMIT') || isWord(token, 'ROLLBACK')) && token) return parseEnd(p, token)
-  if (isWord(token, 'SAVEPOINT')) return parseSavepoint(p, false)
-  if (isWord(token, 'RELEASE')) return parseSavepoint(p, true)
-  if (isWord(token, 'START')) {
+  const code = p.code()
+  if (code === C_BEGIN) return parseBegin(p)
+  // ROLLBACK overflows the codebook (g2).
+  if (code === C_COMMIT || (code === C_WORD && p.stream.upperAt(p.index) === 'ROLLBACK')) return parseEnd(p, p.index)
+  if (code === C_SAVEPOINT) return parseSavepoint(p, false)
+  if (code === C_RELEASE) return parseSavepoint(p, true)
+  // START overflows the codebook (g2).
+  if (code === C_WORD && p.stream.upperAt(p.index) === 'START') {
     p.index += 1
     return parseStartTransaction(p)
   }
-  return p.fail('not-transaction', token)
+  return p.failAt('not-transaction', p.index)
 }
 
 export function parseTransactionText(input: string): TransactionParse | { decline: DeclineInfo | null } {

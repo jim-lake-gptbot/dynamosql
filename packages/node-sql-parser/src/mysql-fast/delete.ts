@@ -1,16 +1,44 @@
 import { QSEP } from './ast'
 import { NO_MATCH, entryQualSegment, entryIsThreeParts, escData, isGroup } from './ast'
 import type { ColumnListEntry, CteNode, Expr, ExprResult, FromItem, FromNode, GroupNode, LimitNode, NoMatch, OrderByItem } from './ast'
-import { TokenStream, isWord, isOp } from './tokens'
+import type { ParseContext } from './context'
+import { TokenStream } from './tokens'
+import {
+  C_COMMA, C_DELETE, C_DUAL, C_DOT, C_EOF, C_FAIL, C_FROM, C_IGNORE, C_INSERT,
+  C_LOW_PRIORITY, C_QUICK, C_REPLACE, C_SELECT, C_STAR, C_UPDATE, C_USING, C_WHERE, C_WORD,
+} from './codes'
 import { OBJECT_PROTOTYPE_NAMES } from './constants'
 import { parseExpression } from './expressions'
-import { identAt, isDualPrefix, parseTableName } from './insert'
+import { identAtIndex, parseTableName } from './insert'
 import { buildAliasMap, FastSelectParser, groupTables, parseAlias, parseDmlFromList, parseDmlSubquery, parseLimitClause, parseOrderByClause, parseWhere } from './select'
 import type { CteSeed } from './select'
 import { parsePartitionList } from './partition'
 import type { DeclineInfo } from './scanner'
-import { isHintVerbToken } from './hints'
 import type { OptimizerHintItem } from './hints'
+
+// v2 stream reads (port-dml, patterns per bench-results/port-ef): predicate reads via
+// p.codeAt/code/peekCode, declines via p.failAt, name payloads via insert.ts identAtIndex. The
+// verbs, modifiers and clause keywords used here all carry dedicated codes.
+
+// The EOF-or-scan-failure end of the stream — what the old `p.atEnd()` / `token === undefined`
+// tests meant.
+function streamEnded(p: ParseContext): boolean {
+  const code = p.code()
+  return code === C_EOF || code === C_FAIL
+}
+
+// hints.ts isHintVerbToken over a resolved code: the five hint verbs are all dedicated, so a
+// C_WORD / C_EOF / C_FAIL ordinal can never match — the old word-kind check is implied.
+function isHintVerbCode(code: number): boolean {
+  return code === C_SELECT || code === C_INSERT || code === C_REPLACE || code === C_UPDATE || code === C_DELETE
+}
+
+// insert.ts isDualPrefix over an ordinal (identical rule to select.ts isDualPrefixAt): DUAL
+// carries a dedicated code, so only a generic C_WORD ordinal can be a longer DUAL-prefixed word.
+function isDualPrefixAt(p: FastSelectParser, index: number): boolean {
+  const code = p.stream.codeAt(index)
+  return code === C_DUAL || (code === C_WORD && p.stream.upperAt(index).startsWith('DUAL'))
+}
 
 // DELETE for the fast path, following Peggy's delete_stmt:
 //   DELETE [LOW_PRIORITY] [QUICK] [IGNORE] [FROM] ...
@@ -166,7 +194,7 @@ function rewriteAliasQualifiers(p: FastSelectParser, renames: Map<string, string
 // The shared tail: run the checks, merge the lists in the delete_stmt action's order, and build
 // the AST. `seed` is the WITH clause's CTE result when the statement has one.
 function finishDelete(p: FastSelectParser, hints: OptimizerHintItem[] | null, priority: string[], ignore: 'ignore' | null, core: DeleteCore, seed: CteSeed | null): DeleteParse | NoMatch {
-  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
   // The alias map of every registered table_ref_list side. A name that maps to two tables
   // declines, as the shared rewrite cannot reproduce the per-ref refresh order then.
   const sides: Array<FromItem[] | GroupNode | null> = []
@@ -293,21 +321,21 @@ function restoreSnapshot(p: FastSelectParser, s: DeleteSnapshot): void {
 // name reader mirrors table_name exactly — the dot before a star belongs to the suffix, not to
 // the name, so a plain parseTableName must not reach it.
 function parseDeleteTargetName(p: FastSelectParser): DeleteTargetEntry | NoMatch {
-  if (isDualPrefix(p.current())) return p.fail('dual-prefix', p.current())
-  const first = identAt(p, p.current())
+  if (isDualPrefixAt(p, p.index)) return p.failAt('dual-prefix', p.index)
+  const first = identAtIndex(p, p.index)
   if (first === NO_MATCH) return NO_MATCH
   if (OBJECT_PROTOTYPE_NAMES.has(first)) return p.fail('prototype-name', null)
   p.index += 1
-  if (!isOp(p.current(), '.')) return { db: null, table: first, as: null }
-  if (isOp(p.peekAt(1), '*')) {
+  if (p.code() !== C_DOT) return { db: null, table: first, as: null }
+  if (p.peekCode(1) === C_STAR) {
     p.index += 2
     return { db: null, table: first, as: null }
   }
-  const second = identAt(p, p.peekAt(1))
+  const second = identAtIndex(p, p.index + 1)
   if (second === NO_MATCH) return NO_MATCH
   p.index += 2
-  if (isOp(p.current(), '.')) {
-    if (!isOp(p.peekAt(1), '*')) return p.fail('delete-target', p.current())
+  if (p.code() === C_DOT) {
+    if (p.peekCode(1) !== C_STAR) return p.failAt('delete-target', p.index)
     p.index += 2
   }
   if (OBJECT_PROTOTYPE_NAMES.has(second)) return p.fail('prototype-name', null)
@@ -321,7 +349,7 @@ function parseDeleteTargetList(p: FastSelectParser): DeleteTargetEntry[] | NoMat
     const name = parseDeleteTargetName(p)
     if (name === NO_MATCH) return NO_MATCH
     names.push(name)
-    if (!isOp(p.current(), ',')) return names
+    if (p.code() !== C_COMMA) return names
     p.index += 1
   }
 }
@@ -331,12 +359,12 @@ function parseDeleteTargetList(p: FastSelectParser): DeleteTargetEntry[] | NoMat
 function parseDeleteTargetForm(p: FastSelectParser, hints: OptimizerHintItem[] | null, priority: string[], ignore: 'ignore' | null, seed: CteSeed | null): DeleteParse | NoMatch {
   const targets = parseDeleteTargetList(p)
   if (targets === NO_MATCH) return NO_MATCH
-  if (!isWord(p.current(), 'FROM')) return p.fail('delete-form', p.current())
+  if (p.code() !== C_FROM) return p.failAt('delete-form', p.index)
   p.index += 1
   const list = parseDmlFromList(p)
   if (list === NO_MATCH) return NO_MATCH
   let where: Expr | null = null
-  if (isWord(p.current(), 'WHERE')) {
+  if (p.code() === C_WHERE) {
     p.index += 1
     const parsed = parseWhere(p)
     if (parsed === NO_MATCH) return NO_MATCH
@@ -362,12 +390,12 @@ function parseDeleteUsingForm(p: FastSelectParser, hints: OptimizerHintItem[] | 
   p.index += 1 // FROM
   const targets = parseDeleteTargetList(p)
   if (targets === NO_MATCH) return NO_MATCH
-  if (!isWord(p.current(), 'USING')) return p.fail('delete-form', p.current())
+  if (p.code() !== C_USING) return p.failAt('delete-form', p.index)
   p.index += 1
   const list = parseDmlFromList(p)
   if (list === NO_MATCH) return NO_MATCH
   let where: Expr | null = null
-  if (isWord(p.current(), 'WHERE')) {
+  if (p.code() === C_WHERE) {
     p.index += 1
     const parsed = parseWhere(p)
     if (parsed === NO_MATCH) return NO_MATCH
@@ -395,7 +423,7 @@ function parseDeleteUsingForm(p: FastSelectParser, hints: OptimizerHintItem[] | 
 // from_clause path of the same branch, so both orders of the grammar land on one reference.
 function parseDeleteSingle(p: FastSelectParser, hints: OptimizerHintItem[] | null, priority: string[], ignore: 'ignore' | null, seed: CteSeed | null): DeleteParse | NoMatch {
   p.index += 1 // FROM
-  if (isDualPrefix(p.current())) return p.fail('dual-prefix', p.current())
+  if (isDualPrefixAt(p, p.index)) return p.failAt('dual-prefix', p.index)
   const name = parseTableName(p)
   if (name === NO_MATCH) return NO_MATCH
   if (OBJECT_PROTOTYPE_NAMES.has(name.table)) return p.fail('prototype-name', null)
@@ -404,7 +432,7 @@ function parseDeleteSingle(p: FastSelectParser, hints: OptimizerHintItem[] | nul
   const partition = parsePartitionList(p)
   if (partition === NO_MATCH) return NO_MATCH
   let where: Expr | null = null
-  if (isWord(p.current(), 'WHERE')) {
+  if (p.code() === C_WHERE) {
     p.index += 1
     const parsed = parseWhere(p)
     if (parsed === NO_MATCH) return NO_MATCH
@@ -435,26 +463,26 @@ function parseDeleteSingle(p: FastSelectParser, hints: OptimizerHintItem[] | nul
 
 // Reads the whole DELETE statement body, after the optional WITH clause and the verb hint.
 function parseDeleteStatementBody(p: FastSelectParser, hints: OptimizerHintItem[] | null, seed: CteSeed | null): DeleteParse | NoMatch {
-  if (!isWord(p.current(), 'DELETE')) return p.fail('not-delete', p.current())
+  if (p.code() !== C_DELETE) return p.failAt('not-delete', p.index)
   p.index += 1
   // The delete_modifier_word loop: LOW_PRIORITY, QUICK and IGNORE in any order, with repeats.
   // The delete_stmt action keeps LOW_PRIORITY and QUICK once each, in first-seen order, and IGNORE
-  // sets the `ignore` field. QUICK never fills `quick`.
+  // sets the `ignore` field. QUICK never fills `quick`. All three carry dedicated codes.
   const priority: string[] = []
   let ignore: 'ignore' | null = null
   for (;;) {
-    const modifier = p.current()
-    if (isWord(modifier, 'IGNORE')) ignore = 'ignore'
-    else if (isWord(modifier, 'QUICK')) {
+    const modifier = p.code()
+    if (modifier === C_IGNORE) ignore = 'ignore'
+    else if (modifier === C_QUICK) {
       if (!priority.includes('quick')) priority.push('quick')
-    } else if (isWord(modifier, 'LOW_PRIORITY')) {
+    } else if (modifier === C_LOW_PRIORITY) {
       if (!priority.includes('low_priority')) priority.push('low_priority')
     } else {
       break
     }
     p.index += 1
   }
-  if (isWord(p.current(), 'FROM')) {
+  if (p.code() === C_FROM) {
     // Peggy tries the USING form (branch 2) before the single-table branch 3, and falls through
     // to it when the USING clause does not follow the target list.
     const snapshot = takeSnapshot(p)
@@ -468,8 +496,10 @@ function parseDeleteStatementBody(p: FastSelectParser, hints: OptimizerHintItem[
 
 // Reads the whole DELETE statement. Returns NO_MATCH with the first decline recorded on p.
 function parseDeleteStatement(p: FastSelectParser): DeleteParse | NoMatch {
-  // The hint comment right after the verb. It is read before any modifier, as in Peggy.
-  const hints = isHintVerbToken(p.current()) ? p.stream.readHints(p.index) : null
+  // The hint comment right after the verb. It is read before any modifier, as in Peggy. The code
+  // read fills the verb ordinal first, exactly like the old p.current() did, so readHints sees a
+  // count covering p.index.
+  const hints = isHintVerbCode(p.code()) ? p.stream.readHints(p.index) : null
   return parseDeleteStatementBody(p, hints, null)
 }
 
@@ -490,7 +520,7 @@ export function parseDeleteTable(input: string): DeleteParse | { decline: Declin
   const parser = new DeleteParser(stream)
   const result = parseDeleteStatement(parser)
   if (result === NO_MATCH) return { decline: parser.decline ?? stream.failed }
-  if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) {
+  if (stream.streamFailedAfterDrain() !== null) {
     return { decline: stream.failed }
   }
   return result
@@ -503,10 +533,11 @@ export function parseDeleteWithSeed(stream: TokenStream, seed: CteSeed, index: n
   const parser = new DeleteParser(stream)
   parser.index = index
   for (const entry of seed.entries) parser.addColumnEntry(entry)
-  const hints = isHintVerbToken(parser.current()) ? stream.readHints(index) : null
+  // Same shape as parseDeleteStatement: the code read fills the verb ordinal before readHints.
+  const hints = isHintVerbCode(parser.code()) ? stream.readHints(index) : null
   const result = parseDeleteStatementBody(parser, hints, seed)
   if (result === NO_MATCH) return { decline: parser.decline ?? stream.failed }
-  if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) {
+  if (stream.streamFailedAfterDrain() !== null) {
     return { decline: stream.failed }
   }
   return result

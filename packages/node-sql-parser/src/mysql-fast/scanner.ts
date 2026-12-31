@@ -2,9 +2,20 @@
 // decline at token N costs only the N tokens read before it. No token array is built for
 // the rest of the input. A failed scan returns LEX_FAIL and leaves the details in lexError,
 // so the failure path builds no object.
+//
+// v2 (design token-stream-v1.md): the scanner is a CONTEXT-FREE raw scan. scanRaw writes a
+// compact code + span into the caller's scratch object instead of building a Token. Everything
+// that consulted the previous token or the statement-family slot — the DIV/MOD word split, the
+// MODE exemptions, the 'modify'/'name' exemptions, endsOperand — moved to the TokenStream
+// resolver in tokens.ts, which runs it during the sequential fill so a contextual decline still
+// fails on the SAME ordinal with the SAME lexError fields. The token objects consumers read
+// (Token below) are now bridge objects materialized by the stream; these types describe them.
 
 import type { NumericParts } from './number'
-import RESERVED_WORDS from './reserved-words'
+import {
+  C_BIT, C_DQ, C_HEX, C_NUM, C_PARAM, C_QIDENT, C_STR, C_VAR, C_WORD,
+  OP_CODE, wordCodeFor,
+} from './codes'
 
 export interface StringToken {
   kind: 'string'
@@ -197,35 +208,10 @@ function isPlainCode(code: number): boolean {
   return code !== 92 && code >= 0x20 && code <= 0x7e
 }
 
-// Reserved words that Peggy reads as complete operands, so an operator word can follow them.
-// Other reserved words, such as SELECT, AND or FROM, are followed by an identifier.
-const OPERAND_KEYWORDS: ReadonlySet<string> = new Set([
-  'NULL', 'TRUE', 'FALSE', 'CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP', 'CURRENT_USER',
-  'LOCALTIME', 'LOCALTIMESTAMP', 'UTC_DATE', 'UTC_TIME', 'UTC_TIMESTAMP', 'DEFAULT', 'COLUMN', 'IF',
-  'SYSTEM', 'SQL_CALC_FOUND_ROWS', 'SQL_SMALL_RESULT', 'END',
-])
-
-// True when the token before a word ends an operand, so an operator may follow it. Peggy
-// splits a DIV- or MOD-prefixed word in that position. A missing previous token (start of input)
-// counts as an operand, so the word declines.
-function endsOperand(prev: Token | undefined): boolean {
-  if (prev === undefined) return true
-  switch (prev.kind) {
-    case 'word': return !RESERVED_WORDS.has(prev.upper) || OPERAND_KEYWORDS.has(prev.upper)
-    case 'op': return prev.text === ')'
-    default: return true
-  }
-}
-
-// DIV and MOD are operators only as whole words. Peggy splits a longer word that starts with
-// DIV or MOD only where an operator can follow an operand: `1 DIVb`, `a MOD_x`, `a mod1`, `NULL mody`.
-// In an identifier position Peggy reads the whole word, as in `SELECT div_x`, `FROM div_t` or
-// `SET mod_a = 1`, so the word stays a word there.
-function isSplitDivModWord(upper: string, prev: Token | undefined): boolean {
-  if (upper === 'DIV' || upper === 'MOD') return false
-  if (!upper.startsWith('DIV') && !upper.startsWith('MOD')) return false
-  return endsOperand(prev)
-}
+// The operand check that used to live here (endsOperand / isSplitDivModWord) now lives in the
+// TokenStream resolver (tokens.ts) over the code tables: ENDS_OPERAND for dedicated codes and
+// wordEndsOperand(upperAt(i)) for generic words, with the same RESERVED+OPERAND semantics the
+// codebook generator baked into the table.
 
 // Keywords that Peggy's keyword rules match with no identifier-boundary check, so a digit right
 // after one splits the word: `TRUE1` is a syntax error and `DISTINCT1` is DISTINCT applied to 1.
@@ -238,18 +224,6 @@ const DIGIT_SPLIT_KEYWORDS: ReadonlySet<string> = new Set([
   'CURRENT_USER', 'LOCALTIME', 'LOCALTIMESTAMP', 'GLOBAL', 'SESSION', 'LOCAL', 'PERSIST',
   'PERSIST_ONLY', 'SAVEPOINT', 'CASE', 'INTERVAL',
 ])
-
-// True when the letters before the word's first digit or `$` are one of the DIGIT_SPLIT_KEYWORDS. A word
-// with no digit returns false after reading its characters once, and no string is allocated for it.
-function isDigitSplitWord(upper: string): boolean {
-  let i = 0
-  while (i < upper.length) {
-    const c = upper.charCodeAt(i)
-    if (isDigit(c) || c === 36) return i > 0 && DIGIT_SPLIT_KEYWORDS.has(upper.slice(0, i))
-    i += 1
-  }
-  return false
-}
 
 // ident_name for a variable: the start set of ident_start (ASCII letters, `_`, U+00C0 to
 // U+017F and U+4E00 to U+9FA5). A leading `$` declines, because Peggy reads `@$a` as the name `$a`.
@@ -297,7 +271,9 @@ function scanQuotedVarName(input: string, start: number, quote: number): { name:
   return null
 }
 
-function scanVariable(input: string, start: number): { prefix: '@' | '@@', name: string, members: string[], varForm: 'name' | 'numeric' | 'quoted', quote: string, end: number } | null {
+// Exported for the stream bridge: scanRaw only records the variable span, and tokenAt materializes
+// the name/members payload through this same function on demand.
+export function scanVariable(input: string, start: number): { prefix: '@' | '@@', name: string, members: string[], varForm: 'name' | 'numeric' | 'quoted', quote: string, end: number } | null {
   const len = input.length
   let pos = start + 1
   let prefix: '@' | '@@' = '@'
@@ -516,7 +492,8 @@ export function scanNumber(input: string, start: number): { parts: NumericParts,
 
 // Body of a backtick identifier. A doubled backtick is kept as two characters, as the
 // grammar does. Returns null for a backslash, a control character, or an unterminated name.
-function scanQuotedIdent(input: string, start: number): { value: string, end: number } | null {
+// Exported for the stream bridge, which decodes the qident payload on demand.
+export function scanQuotedIdent(input: string, start: number): { value: string, end: number } | null {
   let pos = start + 1
   let run = pos
   let value = ''
@@ -556,23 +533,26 @@ function isBitCode(code: number): boolean {
 }
 
 // X'..' or B'..' followed by a quote. The caller has checked the quote at pos + 1.
-function scanQuotedLiteral(input: string, pos: number): LexResult {
+// Raw form: writes the literal code and span; the digits stay a lazy payload in the stream.
+function scanQuotedLiteral(input: string, pos: number, out: RawOut): RawResult {
   const hex = (input.charCodeAt(pos) | 32) === 120
   const len = input.length
   const digitsStart = pos + 2
   let end = digitsStart
   while (end < len && (hex ? isHexCode(input.charCodeAt(end)) : isBitCode(input.charCodeAt(end)))) end += 1
   if (input.charCodeAt(end) !== 39) return lexFail('literal', pos, input[pos])
-  const digits = input.slice(digitsStart, end)
-  if (hex && digits.length % 2 === 1) return lexFail('literal', pos, input.slice(pos, end + 1))
+  // The old code sliced the digits only to test parity; the span length is the same number.
+  if (hex && (end - digitsStart) % 2 === 1) return lexFail('literal', pos, input.slice(pos, end + 1))
   const after = input.charCodeAt(end + 1)
   if (isIdentPart(after) || after === 39 || after === 46) return lexFail('literal', pos, input.slice(pos, end + 2))
-  return tok('lit', pos, end + 1, input.slice(pos, end + 1), undefined, digits, undefined,
-    undefined, undefined, undefined, undefined, hex ? 'hex_string' : 'bit_string', undefined)
+  out.code = hex ? C_HEX : C_BIT
+  out.start = pos
+  out.end = end + 1
+  return RAW_OK
 }
 
 // 0x.. or 0b.. with the digits directly after the prefix. The caller has checked the prefix.
-function scanPrefixedLiteral(input: string, pos: number): LexResult {
+function scanPrefixedLiteral(input: string, pos: number, out: RawOut): RawResult {
   const hex = (input.charCodeAt(pos + 1) | 32) === 120
   const len = input.length
   const digitsStart = pos + 2
@@ -582,34 +562,47 @@ function scanPrefixedLiteral(input: string, pos: number): LexResult {
   if (end < len && (isIdentPart(input.charCodeAt(end)) || input.charCodeAt(end) === 46)) {
     return lexFail('literal', pos, input.slice(pos, end + 1))
   }
-  return tok('lit', pos, end, input.slice(pos, end), undefined, input.slice(digitsStart, end), undefined,
-    undefined, undefined, undefined, undefined, hex ? 'full_hex_string' : 'bit_string', undefined)
+  out.code = hex ? C_HEX : C_BIT
+  out.start = pos
+  out.end = end
+  return RAW_OK
 }
 
-// Returns the token that starts at or after `from`, LEX_END at the end of the input,
-// or LEX_FAIL with the details in lexError.
-// `prev` is the token read just before `from`, or undefined at the start of the input.
 // A parser-supplied exemption from the DIV/MOD word split. The token stream sets it only where the
 // grammar expects that word: `modify` is the ALTER action keyword after the table name, and `name`
-// is a SET variable name after a scope word. Other positions keep the split.
+// is a SET variable name after a scope word. Other positions keep the split. The v2 stream computes
+// the slot over the resolved code buffers in the resolver instead of in the scan.
 export type SplitSlot = 'none' | 'modify' | 'name'
 
-// Every token is built here so all kinds share ONE V8 hidden class: a fixed key order in a
-// single literal. Readers (isWord, isOp, the expression parsers, the error paths) otherwise see
-// nine different maps at the same property load and fall back to megamorphic lookups. Unused
-// fields are undefined; nothing outside this scanner enumerates token keys or spreads a token
-// into an AST node, so the extra slots are invisible to the outputs.
-function tok(
-  kind: string, pos: number, end: number, text: string,
-  upper: string | undefined, value: string | undefined, parts: NumericParts | undefined,
-  prefix: '@' | '@@' | undefined, name: string | undefined, members: string[] | undefined,
-  quote: string | undefined, type: string | undefined, varForm: string | undefined,
-): Token {
-  return { kind, pos, end, text, upper, value, parts, prefix, name, members, quote, type, varForm } as unknown as Token
+// Scratch written by scanRaw for one token: the codebook code, the raw source span, and the
+// resolver flags. Single-threaded use only, like DECLINE_POS: the stream reads the fields
+// immediately after a RAW_OK return, before the next scan.
+export interface RawOut {
+  code: number
+  start: number
+  end: number
+  flags: number
 }
 
-export function lexToken(input: string, from: number, prev: Token | undefined, slot: SplitSlot = 'none'): LexResult {
+export type RawResult = 1 | typeof LEX_END | typeof LEX_FAIL
+const RAW_OK = 1
+
+// Flag bit: the word starts with D or M (case-insensitive), so the resolver must test the
+// DIV/MOD split against its previous resolved token. The raw scan records it without allocating;
+// every other word is published directly.
+export const F_DIVMOD = 1
+
+// Scans the token that starts at or after `from`, writing its code and span into `out`.
+// Returns RAW_OK, LEX_END at the end of the input, or LEX_FAIL with the details in lexError.
+// The scan is context-free: it never consults a previous token or a parser slot, and it
+// declines exactly the failures the old lexToken declined without them (comment/version,
+// string, number, quoted-ident, double-quote, variable, dollar, literal, unicode `u&'`,
+// digit-split-word, character), at the same position with the same token text. The DIV/MOD
+// ambiguous-word decline needs the previous token, so the stream resolver raises it during
+// the fill, on the same ordinal, with the same lexError fields.
+export function scanRaw(input: string, from: number, out: RawOut): RawResult {
   const len = input.length
+  out.flags = 0
   let pos = from
   let code = input.charCodeAt(pos)
   // Fast path: no whitespace and no comment introducer at the scan position. The four skipped
@@ -626,47 +619,55 @@ export function lexToken(input: string, from: number, prev: Token | undefined, s
   }
   const next = input.charCodeAt(pos + 1)
   if (code === 88 || code === 120 || code === 66 || code === 98) {
-    if (next === 39) return scanQuotedLiteral(input, pos)
+    if (next === 39) return scanQuotedLiteral(input, pos, out)
   } else if (code === 48 && (next === 120 || next === 98)) {
-    return scanPrefixedLiteral(input, pos)
+    return scanPrefixedLiteral(input, pos, out)
   }
   if (code === 39) {
     const str = scanString(input, pos)
     if (str === null) return lexFail('string', pos, input[pos])
-    return tok('string', pos, str.end, input.slice(pos, str.end), undefined, str.value, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined)
+    out.code = C_STR
+    out.start = pos
+    out.end = str.end
+    return RAW_OK
   }
   if (isDigit(code) || (code === 46 && isDigit(next))) {
     const scanned = scanNumber(input, pos)
     if (scanned === null) return lexFail('number', pos, input[pos])
-    // A plain integer's token text is exactly scanNumber's intDigits slice, so the second slice
-    // is skipped. Dot or exponent forms keep their own text slice. Same string content either way.
-    const parts = scanned.parts
-    const plainInt = !parts.dot && parts.exp === null && parts.intDigits.length === scanned.end - pos
-    return tok('number', pos, scanned.end, plainInt ? parts.intDigits : input.slice(pos, scanned.end),
-      undefined, undefined, parts, undefined, undefined, undefined, undefined, undefined, undefined)
+    out.code = C_NUM
+    out.start = pos
+    out.end = scanned.end
+    return RAW_OK
   }
   if (code === 96) {
     const quoted = scanQuotedIdent(input, pos)
     if (quoted === null || quoted.value.length === 0) return lexFail('quoted-ident', pos, input[pos])
-    return tok('qident', pos, quoted.end, input.slice(pos, quoted.end), undefined, quoted.value, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined)
+    out.code = C_QIDENT
+    out.start = pos
+    out.end = quoted.end
+    return RAW_OK
   }
   if (code === 34) {
     const dq = scanDoubleQuote(input, pos)
     if (dq === null) return lexFail('double-quote', pos, input[pos])
-    return tok('dq', pos, dq.end, input.slice(pos, dq.end), undefined, dq.value, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined)
+    out.code = C_DQ
+    out.start = pos
+    out.end = dq.end
+    return RAW_OK
   }
   if (code === 64) {
     const variable = scanVariable(input, pos)
     if (variable === null) return lexFail('variable', pos, input[pos])
-    return tok('var', pos, variable.end, input.slice(pos, variable.end), undefined, undefined, undefined,
-      variable.prefix, variable.name, variable.members, variable.quote, undefined, variable.varForm)
+    out.code = C_VAR
+    out.start = pos
+    out.end = variable.end
+    return RAW_OK
   }
   if (code === 36) {
     // dollar_ident_name: `$`, then a run of [A-Za-z0-9_$\u0080-\uffff] minus a second `$`, and not
     // followed by `$`. `$$` and `$a$b` are syntax errors in Peggy, so they fail the scan here too.
+    // The old scan returned it as a plain word token with no decline checks; the codebook has no
+    // dedicated `$`-prefixed word, so it maps to C_WORD with no resolver flag.
     let end = pos + 1
     while (end < len) {
       const c = input.charCodeAt(end)
@@ -674,54 +675,54 @@ export function lexToken(input: string, from: number, prev: Token | undefined, s
       if (!isVarNamePart(c)) break
       end += 1
     }
-    const text = input.slice(pos, end)
-    return tok('word', pos, end, text, text.toUpperCase(), undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined)
+    out.code = C_WORD
+    out.start = pos
+    out.end = end
+    return RAW_OK
   }
   if (isIdentStart(code)) {
     let end = pos + 1
-    // Track whether the word has any lowercase ASCII letter. A word with none is its own
-    // uppercase form, so the toUpperCase call (and its new string) is skipped. isIdentPart is
-    // ASCII-only, so every character here is a letter, digit, `_` or `$`.
-    // The same pass also records the two facts the decline checks below need: whether any digit
-    // or `$` appears (isDigitSplitWord scans for exactly that first), and whether the first letter
-    // is D or M case-insensitively (the only letters a DIV/MOD prefix can start with). Skipping the
-    // separate character scans does not change any result: both checks return false without them.
-    let lower = code >= 97
-    let digitOrDollar = false
-    const couldDivMod = code === 68 || code === 100 || code === 77 || code === 109
+    // The character pass records the two facts the checks below need without allocating: whether
+    // the first letter is D or M case-insensitively (the only letters a DIV/MOD prefix can start
+    // with — the resolver check needs the previous token, so it runs in the stream), and where the
+    // digit/$ split point sits (the digit-split decline below compares the letters before it, so
+    // the span is sliced only for words that actually contain a digit or `$`).
+    let splitAt = -1
+    if (code === 68 || code === 100 || code === 77 || code === 109) out.flags = F_DIVMOD
     while (end < len) {
       const c = input.charCodeAt(end)
       if (!isIdentPart(c)) break
-      if (c >= 97) lower = true
-      else if ((c >= 48 && c <= 57) || c === 36) digitOrDollar = true
+      if (splitAt < 0 && ((c >= 48 && c <= 57) || c === 36)) splitAt = end
       end += 1
     }
-    const text = input.slice(pos, end)
-    const upper = lower ? text.toUpperCase() : text
-    // MODE in LOCK IN SHARE MODE is not a split MOD operand. Only that exact preceding text counts.
-    const lockInShareMode = upper === 'MODE' && prev?.kind === 'word' && prev.upper === 'SHARE' &&
-      /\bLOCK\s+IN\s+$/i.test(input.slice(0, prev.pos))
-    // MODE in MATCH ... AGAINST (... IN BOOLEAN MODE) or IN NATURAL LANGUAGE MODE is not a split MOD
-    // operand either. Only those exact preceding words count.
-    const matchMode = upper === 'MODE' && prev?.kind === 'word' &&
-      (prev.upper === 'BOOLEAN' || prev.upper === 'LANGUAGE') &&
-      /\bIN\s+(NATURAL\s+)?$/i.test(input.slice(0, prev.pos))
-    const exempt = slot === 'name' || (slot === 'modify' && upper === 'MODIFY') || lockInShareMode || matchMode
-    if (!exempt && couldDivMod && isSplitDivModWord(upper, prev)) return lexFail('ambiguous-word', pos, text)
     // `u&'..'` and `U&'..'` are unicode string literals in Peggy, not `u & '..'`. Without a space,
     // a bare `u` or `U` followed by `&'` declines. The spaced forms and `u&"..."` match Peggy as AND.
-    if (upper === 'U' && end === pos + 1 && input.charCodeAt(end) === 38 && input.charCodeAt(end + 1) === 39) {
-      return lexFail('unicode-string', pos, text)
+    // A single-letter U can never carry the DIV/MOD prefix, so running this before the resolver's
+    // ambiguous-word check keeps the first-failure reason identical.
+    if ((code === 85 || code === 117) && end === pos + 1 && input.charCodeAt(end) === 38 && input.charCodeAt(end + 1) === 39) {
+      return lexFail('unicode-string', pos, input.slice(pos, end))
     }
-    if (digitOrDollar && isDigitSplitWord(upper)) return lexFail('digit-split-word', pos, text)
-    return tok('word', pos, end, text, upper, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined)
+    // DIGIT_SPLIT_KEYWORDS members never start with DIV/MOD, so the same disjointness argument
+    // holds for this decline. The letters before the first digit/$ uppercase to the same text the
+    // old isDigitSplitWord(upper) compared.
+    if (splitAt > pos && DIGIT_SPLIT_KEYWORDS.has(input.slice(pos, splitAt).toUpperCase())) {
+      return lexFail('digit-split-word', pos, input.slice(pos, end))
+    }
+    out.code = wordCodeFor(input, pos, end)
+    out.start = pos
+    out.end = end
+    return RAW_OK
   }
-  if (code === 63) return tok('param', pos, pos + 1, '?', undefined, undefined, undefined,
-    undefined, undefined, undefined, undefined, undefined, undefined)
+  if (code === 63) {
+    out.code = C_PARAM
+    out.start = pos
+    out.end = pos + 1
+    return RAW_OK
+  }
   const operator = operatorAt(input, pos, code)
   if (operator === null) return lexFail('character', pos, input[pos])
-  return tok('op', pos, pos + operator.length, operator, undefined, undefined, undefined,
-    undefined, undefined, undefined, undefined, undefined, undefined)
+  out.code = OP_CODE[operator]
+  out.start = pos
+  out.end = pos + operator.length
+  return RAW_OK
 }

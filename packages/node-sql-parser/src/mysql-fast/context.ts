@@ -97,11 +97,48 @@ export abstract class ParseContext {
     return this.stream.at(this.index + offset)
   }
 
+  // v2 code reads (design token-stream-v1.md §Stream/parser API). Ported lookahead sites compare
+  // these against the codes.ts constants instead of materialized tokens: C_EOF past the end,
+  // C_FAIL past a scan failure, a dedicated code or C_WORD otherwise. `code()` is the code at the
+  // current index, `peekCode(n)` at the current index plus n.
+  codeAt(index: number): number {
+    return this.stream.codeAt(index)
+  }
+
+  code(): number {
+    return this.stream.codeAt(this.index)
+  }
+
+  peekCode(offset: number): number {
+    return this.stream.codeAt(this.index + offset)
+  }
+
   // Records the first decline. Later declines keep the first reason. When no token is available
   // because the scanner stopped on bad input, the scan failure is the real reason, so it is recorded
   // instead of `unexpected-end`.
   fail(reason: string, token: Token | undefined | null): NoMatch {
     if (!this.decline) {
+      if (!token && this.stream.failed) {
+        this.decline = this.stream.failed
+        return NO_MATCH
+      }
+      this.decline = {
+        reason,
+        pos   : token ? token.pos : null,
+        token : token ? token.text : null,
+      }
+    }
+    return NO_MATCH
+  }
+
+  // fail() for ported grammar sites: the decline info of the token ordinal at `index`, extracted
+  // exactly like the old fail(token) did — tokenAt materializes only while this is the first
+  // decline, and an EOF/failed ordinal behaves like the old `undefined` token (scan failure wins,
+  // else null pos/text). Replaces `p.fail(reason, p.current())` / `p.fail(reason, p.peekAt(n))`
+  // without materializing the token on the (hot) non-declining path.
+  failAt(reason: string, index: number): NoMatch {
+    if (!this.decline) {
+      const token = this.stream.at(index)
       if (!token && this.stream.failed) {
         this.decline = this.stream.failed
         return NO_MATCH

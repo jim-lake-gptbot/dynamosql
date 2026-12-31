@@ -6,9 +6,17 @@ import { parseExpression } from './expressions'
 import { isExtraTableOptionStart, isSharedTableOptionStart, parseColumn, parseIndexColumns, parseSharedTableOption, parseTableOption, parseTablePrimaryKey } from './create-table'
 import type { CreateNode } from './create-table'
 import { charsetValueText } from './create-db-index'
-import { identAt, parseTableName } from './insert'
-import { TokenStream, isOp, isWord } from './tokens'
+import { identAtIndex, parseTableName } from './insert'
+import { TokenStream } from './tokens'
 import type { StreamMode } from './tokens'
+import {
+  C_ADD, C_AFTER, C_ALGORITHM, C_ALL, C_ANALYZE, C_AS, C_ALTER, C_BTREE, C_CHANGE, C_CHECK,
+  C_CHARACTER, C_CHARSET, C_COLLATE, C_COLUMN, C_COMMA, C_CONSTRAINT, C_CONVERT, C_DEFAULT,
+  C_DESC, C_DESCRIBE, C_DOT, C_DROP, C_ENFORCED, C_EOF, C_EQ, C_FAIL, C_FIRST, C_FORCE, C_HASH,
+  C_INDEX, C_INVISIBLE, C_KEY, C_KEYS, C_LOCAL, C_LOCK, C_LP, C_MODIFY, C_NOT,
+  C_NO_WRITE_TO_BINLOG, C_OPTIMIZE, C_PARTITION, C_PRIMARY, C_RENAME, C_SELECT, C_SET, C_STR,
+  C_TABLE, C_TO, C_UNIQUE, C_USING, C_WORD, CODE_IS_WORD, CODE_UPPER,
+} from './codes'
 import type { DeclineInfo } from './scanner'
 
 // ALTER TABLE, OPTIMIZE TABLE and DESC/DESCRIBE for the subset:
@@ -19,6 +27,24 @@ import type { DeclineInfo } from './scanner'
 //   DESC | DESCRIBE tbl [col]                                  (end of input)
 // The column definition is the one CREATE TABLE uses. Every other ALTER action, and a qualified
 // name, a double-quoted or escaped string, a reserved word as a column, and a trailing `;`, decline.
+
+// v2 stream reads (port-ddl, patterns per bench-results/port-ef): predicate reads via
+// p.codeAt/code/peekCode, declines via p.failAt, name payloads via insert.ts identAtIndex. This
+// stream runs mode 'alter-table': the resolver's MODIFY split exemption stays resolver-side and
+// is NEVER re-implemented here — the MODIFY action test below compares the published dedicated
+// code, which only exists when the exemption kept the word alive, so the behavior is unchanged.
+// TRUNCATE, ENABLE, DISABLE, VISIBLE, WITHOUT and VALIDATION overflow the codebook (wordmap.mts):
+// C_WORD + upperAt compares, intended.
+
+// The EOF-or-scan-failure end of the stream — what the old `p.atEnd()` / `token === undefined`
+// tests meant.
+function streamEnded(p: ParseContext): boolean {
+  const code = p.code()
+  return code === C_EOF || code === C_FAIL
+}
+
+// insert.ts isDualPrefix over an ordinal — not needed here (ALTER names go through parseTableName
+// /identAtIndex, which carry their own rules), kept out to avoid a dead helper.
 
 export interface AlterTableParse {
   tableList: string[]
@@ -59,9 +85,9 @@ class AlterParser extends ParseContext {
 
 // Reads a table name, then the ADD or DROP items, which the caller checks for end of input.
 function parseAlterStatement(p: ParseContext): AlterTableParse | NoMatch {
-  if (!isWord(p.current(), 'ALTER')) return p.fail('not-alter', p.current())
+  if (p.code() !== C_ALTER) return p.failAt('not-alter', p.index)
   p.index += 1
-  if (!isWord(p.current(), 'TABLE')) return p.fail('alter-kind', p.current())
+  if (p.code() !== C_TABLE) return p.failAt('alter-kind', p.index)
   p.index += 1
   const name = parseTableName(p)
   if (name === NO_MATCH) return NO_MATCH
@@ -76,15 +102,15 @@ function parseAlterStatement(p: ParseContext): AlterTableParse | NoMatch {
     expr.push(item)
     if (!startsOption) leadingOptions = false
     if (leadingOptions && isSharedTableOptionStart(p)) continue
-    if (!isOp(p.current(), ',')) break
+    if (p.code() !== C_COMMA) break
     // Peggy allows a space-separated option run only before the first comma.
     leadingOptions = false
     p.index += 1
   }
-  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
   // MySQL 8.4 accepts a partition action only as the sole action of the statement.
   if (expr.length > 1 && expr.some(item => item.resource === 'partition')) {
-    return p.fail('alter-partition-with-other-action', p.current())
+    return p.failAt('alter-partition-with-other-action', p.index)
   }
   return {
     tableList: [`alter::${name.db}::${name.table}`],
@@ -94,47 +120,49 @@ function parseAlterStatement(p: ParseContext): AlterTableParse | NoMatch {
 }
 
 function parseAlterItem(p: ParseContext): CreateNode | NoMatch {
-  const token = p.current()
-  const word = token?.kind === 'word' ? token.upper : ''
-  if (isWord(token, 'ADD')) {
+  const code = p.code()
+  const word = CODE_IS_WORD[code] === 1 ? p.stream.upperAt(p.index) : ''
+  if (code === C_ADD) {
     p.index += 1
     return parseAddItem(p)
   }
-  if (isWord(token, 'DROP')) {
+  if (code === C_DROP) {
     p.index += 1
     return parseDropItem(p)
   }
-  if (isWord(token, 'ALTER')) {
+  if (code === C_ALTER) {
     p.index += 1
     return parseAlterColumnDefault(p)
   }
-  if (isWord(token, 'ALGORITHM') || isWord(token, 'LOCK')) return parseAlterOption(p)
-  if (isWord(token, 'RENAME')) {
+  if (code === C_ALGORITHM || code === C_LOCK) return parseAlterOption(p)
+  if (code === C_RENAME) {
     p.index += 1
-    if (isWord(p.current(), 'COLUMN')) return parseRenameColumn(p)
-    if (isWord(p.current(), 'INDEX') || isWord(p.current(), 'KEY')) return parseRenameIndex(p)
+    if (p.code() === C_COLUMN) return parseRenameColumn(p)
+    if (p.code() === C_INDEX || p.code() === C_KEY) return parseRenameIndex(p)
     return parseRenameTo(p)
   }
-  if (isWord(token, 'CONVERT')) {
+  if (code === C_CONVERT) {
     p.index += 1
     return parseAlterConvertCharset(p)
   }
-  if (isWord(token, 'CHANGE')) {
+  if (code === C_CHANGE) {
     p.index += 1
     return parseChangeItem(p)
   }
-  if (isWord(token, 'MODIFY')) {
+  // The dedicated C_MODIFY code is published only where the resolver's alter-table split
+  // exemption kept the word alive (see the file note) — the old isWord('MODIFY') test ported 1:1.
+  if (code === C_MODIFY) {
     p.index += 1
     return parseModifyItem(p)
   }
   if (isSharedTableOptionStart(p)) return parseAlterTableOption(p)
-  if (isExtraTableOptionStart(token)) return parseAlterExtraOption(p)
-  if (isWord(token, 'ANALYZE') || isWord(token, 'CHECK') || isWord(token, 'TRUNCATE')) {
+  if (isExtraTableOptionStart(p, p.index)) return parseAlterExtraOption(p)
+  if (code === C_ANALYZE || code === C_CHECK || (code === C_WORD && word === 'TRUNCATE')) {
     return parsePartitionAction(p, word.toLowerCase())
   }
   if (word === 'ENABLE' || word === 'DISABLE') return parseSimpleAlterAction(p, word)
-  if (isWord(token, 'FORCE')) return parseSimpleAlterAction(p, 'FORCE')
-  return p.fail('alter-action', token)
+  if (code === C_FORCE) return parseSimpleAlterAction(p, 'FORCE')
+  return p.failAt('alter-action', p.index)
 }
 
 // An option only ALTER TABLE reads from parseTableOption: COMMENT, COMPRESSION, AUTO_INCREMENT and the
@@ -172,11 +200,11 @@ function parseAlterTableOption(p: ParseContext): CreateNode | NoMatch {
 // column entry. The output key `database` comes after `table` only when the target is qualified, as
 // Peggy does.
 function parseRenameTo(p: ParseContext): CreateNode | NoMatch {
-  const kwToken = p.current()
-  if (!isWord(kwToken, 'TO') && !isWord(kwToken, 'AS')) return p.fail('alter-rename-form', kwToken)
-  const keyword = kwToken.upper === 'TO' ? 'to' : 'as'
+  const kwCode = p.code()
+  if (kwCode !== C_TO && kwCode !== C_AS) return p.failAt('alter-rename-form', p.index)
+  const keyword = kwCode === C_TO ? 'to' : 'as'
   p.index += 1
-  const first = identAt(p, p.current())
+  const first = identAtIndex(p, p.index)
   if (first === NO_MATCH) return NO_MATCH
   p.index += 1
   const action: CreateNode = {
@@ -185,9 +213,9 @@ function parseRenameTo(p: ParseContext): CreateNode | NoMatch {
     resource: 'table',
     keyword,
   }
-  if (isOp(p.current(), '.')) {
+  if (p.code() === C_DOT) {
     p.index += 1
-    const second = identAt(p, p.current())
+    const second = identAtIndex(p, p.index)
     if (second === NO_MATCH) return NO_MATCH
     p.index += 1
     action.table = second
@@ -204,16 +232,16 @@ function parseRenameTo(p: ParseContext): CreateNode | NoMatch {
 // actions do. The TO keyword is fixed to the lowercase 'to' in `prefix`, as Peggy's action does.
 function parseRenameColumn(p: ParseContext): CreateNode | NoMatch {
   p.index += 1
-  const oldName = identAt(p, p.current())
+  const oldName = identAtIndex(p, p.index)
   if (oldName === NO_MATCH) return NO_MATCH
-  if (isOp(p.peekAt(1), '.')) return p.fail('rename-column-qualified', p.peekAt(1))
+  if (p.peekCode(1) === C_DOT) return p.failAt('rename-column-qualified', p.index + 1)
   p.index += 1
   p.addColumnEntry(`select${QSEP}null${QSEP}${escData(oldName)}`)
-  if (!isWord(p.current(), 'TO')) return p.fail('alter-rename-form', p.current())
+  if (p.code() !== C_TO) return p.failAt('alter-rename-form', p.index)
   p.index += 1
-  const newName = identAt(p, p.current())
+  const newName = identAtIndex(p, p.index)
   if (newName === NO_MATCH) return NO_MATCH
-  if (isOp(p.peekAt(1), '.')) return p.fail('rename-column-qualified', p.peekAt(1))
+  if (p.peekCode(1) === C_DOT) return p.failAt('rename-column-qualified', p.index + 1)
   p.index += 1
   p.addColumnEntry(`select${QSEP}null${QSEP}${escData(newName)}`)
   return {
@@ -232,18 +260,17 @@ function parseRenameColumn(p: ParseContext): CreateNode | NoMatch {
 // single-quoted name declines (identAt reads bare and backtick only). `resource` stays 'index' for
 // the KEY synonym, as Peggy's action hardcodes it.
 function parseRenameIndex(p: ParseContext): CreateNode | NoMatch {
-  const kwToken = p.current()
-  const keyword = isWord(kwToken, 'INDEX') ? 'index' : 'key'
+  const keyword = p.code() === C_INDEX ? 'index' : 'key'
   p.index += 1
-  const oldName = identAt(p, p.current())
+  const oldName = identAtIndex(p, p.index)
   if (oldName === NO_MATCH) return NO_MATCH
-  if (isOp(p.peekAt(1), '.')) return p.fail('rename-index-qualified', p.peekAt(1))
+  if (p.peekCode(1) === C_DOT) return p.failAt('rename-index-qualified', p.index + 1)
   p.index += 1
-  if (!isWord(p.current(), 'TO')) return p.fail('alter-rename-form', p.current())
+  if (p.code() !== C_TO) return p.failAt('alter-rename-form', p.index)
   p.index += 1
-  const newName = identAt(p, p.current())
+  const newName = identAtIndex(p, p.index)
   if (newName === NO_MATCH) return NO_MATCH
-  if (isOp(p.peekAt(1), '.')) return p.fail('rename-index-qualified', p.peekAt(1))
+  if (p.peekCode(1) === C_DOT) return p.failAt('rename-index-qualified', p.index + 1)
   p.index += 1
   return {
     action: 'rename',
@@ -261,23 +288,23 @@ function parseRenameIndex(p: ParseContext): CreateNode | NoMatch {
 const ALGORITHM_VALUES = new Set(['DEFAULT', 'INSTANT', 'INPLACE', 'COPY'])
 const LOCK_VALUES = new Set(['DEFAULT', 'NONE', 'SHARED', 'EXCLUSIVE'])
 function parseAlterOption(p: ParseContext): CreateNode | NoMatch {
-  const kwToken = p.current()
-  const isAlgorithm = isWord(kwToken, 'ALGORITHM')
+  const isAlgorithm = p.code() === C_ALGORITHM
   p.index += 1
   let symbol: string | null = null
-  if (isOp(p.current(), '=')) {
+  if (p.code() === C_EQ) {
     symbol = '='
     p.index += 1
   }
-  const value = p.current()
-  if (value?.kind !== 'word') return p.fail('alter-option-value', value)
+  const valueCode = p.code()
+  if (CODE_IS_WORD[valueCode] !== 1) return p.failAt('alter-option-value', p.index)
   const allowed = isAlgorithm ? ALGORITHM_VALUES : LOCK_VALUES
-  if (!allowed.has(value.upper)) return p.fail('alter-option-value', value)
+  if (!allowed.has(p.stream.upperAt(p.index))) return p.failAt('alter-option-value', p.index)
+  const valueText = p.stream.textAt(p.index)
   p.index += 1
   if (isAlgorithm) {
-    return { type: 'alter', keyword: 'algorithm', resource: 'algorithm', symbol, algorithm: value.text }
+    return { type: 'alter', keyword: 'algorithm', resource: 'algorithm', symbol, algorithm: valueText }
   }
-  return { type: 'alter', keyword: 'lock', resource: 'lock', symbol, lock: value.text }
+  return { type: 'alter', keyword: 'lock', resource: 'lock', symbol, lock: valueText }
 }
 
 // ALTER [COLUMN] col SET DEFAULT expr / DROP DEFAULT (ALTER_COLUMN_DEFAULT, pegjs/mysql.pegjs:1967).
@@ -287,36 +314,37 @@ function parseAlterOption(p: ParseContext): CreateNode | NoMatch {
 // literals, calls and parenthesized values all reach it; a bare SELECT and a row constructor decline.
 // The column entry is recorded before the value, as the text order.
 function parseAlterColumnDefault(p: ParseContext): CreateNode | NoMatch {
-  if (isWord(p.current(), 'CHECK') || isWord(p.current(), 'CONSTRAINT')) return parseAlterEnforced(p)
-  const hadColumn = isWord(p.current(), 'COLUMN')
+  if (p.code() === C_CHECK || p.code() === C_CONSTRAINT) return parseAlterEnforced(p)
+  const hadColumn = p.code() === C_COLUMN
   if (hadColumn) p.index += 1
-  const name = identAt(p, p.current())
+  const name = identAtIndex(p, p.index)
   if (name === NO_MATCH) return NO_MATCH
-  if (isOp(p.peekAt(1), '.')) return p.fail('alter-column-qualified', p.peekAt(1))
+  if (p.peekCode(1) === C_DOT) return p.failAt('alter-column-qualified', p.index + 1)
   p.index += 1
   p.addColumnEntry(`select${QSEP}null${QSEP}${escData(name)}`)
   const column = { type: 'column_ref', table: null, column: name, collate: null }
-  if (isWord(p.current(), 'DROP')) {
+  if (p.code() === C_DROP) {
     p.index += 1
-    if (!isWord(p.current(), 'DEFAULT')) return p.fail('alter-action', p.current())
+    if (p.code() !== C_DEFAULT) return p.failAt('alter-action', p.index)
     p.index += 1
     return { action: 'drop default', column, keyword: 'column', resource: 'column', type: 'alter' }
   }
-  if (!isWord(p.current(), 'SET')) return p.fail('alter-action', p.current())
+  if (p.code() !== C_SET) return p.failAt('alter-action', p.index)
   p.index += 1
-  if (isWord(p.current(), 'VISIBLE') || isWord(p.current(), 'INVISIBLE')) {
-    if (!hadColumn) return p.fail('alter-default-form', p.current())
-    const visToken = p.current()
-    const visibility = visToken?.kind === 'word' ? visToken.upper : ''
+  // VISIBLE overflows the codebook (g2); INVISIBLE is dedicated.
+  const visCode = p.code()
+  if ((visCode === C_WORD && p.stream.upperAt(p.index) === 'VISIBLE') || visCode === C_INVISIBLE) {
+    if (!hadColumn) return p.failAt('alter-default-form', p.index)
+    const visibility = p.stream.upperAt(p.index)
     p.index += 1
     return { action: 'set visibility', column, keyword: 'column', resource: 'column', type: 'alter', visibility }
   }
-  if (!isWord(p.current(), 'DEFAULT')) return p.fail('alter-action', p.current())
+  if (p.code() !== C_DEFAULT) return p.failAt('alter-action', p.index)
   p.index += 1
-  if (isWord(p.current(), 'SELECT')) return p.fail('alter-default-form', p.current())
+  if (p.code() === C_SELECT) return p.failAt('alter-default-form', p.index)
   const value = p.parseExpr()
   if (value === NO_MATCH) return NO_MATCH
-  if ((value as unknown as { type: string }).type === 'expr_list') return p.fail('alter-default-form', p.current())
+  if ((value as unknown as { type: string }).type === 'expr_list') return p.failAt('alter-default-form', p.index)
   return {
     action: 'set default',
     column,
@@ -332,19 +360,19 @@ function parseAlterColumnDefault(p: ParseContext): CreateNode | NoMatch {
 // as a plain string. convert_charset_value additionally allows the bare DEFAULT. A COLLATE value is
 // a mysql_charset_value stored under `collate`, and the key only exists when COLLATE is present.
 function parseAlterConvertCharset(p: ParseContext): CreateNode | NoMatch {
-  if (!isWord(p.current(), 'TO')) return p.fail('alter-convert-form', p.current())
+  if (p.code() !== C_TO) return p.failAt('alter-convert-form', p.index)
   p.index += 1
-  const kw = p.current()
-  if (isWord(kw, 'CHARACTER')) {
-    if (!isWord(p.peekAt(1), 'SET')) return p.fail('alter-convert-form', p.peekAt(1))
+  const kwCode = p.code()
+  if (kwCode === C_CHARACTER) {
+    if (p.peekCode(1) !== C_SET) return p.failAt('alter-convert-form', p.index + 1)
     p.index += 2
-  } else if (isWord(kw, 'CHARSET')) {
+  } else if (kwCode === C_CHARSET) {
     p.index += 1
   } else {
-    return p.fail('alter-convert-form', kw)
+    return p.failAt('alter-convert-form', p.index)
   }
   let charset: string
-  if (isWord(p.current(), 'DEFAULT')) {
+  if (p.code() === C_DEFAULT) {
     charset = 'DEFAULT'
     p.index += 1
   } else {
@@ -353,7 +381,7 @@ function parseAlterConvertCharset(p: ParseContext): CreateNode | NoMatch {
     charset = text
   }
   const node: CreateNode = { action: 'convert', keyword: 'charset', resource: 'charset', type: 'alter', charset }
-  if (isWord(p.current(), 'COLLATE')) {
+  if (p.code() === C_COLLATE) {
     p.index += 1
     const collate = charsetValueText(p, 'convert-collate')
     if (collate === NO_MATCH) return NO_MATCH
@@ -365,19 +393,19 @@ function parseAlterConvertCharset(p: ParseContext): CreateNode | NoMatch {
 // ALTER CHECK name [NOT] ENFORCED or ALTER CONSTRAINT name [NOT] ENFORCED. Peggy keeps the keyword
 // and the enforced phrase in lowercase, whatever the input casing.
 function parseAlterEnforced(p: ParseContext): CreateNode | NoMatch {
-  const kwToken = p.current()
-  const keyword = kwToken?.kind === 'word' ? kwToken.upper.toLowerCase() : ''
+  const kwCode = p.code()
+  const keyword = CODE_IS_WORD[kwCode] === 1 ? p.stream.upperAt(p.index).toLowerCase() : ''
   p.index += 1
-  const constraint = identAt(p, p.current())
+  const constraint = identAtIndex(p, p.index)
   if (constraint === NO_MATCH) return NO_MATCH
   p.index += 1
   let enforced: string
-  if (isWord(p.current(), 'NOT')) {
-    if (!isWord(p.peekAt(1), 'ENFORCED')) return p.fail('alter-action', p.peekAt(1))
+  if (p.code() === C_NOT) {
+    if (p.peekCode(1) !== C_ENFORCED) return p.failAt('alter-action', p.index + 1)
     enforced = 'not enforced'
     p.index += 2
   } else {
-    if (!isWord(p.current(), 'ENFORCED')) return p.fail('alter-action', p.current())
+    if (p.code() !== C_ENFORCED) return p.failAt('alter-action', p.index)
     enforced = 'enforced'
     p.index += 1
   }
@@ -388,17 +416,17 @@ function parseAlterEnforced(p: ParseContext): CreateNode | NoMatch {
 // ALL and a numeric partition list decline.
 function parsePartitionAction(p: ParseContext, action: string): CreateNode | NoMatch {
   p.index += 1
-  if (!isWord(p.current(), 'PARTITION')) return p.fail('alter-action', p.current())
+  if (p.code() !== C_PARTITION) return p.failAt('alter-action', p.index)
   p.index += 1
   // ALL means every partition, which Peggy emits as a `*` column. That form declines here.
-  if (isWord(p.current(), 'ALL')) return p.fail('alter-partition-all', p.current())
+  if (p.code() === C_ALL) return p.failAt('alter-partition-all', p.index)
   const partitions: CreateNode[] = []
   for (;;) {
-    const name = identAt(p, p.current())
+    const name = identAtIndex(p, p.index)
     if (name === NO_MATCH) return NO_MATCH
     p.index += 1
     partitions.push({ type: 'default', value: name })
-    if (!isOp(p.current(), ',')) break
+    if (p.code() !== C_COMMA) break
     p.index += 1
   }
   return { type: 'alter', resource: 'partition', action, keyword: 'PARTITION', partitions }
@@ -408,7 +436,7 @@ function parsePartitionAction(p: ParseContext, action: string): CreateNode | NoM
 function parseSimpleAlterAction(p: ParseContext, word: 'ENABLE' | 'DISABLE' | 'FORCE'): CreateNode | NoMatch {
   p.index += 1
   if (word === 'FORCE') return { action: 'force', resource: 'force', type: 'alter' }
-  if (!isWord(p.current(), 'KEYS')) return p.fail('alter-action', p.current())
+  if (p.code() !== C_KEYS) return p.failAt('alter-action', p.index)
   p.index += 1
   return { action: word.toLowerCase(), resource: 'keys', type: 'alter' }
 }
@@ -417,8 +445,8 @@ function parseSimpleAlterAction(p: ParseContext, word: 'ENABLE' | 'DISABLE' | 'F
 // AFTER column is recorded after them, and the COLUMN keyword last, as Peggy orders them.
 // The optional name before an index's column list. Returns null when the list follows at once.
 function optionalIndexName(p: ParseContext): string | null | NoMatch {
-  if (isOp(p.current(), '(')) return null
-  const name = identAt(p, p.current())
+  if (p.code() === C_LP) return null
+  const name = identAtIndex(p, p.index)
   if (name === NO_MATCH) return NO_MATCH
   p.index += 1
   return name
@@ -426,19 +454,19 @@ function optionalIndexName(p: ParseContext): string | null | NoMatch {
 
 // USING BTREE or USING HASH after the column list, kept as a one-item list as Peggy does. Absent is null.
 function parseIndexOptions(p: ParseContext): CreateNode[] | null | NoMatch {
-  if (!isWord(p.current(), 'USING')) return null
+  if (p.code() !== C_USING) return null
   p.index += 1
-  const token = p.current()
-  if (isWord(token, 'BTREE') || isWord(token, 'HASH')) {
+  const code = p.code()
+  if (code === C_BTREE || code === C_HASH) {
     p.index += 1
-    return [{ keyword: 'using', type: token.upper.toLowerCase() }]
+    return [{ keyword: 'using', type: (CODE_UPPER[code] as string).toLowerCase() }]
   }
-  return p.fail('index-using', token)
+  return p.failAt('index-using', p.index)
 }
 
 // ADD INDEX | KEY [name] (col [, col]*) [USING BTREE | HASH]. Index columns record no column entries.
 function parseAddIndexItem(p: ParseContext): CreateNode | NoMatch {
-  const keyword = isWord(p.current(), 'KEY') ? 'key' : 'index'
+  const keyword = p.code() === C_KEY ? 'key' : 'index'
   p.index += 1
   const name = optionalIndexName(p)
   if (name === NO_MATCH) return NO_MATCH
@@ -463,10 +491,10 @@ function parseAddIndexItem(p: ParseContext): CreateNode | NoMatch {
 function parseAddUniqueItem(p: ParseContext, constraint: string | null, keyword: 'constraint' | null): CreateNode | NoMatch {
   p.index += 1
   let constraintType = 'unique'
-  if (isWord(p.current(), 'INDEX')) {
+  if (p.code() === C_INDEX) {
     constraintType = 'unique index'
     p.index += 1
-  } else if (isWord(p.current(), 'KEY')) {
+  } else if (p.code() === C_KEY) {
     constraintType = 'unique key'
     p.index += 1
   }
@@ -495,13 +523,13 @@ function parseAddUniqueItem(p: ParseContext, constraint: string | null, keyword:
 function parseAddConstraintItem(p: ParseContext): CreateNode | NoMatch {
   p.index += 1
   let constraint: string | null = null
-  if (!isWord(p.current(), 'UNIQUE')) {
-    const name = identAt(p, p.current())
+  if (p.code() !== C_UNIQUE) {
+    const name = identAtIndex(p, p.index)
     if (name === NO_MATCH) return NO_MATCH
     p.index += 1
     constraint = name
   }
-  if (!isWord(p.current(), 'UNIQUE')) return p.fail('alter-constraint-form', p.current())
+  if (p.code() !== C_UNIQUE) return p.failAt('alter-constraint-form', p.index)
   return parseAddUniqueItem(p, constraint, 'constraint')
 }
 
@@ -513,15 +541,14 @@ function parseAddPrimaryItem(p: ParseContext): CreateNode | NoMatch {
 }
 
 function parseAddItem(p: ParseContext): CreateNode | NoMatch {
-  const first = p.current()
-  if (isWord(first, 'INDEX') || isWord(first, 'KEY')) return parseAddIndexItem(p)
-  if (isWord(first, 'UNIQUE')) return parseAddUniqueItem(p, null, null)
-  if (isWord(first, 'CONSTRAINT')) return parseAddConstraintItem(p)
-  if (isWord(first, 'PRIMARY') && isWord(p.peekAt(1), 'KEY')) return parseAddPrimaryItem(p)
+  const first = p.code()
+  if (first === C_INDEX || first === C_KEY) return parseAddIndexItem(p)
+  if (first === C_UNIQUE) return parseAddUniqueItem(p, null, null)
+  if (first === C_CONSTRAINT) return parseAddConstraintItem(p)
+  if (first === C_PRIMARY && p.peekCode(1) === C_KEY) return parseAddPrimaryItem(p)
   let keywordText: string | null = null
-  const kwToken = p.current()
-  if (isWord(kwToken, 'COLUMN')) {
-    keywordText = kwToken.text
+  if (first === C_COLUMN) {
+    keywordText = p.stream.textAt(p.index)
     p.index += 1
   }
   const cd = parseColumn(p, true)
@@ -531,13 +558,16 @@ function parseAddItem(p: ParseContext): CreateNode | NoMatch {
   if (suffix === NO_MATCH) return NO_MATCH
   // The alter_validation suffix (grammar :2113): a comma and WITH | WITHOUT VALIDATION joined to
   // one ADD item. The text is uppercase like the action's k.toUpperCase() + ' VALIDATION'.
+  // WITHOUT and VALIDATION overflow the codebook (g2); WITH is dedicated.
   let validation: string | null = null
-  if (isOp(p.current(), ',')) {
-    const kw = p.peekAt(1)
-    const vl = p.peekAt(2)
-    if (kw !== undefined && kw.kind === 'word' && (kw.upper === 'WITH' || kw.upper === 'WITHOUT')
-      && vl !== undefined && vl.kind === 'word' && vl.upper === 'VALIDATION') {
-      validation = kw.upper + ' VALIDATION'
+  if (p.code() === C_COMMA) {
+    const kwCode = p.peekCode(1)
+    const vlCode = p.peekCode(2)
+    const kwWord = CODE_IS_WORD[kwCode] === 1
+    const kwUpper = kwWord ? p.stream.upperAt(p.index + 1) : ''
+    if (kwWord && (kwUpper === 'WITH' || kwUpper === 'WITHOUT') && CODE_IS_WORD[vlCode] === 1 &&
+      p.stream.upperAt(p.index + 2) === 'VALIDATION') {
+      validation = kwUpper + ' VALIDATION'
       p.index += 3
     }
   }
@@ -559,17 +589,17 @@ function parseAddItem(p: ParseContext): CreateNode | NoMatch {
 // FIRST, or AFTER col (an unqualified column, recorded after the column definition's entries), or
 // nothing. Returns null when neither word is next. The keyword keeps its input casing, as Peggy does.
 function parseColumnSuffix(p: ParseContext): CreateNode | null | NoMatch {
-  const token = p.current()
-  const word = token?.kind === 'word' ? token.text : null
-  if (isWord(token, 'FIRST')) {
+  const code = p.code()
+  const word = CODE_IS_WORD[code] === 1 ? p.stream.textAt(p.index) : null
+  if (code === C_FIRST) {
     p.index += 1
     return { keyword: word }
   }
-  if (isWord(token, 'AFTER')) {
+  if (code === C_AFTER) {
     p.index += 1
-    const name = identAt(p, p.current())
+    const name = identAtIndex(p, p.index)
     if (name === NO_MATCH) return NO_MATCH
-    if (isOp(p.peekAt(1), '.')) return p.fail('alter-after-qualified', p.peekAt(1))
+    if (p.peekCode(1) === C_DOT) return p.failAt('alter-after-qualified', p.index + 1)
     p.index += 1
     p.addColumnEntry(`select${QSEP}null${QSEP}${escData(name)}`)
     return {
@@ -584,12 +614,11 @@ function parseColumnSuffix(p: ParseContext): CreateNode | null | NoMatch {
 // entry, then the new column's entries from parseColumn, then the AFTER column. The COLUMN keyword
 // adds no column entry here, unlike ADD. `keyword` is 'COLUMN' or null, and is always a key.
 function parseChangeItem(p: ParseContext): CreateNode | NoMatch {
-  const kwToken = p.current()
-  const keyword = isWord(kwToken, 'COLUMN') ? 'COLUMN' : null
+  const keyword = p.code() === C_COLUMN ? 'COLUMN' : null
   if (keyword !== null) p.index += 1
-  const oldName = identAt(p, p.current())
+  const oldName = identAtIndex(p, p.index)
   if (oldName === NO_MATCH) return NO_MATCH
-  if (isOp(p.peekAt(1), '.')) return p.fail('change-qualified', p.peekAt(1))
+  if (p.peekCode(1) === C_DOT) return p.failAt('change-qualified', p.index + 1)
   p.index += 1
   p.addColumnEntry(`select${QSEP}null${QSEP}${escData(oldName)}`)
   const cd = parseColumn(p, true)
@@ -602,7 +631,7 @@ function parseChangeItem(p: ParseContext): CreateNode | NoMatch {
   // accepts the second. Decline, so Peggy decides both.
   const after = suffix === null ? null : (suffix as { expr?: { column?: unknown } }).expr?.column
   if (typeof after === 'string' && after.toLowerCase() === oldName.toLowerCase()) {
-    return p.fail('change-after-old-name', p.current())
+    return p.failAt('change-after-old-name', p.index)
   }
   return {
     action: 'change',
@@ -622,7 +651,7 @@ function parseChangeItem(p: ParseContext): CreateNode | NoMatch {
 // ADD. `keyword` is 'COLUMN' when the word is present and null otherwise, as Peggy sets it.
 function parseModifyItem(p: ParseContext): CreateNode | NoMatch {
   let keyword: string | null = null
-  if (isWord(p.current(), 'COLUMN')) {
+  if (p.code() === C_COLUMN) {
     keyword = 'COLUMN'
     p.index += 1
   }
@@ -636,14 +665,14 @@ function parseModifyItem(p: ParseContext): CreateNode | NoMatch {
 
 // DROP INDEX | KEY name, or DROP PRIMARY KEY. Other DROP forms decline here. DROP COLUMN follows.
 function parseDropIndexItem(p: ParseContext): CreateNode | NoMatch {
-  const token = p.current()
-  if (isWord(token, 'PRIMARY') && isWord(p.peekAt(1), 'KEY')) {
+  const code = p.code()
+  if (code === C_PRIMARY && p.peekCode(1) === C_KEY) {
     p.index += 2
     return { action: 'drop', key: '', keyword: 'primary key', resource: 'key', type: 'alter' }
   }
-  const isKey = isWord(token, 'KEY')
+  const isKey = code === C_KEY
   p.index += 1
-  const name = identAt(p, p.current())
+  const name = identAtIndex(p, p.index)
   if (name === NO_MATCH) return NO_MATCH
   p.index += 1
   const resource = isKey ? 'key' : 'index'
@@ -651,15 +680,15 @@ function parseDropIndexItem(p: ParseContext): CreateNode | NoMatch {
 }
 
 function parseDropItem(p: ParseContext): CreateNode | NoMatch {
-  const kwToken = p.current()
-  if (isWord(kwToken, 'INDEX') || isWord(kwToken, 'KEY') || (isWord(kwToken, 'PRIMARY') && isWord(p.peekAt(1), 'KEY'))) {
+  const kwCode = p.code()
+  if (kwCode === C_INDEX || kwCode === C_KEY || (kwCode === C_PRIMARY && p.peekCode(1) === C_KEY)) {
     return parseDropIndexItem(p)
   }
-  if (!isWord(kwToken, 'COLUMN')) return p.fail('alter-drop', kwToken)
+  if (kwCode !== C_COLUMN) return p.failAt('alter-drop', p.index)
   p.index += 1
-  const name = identAt(p, p.current())
+  const name = identAtIndex(p, p.index)
   if (name === NO_MATCH) return NO_MATCH
-  if (isOp(p.peekAt(1), '.')) return p.fail('alter-drop-qualified', p.peekAt(1))
+  if (p.peekCode(1) === C_DOT) return p.failAt('alter-drop-qualified', p.index + 1)
   p.index += 1
   p.addColumnEntry(`select${QSEP}null${QSEP}${escData(name)}`)
   return {
@@ -673,28 +702,28 @@ function parseDropItem(p: ParseContext): CreateNode | NoMatch {
 
 // OPTIMIZE [NO_WRITE_TO_BINLOG | LOCAL] TABLE tbl [, tbl]*. Each table is recorded once.
 function parseOptimizeStatement(p: ParseContext): OptimizeParse | NoMatch {
-  if (!isWord(p.current(), 'OPTIMIZE')) return p.fail('not-optimize', p.current())
+  if (p.code() !== C_OPTIMIZE) return p.failAt('not-optimize', p.index)
   p.index += 1
   let modifier: OptimizeParse['ast']['modifier'] = null
-  const modToken = p.current()
-  if (isWord(modToken, 'NO_WRITE_TO_BINLOG')) {
+  const modCode = p.code()
+  if (modCode === C_NO_WRITE_TO_BINLOG) {
     modifier = 'no_write_to_binlog'
     p.index += 1
-  } else if (isWord(modToken, 'LOCAL')) {
+  } else if (modCode === C_LOCAL) {
     modifier = 'local'
     p.index += 1
   }
-  if (!isWord(p.current(), 'TABLE')) return p.fail('optimize-kind', p.current())
+  if (p.code() !== C_TABLE) return p.failAt('optimize-kind', p.index)
   p.index += 1
   const tables: Array<{ db: string | null, table: string }> = []
   for (;;) {
     const name = parseTableName(p)
     if (name === NO_MATCH) return NO_MATCH
     tables.push(name)
-    if (!isOp(p.current(), ',')) break
+    if (p.code() !== C_COMMA) break
     p.index += 1
   }
-  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
   const tableList: string[] = []
   for (const name of tables) {
     const entry = `optimize::${name.db}::${name.table}`
@@ -710,39 +739,41 @@ const DESC_LITERAL_WORDS = new Set(['NULL', 'TRUE', 'FALSE', 'UNKNOWN'])
 // column is a bare or backtick name (a column reference), or a single-quoted string whose text has
 // no backslash or quote. Peggy's other forms decline here.
 function parseDescStatement(p: ParseContext): DescParse | NoMatch {
-  const verb = p.current()
-  if (!isWord(verb, 'DESC') && !isWord(verb, 'DESCRIBE')) return p.fail('not-desc', verb)
+  const verbCode = p.code()
+  if (verbCode !== C_DESC && verbCode !== C_DESCRIBE) return p.failAt('not-desc', p.index)
   p.index += 1
-  const first = identAt(p, p.current())
+  const first = identAtIndex(p, p.index)
   if (first === NO_MATCH) return NO_MATCH
   p.index += 1
   let table = first
-  if (isOp(p.current(), '.')) {
+  if (p.code() === C_DOT) {
     p.index += 1
-    const second = identAt(p, p.current())
+    const second = identAtIndex(p, p.index)
     if (second === NO_MATCH) return NO_MATCH
     p.index += 1
     table = `${first}.${second}`
   }
   let column: DescParse['ast']['column'] = null
-  const token = p.current()
-  if (token !== undefined) {
-    if (token.kind === 'string' && token.text.startsWith("'")) {
-      const value = token.text.slice(1, -1)
-      if (value.includes('\\') || value.includes("'")) return p.fail('desc-string', token)
+  const token = p.code()
+  if (token !== C_EOF && token !== C_FAIL) {
+    if (token === C_STR) {
+      const value = p.stream.textAt(p.index).slice(1, -1)
+      if (value.includes('\\') || value.includes("'")) return p.failAt('desc-string', p.index)
       p.index += 1
       column = { type: 'single_quote_string', value }
     } else {
-      if (token?.kind === 'word' && DESC_LITERAL_WORDS.has(token.upper)) return p.fail('desc-literal', token)
-      const name = identAt(p, token)
+      // UNKNOWN overflows the codebook (g2); NULL/TRUE/FALSE are dedicated — the set membership
+      // reads the memoized upper, identical to the old bridge token.upper.
+      if (CODE_IS_WORD[token] === 1 && DESC_LITERAL_WORDS.has(p.stream.upperAt(p.index))) return p.failAt('desc-literal', p.index)
+      const name = identAtIndex(p, p.index)
       if (name === NO_MATCH) return NO_MATCH
-      if (isOp(p.peekAt(1), '.')) return p.fail('desc-column-qualified', p.peekAt(1))
+      if (p.peekCode(1) === C_DOT) return p.failAt('desc-column-qualified', p.index + 1)
       p.index += 1
       p.addColumnEntry(`select${QSEP}null${QSEP}${escData(name)}`)
       column = { type: 'column_ref', table: null, column: name, collate: null }
     }
   }
-  if (!p.atEnd()) return p.fail('trailing-token', p.current())
+  if (!streamEnded(p)) return p.failAt('trailing-token', p.index)
   return { tableList: [], columnList: [...p.columnList], ast: { type: 'desc', table, column } }
 }
 
@@ -755,7 +786,7 @@ function runStatement<T>(
   const parser = new AlterParser(stream)
   const result = parse(parser)
   if (result === NO_MATCH) return { decline: parser.decline ?? stream.failed }
-  if (stream.at(Number.MAX_SAFE_INTEGER) === undefined && stream.failed) {
+  if (stream.streamFailedAfterDrain() !== null) {
     return { decline: stream.failed }
   }
   return result

@@ -2,17 +2,48 @@ import { QSEP, escData } from './ast'
 import { NO_MATCH, assignNode, binaryNode, unaryNode, quotedOrPlain, varNode } from './ast'
 import type { CollateNode, DoubleQuoteStringNode, Expr, ExprResult, NoMatch, OriginNode, StringNode } from './ast'
 import type { ParseContext } from './context'
-import type { DoubleQuoteToken, ParamToken } from './scanner'
-import { isWord, isOp } from './tokens'
+import type { DoubleQuoteToken } from './scanner'
 import RESERVED_WORDS from './reserved-words'
+import {
+  CODE_COUNT, CODE_IS_OP, CODE_IS_WORD, CODE_UPPER, C_FIRST_KEYWORD, OP_CODE,
+  C_ALL, C_AND, C_AND2, C_AMP, C_ARROW, C_ARROW2, C_ASSIGN, C_BETWEEN, C_BINARY, C_BIT, C_CARET, C_CASE, C_CAST, C_COLLATE,
+  C_COMMA, C_CONVERT, C_CURRENT_USER, C_DATE, C_DATE_TRUNC, C_DASH, C_DEFAULT, C_DIV, C_DOT, C_DQ, C_EOF, C_ESCAPE,
+  C_EXISTS, C_EXTRACT, C_FAIL, C_FALSE, C_GROUP_CONCAT, C_HEX, C_IN, C_INSERT, C_INTERVAL, C_IS, C_JSON_VALUE, C_LIKE,
+  C_LP, C_MATCH, C_MEMBER, C_MOD, C_N, C_NOT, C_NULL, C_NUM, C_OF, C_OR, C_OR2, C_PARAM, C_PERCENT, C_PIPE, C_PLUS,
+  C_POSITION, C_QIDENT, C_REGEXP, C_RLIKE, C_RP, C_SELECT, C_SHL, C_SHR, C_SLASH, C_STAR, C_STR, C_TABLE, C_TIME,
+  C_TIMESTAMP, C_TIMESTAMPADD, C_TIMESTAMPDIFF, C_TRUE, C_VALUES, C_VAR, C_WORD, C_XOR,
+} from './codes'
+import { COMPARISON_OPS, UNARY_OPS, AGGREGATE_FUNCTIONS, STAT_AGGREGATE_FUNCTIONS, OBJECT_PROTOTYPE_NAMES } from './constants'
 import { numericLiteral } from './number'
 import { parseCollateSuffix } from './collate'
 import { parseTableName } from './insert'
-import { COMPARISON_OPS, UNARY_OPS, AGGREGATE_FUNCTIONS, STAT_AGGREGATE_FUNCTIONS, OBJECT_PROTOTYPE_NAMES } from './constants'
-import { parseFunction, parseDefaultFunction, parseUtcFunction, UTC_FUNCTIONS, parseCurrentTimeFunction, CURRENT_TIME_FUNCTIONS,parseAggregate, parseStatAggregate, parseCast, parseMatch, parseCase, parseIntervalExpr, parseJsonValue, parseTimestampDiff, parseTrim, parsePosition, parseExtract, parseConvert, parseGroupConcat, parseArgFunction, parseNotCall, parseDateTrunc, parseQualifiedCall } from './functions'
-import type { WordToken, Token, VariableToken, LiteralToken } from './scanner'
+import { parseFunction, parseDefaultFunction, parseUtcFunction, UTC_FUNCTIONS, parseCurrentTimeFunction, CURRENT_TIME_FUNCTIONS, parseAggregate, parseStatAggregate, parseCast, parseMatch, parseCase, parseIntervalExpr, parseJsonValue, parseTimestampDiff, parseTrim, parsePosition, parseExtract, parseConvert, parseGroupConcat, parseArgFunction, parseNotCall, parseDateTrunc, parseQualifiedCall } from './functions'
+import type { VariableToken, LiteralToken } from './scanner'
 
-type OperatorMatcher = (token: Token | undefined) => string | null
+// — v2 stream reads for this ported module (bench-results/design/token-stream-v1.md §Grammar
+// consumption). Predicate reads go to codeAt + the code tables below; payload reads go to the
+// lazy upperAt/textAt/valueAt/partsAt/varAt accessors; decline diagnostics go to p.failAt.
+
+// code → dedicated word upper spelling, built from the generated table (reverse of CODE_UPPER).
+const WORD_CODE = new Map<string, number>()
+for (let c = C_FIRST_KEYWORD; c < CODE_COUNT; c += 1) {
+  if (CODE_IS_WORD[c] === 1) WORD_CODE.set(CODE_UPPER[c] as string, c)
+}
+
+// Tables built from the ORIGINAL text sets so membership stays exactly as before: an op text has
+// one dedicated code (OP_CODE), a word spelling has one dedicated code (WORD_CODE). A set member
+// with no dedicated code (codebook overflow) keeps its upper compare as the documented C_WORD
+// fallback at the site that uses the table.
+const tableForUppers = (uppers: Iterable<string>): Uint8Array => {
+  const table = new Uint8Array(CODE_COUNT)
+  for (const u of uppers) { const c = WORD_CODE.get(u); if (c !== undefined) table[c] = 1 }
+  return table
+}
+const tableForOps = (texts: Iterable<string>): Uint8Array => {
+  const table = new Uint8Array(CODE_COUNT)
+  for (const t of texts) table[OP_CODE[t]] = 1
+  return table
+}
 
 // Expression precedence chain, from or_expr down to primary. Each function takes the per-call
 // context as its first argument and returns NO_MATCH when the input is outside the subset.
@@ -25,13 +56,14 @@ type OperatorMatcher = (token: Token | undefined) => string | null
 // level. A leading NOT is the one case where an outer level does more than loop, so it takes the
 // nested path. Both forms build the same tree.
 export function parseExpression(p: ParseContext): ExprResult {
-  if (isWord(p.current(), 'NOT')) return parseOr(p)
-  if (isWord(p.current(), 'INTERVAL') && !isOp(p.peekAt(1), '(')) return parseOr(p)
+  const code = p.code()
+  if (code === C_NOT) return parseOr(p)
+  if (code === C_INTERVAL && p.peekCode(1) !== C_LP) return parseOr(p)
   if (atIntervalLead(p)) return parseOr(p)
   const first = parseUnary(p)
   if (first === NO_MATCH) return NO_MATCH
-  if (!mayExtend(p.current())) return first
-  return climbFrom(p, first)
+  if (!mayExtendAt(p, p.index)) return first
+  return climbLoop(p, first, 1)
 }
 
 // Words that continue an expression at some level: the logical operators, the comparison
@@ -39,142 +71,300 @@ export function parseExpression(p: ParseContext): ExprResult {
 const OPERATOR_WORDS: ReadonlySet<string> = new Set([
   'OR', 'XOR', 'AND', 'NOT', 'IS', 'BETWEEN', 'IN', 'LIKE', 'SOUNDS', 'DIV', 'MOD', 'MEMBER', 'REGEXP', 'RLIKE',
 ])
+// 13 of the 14 members carry dedicated codes; SOUNDS is codebook overflow (C_WORD upper compare).
+const EXTENDS_WORD: Uint8Array = tableForUppers(OPERATOR_WORDS)
+// All COMPARISON_OPS texts are dedicated operator codes (pure table test).
+const COMPARISON_CODES: Uint8Array = tableForOps(COMPARISON_OPS)
 
 // False when no level's operator loop can take this token, so the operand is the whole
 // expression. Every operator test in the levels below is a word in OPERATOR_WORDS or an
 // operator token, so any other word, a comma, a closing parenthesis, any other token kind, or
-// the end of input stops every loop.
-function mayExtend(token: Token | undefined): boolean {
-  if (token === undefined) return false
-  if (token.kind === 'word') return OPERATOR_WORDS.has(token.upper)
-  if (token.kind === 'op') return token.text !== ',' && token.text !== ')'
+// the end of input stops every loop. (The old `mayExtend(token)` over the stream: C_EOF/C_FAIL
+// are neither word nor op codes, so the old `token === undefined` branch is reproduced with a
+// false result.)
+function mayExtendAt(p: ParseContext, index: number): boolean {
+  const code = index === p.index ? p.code() : p.stream.codeAt(index)
+  if (CODE_IS_WORD[code] === 1) return EXTENDS_WORD[code] === 1 || (code === C_WORD && p.stream.upperAt(index) === 'SOUNDS')
+  if (CODE_IS_OP[code] === 1) return code !== C_COMMA && code !== C_RP
   return false
 }
 
-// The operator loops of every level, innermost first, continued from an operand that
-// parseUnary returned. This is the order in which the nested calls finish their loops.
-function climbFrom(p: ParseContext, first: Expr): ExprResult {
-  let e: ExprResult = chainFrom(p, first, parseUnary, matchBitXor)
-  if (e === NO_MATCH) return NO_MATCH
-  e = chainFrom(p, e, parseBitXor, matchMultiplicative)
-  if (e === NO_MATCH) return NO_MATCH
-  e = chainFrom(p, e, parseAdditiveOperand, matchAdditive)
-  if (e === NO_MATCH) return NO_MATCH
-  e = chainFrom(p, e, parseAdditive, matchShift)
-  if (e === NO_MATCH) return NO_MATCH
-  e = chainFrom(p, e, parseShift, matchBitAnd)
-  if (e === NO_MATCH) return NO_MATCH
-  e = chainFrom(p, e, parseBitAnd, matchBitOr)
-  if (e === NO_MATCH) return NO_MATCH
-  e = comparisonFrom(p, e)
-  if (e === NO_MATCH) return NO_MATCH
-  e = chainFrom(p, e, parseNot, matchAnd)
-  if (e === NO_MATCH) return NO_MATCH
-  e = chainFrom(p, e, parseAnd, matchXor)
-  if (e === NO_MATCH) return NO_MATCH
-  return chainFrom(p, e, parseXor, matchOr)
+// §3.3(b) Code-indexed precedence levels (1..10, comparison = 4), mirroring the old chainFrom
+// ladder: a code appears at exactly one level, the same level whose matchX matcher accepted it.
+// The unified loop below reads the head code once per position change and consults this table,
+// instead of every level head re-reading it through ten nested chainFrom loops.
+const BIN_LEVEL: Uint8Array = new Uint8Array(CODE_COUNT)
+BIN_LEVEL[C_OR] = 1
+BIN_LEVEL[C_OR2] = 1
+BIN_LEVEL[C_XOR] = 2
+BIN_LEVEL[C_AND] = 3
+BIN_LEVEL[C_AND2] = 3
+for (let c = 0; c < CODE_COUNT; c += 1) if (COMPARISON_CODES[c] === 1) BIN_LEVEL[c] = 4
+BIN_LEVEL[C_IS] = 4
+BIN_LEVEL[C_BETWEEN] = 4
+BIN_LEVEL[C_IN] = 4
+BIN_LEVEL[C_LIKE] = 4
+BIN_LEVEL[C_MEMBER] = 4
+BIN_LEVEL[C_REGEXP] = 4
+BIN_LEVEL[C_RLIKE] = 4
+// C_NOT belongs to the comparison level only when a BETWEEN/IN/LIKE/REGEXP/RLIKE follows it;
+// otherwise the level-4 chain falls through without consuming (old comparisonFrom behavior).
+BIN_LEVEL[C_NOT] = 4
+BIN_LEVEL[C_PIPE] = 5
+BIN_LEVEL[C_AMP] = 6
+BIN_LEVEL[C_SHL] = 7
+BIN_LEVEL[C_SHR] = 7
+BIN_LEVEL[C_PLUS] = 8
+BIN_LEVEL[C_DASH] = 8
+BIN_LEVEL[C_STAR] = 9
+BIN_LEVEL[C_SLASH] = 9
+BIN_LEVEL[C_PERCENT] = 9
+BIN_LEVEL[C_DIV] = 9
+BIN_LEVEL[C_MOD] = 9
+BIN_LEVEL[C_CARET] = 10
+
+// The right operand of a level-L operator: the next-inner level's chain entry, exactly the
+// operand function the old chainFrom call for that level passed.
+function rhsHead(p: ParseContext, level: number): ExprResult {
+  switch (level) {
+    case 1: return parseXor(p)
+    case 2: return parseAnd(p)
+    case 3: return parseNot(p)
+    case 5: return parseBitAnd(p)
+    case 6: return parseShift(p)
+    case 7: return parseAdditive(p)
+    case 8: return parseAdditiveOperand(p)
+    case 9: return parseBitXor(p)
+    default: return parseUnary(p) // level 10
+  }
 }
 
-// `||` is OR in the default sql_mode, at the OR level (see or_expr in mysql.pegjs).
-function matchOr(token: Token | undefined): string | null {
-  if (isWord(token, 'OR')) return 'OR'
-  if (isOp(token, '||')) return '||'
-  return null
+// The whole precedence chain from an already-parsed operand, in one loop. The old form (climbFrom
+// running ten chainFrom loops plus the comparisonFrom form chain) is equivalent to this: each
+// level's chain is a loop over its own operators whose right operand is the next-inner level's
+// chain, so the head only ever meets levels ≥ minLevel, and the table lookup replaces the per-level
+// matcher. Operator text is CODE_UPPER[code] — the fixed string every old matchX returned for
+// these dedicated codes. Short-circuit order: the head reads p.code() (the old first level head's
+// read), and the SOUNDS/NOT overflow peeks happen exactly where the old comparisonFrom chain ran
+// them (SOUNDS: upper before peek; NOT: BETWEEN, IN, LIKE, then REGEXP/RLIKE peeks).
+function climbLoop(p: ParseContext, left: Expr, minLevel: number, startCap = 11): ExprResult {
+  const stream = p.stream
+  // M3 (difftest b44/b45/b73/b79/replay-t22): the old climbFrom ran each level's chainFrom loop
+  // EXACTLY ONCE in strict order 10→1, so after a level L operator was folded, any tighter-level
+  // operator could only appear INSIDE an operand (rhsHead parses those) — never as the loop's next
+  // token; such a token was left over for the caller to decline (`a > '' LIKE '' + 1` is a Peggy
+  // error, not `((a > '') LIKE '') + 1`). The unified loop must enforce the same strict descent:
+  // after consuming level L only levels ≤ L may follow. Tighter nesting restarts a fresh descent
+  // per nested call (its own cap), exactly like the nested ladder functions did.
+  // M3b (difftest b45): the starting cap must also respect the first operand's descent. A chain()
+  // wrapper's first operand (parseOperand) already ran every tighter level's loop, exactly like
+  // the old per-level chainFrom loops that matched only matchX, so the wrapper loop may only fold
+  // its own level: its cap starts at minLevel (chain() passes it). Only the flat descent from
+  // parseExpression, whose first operand is a bare parseUnary primary, may open at any level
+  // (cap 11). Without the wrapper start cap, `NOT x MEMBER OF (1) DIV 2` folded `DIV` over the
+  // NOT node (the old ladder declined at `DIV` with a trailing token).
+  let cap = startCap
+  for (;;) {
+    const code = p.code()
+    let level = BIN_LEVEL[code]
+    if (level === 0) {
+      // SOUNDS is codebook overflow; only the comparison level continues on it. Read order matches
+      // the old `code === C_WORD && upperAt === 'SOUNDS' && peekCode(1) === C_LIKE` test.
+      if (minLevel <= 4 && code === C_WORD && stream.upperAt(p.index) === 'SOUNDS' && p.peekCode(1) === C_LIKE) level = 4
+      else return left
+    }
+    if (level < minLevel) return left
+    if (level > cap) return left
+    cap = level
+    if (level === 4) {
+      // — the comparison level, the old comparisonFrom loop body over one head token —
+      if (COMPARISON_CODES[code] === 1) {
+        const opText = CODE_UPPER[code] as string
+        p.index += 1
+        const quantified = isQuantifierWordAt(p, p.index) && p.peekCode(1) === C_LP
+        const right = quantified ? parseQuantified(p, opText) : parseBitOr(p)
+        if (right === NO_MATCH) return NO_MATCH
+        // Row and non-row sides compare as a plain binary_expr whatever the widths are (wave 2i
+        // dump: `(a, b) = (c)`, `(a, b) > c`, `(a, b) = (c, d, e)` all give the same node shape as
+        // same-width rows; the old width guard rested on an unverified belief). A parenthesized
+        // `( SELECT ... )` operand on the right of a row comparison is the row-subquery form
+        // (select.sql#717), unchanged.
+        left = binaryNode(opText, left, right)
+        continue
+      }
+      if (code === C_IS) {
+        p.index += 1
+        const negated = p.code() === C_NOT
+        if (negated) p.index += 1
+        let right: Expr | NoMatch
+        // UNKNOWN is codebook overflow (no dedicated code): one upper compare on a C_WORD ordinal.
+        if (p.code() === C_WORD && stream.upperAt(p.index) === 'UNKNOWN') {
+          right = { type: 'origin', value: 'UNKNOWN' }
+          p.index += 1
+        } else {
+          right = parseBitOr(p)
+        }
+        if (right === NO_MATCH) return NO_MATCH
+        left = binaryNode(negated ? 'IS NOT' : 'IS', left, right)
+        continue
+      }
+      if (code === C_BETWEEN || (code === C_NOT && p.peekCode(1) === C_BETWEEN)) {
+        const negated = code === C_NOT
+        p.index += negated ? 2 : 1
+        const begin = parseBitOr(p)
+        if (begin === NO_MATCH) return NO_MATCH
+        if (p.code() !== C_AND) return p.failAt('between', p.index)
+        p.index += 1
+        const end = parseBitOr(p)
+        if (end === NO_MATCH) return NO_MATCH
+        const range = { type: 'expr_list', value: [begin, end] } as unknown as Expr
+        left = binaryNode(negated ? 'NOT BETWEEN' : 'BETWEEN', left, range)
+        continue
+      }
+      if (code === C_IN || (code === C_NOT && p.peekCode(1) === C_IN)) {
+        const negated = code === C_NOT
+        p.index += negated ? 2 : 1
+        if (p.code() !== C_LP) return p.failAt('in-list', p.index)
+        // `x IN (TABLE u)` — the same expr_list operand shape as the SELECT form (wave 2i).
+        if (p.peekCode(1) === C_TABLE) {
+          p.index += 1
+          const operand = readTableStmtOperand(p)
+          if (operand === NO_MATCH) return NO_MATCH
+          if (p.code() !== C_RP) return p.failAt('unexpected-token', p.index)
+          p.index += 1
+          left = binaryNode(negated ? 'NOT IN' : 'IN', left, { type: 'expr_list', value: [operand] } as unknown as Expr)
+          continue
+        }
+        if (p.peekCode(1) === C_SELECT) {
+          // The subquery operand carries its own closing parenthesis.
+          const subquery = p.parseSubquery()
+          if (subquery === NO_MATCH) return NO_MATCH
+          const list = { type: 'expr_list', value: [subquery] } as unknown as Expr
+          left = binaryNode(negated ? 'NOT IN' : 'IN', left, list)
+          continue
+        }
+        p.index += 1
+        const values = parseExprList(p)
+        if (values === NO_MATCH) return NO_MATCH
+        if (p.code() !== C_RP) return p.failAt('unexpected-token', p.index)
+        p.index += 1
+        left = binaryNode(negated ? 'NOT IN' : 'IN', left, values)
+        continue
+      }
+      if (code === C_LIKE || (code === C_NOT && p.peekCode(1) === C_LIKE)) {
+        const negated = code === C_NOT
+        p.index += negated ? 2 : 1
+        const result = parseLikeRight(p, left, negated ? 'NOT LIKE' : 'LIKE')
+        if (result === NO_MATCH) return NO_MATCH
+        left = result
+        continue
+      }
+      if (code === C_WORD && stream.upperAt(p.index) === 'SOUNDS' && p.peekCode(1) === C_LIKE) {
+        // SOUNDS LIKE takes the same operand as LIKE. Peggy gives the operator text `SOUNDS LIKE`, and
+        // NOT SOUNDS LIKE is rejected, so there is no negated form.
+        p.index += 2
+        const result = parseLikeRight(p, left, 'SOUNDS LIKE')
+        if (result === NO_MATCH) return NO_MATCH
+        left = result
+        continue
+      }
+      if (code === C_MEMBER && p.peekCode(1) === C_OF) {
+        // member_of_op_right: MEMBER OF ( expr ) becomes an expr_list holding one expression, with
+        // parentheses set. A nested parenthesis or SELECT after the outer one declines.
+        p.index += 2
+        if (p.code() !== C_LP) return p.failAt('member-of', p.index)
+        if (p.peekCode(1) === C_SELECT || p.peekCode(1) === C_LP) return p.failAt('member-of', p.index + 1)
+        p.index += 1
+        const inner = p.parseExpr()
+        if (inner === NO_MATCH) return NO_MATCH
+        if (p.code() !== C_RP) return p.failAt('member-of', p.index)
+        p.index += 1
+        const list = { type: 'expr_list', value: [inner], parentheses: true } as unknown as Expr
+        left = binaryNode('MEMBER OF', left, list)
+        continue
+      }
+      if (code === C_REGEXP || code === C_RLIKE ||
+        (code === C_NOT && (p.peekCode(1) === C_REGEXP || p.peekCode(1) === C_RLIKE))) {
+        // regexp_op_right: [NOT] REGEXP|RLIKE [BINARY] operand. The keyword part of the operator is
+        // upper case, but the baseline keeps the source casing of BINARY, so `regexp binary` gives
+        // the operator `REGEXP binary`. The parts are joined by single spaces.
+        const negated = code === C_NOT
+        if (negated) p.index += 1
+        const keywordCode = p.code()
+        if (CODE_IS_WORD[keywordCode] !== 1) return p.failAt('regexp-operator', p.index)
+        p.index += 1
+        let operator = negated ? `NOT ${CODE_UPPER[keywordCode]}` : CODE_UPPER[keywordCode] as string
+        // Peggy matches BINARY without an identifier boundary, so `binaryd` is BINARY then operand d.
+        // The scanner reads that as one word, so a longer word starting with BINARY declines. Only
+        // the dedicated C_BINARY code can be the exact word; a generic prefix word declines.
+        const akIndex = p.index
+        const akCode = p.code()
+        if (akCode === C_BINARY) {
+          operator += ` ${stream.textAt(akIndex)}`
+          p.index += 1
+        } else if (akCode === C_WORD && stream.upperAt(akIndex).startsWith('BINARY')) {
+          return p.failAt('regexp-binary-prefix', akIndex)
+        }
+        const right = parseRegexpOperand(p)
+        if (right === NO_MATCH) return NO_MATCH
+        left = binaryNode(operator, left, right)
+        continue
+      }
+      return left
+    }
+    p.index += 1
+    const right = rhsHead(p, level)
+    if (right === NO_MATCH) return NO_MATCH
+    left = binaryNode(CODE_UPPER[code] as string, left, right)
+  }
 }
 
-function matchXor(token: Token | undefined): string | null {
-  return isWord(token, 'XOR') ? 'XOR' : null
-}
-
-function matchAnd(token: Token | undefined): string | null {
-  if (isWord(token, 'AND')) return 'AND'
-  if (isOp(token, '&&')) return '&&'
-  return null
-}
-
-function matchBitOr(token: Token | undefined): string | null {
-  return isOp(token, '|') ? '|' : null
-}
-
-function matchBitAnd(token: Token | undefined): string | null {
-  return isOp(token, '&') ? '&' : null
-}
-
-function matchShift(token: Token | undefined): string | null {
-  if (isOp(token, '<<')) return '<<'
-  if (isOp(token, '>>')) return '>>'
-  return null
-}
-
-function matchAdditive(token: Token | undefined): string | null {
-  if (isOp(token, '+')) return '+'
-  if (isOp(token, '-')) return '-'
-  return null
-}
-
-function matchBitXor(token: Token | undefined): string | null {
-  return isOp(token, '^') ? '^' : null
-}
-
-// Left-associative chain: operand (op operand)*. matchOp returns the operator
-// text for the current token, or null when the token does not extend the chain.
-function chain(p: ParseContext, parseOperand: (p: ParseContext) => ExprResult, matchOp: OperatorMatcher): ExprResult {
+// `||` is OR in the default sql_mode, at the OR level (see or_expr in mysql.pegjs). §3.3(b): the
+// per-level matchX matchers are gone — BIN_LEVEL is their table form, and every operator text the
+// old matchers returned equals CODE_UPPER[code] for these dedicated codes.
+//
+// A level-L chain: operand (op operand)*, folded by the unified loop from minLevel L. The operand
+// came from the next-inner wrapper, whose loop already ran every level ≥ minLevel+1 exactly like
+// the old chainFrom ladder did, so this loop can only ever fold its own level: startCap = minLevel
+// (M3b). The old chain ran matchX, which matched only level-L operators.
+function chain(p: ParseContext, parseOperand: (p: ParseContext) => ExprResult, minLevel: number): ExprResult {
   const first = parseOperand(p)
   if (first === NO_MATCH) return NO_MATCH
-  return chainFrom(p, first, parseOperand, matchOp)
-}
-
-// The same chain, continued from an operand that is already parsed.
-function chainFrom(
-  p: ParseContext,
-  first: Expr,
-  parseOperand: (p: ParseContext) => ExprResult,
-  matchOp: OperatorMatcher,
-): ExprResult {
-  let left: Expr = first
-  for (;;) {
-    const operator = matchOp(p.current())
-    if (operator === null) return left
-    p.index += 1
-    const right = parseOperand(p)
-    if (right === NO_MATCH) return NO_MATCH
-    left = binaryNode(operator, left, right)
-  }
+  return climbLoop(p, first, minLevel, minLevel)
 }
 
 // or_expr: KW_OR.
 function parseOr(p: ParseContext): ExprResult {
-  return chain(p, parseXor, matchOr)
+  return chain(p, parseXor, 1)
 }
 
 // xor_expr: OPERATOR_XOR.
 function parseXor(p: ParseContext): ExprResult {
-  return chain(p, parseAnd, matchXor)
+  return chain(p, parseAnd, 2)
 }
 
 // and_expr: KW_AND or OPERATOR_AND (&&).
 function parseAnd(p: ParseContext): ExprResult {
-  return chain(p, parseNot, matchAnd)
+  return chain(p, parseNot, 3)
 }
 
 // not_expr: KW_NOT not_expr, otherwise comparison_expr.
 function parseNot(p: ParseContext): ExprResult {
-  const token = p.current()
-  if (!isWord(token, 'NOT')) return parseComparison(p)
+  if (p.code() !== C_NOT) return parseComparison(p)
   // `NOT EXISTS (SELECT ...)` is a unary operator in Peggy, with the subquery as its operand.
-  if (isWord(p.peekAt(1), 'EXISTS') && isOp(p.peekAt(2), '(') && isWord(p.peekAt(3), 'SELECT')) {
+  if (p.peekCode(1) === C_EXISTS && p.peekCode(2) === C_LP && p.peekCode(3) === C_SELECT) {
     p.index += 2
     const subquery = p.parseSubquery()
     if (subquery === NO_MATCH) return NO_MATCH
-    if (!subqueryFollowOk(p.current())) return p.fail('exists-follow', p.current())
+    if (!subqueryFollowOkAt(p, p.index)) return p.failAt('exists-follow', p.index)
     return unaryNode('NOT EXISTS', { ...subquery, parentheses: true } as Expr)
   }
   // `NOT (` is a function call named NOT, a primary, so it goes through the comparison level.
-  if (isOp(p.peekAt(1), '(')) return parseComparison(p)
+  if (p.peekCode(1) === C_LP) return parseComparison(p)
   // `NOT .5e1` is a column reference (table NOT, column 5e1) in Peggy.
-  const next = p.peekAt(1)
-  if (next && next.kind === 'number' && next.parts.intDigits === '' && next.parts.exp) {
-    return p.fail('column-reference', next)
+  if (p.peekCode(1) === C_NUM) {
+    const parts = p.stream.partsAt(p.index + 1)
+    if (parts.intDigits === '' && parts.exp) return p.failAt('column-reference', p.index + 1)
   }
   p.index += 1
   const expr = parseNot(p)
@@ -186,165 +376,41 @@ function parseNot(p: ParseContext): ExprResult {
 // [NOT] LIKE share one level and fold left. The grammar attaches a trailing IN to the whole
 // comparison chain, which is the same result as this left fold.
 function parseComparison(p: ParseContext): ExprResult {
-  const first = parseBitOr(p)
-  if (first === NO_MATCH) return NO_MATCH
-  return comparisonFrom(p, first)
+  return chain(p, parseBitOr, 4)
 }
 
-// The comparison_expr loop, continued from an operand that is already parsed.
 // A parenthesized row constructor: an expr_list built by parseRowConstructor, marked parentheses.
 function isRow(expr: Expr): boolean {
   return (expr as unknown as { type: string }).type === 'expr_list' && (expr as unknown as { parentheses?: boolean }).parentheses === true
-}
-
-function comparisonFrom(p: ParseContext, first: Expr): ExprResult {
-  let left: Expr = first
-  for (;;) {
-    const token = p.current()
-    if (token && token.kind === 'op' && COMPARISON_OPS.has(token.text)) {
-      p.index += 1
-      const quantified = isQuantifierWord(p.current()) && isOp(p.peekAt(1), '(')
-      const right = quantified ? parseQuantified(p, token.text) : parseBitOr(p)
-      if (right === NO_MATCH) return NO_MATCH
-      // Row and non-row sides compare as a plain binary_expr whatever the widths are (wave 2i
-      // dump: `(a, b) = (c)`, `(a, b) > c`, `(a, b) = (c, d, e)` all give the same node shape as
-      // same-width rows; the old width guard rested on an unverified belief). A parenthesized
-      // `( SELECT ... )` operand on the right of a row comparison is the row-subquery form
-      // (select.sql#717), unchanged.
-      left = binaryNode(token.text, left, right)
-    } else if (isWord(token, 'IS')) {
-      p.index += 1
-      const negated = isWord(p.current(), 'NOT')
-      if (negated) p.index += 1
-      let right: Expr | NoMatch
-      if (isWord(p.current(), 'UNKNOWN')) {
-        right = { type: 'origin', value: 'UNKNOWN' }
-        p.index += 1
-      } else {
-        right = parseBitOr(p)
-      }
-      if (right === NO_MATCH) return NO_MATCH
-      left = binaryNode(negated ? 'IS NOT' : 'IS', left, right)
-    } else if (isWord(token, 'BETWEEN') || (isWord(token, 'NOT') && isWord(p.peekAt(1), 'BETWEEN'))) {
-      const negated = isWord(token, 'NOT')
-      p.index += negated ? 2 : 1
-      const begin = parseBitOr(p)
-      if (begin === NO_MATCH) return NO_MATCH
-      if (!isWord(p.current(), 'AND')) return p.fail('between', p.current())
-      p.index += 1
-      const end = parseBitOr(p)
-      if (end === NO_MATCH) return NO_MATCH
-      const range = { type: 'expr_list', value: [begin, end] } as unknown as Expr
-      left = binaryNode(negated ? 'NOT BETWEEN' : 'BETWEEN', left, range)
-    } else if (isWord(token, 'IN') || (isWord(token, 'NOT') && isWord(p.peekAt(1), 'IN'))) {
-      const negated = isWord(token, 'NOT')
-      p.index += negated ? 2 : 1
-      if (!isOp(p.current(), '(')) return p.fail('in-list', p.current())
-      // `x IN (TABLE u)` — the same expr_list operand shape as the SELECT form (wave 2i).
-      if (isWord(p.peekAt(1), 'TABLE')) {
-        p.index += 1
-        const operand = readTableStmtOperand(p)
-        if (operand === NO_MATCH) return NO_MATCH
-        if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
-        p.index += 1
-        left = binaryNode(negated ? 'NOT IN' : 'IN', left, { type: 'expr_list', value: [operand] } as unknown as Expr)
-        continue
-      }
-      if (isWord(p.peekAt(1), 'SELECT')) {
-        // The subquery operand carries its own closing parenthesis.
-        const subquery = p.parseSubquery()
-        if (subquery === NO_MATCH) return NO_MATCH
-        const list = { type: 'expr_list', value: [subquery] } as unknown as Expr
-        left = binaryNode(negated ? 'NOT IN' : 'IN', left, list)
-        continue
-      }
-      p.index += 1
-      const values = parseExprList(p)
-      if (values === NO_MATCH) return NO_MATCH
-      if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
-      p.index += 1
-      left = binaryNode(negated ? 'NOT IN' : 'IN', left, values)
-    } else if (isWord(token, 'LIKE') || (isWord(token, 'NOT') && isWord(p.peekAt(1), 'LIKE'))) {
-      const negated = isWord(token, 'NOT')
-      p.index += negated ? 2 : 1
-      const result = parseLikeRight(p, left, negated ? 'NOT LIKE' : 'LIKE')
-      if (result === NO_MATCH) return NO_MATCH
-      left = result
-      continue
-    } else if (isWord(token, 'SOUNDS') && isWord(p.peekAt(1), 'LIKE')) {
-      // SOUNDS LIKE takes the same operand as LIKE. Peggy gives the operator text `SOUNDS LIKE`, and
-      // NOT SOUNDS LIKE is rejected, so there is no negated form.
-      p.index += 2
-      const result = parseLikeRight(p, left, 'SOUNDS LIKE')
-      if (result === NO_MATCH) return NO_MATCH
-      left = result
-      continue
-    } else if (isWord(token, 'MEMBER') && isWord(p.peekAt(1), 'OF')) {
-      // member_of_op_right: MEMBER OF ( expr ) becomes an expr_list holding one expression, with
-      // parentheses set. A nested parenthesis or SELECT after the outer one declines.
-      p.index += 2
-      if (!isOp(p.current(), '(')) return p.fail('member-of', p.current())
-      if (isWord(p.peekAt(1), 'SELECT') || isOp(p.peekAt(1), '(')) return p.fail('member-of', p.peekAt(1))
-      p.index += 1
-      const inner = p.parseExpr()
-      if (inner === NO_MATCH) return NO_MATCH
-      if (!isOp(p.current(), ')')) return p.fail('member-of', p.current())
-      p.index += 1
-      const list = { type: 'expr_list', value: [inner], parentheses: true } as unknown as Expr
-      left = binaryNode('MEMBER OF', left, list)
-    } else if (isWord(token, 'REGEXP') || isWord(token, 'RLIKE') ||
-      (isWord(token, 'NOT') && (isWord(p.peekAt(1), 'REGEXP') || isWord(p.peekAt(1), 'RLIKE')))) {
-      // regexp_op_right: [NOT] REGEXP|RLIKE [BINARY] operand. The keyword part of the operator is
-      // upper case, but the baseline keeps the source casing of BINARY, so `regexp binary` gives
-      // the operator `REGEXP binary`. The parts are joined by single spaces.
-      const negated = isWord(token, 'NOT')
-      if (negated) p.index += 1
-      const keyword = p.current()
-      if (keyword === undefined || keyword.kind !== 'word') return p.fail('regexp-operator', keyword ?? null)
-      p.index += 1
-      let operator = negated ? `NOT ${keyword.upper}` : keyword.upper
-      // Peggy matches BINARY without an identifier boundary, so `binaryd` is BINARY then operand d.
-      // The scanner reads that as one word, so a longer word starting with BINARY declines.
-      const afterKeyword = p.current()
-      if (afterKeyword?.kind === 'word' && afterKeyword.upper.startsWith('BINARY')) {
-        if (afterKeyword.upper !== 'BINARY') return p.fail('regexp-binary-prefix', afterKeyword)
-        operator += ` ${afterKeyword.text ?? 'BINARY'}`
-        p.index += 1
-      }
-      const right = parseRegexpOperand(p)
-      if (right === NO_MATCH) return NO_MATCH
-      left = binaryNode(operator, left, right)
-    } else {
-      return left
-    }
-  }
 }
 
 // The number of tokens in a literal-looking LIKE pattern at the current position: a number, a hex or
 // bit literal, TRUE, FALSE or NULL, a typed literal (`DATE 'x'`), or a sign before a number. Returns 0
 // when the pattern does not start with one of these.
 function likeLiteralLength(p: ParseContext): number {
-  const token = p.current()
-  if (token === undefined) return 0
-  if (token.kind === 'number' || token.kind === 'lit') return 1
-  if (token.kind === 'word') {
-    if (token.upper === 'TRUE' || token.upper === 'FALSE' || token.upper === 'NULL') return 1
-    const next = p.peekAt(1)
-    if ((token.upper === 'DATE' || token.upper === 'TIME' || token.upper === 'TIMESTAMP') &&
-      (next?.kind === 'string' || next?.kind === 'dq')) return 2
+  const stream = p.stream
+  const code = p.code()
+  if (code === C_NUM || code === C_HEX || code === C_BIT) return 1
+  if (CODE_IS_WORD[code] === 1) {
+    if (code === C_TRUE || code === C_FALSE || code === C_NULL) return 1
+    if ((code === C_DATE || code === C_TIME || code === C_TIMESTAMP) &&
+      (stream.codeAt(p.index + 1) === C_STR || stream.codeAt(p.index + 1) === C_DQ)) return 2
     return 0
   }
-  if (token.kind === 'op' && (token.text === '+' || token.text === '-') && p.peekAt(1)?.kind === 'number') return 2
+  if ((code === C_PLUS || code === C_DASH) && stream.codeAt(p.index + 1) === C_NUM) return 2
   return 0
 }
 
 // True when the current token is a `+` or `-` directly before a `0x` or `0b` literal, the signed
 // form that Peggy splits into a numeric zero and an alias. `X'..'` and `b'..'` are not included.
 function isSignedZeroXOrBit(p: ParseContext): boolean {
-  const sign = p.current()
-  if (sign === undefined || sign.kind !== 'op' || (sign.text !== '-' && sign.text !== '+')) return false
-  const lit = p.peekAt(1)
-  return lit !== undefined && lit.kind === 'lit' && (lit.text.startsWith('0x') || lit.text.startsWith('0b'))
+  const stream = p.stream
+  const code = p.code()
+  if (code !== C_DASH && code !== C_PLUS) return false
+  const litIndex = p.index + 1
+  const litCode = stream.codeAt(litIndex)
+  return (litCode === C_HEX || litCode === C_BIT) &&
+    (stream.textAt(litIndex).startsWith('0x') || stream.textAt(litIndex).startsWith('0b'))
 }
 
 // The right operand of LIKE or SOUNDS LIKE, after the operator words. A single-quoted or
@@ -352,26 +418,30 @@ function isSignedZeroXOrBit(p: ParseContext): boolean {
 // strings, COLLATE after the pattern, and every other literal-with-tail decline. Any other
 // pattern goes to parseLikeOperand. Returns the new binary node.
 function parseLikeRight(p: ParseContext, left: Expr, operator: string): ExprResult {
-  const pattern = p.current()
-  if (!pattern) return p.fail('like-operand', pattern ?? null)
+  const stream = p.stream
+  const patternIndex = p.index
+  const patternCode = p.code()
+  if (patternCode === C_EOF || patternCode === C_FAIL) return p.fail('like-operand', null)
   // Peggy reads `0b01` as the number 0 with alias `b01`, so a `0b` bit literal declines here.
-  if (pattern.kind === 'lit' && pattern.text.startsWith('0b')) return p.fail('like-operand', pattern)
+  if ((patternCode === C_HEX || patternCode === C_BIT) && stream.textAt(patternIndex).startsWith('0b')) return p.failAt('like-operand', patternIndex)
   // Peggy reads a numeric, bit, typed or signed-number pattern as a literal before comparison_expr,
   // so a following operator, COLLATE or ESCAPE is rejected there. Decline those forms. NULL is a
   // literal too, but escape_op attaches to it (corpus expression/like_escape.sql#20-21): the
   // right node is `{ type: 'null', value: null }` with the `escape` key added beside `value`.
   const literalLength = likeLiteralLength(p)
   if (literalLength > 0) {
-    const next = p.peekAt(literalLength)
-    const ends = isWord(next, 'AND') || isWord(next, 'OR') || isOp(next, '||') || isWord(next, 'XOR') || isOp(next, '&&')
-    if (isWord(pattern, 'NULL') && isWord(next, 'ESCAPE') && operator !== 'SOUNDS LIKE') {
+    const nextIndex = patternIndex + literalLength
+    const nextCode = stream.codeAt(nextIndex)
+    const ends = nextCode === C_AND || nextCode === C_OR || nextCode === C_OR2 || nextCode === C_XOR || nextCode === C_AND2
+    if (patternCode === C_NULL && nextCode === C_ESCAPE && operator !== 'SOUNDS LIKE') {
       p.index += literalLength
       const escape = parseLikeEscape(p)
       if (escape === NO_MATCH) return NO_MATCH
       return binaryNode(operator, left, { type: 'null', value: null, escape } as unknown as Expr)
     }
-    if (next !== undefined && !ends && (mayExtend(next) || isWord(next, 'COLLATE') || isWord(next, 'ESCAPE'))) {
-      return p.fail('like-operand', next)
+    if (nextCode !== C_EOF && nextCode !== C_FAIL && !ends &&
+      (mayExtendAt(p, nextIndex) || nextCode === C_COLLATE || nextCode === C_ESCAPE)) {
+      return p.failAt('like-operand', nextIndex)
     }
   }
   // MySQL 8.4 rejects an arithmetic, bitwise, DIV, MOD or IN tail after a signed 0x or 0b literal in
@@ -380,34 +450,36 @@ function parseLikeRight(p: ParseContext, left: Expr, operator: string): ExprResu
   // continue the operand as MySQL does, so they are not declined. SOUNDS LIKE is not declined.
   // Comparison tails (`= 1`, `IS NULL`) decline in parseLikeOperand as they did before.
   if (operator !== 'SOUNDS LIKE' && isSignedZeroXOrBit(p)) {
-    const next = p.peekAt(2)
-    const passes = isWord(next, 'AND') || isWord(next, 'OR') || isOp(next, '||') || isWord(next, 'XOR') || isOp(next, '&&')
-    if (next !== undefined && !passes && mayExtend(next)) return p.fail('like-operand', next)
+    const nextIndex = p.index + 2
+    const nextCode = stream.codeAt(nextIndex)
+    const passes = nextCode === C_AND || nextCode === C_OR || nextCode === C_OR2 || nextCode === C_XOR || nextCode === C_AND2
+    if (nextCode !== C_EOF && nextCode !== C_FAIL && !passes && mayExtendAt(p, nextIndex)) return p.failAt('like-operand', nextIndex)
   }
-  if (pattern.kind !== 'string' && pattern.kind !== 'dq') {
+  if (patternCode !== C_STR && patternCode !== C_DQ) {
     const operand = parseLikeOperand(p, operator === 'SOUNDS LIKE')
     if (operand === NO_MATCH) return NO_MATCH
     return binaryNode(operator, left, operand)
   }
-  const after = p.peekAt(1)
-  if (after && (after.kind === 'string' || after.kind === 'dq')) {
-    return p.fail('like-operand', after)
+  const afterCode = stream.codeAt(patternIndex + 1)
+  if (afterCode === C_STR || afterCode === C_DQ) {
+    return p.failAt('like-operand', patternIndex + 1)
   }
+  const patternValue = stream.valueAt(patternIndex)
   p.index += 1
   const suffix = parseCollateSuffix(p)
   if (suffix === NO_MATCH) return NO_MATCH
   let escape: LikeEscape | null = null
-  if (isWord(p.current(), 'ESCAPE')) {
+  if (p.code() === C_ESCAPE) {
     // Peggy attaches ESCAPE to LIKE and NOT LIKE patterns of either quote kind; SOUNDS LIKE has no
     // escape clause, and a COLLATE-ed pattern declines here because the reader does not prove it.
-    if (operator === 'SOUNDS LIKE' || suffix !== null) return p.fail('like-escape', p.current())
+    if (operator === 'SOUNDS LIKE' || suffix !== null) return p.failAt('like-escape', p.index)
     const parsed = parseLikeEscape(p)
     if (parsed === NO_MATCH) return NO_MATCH
     escape = parsed
   }
-  const right = (pattern.kind === 'string'
-    ? withSuffix({ type: 'single_quote_string', value: pattern.value } as StringNode, suffix)
-    : withSuffix({ type: 'double_quote_string', value: pattern.value } as DoubleQuoteStringNode, suffix)) as unknown as Expr
+  const right = (patternCode === C_STR
+    ? withSuffix({ type: 'single_quote_string', value: patternValue } as StringNode, suffix)
+    : withSuffix({ type: 'double_quote_string', value: patternValue } as DoubleQuoteStringNode, suffix)) as unknown as Expr
   if (escape !== null) (right as unknown as { escape: LikeEscape }).escape = escape
   return binaryNode(operator, left, right)
 }
@@ -420,22 +492,26 @@ function parseLikeRight(p: ParseContext, left: Expr, operator: string): ExprResu
 type LikeEscape = { type: 'ESCAPE', value: { type: 'single_quote_string' | 'double_quote_string', value: string } | { type: 'null', value: null } }
 
 function parseLikeEscape(p: ParseContext): LikeEscape | NoMatch {
-  const value = p.peekAt(1)
+  const stream = p.stream
+  const valueIndex = p.index + 1
+  const valueCode = stream.codeAt(valueIndex)
   let escapeValue: LikeEscape['value']
-  if (value !== undefined && (value.kind === 'string' || value.kind === 'dq')) {
+  if (valueCode === C_STR || valueCode === C_DQ) {
     escapeValue = {
-      type: value.kind === 'string' ? 'single_quote_string' : 'double_quote_string',
-      value: value.value,
+      type: valueCode === C_STR ? 'single_quote_string' : 'double_quote_string',
+      value: stream.valueAt(valueIndex),
     }
-  } else if (value !== undefined && isWord(value, 'NULL')) {
+  } else if (valueCode === C_NULL) {
     escapeValue = { type: 'null', value: null }
   } else {
-    return p.fail('like-escape', value ?? null)
+    return p.failAt('like-escape', valueIndex)
   }
-  const next = p.peekAt(2)
-  const ends = isWord(next, 'AND') || isWord(next, 'OR') || isOp(next, '||') || isWord(next, 'XOR') || isOp(next, '&&')
-  if (next !== undefined && !ends && (next.kind === 'string' || next.kind === 'dq' || isWord(next, 'COLLATE') || mayExtend(next))) {
-    return p.fail('like-escape', next)
+  const nextIndex = p.index + 2
+  const nextCode = stream.codeAt(nextIndex)
+  const ends = nextCode === C_AND || nextCode === C_OR || nextCode === C_OR2 || nextCode === C_XOR || nextCode === C_AND2
+  if (nextCode !== C_EOF && nextCode !== C_FAIL && !ends &&
+    (nextCode === C_STR || nextCode === C_DQ || nextCode === C_COLLATE || mayExtendAt(p, nextIndex))) {
+    return p.failAt('like-escape', nextIndex)
   }
   p.index += 2
   return { type: 'ESCAPE', value: escapeValue }
@@ -454,37 +530,37 @@ function parseLikeOperand(p: ParseContext, sounds = false): Expr | NoMatch {
   if (sounds) {
     const operand = parseBitOr(p)
     if (operand === NO_MATCH) return NO_MATCH
-    if (isRow(operand)) return p.fail('like-operand', p.current())
-    if (isWord(p.current(), 'ESCAPE')) return p.fail('sounds-escape', p.current())
+    if (isRow(operand)) return p.failAt('like-operand', p.index)
+    if (p.code() === C_ESCAPE) return p.failAt('sounds-escape', p.index)
     return operand
   }
-  if (isOp(p.current(), '(')) {
+  if (p.code() === C_LP) {
     const parenthesized = parseComparison(p)
     if (parenthesized === NO_MATCH) return NO_MATCH
     return finishLikeOperand(p, parenthesized)
   }
   const operand = parseBitOr(p)
   if (operand === NO_MATCH) return NO_MATCH
-  if (isRow(operand)) return p.fail('like-operand', p.current())
+  if (isRow(operand)) return p.failAt('like-operand', p.index)
   return finishLikeOperand(p, operand)
 }
 
 // The ESCAPE chain after a LIKE operand. Peggy attaches ESCAPE to the operand node for these kinds
 // only; a COLLATE-ed or suffixed operand declines. AND, OR, XOR, && and || end the operand.
 function finishLikeOperand(p: ParseContext, operand: Expr): Expr | NoMatch {
-  const next = p.current()
-  if (isWord(next, 'ESCAPE')) {
+  const nextCode = p.code()
+  if (nextCode === C_ESCAPE) {
     const typed = operand as unknown as { type?: string, ast?: unknown, collate?: unknown, suffix?: unknown }
     const escapable = LIKE_ESCAPE_OPERAND_TYPES.has(typed.type ?? '') || typed.ast !== undefined
     if (!escapable || (typed.collate ?? null) !== null || (typed.suffix ?? null) !== null) {
-      return p.fail('like-escape', next)
+      return p.failAt('like-escape', p.index)
     }
     const escape = parseLikeEscape(p)
     if (escape === NO_MATCH) return NO_MATCH
     return { ...operand, escape } as unknown as Expr
   }
-  if (isWord(next, 'AND') || isWord(next, 'OR') || isOp(next, '||') || isWord(next, 'XOR') || isOp(next, '&&')) return operand
-  if (mayExtend(next)) return p.fail('like-operand', next ?? null)
+  if (nextCode === C_AND || nextCode === C_OR || nextCode === C_OR2 || nextCode === C_XOR || nextCode === C_AND2) return operand
+  if (mayExtendAt(p, p.index)) return p.failAt('like-operand', p.index)
   return operand
 }
 
@@ -499,18 +575,20 @@ const LIKE_ESCAPE_OPERAND_TYPES: ReadonlySet<string> = new Set([
 const REGEXP_OPERAND_TYPES: ReadonlySet<string> = new Set(['single_quote_string', 'double_quote_string', 'null', 'column_ref'])
 
 function parseRegexpOperand(p: ParseContext): Expr | NoMatch {
-  const token = p.current()
-  if (token === undefined) return p.fail('regexp-operand', null)
-  if (token.kind === 'word') {
-    if (isOp(p.peekAt(1), '(')) return p.fail('regexp-operand', token)
-  } else if (token.kind !== 'string' && token.kind !== 'dq' && token.kind !== 'qident') {
-    return p.fail('regexp-operand', token)
+  const stream = p.stream
+  const tokenIndex = p.index
+  const tokenCode = stream.codeAt(tokenIndex)
+  if (tokenCode === C_EOF || tokenCode === C_FAIL) return p.fail('regexp-operand', null)
+  if (CODE_IS_WORD[tokenCode] === 1) {
+    if (stream.codeAt(tokenIndex + 1) === C_LP) return p.failAt('regexp-operand', tokenIndex)
+  } else if (tokenCode !== C_STR && tokenCode !== C_DQ && tokenCode !== C_QIDENT) {
+    return p.failAt('regexp-operand', tokenIndex)
   }
   const node = parsePrimary(p)
   if (node === NO_MATCH) return NO_MATCH
   const typed = node as unknown as { type: string, collate?: unknown, suffix?: unknown }
-  if (!REGEXP_OPERAND_TYPES.has(typed.type)) return p.fail('regexp-operand', token)
-  if ((typed.collate ?? null) !== null || (typed.suffix ?? null) !== null) return p.fail('regexp-operand', p.current())
+  if (!REGEXP_OPERAND_TYPES.has(typed.type)) return p.failAt('regexp-operand', tokenIndex)
+  if ((typed.collate ?? null) !== null || (typed.suffix ?? null) !== null) return p.failAt('regexp-operand', p.index)
   return node
 }
 
@@ -519,35 +597,38 @@ function parseExprList(p: ParseContext): Expr | NoMatch {
   const values: Expr[] = []
   for (;;) {
     // A scalar subquery as a list element has a key order the fast path does not reproduce.
-    if (isOp(p.current(), '(') && isWord(p.peekAt(1), 'SELECT')) {
-      return p.fail('scalar-subquery-in-list', p.current())
+    if (p.code() === C_LP && p.peekCode(1) === C_SELECT) {
+      return p.failAt('scalar-subquery-in-list', p.index)
     }
     const value = p.parseExpr()
     if (value === NO_MATCH) return NO_MATCH
     values.push(value)
-    if (!isOp(p.current(), ',')) break
+    if (p.code() !== C_COMMA) break
     p.index += 1
   }
   return { type: 'expr_list', value: values } as unknown as Expr
 }
 
 function parseBitOr(p: ParseContext): ExprResult {
-  return chain(p, parseBitAnd, matchBitOr)
+  return chain(p, parseBitAnd, 5)
 }
 
 function parseBitAnd(p: ParseContext): ExprResult {
-  return chain(p, parseShift, matchBitAnd)
+  return chain(p, parseShift, 6)
 }
 
 function parseShift(p: ParseContext): ExprResult {
-  return chain(p, parseAdditive, matchShift)
+  return chain(p, parseAdditive, 7)
 }
+
+// All UNARY_OPS texts are dedicated operator codes (pure table test).
+const UNARY_CODES: Uint8Array = tableForOps(UNARY_OPS)
 
 // additive_expr. A leading INTERVAL term and the right operands of + and - are handled below.
 export function parseAdditive(p: ParseContext): ExprResult {
   // A leading INTERVAL is the first operand of the additive_expr, as in `INTERVAL 1 DAY + NOW()`.
   // INTERVAL( is the function, so it takes the normal path.
-  if (isWord(p.current(), 'INTERVAL') && !isOp(p.peekAt(1), '(')) {
+  if (p.code() === C_INTERVAL && p.peekCode(1) !== C_LP) {
     const leading = parseIntervalOperand(p)
     if (leading === NO_MATCH) return NO_MATCH
     return chainAfterLeadingInterval(p, leading)
@@ -561,34 +642,35 @@ export function parseAdditive(p: ParseContext): ExprResult {
   }
   const first = parseMultiplicative(p)
   if (first === NO_MATCH) return NO_MATCH
-  return chainFrom(p, first, parseAdditiveOperand, matchAdditive)
+  return climbLoop(p, first, 8)
 }
 
 // True when the current position starts an interval_lead: one or more unary operators, then the
 // INTERVAL word (not the INTERVAL function). MySQL takes the run only as an additive head, so
 // every other position declines it and this probe never matches there.
 function atIntervalLead(p: ParseContext): boolean {
+  const stream = p.stream
   let i = 0
   for (;;) {
-    const token = p.peekAt(i)
-    if (token && token.kind === 'op' && UNARY_OPS.has(token.text)) {
+    const code = stream.codeAt(p.index + i)
+    if (CODE_IS_OP[code] === 1 && UNARY_CODES[code] === 1) {
       i += 1
       continue
     }
     if (i === 0) return false
-    return token !== undefined && isWord(token, 'INTERVAL') && !isOp(p.peekAt(i + 1), '(')
+    return code === C_INTERVAL && stream.codeAt(p.index + i + 1) !== C_LP
   }
 }
 
 // interval_lead: the unary-operator run, then the bare INTERVAL term. The operators nest as plain
 // unary_expr nodes over the interval, innermost last, as the grammar's createUnaryExpr does.
 function parseIntervalLead(p: ParseContext): ExprResult {
-  const token = p.current()
-  if (token && token.kind === 'op' && UNARY_OPS.has(token.text)) {
+  const code = p.code()
+  if (CODE_IS_OP[code] === 1 && UNARY_CODES[code] === 1) {
     p.index += 1
     const inner = parseIntervalLead(p)
     if (inner === NO_MATCH) return NO_MATCH
-    return unaryNode(token.text, inner)
+    return unaryNode(CODE_UPPER[code] as string, inner)
   }
   return parseIntervalExpr(p)
 }
@@ -603,10 +685,11 @@ function chainAfterLeadingInterval(p: ParseContext, leading: Expr): ExprResult {
   const operands: Array<{ isInterval: boolean, tailed: boolean }> = []
   const ops: string[] = []
   for (;;) {
-    const operator = matchAdditive(p.current())
+    const headCode = p.code()
+    const operator = headCode === C_PLUS ? '+' : headCode === C_DASH ? '-' : null
     if (operator === null) break
     p.index += 1
-    const isInterval = isWord(p.current(), 'INTERVAL')
+    const isInterval = p.code() === C_INTERVAL
     const right = isInterval ? parseAdditiveOperand(p) : parseMultiplicative(p)
     if (right === NO_MATCH) return NO_MATCH
     operands.push({ isInterval, tailed: isInterval && right.type === 'binary_expr' })
@@ -617,10 +700,10 @@ function chainAfterLeadingInterval(p: ParseContext, leading: Expr): ExprResult {
   // operand declines, as MySQL rejects `INTERVAL 1 DAY - NOW() + INTERVAL 1 DAY` and
   // `INTERVAL 1 DAY + INTERVAL 1 DAY - NOW()`.
   const firstPlain = operands.findIndex((operand) => !operand.isInterval)
-  if (firstPlain === -1) return p.fail('interval-operand', p.current())
-  if (ops.slice(0, firstPlain + 1).some((operator) => operator !== '+')) return p.fail('interval-operand', p.current())
+  if (firstPlain === -1) return p.failAt('interval-operand', p.index)
+  if (ops.slice(0, firstPlain + 1).some((operator) => operator !== '+')) return p.failAt('interval-operand', p.index)
   const tailedIndex = operands.findIndex((operand) => operand.tailed)
-  if (tailedIndex !== -1 && tailedIndex !== operands.length - 1) return p.fail('interval-operand', p.current())
+  if (tailedIndex !== -1 && tailedIndex !== operands.length - 1) return p.failAt('interval-operand', p.index)
   return left
 }
 
@@ -629,9 +712,9 @@ function parseIntervalOperand(p: ParseContext): ExprResult {
   const interval = parseIntervalExpr(p)
   if (interval === NO_MATCH) return NO_MATCH
   // bit_xor_interval_expr: INTERVAL expr unit (^ unary_expr_or_primary)*
-  const caret = chainFrom(p, interval, parseUnary, matchBitXor)
+  const caret = climbLoop(p, interval, 10)
   if (caret === NO_MATCH) return NO_MATCH
-  return chainFrom(p, caret, parseBitXor, matchMultiplicative)
+  return climbLoop(p, caret, 9)
 }
 
 // Right operand of + or -. Peggy's additive_operand starts with an optional INTERVAL
@@ -639,78 +722,71 @@ function parseIntervalOperand(p: ParseContext): ExprResult {
 // `d + INTERVAL 1 DAY * 2` groups as d + (INTERVAL 1 DAY * 2). Without INTERVAL, this is a
 // plain multiplicative_expr.
 function parseAdditiveOperand(p: ParseContext): ExprResult {
-  if (!isWord(p.current(), 'INTERVAL')) return parseMultiplicative(p)
+  if (p.code() !== C_INTERVAL) return parseMultiplicative(p)
   // INTERVAL( is the INTERVAL function here. Its form after + is not verified, so it declines.
-  if (isOp(p.peekAt(1), '(')) return p.fail('interval-function', p.current())
+  if (p.peekCode(1) === C_LP) return p.failAt('interval-function', p.index)
   const interval = parseIntervalExpr(p)
   if (interval === NO_MATCH) return NO_MATCH
   // bit_xor_interval_expr: INTERVAL expr unit (^ unary_expr_or_primary)*
-  const caret = chainFrom(p, interval, parseUnary, matchBitXor)
+  const caret = climbLoop(p, interval, 10)
   if (caret === NO_MATCH) return NO_MATCH
-  return chainFrom(p, caret, parseBitXor, matchMultiplicative)
-}
-
-// The operator text for a multiplicative_expr token, or null.
-function matchMultiplicative(token: Token | undefined): string | null {
-  if (isOp(token, '*')) return '*'
-  if (isOp(token, '/')) return '/'
-  if (isOp(token, '%')) return '%'
-  if (isWord(token, 'DIV')) return 'DIV'
-  if (isWord(token, 'MOD')) return 'MOD'
-  return null
+  return climbLoop(p, caret, 9)
 }
 
 // multiplicative_expr: `*`, `/`, `%`, DIV and MOD. `||` is at the OR level.
 function parseMultiplicative(p: ParseContext): ExprResult {
-  return chain(p, parseBitXor, matchMultiplicative)
+  return chain(p, parseBitXor, 9)
 }
 
 function parseBitXor(p: ParseContext): ExprResult {
-  return chain(p, parseUnary, matchBitXor)
+  return chain(p, parseUnary, 10)
 }
 
 // unary_expr_or_primary. A sign directly before digits belongs to the literal.
 // A sign followed by a space or by a non-digit is a unary operator.
 function parseUnary(p: ParseContext): ExprResult {
-  const token = p.current()
-  if (token && (isOp(token, '-') || isOp(token, '+'))) {
-    const next = p.peekAt(1)
-    if (next && next.kind === 'number' && next.pos === token.end && next.parts.intDigits !== '') {
+  const stream = p.stream
+  const code = p.code()
+  if (code === C_DASH || code === C_PLUS) {
+    const signIndex = p.index
+    const nextIndex = signIndex + 1
+    if (stream.codeAt(nextIndex) === C_NUM && stream.startAt(nextIndex) === stream.endAt(signIndex)
+      && stream.partsAt(nextIndex).intDigits !== '') {
       p.index += 2
       // Peggy's jsonb_expr ce takes a COLLATE suffix onto the signed number node, as it does
       // for the unsigned one (see parsePrimary's number branch).
       const suffix = parseCollateSuffix(p)
       if (suffix === NO_MATCH) return NO_MATCH
-      const node = numericLiteral(token.text, next.parts)
+      const node = numericLiteral(CODE_UPPER[code] as string, stream.partsAt(nextIndex))
       return suffix === null ? node : ({ ...node, collate: suffix } as unknown as Expr)
     }
   }
-  if (token && token.kind === 'op' && UNARY_OPS.has(token.text)) {
+  if (CODE_IS_OP[code] === 1 && UNARY_CODES[code] === 1) {
     p.index += 1
     const operand = parseUnary(p)
     if (operand === NO_MATCH) return NO_MATCH
-    return unaryNode(token.text, operand)
+    return unaryNode(CODE_UPPER[code] as string, operand)
   }
   // Unary BINARY (the string comparison prefix). Peggy nests the whole unary operand inside it,
   // so `BINARY a = b` is `(BINARY a) = b`. The operator is uppercased, even when the input is not.
   // The operand is parsed as any unary operand, so a missing operand or a reserved word that is
   // not a value declines there.
-  if (token && token.kind === 'word' && token.upper === 'BINARY') {
+  if (code === C_BINARY) {
     p.index += 1
     const operand = parseUnary(p)
     if (operand === NO_MATCH) return NO_MATCH
     return unaryNode('BINARY', operand)
   }
   const primary = parsePrimary(p)
-  if (primary === NO_MATCH || arrowText(p.current()) === null) return primary
+  if (primary === NO_MATCH || arrowText(p.code()) === null) return primary
   return arrowChain(p, primary)
 }
 
 // The JSON path operators. Peggy's jsonb_expr takes them between primaries, below the unary
 // operators and above every binary operator.
-function arrowText(token: Token | undefined): string | null {
-  if (isOp(token, '->')) return '->'
-  if (isOp(token, '->>')) return '->>'
+function arrowText(code: number): string | null {
+  if (code === C_ARROW) return '->'
+  if (code === C_ARROW2) return '->>'
   return null
 }
 
@@ -720,24 +796,32 @@ function arrowText(token: Token | undefined): string | null {
 // collate_expr: it attaches to the path string node as `suffix: { collate }` (corpus
 // memory/memory_json_collation.sql#78), and the chain continues after it.
 function arrowChain(p: ParseContext, first: Expr): ExprResult {
+  const stream = p.stream
   const head = first as unknown as { type: string, collate: unknown, parentheses?: boolean }
   if (head.type !== 'column_ref' || head.collate !== null || head.parentheses) {
-    return p.fail('arrow-operand', p.current())
+    return p.failAt('arrow-operand', p.index)
   }
   let left: Expr = first
   for (;;) {
-    const operator = arrowText(p.current())
+    const operator = arrowText(p.code())
     if (operator === null) return left
-    const operand = p.peekAt(1)
-    if (!operand || operand.kind !== 'string') return p.fail('arrow-operand', operand ?? p.current())
-    const after = p.peekAt(2)
-    if (after && (after.kind === 'string' || after.kind === 'dq')) {
-      return p.fail('arrow-operand', after)
+    const operandIndex = p.index + 1
+    const operandCode = stream.codeAt(operandIndex)
+    // The old fail target was `operand ?? p.current()`: an EOF operand declines at the arrow token.
+    if (operandCode !== C_STR) {
+      if (operandCode === C_EOF || operandCode === C_FAIL) return p.failAt('arrow-operand', p.index)
+      return p.failAt('arrow-operand', operandIndex)
     }
+    const afterIndex = p.index + 2
+    const afterCode = stream.codeAt(afterIndex)
+    if (afterCode === C_STR || afterCode === C_DQ) {
+      return p.failAt('arrow-operand', afterIndex)
+    }
+    const pathValue = stream.valueAt(operandIndex)
     p.index += 2
-    const path = { type: 'single_quote_string', value: operand.value } as StringNode
+    const path = { type: 'single_quote_string', value: pathValue } as StringNode
     let right: Expr = path
-    if (isWord(p.current(), 'COLLATE')) {
+    if (p.code() === C_COLLATE) {
       const suffix = parseCollateSuffix(p)
       if (suffix === NO_MATCH) return NO_MATCH
       right = withSuffix(path, suffix) as unknown as Expr
@@ -747,31 +831,33 @@ function arrowChain(p: ParseContext, first: Expr): ExprResult {
 }
 
 function parsePrimary(p: ParseContext): ExprResult {
-  const token = p.current()
-  if (!token) return p.fail('unexpected-end', null)
-  if (token.kind === 'number') {
+  const stream = p.stream
+  const code = p.code()
+  if (code === C_EOF || code === C_FAIL) return p.fail('unexpected-end', null)
+  const tokenIndex = p.index
+  if (code === C_NUM) {
     p.index += 1
     // Peggy puts a COLLATE suffix on the number node as a direct `collate` key.
     const suffix = parseCollateSuffix(p)
     if (suffix === NO_MATCH) return NO_MATCH
-    const node = numericLiteral('', token.parts)
+    const node = numericLiteral('', stream.partsAt(tokenIndex))
     return suffix === null ? node : ({ ...node, collate: suffix } as unknown as Expr)
   }
-  if (token.kind === 'string') return parseStringRun(p)
-  if (token.kind === 'dq') return parseDoubleQuoteRun(p, token)
-  if (token.kind === 'lit') return parseHexOrBitLiteral(p, token)
-  if (token.kind === 'qident') return parseColumnRef(p)
-  if (token.kind === 'var') return parseVariable(p, token)
-  if (token.kind === 'param') return parseParamMarker(p, token)
-  if (token.kind === 'word') return parseWordPrimary(p, token)
-  if (isOp(token, '(')) return parseParenthesized(p)
-  return p.fail('unexpected-token', token)
+  if (code === C_STR) return parseStringRun(p)
+  if (code === C_DQ) return doubleQuoteRunAt(p, stream.valueAt(tokenIndex))
+  if (code === C_HEX || code === C_BIT) return parseHexOrBitAt(p, code, tokenIndex)
+  if (code === C_QIDENT) return parseColumnRef(p)
+  if (code === C_VAR) return parseVariableAt(p, tokenIndex)
+  if (code === C_PARAM) return parseParamMarkerAt(p)
+  if (CODE_IS_WORD[code] === 1) return parseWordPrimaryAt(p, tokenIndex)
+  if (code === C_LP) return parseParenthesized(p)
+  return p.failAt('unexpected-token', tokenIndex)
 }
 
 // A bare `?` marker is a general primary, emitted as Peggy's origin node. An adjacent marker or a
 // COLLATE suffix declines, so Peggy decides those forms.
-function parseParamMarker(p: ParseContext, token: ParamToken): ExprResult {
-  if (p.peekAt(1)?.kind === 'param') return p.fail('param', p.peekAt(1) ?? token)
+function parseParamMarkerAt(p: ParseContext): ExprResult {
+  if (p.peekCode(1) === C_PARAM) return p.failAt('param', p.index + 1)
   p.index += 1
   const suffix = parseCollateSuffix(p)
   if (suffix !== null) return NO_MATCH
@@ -780,17 +866,22 @@ function parseParamMarker(p: ParseContext, token: ParamToken): ExprResult {
 
 // A double-quoted literal is a general primary. Peggy gives it type double_quote_string and keeps
 // the raw text between the quotes. An adjacent double-quoted literal declines. A COLLATE suffix is
-// read by parseCollateSuffix.
-export function parseDoubleQuoteRun(p: ParseContext, token: DoubleQuoteToken): ExprResult {
-  const next = p.peekAt(1)
-  if (next && next.kind === 'dq') return p.fail('double-quote', next)
+// read by parseCollateSuffix. `value` is the dq token's decoded value, read by the caller through
+// the stream (or from the token object in the unported other-dml wrapper).
+function doubleQuoteRunAt(p: ParseContext, value: string): ExprResult {
+  if (p.peekCode(1) === C_DQ) return p.failAt('double-quote', p.index + 1)
   p.index += 1
   const suffix = parseCollateSuffix(p, true)
   if (suffix === NO_MATCH) return NO_MATCH
   const second = suffix === null ? null : parseCollateSuffix(p)
   if (second === NO_MATCH) return NO_MATCH
-  const node = withSuffix({ type: 'double_quote_string', value: token.value }, suffix)
+  const node = withSuffix({ type: 'double_quote_string', value } as DoubleQuoteStringNode, suffix)
   return (second === null ? node : { ...node, collate: second }) as unknown as Expr
+}
+
+export function parseDoubleQuoteRun(p: ParseContext, token: DoubleQuoteToken): ExprResult {
+  // All external callers pass the token at p.index (other-dml checked before entering).
+  return doubleQuoteRunAt(p, token.value)
 }
 
 // Attaches a COLLATE suffix to a literal. Without one the node gets no suffix key at all, as Peggy's
@@ -802,11 +893,24 @@ function withSuffix<T extends StringNode | DoubleQuoteStringNode>(node: T, suffi
 
 // Hex or bit literal: 0x41, X'41', 0b1010 and b'1010'. Peggy gives the node type, a null prefix and
 // the digits as typed. A COLLATE suffix declines, because Peggy attaches a collate node to it.
+function parseHexOrBitAt(p: ParseContext, code: number, index: number): ExprResult {
+  const stream = p.stream
+  // Same node type the resolver picked for the bridge token: a 0-prefixed hex is full_hex_string,
+  // a quoted X'..' is hex_string, and both bit forms are bit_string.
+  const type = code === C_BIT ? 'bit_string'
+    : (stream.source.charCodeAt(stream.startAt(index)) === 48 ? 'full_hex_string' : 'hex_string')
+  return hexOrBitNode(p, type, stream.valueAt(index))
+}
+
 export function parseHexOrBitLiteral(p: ParseContext, token: LiteralToken): ExprResult {
+  return hexOrBitNode(p, token.type, token.value)
+}
+
+function hexOrBitNode(p: ParseContext, type: string, value: string): ExprResult {
   p.index += 1
   const suffix = parseCollateSuffix(p)
   if (suffix === NO_MATCH) return NO_MATCH
-  const node = { type: token.type, prefix: null, value: token.value }
+  const node = { type, prefix: null, value }
   return (suffix === null ? node : { ...node, suffix: { collate: suffix } }) as unknown as Expr
 }
 
@@ -815,22 +919,27 @@ export function parseHexOrBitLiteral(p: ParseContext, token: LiteralToken): Expr
 // (`@@select`), and a bare `@@` scope word (`@@global`, `@@session`, `@@local`) all decline.
 const BARE_SCOPE_WORDS: ReadonlySet<string> = new Set(['GLOBAL', 'SESSION', 'LOCAL', 'PERSIST'])
 
-export function isRejectedSystemVariable(token: VariableToken): boolean {
-  if (token.prefix !== '@@') return false
-  if (token.members.length > 1) return true
-  const upper = token.name.toUpperCase()
-  if (token.members.length === 0 && BARE_SCOPE_WORDS.has(upper)) return true
+function rejectedSystemVar(v: { prefix: string, name: string, members: string[] }): boolean {
+  if (v.prefix !== '@@') return false
+  if (v.members.length > 1) return true
+  const upper = v.name.toUpperCase()
+  if (v.members.length === 0 && BARE_SCOPE_WORDS.has(upper)) return true
   return RESERVED_WORDS.has(upper)
+}
+
+export function isRejectedSystemVariable(token: VariableToken): boolean {
+  return rejectedSystemVar(token)
 }
 
 // A user or system variable. Peggy's var node has the name and members as typed. A COLLATE
 // suffix after a variable declines, because Peggy attaches a collate node that is not in this subset.
-function parseVariable(p: ParseContext, token: VariableToken): ExprResult {
-  if (isRejectedSystemVariable(token)) return p.fail('system-variable-form', token)
+function parseVariableAt(p: ParseContext, index: number): ExprResult {
+  const v = p.stream.varAt(index)
+  if (rejectedSystemVar(v)) return p.failAt('system-variable-form', index)
   p.index += 1
   const suffix = parseCollateSuffix(p)
   if (suffix === NO_MATCH) return NO_MATCH
-  const node = varNode(token.prefix, token.name, token.members, token.varForm, token.quote)
+  const node = varNode(v.prefix, v.name, v.members, v.varForm, v.quote)
   return (suffix === null ? node : { ...node, collate: suffix }) as unknown as Expr
 }
 
@@ -838,12 +947,11 @@ function parseVariable(p: ParseContext, token: VariableToken): ExprResult {
 // `suffix` (literal_basic's own ce); a second COLLATE, the jsonb_expr one, lands as a direct
 // `collate` key beside it.
 export function parseStringRun(p: ParseContext): ExprResult {
+  const stream = p.stream
   let value = ''
-  let current = p.current()
-  while (current && current.kind === 'string') {
-    value += current.value
+  while (p.code() === C_STR) {
+    value += stream.valueAt(p.index)
     p.index += 1
-    current = p.current()
   }
   const suffix = parseCollateSuffix(p, true)
   if (suffix === NO_MATCH) return NO_MATCH
@@ -859,15 +967,17 @@ const TYPED_LITERAL_WORDS: ReadonlySet<string> = new Set(['DATE', 'TIME', 'TIMES
 // exactly one literal token, so an adjacent string is left as the column alias, as Peggy does. A
 // double-quoted literal followed by another double-quoted literal declines. A COLLATE suffix is
 // attached as a direct `collate` key, which is where Peggy puts it on this node.
-function parseTypedLiteral(p: ParseContext, token: WordToken): ExprResult {
-  const literal = p.peekAt(1)
-  if (!literal || (literal.kind !== 'string' && literal.kind !== 'dq')) return NO_MATCH
-  const after = p.peekAt(2)
-  if (literal.kind === 'dq' && after && after.kind === 'dq') return p.fail('double-quote', after)
+function parseTypedLiteralAt(p: ParseContext, index: number): ExprResult {
+  const stream = p.stream
+  const litIndex = index + 1
+  const litCode = stream.codeAt(litIndex)
+  if (litCode !== C_STR && litCode !== C_DQ) return NO_MATCH
+  if (litCode === C_DQ && stream.codeAt(litIndex + 1) === C_DQ) return p.failAt('double-quote', litIndex + 1)
+  const litValue = stream.valueAt(litIndex)
   p.index += 2
   const suffix = parseCollateSuffix(p)
   if (suffix === NO_MATCH) return NO_MATCH
-  const node = { type: token.upper.toLowerCase(), value: literal.value }
+  const node = { type: stream.upperAt(index).toLowerCase(), value: litValue }
   return (suffix === null ? node : { ...node, collate: suffix }) as unknown as Expr
 }
 
@@ -887,32 +997,39 @@ const INTRODUCER_CHARSETS: ReadonlyMap<string, string> = new Map([
 // corpus expression/collation_charset_mismatch_error.sql#5-6 pin this). _BINARY takes any COLLATE
 // too; a second COLLATE lands on a direct `collate` key, as jsonb_expr attaches it. Other forms
 // return null and fall through to the normal word handling.
-function parseIntroducer(p: ParseContext, token: WordToken): ExprResult | null {
-  const literal = p.peekAt(1)
-  if (!literal || literal.pos !== token.end) return null
-  const charset = INTRODUCER_CHARSETS.get(token.upper)
-  const isNational = token.upper === 'N' && literal.kind === 'string'
-  const isBinary = token.upper === '_BINARY' && (literal.kind === 'string' || literal.kind === 'dq')
-  const isCharset = charset !== undefined && literal.kind === 'string'
+function parseIntroducerAt(p: ParseContext, index: number): ExprResult | null {
+  const stream = p.stream
+  const wordCode = p.code()
+  const litIndex = index + 1
+  const litCode = stream.codeAt(litIndex)
+  if (litCode === C_EOF || litCode === C_FAIL) return null
+  if (stream.startAt(litIndex) !== stream.endAt(index)) return null
+  // Every introducer spelling except `N` (dedicated C_N) is a codebook-overflow word, so the
+  // upper map lookup and the _BINARY compare only need to run for C_WORD ordinals.
+  const upper = wordCode === C_WORD ? stream.upperAt(index) : ''
+  const charset = INTRODUCER_CHARSETS.get(upper)
+  const isNational = wordCode === C_N && litCode === C_STR
+  const isBinary = upper === '_BINARY' && (litCode === C_STR || litCode === C_DQ)
+  const isCharset = charset !== undefined && litCode === C_STR
   // Peggy reads `_utf8mb4"x"` as a column named _utf8mb4 with the alias x, so that form declines.
-  if (charset !== undefined && literal.kind === 'dq') return p.fail('introducer', literal)
+  if (charset !== undefined && litCode === C_DQ) return p.failAt('introducer', litIndex)
   if (!isNational && !isBinary && !isCharset) return null
-  const after = p.peekAt(2)
-  if (after && after.kind === 'dq') return p.fail('introducer', after)
+  const afterCode = stream.codeAt(litIndex + 1)
+  if (afterCode === C_DQ) return p.failAt('introducer', litIndex + 1)
   // Adjacent single-quoted literals after the introducer concatenate into the node (literal_string's
   // head+tail run, WP-C3b B10). N'x' and the double-quoted _binary form have no such run, so they
   // keep declining.
-  if (after && after.kind === 'string' && (isNational || literal.kind === 'dq')) return p.fail('introducer', after)
+  if (afterCode === C_STR && (isNational || litCode === C_DQ)) return p.failAt('introducer', litIndex + 1)
+  const litValue = stream.valueAt(litIndex)
   p.index += 2
   if (isNational) {
-    if (isWord(p.current(), 'COLLATE')) return p.fail('introducer', p.current())
-    return { type: 'natural_string', value: literal.value } as unknown as Expr
+    if (p.code() === C_COLLATE) return p.failAt('introducer', p.index)
+    return { type: 'natural_string', value: litValue } as unknown as Expr
   }
-  let value = literal.value
+  let value = litValue
   for (;;) {
-    const next = p.current()
-    if (!next || next.kind !== 'string') break
-    value += next.value
+    if (p.code() !== C_STR) break
+    value += stream.valueAt(p.index)
     p.index += 1
   }
   const suffix = parseCollateSuffix(p, true)
@@ -922,85 +1039,209 @@ function parseIntroducer(p: ParseContext, token: WordToken): ExprResult | null {
   // Peggy lowercases the prefix of a double-quoted _binary, and keeps the typed spelling for a
   // single-quoted literal. literal_basic's own ce holds the first COLLATE in `suffix`; a second
   // one, from jsonb_expr, lands on a direct `collate` key beside it.
-  const isDouble = literal.kind === 'dq'
+  const isDouble = litCode === C_DQ
   const node: Record<string, unknown> = {
     type: isDouble ? 'double_quote_string' : 'single_quote_string',
     value,
-    prefix: isDouble ? '_binary' : token.text,
+    prefix: isDouble ? '_binary' : stream.textAt(index),
   }
   if (suffix !== null) node.suffix = { collate: suffix }
   if (second !== null) node.collate = second
   return node as unknown as Expr
 }
 
-function parseWordPrimary(p: ParseContext, token: WordToken): ExprResult {
-  const introducer = parseIntroducer(p, token)
-  if (introducer !== null) return introducer
-  if (token.upper === 'CAST' && isOp(p.peekAt(1), '(')) return parseCast(p)
-  if (token.upper === 'MATCH' && isOp(p.peekAt(1), '(')) return parseMatch(p)
-  if (token.upper === 'DEFAULT' && isOp(p.peekAt(1), '(')) return parseDefaultFunction(p, token)
-  if (token.upper === 'DEFAULT') {
-    // Bare DEFAULT in an expression is primary's `'DEFAULT'i !ident_part`: the origin node, with
-    // at most jsonb_expr's own collate suffix as a direct key (unlike column_ref, the rule itself
-    // carries no ce part). SET-list RHS (`col = DEFAULT`) and WHERE comparands reach it here.
-    p.index += 1
-    const suffix = parseCollateSuffix(p)
-    if (suffix === NO_MATCH) return NO_MATCH
-    const node: OriginNode = { type: 'origin', value: 'default' }
-    return suffix === null ? node : ({ ...node, collate: suffix } as unknown as Expr)
+// Ladder tables: every member of UTC_FUNCTIONS, CURRENT_TIME_FUNCTIONS and TYPED_LITERAL_WORDS
+// carries a dedicated code (verified against the frozen codebook), so the table tests stand in for
+// the old set membership with no C_WORD fallback.
+const UTC_CODES: Uint8Array = tableForUppers(UTC_FUNCTIONS)
+const CURTIME_CODES: Uint8Array = tableForUppers(CURRENT_TIME_FUNCTIONS)
+const TYPED_LITERAL_CODES: Uint8Array = tableForUppers(TYPED_LITERAL_WORDS)
+
+// §3.3(b) code-indexed word-primary classes. The old ladder ran every word code through ~19
+// dedicated-code tests before reaching the generic path; one table load now routes it. Classes are
+// built FROM the same sets/codes the old tests used (UTC_CODES, CURTIME_CODES,
+// TYPED_LITERAL_CODES, and the dedicated code constants the old `code === C_X` tests named), and
+// each dedicated word appears in exactly one old test, so the switch reproduces the ladder's
+// first-match semantics for every dedicated code. A class whose side guard fails resumes at the
+// shared tail — the same fall-through the old ordered ladder had (no later dedicated test can
+// match the same code; the C_WORD overflow tests, TRIM and ANY/SOME quantifiers, keep their
+// original positions on the C_WORD path).
+const W_WORD_OVERFLOW = 0
+const W_CAST = 1
+const W_MATCH = 2
+const W_DEFAULT = 3
+const W_CURRENT_USER = 4
+const W_UTC = 5
+const W_CURTIME = 6
+const W_TYPED_LIT = 7
+const W_VALUES = 8
+const W_JSON_VALUE = 9
+const W_TS_DIFF_ADD = 10
+const W_INTERVAL_INSERT = 11
+const W_NOT = 12
+const W_POSITION = 13
+const W_EXTRACT = 14
+const W_CONVERT = 15
+const W_GROUP_CONCAT = 16
+const W_DATE_TRUNC = 17
+const W_EXISTS = 18
+const W_QUANT_ALL = 19
+const W_CASE = 20
+const W_TRUE_FALSE = 21
+const W_NULL = 22
+const WP_CLASS: Uint8Array = new Uint8Array(CODE_COUNT)
+WP_CLASS[C_WORD] = W_WORD_OVERFLOW
+WP_CLASS[C_CAST] = W_CAST
+WP_CLASS[C_MATCH] = W_MATCH
+WP_CLASS[C_DEFAULT] = W_DEFAULT
+WP_CLASS[C_CURRENT_USER] = W_CURRENT_USER
+for (let c = 0; c < CODE_COUNT; c += 1) {
+  if (UTC_CODES[c] === 1) WP_CLASS[c] = W_UTC
+  else if (CURTIME_CODES[c] === 1) WP_CLASS[c] = W_CURTIME
+  else if (TYPED_LITERAL_CODES[c] === 1) WP_CLASS[c] = W_TYPED_LIT
+}
+WP_CLASS[C_VALUES] = W_VALUES
+WP_CLASS[C_JSON_VALUE] = W_JSON_VALUE
+WP_CLASS[C_TIMESTAMPDIFF] = W_TS_DIFF_ADD
+WP_CLASS[C_TIMESTAMPADD] = W_TS_DIFF_ADD
+WP_CLASS[C_INTERVAL] = W_INTERVAL_INSERT
+WP_CLASS[C_INSERT] = W_INTERVAL_INSERT
+WP_CLASS[C_NOT] = W_NOT
+WP_CLASS[C_POSITION] = W_POSITION
+WP_CLASS[C_EXTRACT] = W_EXTRACT
+WP_CLASS[C_CONVERT] = W_CONVERT
+WP_CLASS[C_GROUP_CONCAT] = W_GROUP_CONCAT
+WP_CLASS[C_DATE_TRUNC] = W_DATE_TRUNC
+WP_CLASS[C_EXISTS] = W_EXISTS
+WP_CLASS[C_ALL] = W_QUANT_ALL
+WP_CLASS[C_CASE] = W_CASE
+WP_CLASS[C_TRUE] = W_TRUE_FALSE
+WP_CLASS[C_FALSE] = W_TRUE_FALSE
+WP_CLASS[C_NULL] = W_NULL
+
+// quantified_table_func at the primary level (`SELECT ANY(TABLE t)`): the `ANY (TABLE` prefix is
+// already matched; consume `ANY (` so the reader starts at the TABLE keyword. Verbatim old body.
+function parseQuantifiedTableAt(p: ParseContext, index: number): ExprResult {
+  const stream = p.stream
+  p.index += 2
+  const operand = readTableStmtOperand(p)
+  if (operand === NO_MATCH) return NO_MATCH
+  if (p.code() !== C_RP) return p.failAt('quantified-follow', p.index)
+  p.index += 1
+  // A COLLATE suffix lands on the quantified function node, as jsonb_expr attaches it.
+  const quantCollate = parseCollateSuffix(p)
+  if (quantCollate === NO_MATCH) return NO_MATCH
+  return {
+    type: 'function',
+    name: { name: [{ type: 'default', value: stream.upperAt(index) }] },
+    args: { type: 'expr_list', value: [operand] },
+    over: null,
+    ...(quantCollate === null ? {} : { collate: quantCollate }),
+  } as unknown as Expr
+}
+
+function parseWordPrimaryAt(p: ParseContext, index: number): ExprResult {
+  const stream = p.stream
+  const code = p.code()
+  if (code === C_N || code === C_WORD) {
+    // Every introducer spelling except `N` is a codebook-overflow word, so no other dedicated
+    // code can produce an introducer node — the probe (and its `index + 1` read) runs only here.
+    const introducer = parseIntroducerAt(p, index)
+    if (introducer !== null) return introducer
   }
-  if (token.upper === 'CURRENT_USER' && !isOp(p.peekAt(1), '(')) return parseCurrentTimeFunction(p, token)
-  if (UTC_FUNCTIONS.has(token.upper)) return parseUtcFunction(p, token)
-  if (CURRENT_TIME_FUNCTIONS.has(token.upper)) return parseCurrentTimeFunction(p, token)
-  if (TYPED_LITERAL_WORDS.has(token.upper) && (p.peekAt(1)?.kind === 'string' || p.peekAt(1)?.kind === 'dq')) {
-    return parseTypedLiteral(p, token)
+  const cls = WP_CLASS[code]
+  if (code === C_WORD) {
+    // Overflow tests in their old ladder positions: TRIM, then the ANY/SOME quantifier form.
+    if (stream.upperAt(index) === 'TRIM' && stream.codeAt(index + 1) === C_LP) return parseTrim(p)
+    if (isQuantifierWordAt(p, index) && stream.codeAt(index + 1) === C_LP && stream.codeAt(index + 2) === C_TABLE) {
+      return parseQuantifiedTableAt(p, index)
+    }
+  } else {
+    switch (cls) {
+      case W_CAST:
+        if (stream.codeAt(index + 1) === C_LP) return parseCast(p)
+        break
+      case W_MATCH:
+        if (stream.codeAt(index + 1) === C_LP) return parseMatch(p)
+        break
+      case W_DEFAULT:
+        if (stream.codeAt(index + 1) === C_LP) return parseDefaultFunction(p, index)
+        // Bare DEFAULT in an expression is primary's `'DEFAULT'i !ident_part`: the origin node, with
+        // at most jsonb_expr's own collate suffix as a direct key (unlike column_ref, the rule itself
+        // carries no ce part). SET-list RHS (`col = DEFAULT`) and WHERE comparands reach it here.
+        p.index += 1
+        const suffix = parseCollateSuffix(p)
+        if (suffix === NO_MATCH) return NO_MATCH
+        const node: OriginNode = { type: 'origin', value: 'default' }
+        return suffix === null ? node : ({ ...node, collate: suffix } as unknown as Expr)
+      case W_CURRENT_USER:
+        if (stream.codeAt(index + 1) !== C_LP) return parseCurrentTimeFunction(p, index)
+        break
+      case W_UTC:
+        return parseUtcFunction(p, index)
+      case W_CURTIME:
+        return parseCurrentTimeFunction(p, index)
+      case W_TYPED_LIT:
+        if (stream.codeAt(index + 1) === C_STR || stream.codeAt(index + 1) === C_DQ) return parseTypedLiteralAt(p, index)
+        break
+      case W_VALUES:
+        if (p.allowValuesCall && stream.codeAt(index + 1) === C_LP) return parseFunction(p, index, true)
+        break
+      case W_JSON_VALUE:
+        if (stream.codeAt(index + 1) === C_LP) return parseJsonValue(p, index)
+        break
+      case W_TS_DIFF_ADD:
+        if (stream.codeAt(index + 1) === C_LP) return parseTimestampDiff(p, index)
+        break
+      case W_INTERVAL_INSERT:
+        if (stream.codeAt(index + 1) === C_LP) return parseArgFunction(p, index)
+        break
+      case W_NOT:
+        if (stream.codeAt(index + 1) === C_LP) return parseNotCall(p, index)
+        break
+      case W_POSITION:
+        if (stream.codeAt(index + 1) === C_LP) return parsePosition(p)
+        break
+      case W_EXTRACT:
+        if (stream.codeAt(index + 1) === C_LP) return parseExtract(p)
+        break
+      case W_CONVERT:
+        if (stream.codeAt(index + 1) === C_LP) return parseConvert(p)
+        break
+      case W_GROUP_CONCAT:
+        if (stream.codeAt(index + 1) === C_LP) return parseGroupConcat(p)
+        break
+      case W_DATE_TRUNC:
+        if (stream.codeAt(index + 1) === C_LP) return parseDateTrunc(p, index)
+        break
+      case W_EXISTS:
+        if (stream.codeAt(index + 1) === C_LP && stream.codeAt(index + 2) === C_SELECT) return parseExists(p, index)
+        break
+      case W_QUANT_ALL:
+        if (stream.codeAt(index + 1) === C_LP && stream.codeAt(index + 2) === C_TABLE) return parseQuantifiedTableAt(p, index)
+        break
+      default:
+        break
+    }
   }
-  if (token.upper === 'VALUES' && p.allowValuesCall && isOp(p.peekAt(1), '(')) return parseFunction(p, token, true)
-  if (token.upper === 'JSON_VALUE' && isOp(p.peekAt(1), '(')) return parseJsonValue(p, token)
-  if ((token.upper === 'TIMESTAMPDIFF' || token.upper === 'TIMESTAMPADD') && isOp(p.peekAt(1), '(')) return parseTimestampDiff(p, token)
-  if ((token.upper === 'INTERVAL' || token.upper === 'INSERT') && isOp(p.peekAt(1), '(')) return parseArgFunction(p, token)
-  if (token.upper === 'NOT' && isOp(p.peekAt(1), '(')) return parseNotCall(p, token)
-  if (token.upper === 'TRIM' && isOp(p.peekAt(1), '(')) return parseTrim(p)
-  if (token.upper === 'POSITION' && isOp(p.peekAt(1), '(')) return parsePosition(p)
-  if (token.upper === 'EXTRACT' && isOp(p.peekAt(1), '(')) return parseExtract(p)
-  if (token.upper === 'CONVERT' && isOp(p.peekAt(1), '(')) return parseConvert(p)
-  if (token.upper === 'GROUP_CONCAT' && isOp(p.peekAt(1), '(')) return parseGroupConcat(p)
-  if (token.upper === 'DATE_TRUNC' && isOp(p.peekAt(1), '(')) return parseDateTrunc(p, token)
-  if (token.upper === 'EXISTS' && isOp(p.peekAt(1), '(') && isWord(p.peekAt(2), 'SELECT')) return parseExists(p, token)
-  if (QUANTIFIER_WORDS.has(token.upper) && isOp(p.peekAt(1), '(') && isWord(p.peekAt(2), 'TABLE')) {
-    // quantified_table_func at the primary level: `SELECT ANY(TABLE t)`. Consume `ANY (` so the
-    // reader starts at the TABLE keyword.
-    p.index += 2
-    const operand = readTableStmtOperand(p)
-    if (operand === NO_MATCH) return NO_MATCH
-    if (!isOp(p.current(), ')')) return p.fail('quantified-follow', p.current())
-    p.index += 1
-    // A COLLATE suffix lands on the quantified function node, as jsonb_expr attaches it.
-    const quantCollate = parseCollateSuffix(p)
-    if (quantCollate === NO_MATCH) return NO_MATCH
-    return {
-      type: 'function',
-      name: { name: [{ type: 'default', value: token.upper }] },
-      args: { type: 'expr_list', value: [operand] },
-      over: null,
-      ...(quantCollate === null ? {} : { collate: quantCollate }),
-    } as unknown as Expr
+  if (stream.codeAt(index + 1) === C_LP) {
+    // AGGREGATE/STAT names are all codebook overflow; the upper is also the name payload, so one
+    // upperAt read feeds both the set tests and the call handlers.
+    const upper = stream.upperAt(index)
+    if (AGGREGATE_FUNCTIONS.has(upper)) return parseAggregate(p, index)
+    if (STAT_AGGREGATE_FUNCTIONS.has(upper)) return parseStatAggregate(p, index)
+    return parseFunction(p, index)
   }
-  if (isOp(p.peekAt(1), '(')) {
-    if (AGGREGATE_FUNCTIONS.has(token.upper)) return parseAggregate(p, token)
-    if (STAT_AGGREGATE_FUNCTIONS.has(token.upper)) return parseStatAggregate(p, token)
-    return parseFunction(p, token)
-  }
-  if (token.upper === 'CASE') return parseCase(p)
-  if (token.upper === 'TRUE' || token.upper === 'FALSE') {
+  if (cls === W_CASE) return parseCase(p)
+  if (cls === W_TRUE_FALSE) {
     p.index += 1
     // Peggy puts a COLLATE suffix on the bool node as a direct `collate` key.
     const suffix = parseCollateSuffix(p)
     if (suffix === NO_MATCH) return NO_MATCH
-    const node = { type: 'bool' as const, value: token.upper === 'TRUE' }
+    const node = { type: 'bool' as const, value: code === C_TRUE }
     return suffix === null ? node : ({ ...node, collate: suffix } as unknown as Expr)
   }
-  if (token.upper === 'NULL') {
+  if (cls === W_NULL) {
     p.index += 1
     // Peggy puts a COLLATE suffix on the null node as a direct `collate` key (jsonb_expr's ce;
     // literal_null itself has no ce part). This is also the node `IS NULL` reads.
@@ -1010,21 +1251,25 @@ function parseWordPrimary(p: ParseContext, token: WordToken): ExprResult {
       ? { type: 'null', value: null }
       : ({ type: 'null', value: null, collate: suffix } as unknown as Expr)
   }
-  if (RESERVED_WORDS.has(token.upper)) {
+  if (stream.reservedCodeAt(code, index)) {
     // proc_func_name's parts are raw ident_names, so a reserved word is a legal schema qualifier
     // for a generic call: `schema.myfunc(id)` is a function node, not the reserved-word decline.
-    if (isOp(p.peekAt(1), '.')) {
-      const second = p.peekAt(2)
-      if (second && (second.kind === 'word' || second.kind === 'qident') && isOp(p.peekAt(3), '(')) {
-        const parts = [
-          { text: token.text, quoted: false },
-          second.kind === 'word' ? { text: second.text, quoted: false } : { text: second.value, quoted: true },
-        ]
-        p.index += 3
-        return parseQualifiedCall(p, parts)
+    if (stream.codeAt(index + 1) === C_DOT) {
+      const secondCode = stream.codeAt(index + 2)
+      if (CODE_IS_WORD[secondCode] === 1 || secondCode === C_QIDENT) {
+        if (stream.codeAt(index + 3) === C_LP) {
+          const parts = [
+            { text: stream.textAt(index), quoted: false },
+            CODE_IS_WORD[secondCode] === 1
+              ? { text: stream.textAt(index + 2), quoted: false }
+              : { text: stream.valueAt(index + 2), quoted: true },
+          ]
+          p.index += 3
+          return parseQualifiedCall(p, parts)
+        }
       }
     }
-    return p.fail('reserved-word', token)
+    return p.failAt('reserved-word', index)
   }
   return parseColumnRef(p)
 }
@@ -1034,19 +1279,21 @@ function parseWordPrimary(p: ParseContext, token: WordToken): ExprResult {
 // the forms the grammar accepts with these exact shapes are returned. A trailing
 // dot or a fourth part declines.
 export function parseColumnRef(p: ParseContext): ExprResult {
-  const first = p.current()
+  const stream = p.stream
+  const firstIndex = p.index
+  const firstCode = p.code()
   // Single bare-word fast path: one name, no following dot, no following `(` (the general loop
   // declines that as a function). Skips the parts array and its per-part objects. A bare word
   // is never `*`, so quotedStarField adds nothing here, exactly as the general path finds.
-  if (first && first.kind === 'word' && !RESERVED_WORDS.has(first.upper)) {
-    const after = p.tokenAt(p.index + 1)
-    if (!isOp(after, '.') && !isOp(after, '(')) {
+  if (CODE_IS_WORD[firstCode] === 1 && !stream.reservedCodeAt(firstCode, firstIndex)) {
+    const afterCode = stream.codeAt(firstIndex + 1)
+    if (afterCode !== C_DOT && afterCode !== C_LP) {
+      const column = stream.textAt(firstIndex)
       p.index += 1
       const collate = parseCollateSuffix(p, true)
       if (collate === NO_MATCH) return NO_MATCH
       const secondCollate = collate === null ? null : parseCollateSuffix(p)
       if (secondCollate === NO_MATCH) return NO_MATCH
-      const column = first.text
       if (p.collectMeta) p.addColumnEntry(`select${QSEP}null${QSEP}${escData(column)}`)
       return { type: 'column_ref', table: null, column, collate: secondCollate ?? collate }
     }
@@ -1054,33 +1301,33 @@ export function parseColumnRef(p: ParseContext): ExprResult {
   const parts: Array<{ text: string, quoted: boolean }> = []
   let index = p.index
   for (;;) {
-    const part = p.tokenAt(index)
-    if (!part) return p.fail('unexpected-end', null)
-    if (part.kind === 'word') {
+    const partCode = stream.codeAt(index)
+    if (partCode === C_EOF || partCode === C_FAIL) return p.fail('unexpected-end', null)
+    if (CODE_IS_WORD[partCode] === 1) {
       // An unquoted first part must not be a reserved word.
-      if (parts.length === 0 && RESERVED_WORDS.has(part.upper)) return p.fail('reserved-word', part)
-      parts.push({ text: part.text, quoted: false })
-    } else if (part.kind === 'qident') {
-      parts.push({ text: part.value, quoted: true })
+      if (parts.length === 0 && stream.reservedCodeAt(partCode, index)) return p.failAt('reserved-word', index)
+      parts.push({ text: stream.textAt(index), quoted: false })
+    } else if (partCode === C_QIDENT) {
+      parts.push({ text: stream.valueAt(index), quoted: true })
     } else {
-      return p.fail('column-reference', part)
+      return p.failAt('column-reference', index)
     }
     index += 1
-    const dot = p.tokenAt(index)
-    if (!isOp(dot, '.')) break
+    const dotIndex = index
+    if (stream.codeAt(dotIndex) !== C_DOT) break
     index += 1
-    if (parts.length === 3) return p.fail('column-reference', dot)
+    if (parts.length === 3) return p.failAt('column-reference', dotIndex)
   }
-  if (parts.length === 1 && isOp(p.tokenAt(index), '(')) return p.fail('function', first)
+  if (parts.length === 1 && stream.codeAt(index) === C_LP) return p.failAt('function', firstIndex)
   // A two-part path directly before `(` is the grammar's generic qualified function call
   // (`mydb.f(x)`, `schema.f(x)`), tried by func_call before column_ref.
-  if (parts.length === 2 && isOp(p.tokenAt(index), '(')) {
+  if (parts.length === 2 && stream.codeAt(index) === C_LP) {
     p.index = index
     return parseQualifiedCall(p, parts)
   }
   // A qualifier is a lookup key in the grammar's alias map, which reads a plain object. An
   // Object.prototype member name there gets a prototype value, so such a qualifier declines.
-  if (parts.length >= 2 && OBJECT_PROTOTYPE_NAMES.has(parts[parts.length - 2].text)) return p.fail('prototype-name', first)
+  if (parts.length >= 2 && OBJECT_PROTOTYPE_NAMES.has(parts[parts.length - 2].text)) return p.failAt('prototype-name', firstIndex)
   p.index = index
   // column_ref reads one COLLATE itself, and jsonb_expr reads a second one that overwrites it.
   const collate = parseCollateSuffix(p, true)
@@ -1100,7 +1347,7 @@ export function parseColumnRef(p: ParseContext): ExprResult {
   }
   // finishColumnList reads the first part as the qualifier of a three-part entry and declines an
   // Object.prototype member there. The AST-only route keeps no entries, so it restarts here.
-  if (!p.collectMeta && OBJECT_PROTOTYPE_NAMES.has(parts[0].text)) return p.fail('ast-only', first)
+  if (!p.collectMeta && OBJECT_PROTOTYPE_NAMES.has(parts[0].text)) return p.failAt('ast-only', firstIndex)
   if (p.collectMeta) p.addColumnEntry(`select${QSEP}${escData(parts[0].text)}${QSEP}${escData(parts[1].text)}${QSEP}${escData(column)}`)
   return { type: 'column_ref', db: quotedOrPlain(parts[0]), table: quotedOrPlain(parts[1]), column, ...quotedStarField(column), collate: effectiveCollate }
 }
@@ -1123,11 +1370,17 @@ const SUBQUERY_FOLLOW_WORDS: ReadonlySet<string> = new Set([
   'AND', 'OR', 'XOR', 'AS', 'FROM', 'ORDER', 'GROUP', 'HAVING', 'LIMIT', 'WHERE', 'JOIN', 'INNER', 'LEFT', 'RIGHT', 'CROSS', 'THEN', 'ELSE',
   'UNION', 'MINUS', 'INTERSECT', 'EXCEPT',
 ])
+// Dedicated members + the `,`/`)` operator codes the old op branch accepted; THEN is codebook
+// overflow (C_WORD upper compare in the function below).
+const SUBQUERY_FOLLOW: Uint8Array = tableForUppers(SUBQUERY_FOLLOW_WORDS)
+SUBQUERY_FOLLOW[C_COMMA] = 1
+SUBQUERY_FOLLOW[C_RP] = 1
 
-function subqueryFollowOk(token: Token | undefined): boolean {
-  if (!token) return true
-  if (token.kind === 'word') return SUBQUERY_FOLLOW_WORDS.has(token.upper)
-  return isOp(token, ',') || isOp(token, ')')
+function subqueryFollowOkAt(p: ParseContext, index: number): boolean {
+  const code = index === p.index ? p.code() : p.stream.codeAt(index)
+  if (code === C_EOF || code === C_FAIL) return true
+  if (SUBQUERY_FOLLOW[code] === 1) return true
+  return code === C_WORD && p.stream.upperAt(index) === 'THEN'
 }
 
 // The operator tokens that continue an expression chain at some level (the word side is
@@ -1136,24 +1389,42 @@ function subqueryFollowOk(token: Token | undefined): boolean {
 const EXISTS_TAIL_OPS: ReadonlySet<string> = new Set([
   '+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '=', '!=', '<>', '<', '<=', '>', '>=', '<=>', '&&', '||',
 ])
+// All EXISTS_TAIL_OPS texts are dedicated operator codes (pure table test).
+const EXISTS_TAIL_CODES: Uint8Array = tableForOps(EXISTS_TAIL_OPS)
 
-function existsTailOk(token: Token | undefined): boolean {
-  if (token === undefined) return true
+function existsTailOkAt(p: ParseContext, index: number): boolean {
+  const stream = p.stream
+  const code = index === p.index ? p.code() : stream.codeAt(index)
+  if (code === C_EOF || code === C_FAIL) return true
   // `,` and `)` end the expression (a parenthesized or argument-list EXISTS) and keep working
   // through subqueryFollowOk; the explicit operator set adds the folding tails.
-  // The text is read directly because `isOp`'s type predicate would exclude OperatorToken from
-  // the `kind === 'op'` branch's narrowed type on its false side, collapsing it to never.
-  if (token.kind === 'op') {
-    const text = token.text
-    return text === ',' || text === ')' || EXISTS_TAIL_OPS.has(text)
+  if (CODE_IS_OP[code] === 1) return code === C_COMMA || code === C_RP || EXISTS_TAIL_CODES[code] === 1
+  // The old `subqueryFollowOk(token) || mayExtend(token)` for a word: the follow-set words, the
+  // OPERATOR_WORDS, and their two overflow spellings THEN/SOUNDS; literal kinds fail both sides.
+  if (CODE_IS_WORD[code] === 1) {
+    if (SUBQUERY_FOLLOW[code] === 1 || EXTENDS_WORD[code] === 1) return true
+    if (code === C_WORD) {
+      const u = stream.upperAt(index)
+      return u === 'THEN' || u === 'SOUNDS'
+    }
+    return false
   }
-  return subqueryFollowOk(token) || mayExtend(token)
+  return false
 }
 
 const QUANTIFIER_WORDS: ReadonlySet<string> = new Set(['ANY', 'SOME', 'ALL'])
+// ALL carries a dedicated code; ANY/SOME are codebook overflow (C_WORD upper compare below).
+const QUANTIFIER_CODES: Uint8Array = tableForUppers(QUANTIFIER_WORDS)
 
-function isQuantifierWord(token: Token | undefined): boolean {
-  return token !== undefined && token.kind === 'word' && QUANTIFIER_WORDS.has(token.upper)
+function isQuantifierWordAt(p: ParseContext, index: number): boolean {
+  const stream = p.stream
+  const code = index === p.index ? p.code() : stream.codeAt(index)
+  if (QUANTIFIER_CODES[code] === 1) return true
+  if (code === C_WORD) {
+    const u = stream.upperAt(index)
+    return u === 'ANY' || u === 'SOME'
+  }
+  return false
 }
 
 // `TABLE name` as an expression operand (wave 2i): quantified_table_func (`ANY (TABLE t)`) and the
@@ -1199,29 +1470,30 @@ function readTableStmtOperand(p: ParseContext): { ast: Record<string, unknown> }
 // input spelling, whose only argument is the subquery. MySQL 8.4 rejects `<=> ALL (...)`, so that
 // operator declines and Peggy decides it.
 function parseQuantified(p: ParseContext, operator: string): ExprResult {
-  if (operator === '<=>') return p.fail('quantified-operator', p.current())
-  const keyword = p.current() as WordToken
+  const stream = p.stream
+  if (operator === '<=>') return p.failAt('quantified-operator', p.index)
+  const keywordIndex = p.index
   p.index += 1
   // quantified_table_func: ANY|SOME|ALL (TABLE t).
-  if (isOp(p.current(), '(') && isWord(p.tokenAt(p.index + 1), 'TABLE')) {
+  if (p.code() === C_LP && stream.codeAt(p.index + 1) === C_TABLE) {
     p.index += 1
     const operand = readTableStmtOperand(p)
     if (operand === NO_MATCH) return NO_MATCH
-    if (!isOp(p.current(), ')')) return p.fail('quantified-follow', p.current())
+    if (p.code() !== C_RP) return p.failAt('quantified-follow', p.index)
     p.index += 1
     return {
       type: 'function',
-      name: { name: [{ type: 'default', value: keyword.upper }] },
+      name: { name: [{ type: 'default', value: stream.upperAt(keywordIndex) }] },
       args: { type: 'expr_list', value: [operand] },
       over: null,
     } as unknown as Expr
   }
   const subquery = p.parseSubquery()
   if (subquery === NO_MATCH) return NO_MATCH
-  if (!subqueryFollowOk(p.current())) return p.fail('quantified-follow', p.current())
+  if (!subqueryFollowOkAt(p, p.index)) return p.failAt('quantified-follow', p.index)
   return {
     type: 'function',
-    name: { name: [{ type: 'default', value: keyword.text }] },
+    name: { name: [{ type: 'default', value: stream.textAt(keywordIndex) }] },
     args: { type: 'expr_list', value: [subquery] },
     over: null,
   } as unknown as Expr
@@ -1233,14 +1505,14 @@ function parseQuantified(p: ParseContext, operator: string): ExprResult {
 // (`EXISTS (SELECT 1) + 1`, corpus select/subquery.sql#45); the foldable set is mayExtend. NOT
 // EXISTS instead reaches it through exists_expr, where no tail is possible (Peggy errors), so
 // parseNot keeps the plain subqueryFollowOk guard.
-function parseExists(p: ParseContext, token: WordToken): ExprResult {
+function parseExists(p: ParseContext, index: number): ExprResult {
   p.index += 1
   const subquery = p.parseSubquery()
   if (subquery === NO_MATCH) return NO_MATCH
-  if (!existsTailOk(p.current())) return p.fail('exists-follow', p.current())
+  if (!existsTailOkAt(p, p.index)) return p.failAt('exists-follow', p.index)
   return {
     type: 'function',
-    name: { name: [{ type: 'default', value: token.text }] },
+    name: { name: [{ type: 'default', value: p.stream.textAt(index) }] },
     args: { type: 'expr_list', value: [subquery] },
     over: null,
   } as unknown as Expr
@@ -1251,7 +1523,8 @@ function parseExists(p: ParseContext, token: WordToken): ExprResult {
 // subquery in the projection list lives in parseItem (binary_column_expr's check); a subquery in
 // any other expression position may project any number of columns, as Peggy's output shows.
 function parseParenthesized(p: ParseContext): ExprResult {
-  if (isWord(p.peekAt(1), 'SELECT')) {
+  const stream = p.stream
+  if (stream.codeAt(p.index + 1) === C_SELECT) {
     const subquery = p.parseSubquery()
     if (subquery === NO_MATCH) return NO_MATCH
     subquery.parentheses = true
@@ -1262,22 +1535,23 @@ function parseParenthesized(p: ParseContext): ExprResult {
   }
   // `(@var := expr)` is the assign primary, tried before the generic list rule, as in Peggy's
   // `primary`. The target must be a var_decl (a sigil variable); a bare name does not qualify here.
-  const head = p.peekAt(1)
-  if (head?.kind === 'var' && isOp(p.peekAt(2), ':=')) {
-    if (isRejectedSystemVariable(head)) return p.fail('system-variable-form', head)
+  const headIndex = p.index + 1
+  if (stream.codeAt(headIndex) === C_VAR && stream.codeAt(p.index + 2) === C_ASSIGN) {
+    const v = stream.varAt(headIndex)
+    if (rejectedSystemVar(v)) return p.failAt('system-variable-form', headIndex)
     p.index += 3
     const right = p.parseExpr()
     if (right === NO_MATCH) return NO_MATCH
-    if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+    if (p.code() !== C_RP) return p.failAt('unexpected-token', p.index)
     p.index += 1
-    const left = varNode(head.prefix, head.name, head.members, head.varForm, head.quote)
+    const left = varNode(v.prefix, v.name, v.members, v.varForm, v.quote)
     return assignNode(left, ':=', right, true)
   }
   p.index += 1
   const inner = p.parseExpr()
   if (inner === NO_MATCH) return NO_MATCH
-  if (isOp(p.current(), ',')) return parseRowConstructor(p, inner)
-  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  if (p.code() === C_COMMA) return parseRowConstructor(p, inner)
+  if (p.code() !== C_RP) return p.failAt('unexpected-token', p.index)
   p.index += 1
   inner.parentheses = true
   // jsonb_expr attaches a COLLATE to the parenthesized operand itself, overwriting any collate the
@@ -1292,13 +1566,13 @@ function parseParenthesized(p: ParseContext): ExprResult {
 // true. The first element is already parsed, and the current token is the comma.
 function parseRowConstructor(p: ParseContext, first: Expr): ExprResult {
   const value: Expr[] = [first]
-  while (isOp(p.current(), ',')) {
+  while (p.code() === C_COMMA) {
     p.index += 1
     const next = p.parseExpr()
     if (next === NO_MATCH) return NO_MATCH
     value.push(next)
   }
-  if (!isOp(p.current(), ')')) return p.fail('unexpected-token', p.current())
+  if (p.code() !== C_RP) return p.failAt('unexpected-token', p.index)
   p.index += 1
   return { type: 'expr_list', value, parentheses: true } as unknown as Expr
 }
