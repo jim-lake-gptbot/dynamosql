@@ -1,0 +1,210 @@
+--- a/packages/node-sql-parser/src/mysql-fast/expressions.ts
++++ b/packages/node-sql-parser/src/mysql-fast/expressions.ts
+@@ -178,6 +178,14 @@
+     cap = level
+     if (level === 4) {
+       // — the comparison level, the old comparisonFrom loop body over one head token —
++      // The four [NOT] sites below all peek the same following ordinal. For a C_NOT head the first
++      // of them (the BETWEEN test) is today what first fills ordinal p.index+1 — nothing between
++      // the body entry and that test moves p.index or reads the stream, and NOT is not a
++      // COMPARISON_CODES member — so one gated read at body entry keeps the fill point, and the
++      // comparisons keep the documented short-circuit order BETWEEN → IN → LIKE → REGEXP/RLIKE.
++      // A non-C_NOT head never peeked here and still does not (the sentinel CODE_COUNT is no
++      // code's value, and every use below is gated on the C_NOT branch).
++      const notFollow = code === C_NOT ? p.peekCode(1) : CODE_COUNT
+       if (COMPARISON_CODES[code] === 1) {
+         const opText = CODE_UPPER[code] as string
+         p.index += 1
+@@ -208,7 +216,7 @@
+         left = binaryNode(negated ? 'IS NOT' : 'IS', left, right)
+         continue
+       }
+-      if (code === C_BETWEEN || (code === C_NOT && p.peekCode(1) === C_BETWEEN)) {
++      if (code === C_BETWEEN || (code === C_NOT && notFollow === C_BETWEEN)) {
+         const negated = code === C_NOT
+         p.index += negated ? 2 : 1
+         const begin = parseBitOr(p)
+@@ -221,7 +229,7 @@
+         left = binaryNode(negated ? 'NOT BETWEEN' : 'BETWEEN', left, range)
+         continue
+       }
+-      if (code === C_IN || (code === C_NOT && p.peekCode(1) === C_IN)) {
++      if (code === C_IN || (code === C_NOT && notFollow === C_IN)) {
+         const negated = code === C_NOT
+         p.index += negated ? 2 : 1
+         if (p.code() !== C_LP) return p.failAt('in-list', p.index)
+@@ -251,7 +259,7 @@
+         left = binaryNode(negated ? 'NOT IN' : 'IN', left, values)
+         continue
+       }
+-      if (code === C_LIKE || (code === C_NOT && p.peekCode(1) === C_LIKE)) {
++      if (code === C_LIKE || (code === C_NOT && notFollow === C_LIKE)) {
+         const negated = code === C_NOT
+         p.index += negated ? 2 : 1
+         const result = parseLikeRight(p, left, negated ? 'NOT LIKE' : 'LIKE')
+@@ -259,7 +267,12 @@
+         left = result
+         continue
+       }
+-      if (code === C_WORD && stream.upperAt(p.index) === 'SOUNDS' && p.peekCode(1) === C_LIKE) {
++      if (code === C_WORD) {
++        // The re-test of the loop-top SOUNDS condition is dropped: BIN_LEVEL[C_WORD] is 0, so the
++        // only way a C_WORD head reaches this body is the loop-top test that lifted it to level 4,
++        // which already required upperAt === 'SOUNDS' && peekCode(1) === C_LIKE. Every branch
++        // above needs a dedicated code, so no p.index or stream read happens between the two
++        // points in this iteration — the condition still holds here.
+         // SOUNDS LIKE takes the same operand as LIKE. Peggy gives the operator text `SOUNDS LIKE`, and
+         // NOT SOUNDS LIKE is rejected, so there is no negated form.
+         p.index += 2
+@@ -284,7 +297,7 @@
+         continue
+       }
+       if (code === C_REGEXP || code === C_RLIKE ||
+-        (code === C_NOT && (p.peekCode(1) === C_REGEXP || p.peekCode(1) === C_RLIKE))) {
++        (code === C_NOT && (notFollow === C_REGEXP || notFollow === C_RLIKE))) {
+         // regexp_op_right: [NOT] REGEXP|RLIKE [BINARY] operand. The keyword part of the operator is
+         // upper case, but the baseline keeps the source casing of BINARY, so `regexp binary` gives
+         // the operator `REGEXP binary`. The parts are joined by single spaces.
+@@ -409,8 +422,15 @@
+   if (code !== C_DASH && code !== C_PLUS) return false
+   const litIndex = p.index + 1
+   const litCode = stream.codeAt(litIndex)
+-  return (litCode === C_HEX || litCode === C_BIT) &&
+-    (stream.textAt(litIndex).startsWith('0x') || stream.textAt(litIndex).startsWith('0b'))
++  if (litCode !== C_HEX && litCode !== C_BIT) return false
++  // The same test as `textAt(litIndex).startsWith('0x') || startsWith('0b')` — textAt is the raw
++  // span, so it is lowercase-only — run as byte tests on the source like parseHexOrBitAt does,
++  // instead of allocating the whole literal text to look at its first two characters.
++  const start = stream.startAt(litIndex)
++  const source = stream.source
++  if (source.charCodeAt(start) !== 48) return false
++  const second = source.charCodeAt(start + 1)
++  return second === 120 || second === 98
+ }
+ 
+ // The right operand of LIKE or SOUNDS LIKE, after the operator words. A single-quoted or
+@@ -423,7 +443,12 @@
+   const patternCode = p.code()
+   if (patternCode === C_EOF || patternCode === C_FAIL) return p.fail('like-operand', null)
+   // Peggy reads `0b01` as the number 0 with alias `b01`, so a `0b` bit literal declines here.
+-  if ((patternCode === C_HEX || patternCode === C_BIT) && stream.textAt(patternIndex).startsWith('0b')) return p.failAt('like-operand', patternIndex)
++  // The `0b` test reads the raw source bytes like isSignedZeroXOrBit's (textAt allocates the
++  // whole span, and the raw startsWith is lowercase-only, which the byte tests reproduce).
++  if (patternCode === C_HEX || patternCode === C_BIT) {
++    const patternStart = stream.startAt(patternIndex)
++    if (stream.source.charCodeAt(patternStart) === 48 && stream.source.charCodeAt(patternStart + 1) === 98) return p.failAt('like-operand', patternIndex)
++  }
+   // Peggy reads a numeric, bit, typed or signed-number pattern as a literal before comparison_expr,
+   // so a following operator, COLLATE or ESCAPE is rejected there. Decline those forms. NULL is a
+   // literal too, but escape_op attaches to it (corpus expression/like_escape.sql#20-21): the
+@@ -977,7 +1002,8 @@
+   p.index += 2
+   const suffix = parseCollateSuffix(p)
+   if (suffix === NO_MATCH) return NO_MATCH
+-  const node = { type: stream.upperAt(index).toLowerCase(), value: litValue }
++  const litType = TYPED_LITERAL_TYPES[stream.codeAt(index)] ?? stream.upperAt(index).toLowerCase()
++  const node = { type: litType, value: litValue }
+   return (suffix === null ? node : { ...node, collate: suffix }) as unknown as Expr
+ }
+ 
+@@ -1056,6 +1082,15 @@
+ const UTC_CODES: Uint8Array = tableForUppers(UTC_FUNCTIONS)
+ const CURTIME_CODES: Uint8Array = tableForUppers(CURRENT_TIME_FUNCTIONS)
+ const TYPED_LITERAL_CODES: Uint8Array = tableForUppers(TYPED_LITERAL_WORDS)
++// Typed-literal word code → the node `type` string: for a dedicated code upperAt IS CODE_UPPER[code]
++// (tokens.ts upperAt reads the fixed table entry for every non-C_WORD code, and every member of
++// TYPED_LITERAL_WORDS carries a dedicated code), so CODE_UPPER[code].toLowerCase() is character-
++// identical to the old `upperAt(index).toLowerCase()`. Built over the whole TYPED_LITERAL_CODES
++// membership; an unmapped ordinal falls back to the old expression at the site.
++const TYPED_LITERAL_TYPES: (string | undefined)[] = new Array(CODE_COUNT)
++for (let c = C_FIRST_KEYWORD; c < CODE_COUNT; c += 1) {
++  if (TYPED_LITERAL_CODES[c] === 1) TYPED_LITERAL_TYPES[c] = (CODE_UPPER[c] as string).toLowerCase()
++}
+ 
+ // §3.3(b) code-indexed word-primary classes. The old ladder ran every word code through ~19
+ // dedicated-code tests before reaching the generic path; one table load now routes it. Classes are
+@@ -1300,6 +1335,11 @@
+   }
+   const parts: Array<{ text: string, quoted: boolean }> = []
+   let index = p.index
++  // The code that ended the loop, at `index` (the break leaves `index` === its dotIndex). Break is
++  // the loop's only fall-out and nothing moves `index` or the stream between it and the reads
++  // below, so the stop code read once here is the same read the old code repeated at the
++  // length-1 and length-2 tests.
++  let endCode = 0
+   for (;;) {
+     const partCode = stream.codeAt(index)
+     if (partCode === C_EOF || partCode === C_FAIL) return p.fail('unexpected-end', null)
+@@ -1314,14 +1354,15 @@
+     }
+     index += 1
+     const dotIndex = index
+-    if (stream.codeAt(dotIndex) !== C_DOT) break
++    endCode = stream.codeAt(dotIndex)
++    if (endCode !== C_DOT) break
+     index += 1
+     if (parts.length === 3) return p.failAt('column-reference', dotIndex)
+   }
+-  if (parts.length === 1 && stream.codeAt(index) === C_LP) return p.failAt('function', firstIndex)
++  if (parts.length === 1 && endCode === C_LP) return p.failAt('function', firstIndex)
+   // A two-part path directly before `(` is the grammar's generic qualified function call
+   // (`mydb.f(x)`, `schema.f(x)`), tried by func_call before column_ref.
+-  if (parts.length === 2 && stream.codeAt(index) === C_LP) {
++  if (parts.length === 2 && endCode === C_LP) {
+     p.index = index
+     return parseQualifiedCall(p, parts)
+   }
+--- a/packages/node-sql-parser/src/mysql-fast/scanner.ts
++++ b/packages/node-sql-parser/src/mysql-fast/scanner.ts
+@@ -225,6 +225,42 @@
+   'PERSIST_ONLY', 'SAVEPOINT', 'CASE', 'INTERVAL',
+ ])
+ 
++// The same set bucketed by spelling length, so scanRaw's decline test below runs as allocation-free
++// character compares instead of `input.slice(pos, splitAt).toUpperCase()` (a span slice plus an
++// upper copy for every word whose run reaches a digit or `$`).
++const DIGIT_SPLIT_BY_LENGTH: string[][] = []
++for (const word of DIGIT_SPLIT_KEYWORDS) {
++  const bucket = DIGIT_SPLIT_BY_LENGTH[word.length]
++  if (bucket === undefined) DIGIT_SPLIT_BY_LENGTH[word.length] = [word]
++  else bucket.push(word)
++}
++
++// True exactly when `input.slice(pos, splitAt).toUpperCase()` is a DIGIT_SPLIT_KEYWORDS member.
++// The cursor-style length + character-code compare of insert.ts's wordIs, adapted for the `_`
++// inside several spellings: the span holds only [A-Za-z_] characters (isIdentPart characters
++// before the first digit or `$`) and the spellings only uppercase letters and `_`, so a character
++// matches its reference when they are equal (same case, or both `_`) or when the input character
++// minus 32 equals it (a lowercase letter folded up) — uppercase and `_` minus 32 give operator
++// characters that no spelling uses, and a lowercase input never equals an uppercase reference.
++function isDigitSplitWord(input: string, pos: number, splitAt: number): boolean {
++  const words = DIGIT_SPLIT_BY_LENGTH[splitAt - pos]
++  if (words === undefined) return false
++  for (let i = 0; i < words.length; i += 1) {
++    const word = words[i]
++    let matched = true
++    for (let k = 0; k < word.length; k += 1) {
++      const ref = word.charCodeAt(k)
++      const c = input.charCodeAt(pos + k)
++      if (c !== ref && c - 32 !== ref) {
++        matched = false
++        break
++      }
++    }
++    if (matched) return true
++  }
++  return false
++}
++
+ // ident_name for a variable: the start set of ident_start (ASCII letters, `_`, U+00C0 to
+ // U+017F and U+4E00 to U+9FA5). A leading `$` declines, because Peggy reads `@$a` as the name `$a`.
+ function isVarNameStart(code: number): boolean {
+@@ -705,7 +741,7 @@
+     // DIGIT_SPLIT_KEYWORDS members never start with DIV/MOD, so the same disjointness argument
+     // holds for this decline. The letters before the first digit/$ uppercase to the same text the
+     // old isDigitSplitWord(upper) compared.
+-    if (splitAt > pos && DIGIT_SPLIT_KEYWORDS.has(input.slice(pos, splitAt).toUpperCase())) {
++    if (splitAt > pos && isDigitSplitWord(input, pos, splitAt)) {
+       return lexFail('digit-split-word', pos, input.slice(pos, end))
+     }
+     out.code = wordCodeFor(input, pos, end)

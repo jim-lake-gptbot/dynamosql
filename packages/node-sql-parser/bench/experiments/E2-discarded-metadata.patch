@@ -1,0 +1,302 @@
+--- a/packages/node-sql-parser/src/mysql-fast/select.ts
++++ b/packages/node-sql-parser/src/mysql-fast/select.ts
+@@ -151,6 +151,15 @@
+ // here. The map is private to this module and is never written to the finished AST.
+ const operandTables = new WeakMap<object, string[]>()
+ 
++// The `columnList: []` / `tableList: []` fields of the two AST-only parseSelect tails, shared.
++// Safe only because nothing ever writes those fields: selectAst (ast.ts) reads neither key, the
++// `'columnList' in result` RESTART discriminator and isFullParse test presence only, and every
++// other consumer of an AST-only body iterates or slices the lists without mutating them (the
++// chain engine's `subTables` capture adds a new key to the body, it never touches the arrays).
++// The arrays must stay EMPTY FOREVER: a push anywhere would leak across every statement this
++// parser call has already accepted on the AST-only route. Do not freeze them (deopt on hot paths).
++const EMPTY_META_LIST: string[] = []
++
+ // Per-call parser for one SELECT statement. The expression grammar lives in expressions.ts
+ // and functions.ts, and reaches this class only through the abstract parseExpr. A derived
+ // table's inner select uses a second instance on the same stream, with the outer column list
+@@ -172,8 +181,12 @@
+   // Count of subqueries that enclose this select. 1 inside an IN (SELECT ...) operand.
+   subqueryDepth = 0
+   // Plain table names of the IN subqueries parsed so far, in parse order. The outer tableList
+-  // places them ahead of its own plain tables.
+-  subqueryTables: string[] = []
++  // places them ahead of its own plain tables. Lazy like the ParseContext lists; the count
++  // accessor reads the length of an unwritten list without materializing it (the hot FROM-boundary
++  // read below only needs the count; a written list reports its true length either way).
++  private _subqueryTables: string[] | null = null
++  get subqueryTables(): string[] { return this._subqueryTables ?? (this._subqueryTables = []) }
++  get subqueryTablesCount(): number { return this._subqueryTables === null ? 0 : this._subqueryTables.length }
+   // True when this select is the inner select of a derived JOIN operand. Such a select may not
+   // hold a derived table of its own.
+   joinOperand = false
+@@ -190,8 +203,12 @@
+   // True once a JSON_TABLE is parsed in this select. parseUnionChain declines when a branch with
+   // one is part of a chain that has more than one branch.
+   sawJsonTable = false
+-  // FROM items of the UNION branches parsed before the current one, in order.
+-  chainFrom: FromItem[] = []
++  // FROM items of the UNION branches parsed before the current one, in order. Lazy: only the
++  // set-operation routes assign it, and a plain select never touches it. The getter keeps the
++  // materialized list's identity, exactly as the old eager field did.
++  private _chainFrom: FromItem[] | null = null
++  get chainFrom(): FromItem[] { return this._chainFrom ?? (this._chainFrom = []) }
++  set chainFrom(items: FromItem[]) { this._chainFrom = items }
+   // Count of subquery-table names registered before THIS select's FROM clause (a scalar subquery in
+   // the column clause). parseSelect sets it at the FROM boundary; the union chain passes it to
+   // collectTables per branch so a pre-FROM name sorts ahead of the branch's derived names instead of
+@@ -570,13 +587,10 @@
+ // `head` marks the first item of a select-list column_clause. A bare `*` there is the
+ // column_clause head alternative: its `select::null::(.*)` entry is recorded by the clause action
+ // after every tail item was parsed, so parseStarItem skips it and parseSelectBlock appends it
+-// after the loop. Every other star keeps its source position.
+-export interface ColumnItemOpts {
+-  head?: boolean
+-}
+-
+-export function parseItem(p: ParseContext, opts: ColumnItemOpts = {}): ColumnNode | NoMatch {
+-  const star = parseStarItem(p, opts.head === true)
++// after the loop. Every other star keeps its source position. The flag is a plain parameter:
++// this runs once per projection column, and the old per-call options object was pure overhead.
++export function parseItem(p: ParseContext, head = false): ColumnNode | NoMatch {
++  const star = parseStarItem(p, head)
+   if (star !== null) return star
+   const assign = parseItemAssign(p)
+   if (assign === NO_MATCH) return NO_MATCH
+@@ -1216,7 +1230,7 @@
+     leadingDerivedAlias: p.leadingDerivedAlias,
+     sawSubquery: p.sawSubquery,
+     sawJsonTable: p.sawJsonTable,
+-    subqueryTables: p.subqueryTables.length,
++    subqueryTables: p.subqueryTablesCount,
+     tableAliases: p.tableAliases.length,
+   }
+ }
+@@ -1915,15 +1929,15 @@
+   const closeAtParen = inDerived || parenClose
+   const head = gListHead(p, ctx)
+   if (head === NO_MATCH) return NO_MATCH
+-  if (head !== null && !head.dual) {
+-    const list: FromItem[] = [head.item]
+-    if (isDerived(head.item)) {
++  if (head !== null && !isDual(head)) {
++    const list: FromItem[] = [head]
++    if (isDerived(head)) {
+       // The leading derived table counts as the list's one derived operand. A later derived JOIN
+       // operand may follow it (see parseJoinDerived), and its tableList starts with these names.
+       if (joinOperatorAt(p) !== null || p.code() === C_COMMA) {
+         p.derivedJoinCount += 1
+-        p.leadingDerivedTables = operandTables.get(head.item.expr) ?? []
+-        p.leadingDerivedAlias = head.item.as
++        p.leadingDerivedTables = operandTables.get(head.expr) ?? []
++        p.leadingDerivedAlias = head.as
+       }
+     }
+     if (gTableRefTail(p, ctx, list, false) === NO_MATCH) return NO_MATCH
+@@ -1935,7 +1949,7 @@
+   }
+   if (head !== null) {
+     // A bare DUAL is the whole FROM list.
+-    return [head.item]
++    return [head]
+   }
+   // Branches 2 and 3: the whole list is one group object.
+   if (listStructuresAllowed(p, ctx) && p.code() === C_LP) {
+@@ -1976,14 +1990,17 @@
+ }
+ 
+ // branch 1's head: ODBC, DUAL, JSON_TABLE or table_base. null means branch 1 does not match at
+-// this position (the group branches run). `dual` marks the early-return list.
+-function gListHead(p: FastSelectParser, ctx: FromCtx): { item: FromItem, dual: boolean } | null | NoMatch {
++// this position (the group branches run). The head item is returned directly; the old `{ item,
++// dual }` wrapper's flag is exactly isDual of that item — only the DUAL branch below can produce
++// a dual node (parseTableRef rejects a DUAL prefix, and the ODBC/JSON_TABLE/base branches build
++// other node shapes) — so the consumer tests isDual and the wrapper allocation is gone.
++function gListHead(p: FastSelectParser, ctx: FromCtx): FromItem | null | NoMatch {
+   const token = p.code()
+   if (token === C_EOF || token === C_FAIL) return null
+   if (token === C_LBRACE) {
+     const odbc = parseOdbcGroup(p, null)
+     if (odbc === NO_MATCH) return NO_MATCH
+-    return { item: odbc, dual: false }
++    return odbc
+   }
+   if (token === C_DUAL) {
+     // A bare DUAL is the whole FROM list. Peggy emits { type: 'dual' }. A DUAL with an alias, a
+@@ -1993,17 +2010,17 @@
+       (next === C_RP && (ctx.inDerived || ctx.parenClose))
+     if (!ends) return p.failAt('dual-context', p.index + 1)
+     p.index += 1
+-    return { item: { type: 'dual' }, dual: true }
++    return { type: 'dual' }
+   }
+   if (isJsonTableStart(p)) {
+     const json = parseJsonFromItem(p, null)
+     if (json === NO_MATCH) return NO_MATCH
+-    return { item: json, dual: false }
++    return json
+   }
+   const base = gTableBase(p, ctx, false, true)
+   if (base === null) return null
+   if (base === NO_MATCH) return NO_MATCH
+-  return { item: base, dual: false }
++  return base
+ }
+ 
+ // ---- table_ref_list for the multi-table DELETE FROM and USING clauses ----
+@@ -2443,7 +2460,11 @@
+     const ast = selectAst(branches[0])
+     if (fold > 0) (ast as unknown as { parentheses_symbol?: true }).parentheses_symbol = true
+     const expr: DerivedNode['expr'] = { ast, parentheses: true }
+-    operandTables.set(expr, collectTables(branches[0].from))
++    // The AST-only route never observes this list's content: every operandTables reader either
++    // falls back with `?? []` on nullness only (the leadingDerivedTables capture above), merges
++    // into a collectTables pass that the same collectMeta flag gates off, or sits in the DML
++    // merges (dmlBaseItem/parseDmlFromList), which never run on the AST-only route.
++    operandTables.set(expr, p.collectMeta ? collectTables(branches[0].from) : EMPTY_META_LIST)
+     return { expr, chained: false }
+   }
+   for (let i = 0; i < branches.length - 1; i += 1) {
+@@ -2458,7 +2479,7 @@
+     last._close_parens = 1
+   }
+   const expr: DerivedNode['expr'] = { ast: chainAst, parentheses: true }
+-  operandTables.set(expr, collectTables(froms))
++  operandTables.set(expr, p.collectMeta ? collectTables(froms) : EMPTY_META_LIST)
+   return { expr, chained: true }
+ }
+ 
+@@ -2817,7 +2838,7 @@
+   // and keeps its source position.
+   let headStarDeferred = false
+   for (;;) {
+-    const column = parseItem(p, { head: columns.length === 0 })
++    const column = parseItem(p, columns.length === 0)
+     if (column === NO_MATCH) return NO_MATCH
+     if (columns.length === 0) {
+       const ref = column.expr as ColumnRefNode
+@@ -2865,15 +2886,15 @@
+       window: null,
+       locking_read: null,
+       collate: null,
+-      columnList: [],
+-      tableList: [],
++      columnList: EMPTY_META_LIST,
++      tableList: EMPTY_META_LIST,
+     }
+   }
+   // Operand tables read so far (a column-clause scalar subquery) register in the grammar before
+   // any FROM name; names read after FROM (a WHERE or HAVING operand) register after the derived
+   // ones. collectTables splits the parse-ordered list at this count. The union chain reads the same
+   // split back off the parser (chainTableList passes it per branch), so record it on the instance.
+-  const preFromSubqueryCount = p.subqueryTables.length
++  const preFromSubqueryCount = p.subqueryTablesCount
+   p.unionPreFromCount = preFromSubqueryCount
+   let from: FromItem[] | null = null
+   if (p.code() === C_FROM) {
+@@ -3040,7 +3061,7 @@
+   if (!p.collectMeta) {
+     // finishColumnList's alias-conflict decline depends only on the FROM items, so it runs here.
+     if (buildAliasMap(p, from, true) === NO_MATCH) return NO_MATCH
+-    return { distinct, options, columns, from, where, groupby, having, orderby, limit, into, window, locking_read: lockingRead, collate: stmtCollate, ...(pendingTail !== undefined ? { pendingTail } : {}), columnList: [], tableList: [] }
++    return { distinct, options, columns, from, where, groupby, having, orderby, limit, into, window, locking_read: lockingRead, collate: stmtCollate, ...(pendingTail !== undefined ? { pendingTail } : {}), columnList: EMPTY_META_LIST, tableList: EMPTY_META_LIST }
+   }
+   const allFrom: FromItem[] = [...p.chainFrom, ...(from ?? [])]
+   const finalList = finishColumnList(p, allFrom, true)
+@@ -3821,7 +3842,7 @@
+   if (innerFroms.some((item) => !isGroup(item) && !isDerived(item) && !isDual(item) && item.as !== null)) {
+     return { decline: { reason: 'union-alias', pos: null, token: null } }
+   }
+-  if (tail.columnList.some((entry) => entry.split(QSEP)[1] !== 'null')) {
++  if (tail.columnList.some((entry) => entryQualSegment(entry) !== 'null')) {
+     return { decline: { reason: 'union-qualifier', pos: null, token: null } }
+   }
+   const head = parenHeadAst(inner, innerChain)
+@@ -3983,7 +4004,7 @@
+   if (!streamEnded(tail)) {
+     return declineAt(stream, 'trailing-token', tail.index)
+   }
+-  if (tail.columnList.some((entry) => entry.split(QSEP)[1] !== 'null')) {
++  if (tail.columnList.some((entry) => entryQualSegment(entry) !== 'null')) {
+     return { decline: { reason: 'union-qualifier', pos: null, token: null } }
+   }
+   const secondAst = { ...selectAst(secondResult), _open_parens: 1, _close_parens: 1 } as unknown as SelectAst
+@@ -4042,7 +4063,7 @@
+   const chainFrom = [...innerFroms, ...(secondResult.from ?? [])]
+   const hasAlias = chainFrom.some((item) => !isGroup(item) && !isDerived(item) && !isDual(item) && item.as !== null)
+   if (hasAlias) return { decline: { reason: 'union-alias', pos: null, token: null } }
+-  if (secondResult.columnList.some((entry) => entry.split(QSEP)[1] !== 'null')) {
++  if (secondResult.columnList.some((entry) => entryQualSegment(entry) !== 'null')) {
+     return { decline: { reason: 'union-qualifier', pos: null, token: null } }
+   }
+   const { orderby, limit, ...lastBranch } = secondResult
+--- a/packages/node-sql-parser/src/mysql-fast/context.ts
++++ b/packages/node-sql-parser/src/mysql-fast/context.ts
+@@ -14,21 +14,32 @@
+ export abstract class ParseContext {
+   readonly stream: TokenStream
+   index: number
+-  readonly columnList: ColumnListEntry[]
++  // The three per-parser lists are materialized on first access (the same lazy shape as
++  // _subqueryAliases below), so a parser that never reads or writes one never allocates it:
++  // columnList is never written once collectMeta is off (addColumnEntry returns before the list),
++  // tableAliases materializes only under a FROM item that carries an alias, and dmlSubqueryTables
++  // is touched only by the DML merges. Readers see a stable array once materialized, so
++  // identity-based code (snapshot lengths, reference copies) behaves unchanged.
++  private _columnList: ColumnListEntry[] | null = null
++  private _tableAliases: string[] | null = null
++  private _dmlSubqueryTables: string[] | null = null
++  get columnList(): ColumnListEntry[] { return this._columnList ?? (this._columnList = []) }
++  // Table aliases (FROM items, including subqueries) in parse order. INSERT ... SELECT reads
++  // them to decline when an alias equals the insert target, since the baseline rewrites that
++  // insert entry's qualifier to the aliased table. Materializes only under a FROM item that
++  // carries an alias.
++  get tableAliases(): string[] { return this._tableAliases ?? (this._tableAliases = []) }
++  // Scalar, IN and EXISTS subqueries of a DML statement (see parseDmlSubquery in select.ts). The
++  // plain-table names of the subqueries, in parse order, and whether any subquery was parsed.
++  // Materializes only when a DML merge touches it.
++  get dmlSubqueryTables(): string[] { return this._dmlSubqueryTables ?? (this._dmlSubqueryTables = []) }
+   decline: DeclineInfo | null
+   // True only while an ODKU or INSERT ... SET value is parsed. It lets VALUES(col) parse as a
+   // function call there. Everywhere else VALUES is a reserved word and declines.
+   allowValuesCall: boolean
+-  // Table aliases (FROM items, including subqueries) in parse order. INSERT ... SELECT reads
+-  // them to decline when an alias equals the insert target, since the baseline rewrites that
+-  // insert entry's qualifier to the aliased table.
+-  tableAliases: string[]
+   // False only in the AST-only route (see parseSelectAstOnly). The grammar then skips building
+   // columnList and tableList strings, because the AST-only route never reads them.
+   collectMeta: boolean
+-  // Scalar, IN and EXISTS subqueries of a DML statement (see parseDmlSubquery in select.ts). The
+-  // plain-table names of the subqueries, in parse order, and whether any subquery was parsed.
+-  dmlSubqueryTables: string[]
+   dmlSawSubquery: boolean
+   // Count of columnList entries that come from the statement's own references, not from a subquery.
+   outerColumnEntries: number
+@@ -59,12 +70,9 @@
+   constructor(stream: TokenStream) {
+     this.stream = stream
+     this.index = 0
+-    this.columnList = []
+     this.decline = null
+     this.allowValuesCall = false
+-    this.tableAliases = []
+     this.collectMeta = true
+-    this.dmlSubqueryTables = []
+     this.dmlSawSubquery = false
+     this.outerColumnEntries = 0
+     this.outerQualifiedEntries = 0
+@@ -175,7 +183,11 @@
+   // duplicates, so every removed entry leaves the mirror too: discard it and let the next wide
+   // append rebuild.
+   truncateColumnList(size: number): void {
+-    this.columnList.length = size
++    // A null backing list is the empty list: the captured size can only be 0, so there is
++    // nothing to cut and no mirror to drop, and the list stays unallocated.
++    const list = this._columnList
++    if (list === null) return
++    list.length = size
+     if (this.columnSet !== null) this.columnSet = null
+   }
+ 

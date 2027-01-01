@@ -308,6 +308,45 @@ const KW_LEN: number[] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
 const KW_MIN_LEN = 1
 const KW_MAX_LEN = 19
 
+// Second-level (first letter, length) index over the KW_START buckets, derived from the
+// existing KW_START / KW_CODES / KW_LEN data at module load so it cannot drift from them.
+// wordCodeFor used to walk the whole first-letter bucket and reject on length: measured
+// over one full corpus pass (238,649 entries) that is 9.05 bucket iterations per entry but
+// only ~1.34 pass the KW_LEN test — ~85% of iterations did nothing but fail a length
+// compare. Indexing on (letter, length) leaves only candidates that can match. Cell
+// c = li * KX_LENGTHS + (len - KW_MIN_LEN) with li: 0 = '_', 1..26 = 'a'..'z' (the same
+// guarded letter domain as wordCodeFor); the [start, stop] run for cell c is
+// KX_START[c]..KX_START[c+1] into KX_CODES, preserving KW_CODES bucket order within each
+// run. At most one keyword can match a (letter, length, case-insensitive spelling) triple,
+// so dropping other-length candidates cannot change any result. Total ≈2.9 KB, built once.
+const KX_LETTERS = 27
+const KX_LENGTHS = KW_MAX_LEN - KW_MIN_LEN + 1
+const KX_INDEX: { starts: Int32Array; codes: Int32Array } = (() => {
+  const cells = KX_LETTERS * KX_LENGTHS
+  const starts = new Int32Array(cells + 1)
+  // Pass 1: count each cell, walking the buckets in scan order.
+  for (let li = 0; li < KX_LETTERS; li += 1) {
+    const f = li === 0 ? 95 : li + 96
+    for (let j = KW_START[f]; j < KW_START[f + 1]; j += 1) {
+      starts[li * KX_LENGTHS + KW_LEN[KW_CODES[j]] - KW_MIN_LEN + 1] += 1
+    }
+  }
+  for (let c = 0; c < cells; c += 1) starts[c + 1] += starts[c]
+  // Pass 2: append each code to its cell run; arrival order is bucket order.
+  const codes = new Int32Array(starts[cells])
+  const cur = Int32Array.from(starts)
+  for (let li = 0; li < KX_LETTERS; li += 1) {
+    const f = li === 0 ? 95 : li + 96
+    for (let j = KW_START[f]; j < KW_START[f + 1]; j += 1) {
+      const code = KW_CODES[j]
+      codes[cur[li * KX_LENGTHS + KW_LEN[code] - KW_MIN_LEN]++] = code
+    }
+  }
+  return { starts, codes }
+})()
+const KX_START: Int32Array = KX_INDEX.starts
+const KX_CODES: Int32Array = KX_INDEX.codes
+
 // Dedicated word code for input[pos..end), compared case-insensitively without
 // allocating the slice. Returns C_WORD when no dedicated keyword matches.
 export function wordCodeFor(input: string, pos: number, end: number): number {
@@ -316,10 +355,10 @@ export function wordCodeFor(input: string, pos: number, end: number): number {
   let f = input.charCodeAt(pos)
   if (f >= 65 && f <= 90) f += 32
   if ((f < 97 || f > 122) && f !== 95) return C_WORD
-  const stop = KW_START[f + 1]
-  for (let j = KW_START[f]; j < stop; j += 1) {
-    const code = KW_CODES[j]
-    if (KW_LEN[code] !== len) continue
+  const cell = (f === 95 ? 0 : f - 96) * KX_LENGTHS + len - KW_MIN_LEN
+  const stop = KX_START[cell + 1]
+  for (let j = KX_START[cell]; j < stop; j += 1) {
+    const code = KX_CODES[j]
     const t = KW_TEXT_LOWER[code] as string
     let hit = true
     for (let k = 1; k < len; k += 1) {
