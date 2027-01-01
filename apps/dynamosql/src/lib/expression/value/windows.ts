@@ -1,15 +1,13 @@
 import { SQLError } from '@/error';
 import type { SourceRow } from '@/lib/handler_types';
 import { getFunctionName } from '@/lib/helpers/ast_helper';
-import {
-  convertBigInt,
-  convertNum,
-  roundDecimalText,
-} from '@/lib/helpers/sql_conversion';
+import { convertNum } from '@/lib/helpers/sql_conversion';
+import { SQLDecimal } from '@/lib/types/sql_decimal';
 
 import { getExprCollation } from '../collation';
 import { getExprMysqlType } from '../mysql_type';
 
+import { createDecimalTotal, decimalUnits } from './decimal_arith';
 import { getWindowSpecification, isWindowOver, resolveFrame } from './frame';
 import { feedAccumulator, getValue, getValueAsync } from './get_value';
 import { WindowAggregateFunctions } from './windows_aggr';
@@ -21,6 +19,7 @@ import type {
   EvaluationState,
   Frame,
   GetValueResult,
+  RowFunc,
   WindowAccumulatorFactory,
 } from '../evaluate';
 import type { CompileState, WindowFunction, WindowOver } from './types';
@@ -43,37 +42,31 @@ function sum(
   }
   const sliding = frame.start !== 'unbounded';
   const arg = getValue(expr.args.expr, state);
-  if (getExprMysqlType(expr.args.expr, state).type === 'BIGINT') {
-    const constantInt = arg.kind === 'static' ? convertBigInt(arg.value) : null;
-    const readInt: (
-      runState: EvaluationState,
-      row: SourceRow
-    ) => bigint | null =
-      arg.kind === 'static'
-        ? () => constantInt
-        : (runState, row) => convertBigInt(arg.func(runState, row));
+  if (info.type === 'DECIMAL') {
+    const argInfo = getExprMysqlType(expr.args.expr, state);
+    const readRaw: RowFunc = arg.kind === 'static' ? () => arg.value : arg.func;
     return {
       frame,
       create: () => {
-        let total = 0n;
+        const total = createDecimalTotal(argInfo);
         let count = 0;
-        const entered: (bigint | null)[] = [];
+        const entered: (number | bigint | null)[] = [];
         let oldest = 0;
         return {
           add(runState, row) {
-            const value = readInt(runState, row);
+            const units = decimalUnits(readRaw(runState, row), argInfo);
             if (sliding) {
-              entered.push(value);
+              entered.push(units);
             }
-            if (value !== null) {
-              total += value;
+            if (units !== null) {
+              total.add(units);
               count++;
             }
           },
           remove() {
-            const value = entered[oldest++];
-            if (value !== null && value !== undefined) {
-              total -= value;
+            const units = entered[oldest++];
+            if (units !== null && units !== undefined) {
+              total.remove(units);
               count--;
             }
             if (oldest * 2 > entered.length) {
@@ -82,13 +75,14 @@ function sum(
             }
           },
           result() {
-            return count === 0 ? null : Number(total);
+            return count === 0
+              ? null
+              : new SQLDecimal(total.result(), info.scale ?? 0);
           },
         };
       },
     };
   }
-  const scale = info.type === 'DECIMAL' ? info.scale : undefined;
   const constant = arg.kind === 'static' ? convertNum(arg.value) : null;
   const readArg: (runState: EvaluationState, row: SourceRow) => number | null =
     arg.kind === 'static'
@@ -124,10 +118,7 @@ function sum(
           }
         },
         result() {
-          if (count === 0) {
-            return null;
-          }
-          return scale === undefined ? total : roundDecimalText(total, scale);
+          return count === 0 ? null : total;
         },
       };
     },

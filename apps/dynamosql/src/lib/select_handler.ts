@@ -14,6 +14,7 @@ import {
 import { getExprMysqlType } from './expression/mysql_type';
 import { getExprName } from './expression/name';
 import { compileAsync } from './expression/value';
+import { isWideDecimal, toExact } from './expression/value/decimal_arith';
 import {
   getFunctionName,
   getNullableFroms,
@@ -771,6 +772,7 @@ async function _evaluateReturn(
         column?.result.collation ??
         getExprCollation(column?.expr ?? expr, state),
       descending: order.type === 'DESC',
+      wideInfo: isWideDecimal(info) ? info : undefined,
     };
   });
 
@@ -874,10 +876,15 @@ async function _evaluateReturn(
       iter: resultIter,
       orderby: ast.orderby,
       keys: orderKeys.map((key, index) => ({
-        value: (row: SourceRow) =>
-          key.position === null
-            ? orderValues.get(row)?.[index]
-            : row.result?.[key.position],
+        value: (row: SourceRow) => {
+          const raw =
+            key.position === null
+              ? orderValues.get(row)?.[index]
+              : row.result?.[key.position];
+          return key.wideInfo === undefined
+            ? raw
+            : toExact(raw ?? null, key.wideInfo);
+        },
         type: key.type,
         collation: key.collation,
         descending: key.descending,

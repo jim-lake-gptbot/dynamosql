@@ -8,6 +8,7 @@ import { isColumnRef } from '@/lib/helpers/ast_helper';
 import { countReads, tableIoFor } from '@/lib/perf';
 import { SQLDate } from '@/lib/types/sql_date';
 import { SQLDateTime } from '@/lib/types/sql_datetime';
+import { SQLDecimal } from '@/lib/types/sql_decimal';
 import { SQLJson } from '@/lib/types/sql_json';
 import { SQLTime } from '@/lib/types/sql_time';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
@@ -30,7 +31,6 @@ import {
 } from './storage';
 import { txStateFor } from './transaction';
 import {
-  decimalText,
   decodeDecimalCoefficient,
   doubleFromOrderedBytes,
 } from './values';
@@ -1221,7 +1221,7 @@ export function decodeRow(
           value = doubleFromOrderedBytes(bytes);
           break;
         case 'DECIMAL':
-          value = decimalText(column, decodeDecimalCoefficient(bytes));
+          value = new SQLDecimal(decodeDecimalCoefficient(bytes), column.scale ?? 0);
           break;
         case 'JSON': {
           const text = zstdDecompressSync(bytes).toString('utf8');

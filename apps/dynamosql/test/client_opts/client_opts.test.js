@@ -62,6 +62,26 @@ describe('Client Opts', function () {
   );
 
   runTests(
+    'decimal_wide_numbers.sql (strings)',
+    path.join(__dirname, 'decimal_wide_numbers.sql'),
+    {
+      mysql: { decimalNumbers: false },
+      session: { resultObjects: true, decimalNumbers: false },
+      verify_field_types: true,
+    }
+  );
+
+  runTests(
+    'decimal_wide_numbers.sql (numbers)',
+    path.join(__dirname, 'decimal_wide_numbers.sql'),
+    {
+      mysql: { decimalNumbers: true },
+      session: { resultObjects: true, decimalNumbers: true },
+      verify_field_types: true,
+    }
+  );
+
+  runTests(
     'big_numbers.sql (supportBigNumbers)',
     path.join(__dirname, 'big_numbers.sql'),
     {

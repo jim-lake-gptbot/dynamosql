@@ -890,6 +890,11 @@ describe('Expression', function () {
     path.join(__dirname, 'decimal_multiply.sql'),
     { verify_field_types: true }
   );
+  runTests(
+    'decimal_wide_arith.sql',
+    path.join(__dirname, 'decimal_wide_arith.sql'),
+    { verify_field_types: true }
+  );
   runTests('round_decimal.sql', path.join(__dirname, 'round_decimal.sql'), {
     verify_field_types: true,
   });

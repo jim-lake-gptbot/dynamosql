@@ -5,12 +5,14 @@ import {
   convertTruthValue,
   roundDecimalText,
 } from '@/lib/helpers/sql_conversion';
+import { SQLDecimal } from '@/lib/types/sql_decimal';
 import type { MysqlValue } from '@/lib/types/value_type';
 
 import { isStrictWrite } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
 
 import { castHandler } from './cast';
+import { isWideDecimal, toExact } from './decimal_arith';
 import { getValue } from './get_value';
 import { bitIntegerConverter, numericOperandValue } from './leaf_values';
 
@@ -96,6 +98,23 @@ function notHandler(expr: Unary, state: CompileState): GetValueResult {
 
 function negateHandler(expr: Unary, state: CompileState): GetValueResult {
   const info = getExprMysqlType(expr, state);
+  if (isWideDecimal(info)) {
+    const operandInfo = getExprMysqlType(expr.expr, state);
+    function negateExact(value: MysqlValue): MysqlValue {
+      const exact = toExact(value, operandInfo);
+      return exact === null
+        ? null
+        : new SQLDecimal(-exact.coefficient, exact.scale);
+    }
+    const operand = getValue(expr.expr, state);
+    if (operand.kind === 'static') {
+      return { kind: 'static', value: negateExact(operand.value) };
+    }
+    return {
+      kind: 'row',
+      func: (runState, row) => negateExact(operand.func(runState, row)),
+    };
+  }
   let negate: (value: MysqlValue) => MysqlValue;
   if (info.type === 'BIGINT') {
     negate = (value) => {

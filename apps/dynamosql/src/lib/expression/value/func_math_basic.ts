@@ -6,11 +6,17 @@ import {
   numericConverter,
   roundDecimalText,
 } from '@/lib/helpers/sql_conversion';
+import type { SQLDecimal } from '@/lib/types/sql_decimal';
 import type { MysqlValue } from '@/lib/types/value_type';
 
 import { isStrictWrite } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
 
+import {
+  isWideDecimal,
+  roundToPlaces,
+  toExact,
+} from './decimal_arith';
 import { getValue } from './get_value';
 import { numericOperandValue } from './leaf_values';
 
@@ -224,6 +230,17 @@ function roundHandler(expr: FunctionExpr, state: CompileState): GetValueResult {
         }
         return result;
       }
+    );
+  }
+  if (isWideDecimal(info)) {
+    const argInfo = getExprMysqlType(expr.args.value[0], state);
+    return compileBinary(
+      operand,
+      digits,
+      (value) => toExact(value ?? null, argInfo),
+      convertNum,
+      (value: SQLDecimal, rawPlaces: number) =>
+        roundToPlaces(value, Math.round(rawPlaces), true)
     );
   }
   if (info.type === 'DECIMAL') {

@@ -1,5 +1,6 @@
 import type { SQLDate } from './sql_date';
 import type { SQLDateTime } from './sql_datetime';
+import type { SQLDecimal } from './sql_decimal';
 import type { SQLInterval } from './sql_interval';
 import type { SQLJson } from './sql_json';
 import type { SQLTime } from './sql_time';
@@ -15,6 +16,7 @@ export type MysqlValue =
   | Buffer
   | SQLDate
   | SQLDateTime
+  | SQLDecimal
   | SQLTime
   | SQLInterval
   | SQLJson;

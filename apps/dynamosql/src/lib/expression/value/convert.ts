@@ -1,6 +1,10 @@
 import { FAMILY_BY_MYSQL_TYPE, INTEGER_FAMILIES } from '@/constants/mysql_type';
 import { SQLError } from '@/error';
 import {
+  decimalFromValue,
+  MAX_NARROW_PRECISION,
+} from '@/lib/helpers/exact_decimal';
+import {
   convertDate,
   convertDateTime,
   convertNum,
@@ -27,6 +31,13 @@ export function coerceValue(
   }
   switch (family) {
     case 'decimal': {
+      if (
+        to.precision !== undefined &&
+        to.scale !== undefined &&
+        to.precision > MAX_NARROW_PRECISION
+      ) {
+        return decimalFromValue(value, to.precision, to.scale, false);
+      }
       const num = convertNum(value);
       return num === null || to.scale === undefined
         ? num

@@ -2,6 +2,10 @@ import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
 import { SQLError } from '@/error';
 import { assertArgCount } from '@/lib/helpers/arg_count';
 import { normalizeFloat } from '@/lib/helpers/column_type_helper';
+import {
+  decimalFromValue,
+  MAX_NARROW_PRECISION,
+} from '@/lib/helpers/exact_decimal';
 import { compileJsonText, TEXT_FAMILIES } from '@/lib/helpers/json_helper';
 import {
   convertBigInt,
@@ -129,12 +133,16 @@ export function castHandler(
     }
     case 'DECIMAL': {
       const scale = info.scale ?? 0;
+      const precision = info.precision ?? 0;
       const limit =
         Math.pow(10, (info.precision ?? 0) - scale) - Math.pow(10, -scale);
       const strict = isStrictWrite(state);
       convert = (value) => {
         if (value === null) {
           return null;
+        }
+        if (precision > MAX_NARROW_PRECISION) {
+          return decimalFromValue(value, precision, scale, strict);
         }
         const text = typeof value === 'string' ? value.trim() : '';
         const isNumericText = text !== '' && NUMERIC_STRING.test(text);

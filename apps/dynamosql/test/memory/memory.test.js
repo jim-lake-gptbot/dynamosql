@@ -377,6 +377,26 @@ describe('Temp', function () {
     { checkChanged: true, verify_field_types: true }
   );
   runTests(
+    'memory_decimal_sum.sql',
+    path.join(__dirname, 'memory_decimal_sum.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_decimal_small_mul.sql',
+    path.join(__dirname, 'memory_decimal_small_mul.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_decimal_wide.sql',
+    path.join(__dirname, 'memory_decimal_wide.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_decimal_wide_error.sql',
+    path.join(__dirname, 'memory_decimal_wide_error.sql'),
+    { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
+  );
+  runTests(
     'memory_convert_double.sql',
     path.join(__dirname, 'memory_convert_double.sql'),
     { checkChanged: true, verify_field_types: true }

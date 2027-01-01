@@ -1,11 +1,12 @@
 import { SQLError } from '@/error';
-import { convertNum, roundDecimalText } from '@/lib/helpers/sql_conversion';
+import { convertNum } from '@/lib/helpers/sql_conversion';
 import type { MysqlValue } from '@/lib/types/value_type';
 
 import { getExprMysqlType } from '../mysql_type';
 
 import { minMaxComparison } from './aggregates_basic';
 import { createBitReader } from './aggregates_extra';
+import { createDecimalTotal, decimalMean, decimalUnits } from './decimal_arith';
 import { resolveFrame } from './frame';
 import { getValue } from './get_value';
 
@@ -280,10 +281,41 @@ export const WindowAggregateFunctions: Record<string, WindowFunction> = {
   avg: windowAggregate((expr, state, sliding) => {
     rejectDistinct(expr);
     const info = getExprMysqlType(expr, state);
-    const scale = info.type === 'DECIMAL' ? info.scale : undefined;
     const operand = getValue(expr.args.expr, state);
     const read: RowFunc =
       operand.kind === 'static' ? () => operand.value : operand.func;
+    if (info.type === 'DECIMAL') {
+      const argInfo = getExprMysqlType(expr.args.expr, state);
+      return () => {
+        const total = createDecimalTotal(argInfo);
+        let count = 0;
+        const entered = createQueue<number | bigint | null>();
+        return {
+          add(runState, row) {
+            const units = decimalUnits(read(runState, row), argInfo);
+            if (sliding) {
+              entered.push(units);
+            }
+            if (units !== null) {
+              total.add(units);
+              count++;
+            }
+          },
+          remove() {
+            const units = entered.shift();
+            if (units !== null && units !== undefined) {
+              total.remove(units);
+              count--;
+            }
+          },
+          result() {
+            return count === 0
+              ? null
+              : decimalMean(total.result(), count, argInfo, info);
+          },
+        };
+      };
+    }
     return () => {
       let total = 0;
       let count = 0;
@@ -307,11 +339,7 @@ export const WindowAggregateFunctions: Record<string, WindowFunction> = {
           }
         },
         result() {
-          if (count === 0) {
-            return null;
-          }
-          const mean = total / count;
-          return scale === undefined ? mean : roundDecimalText(mean, scale);
+          return count === 0 ? null : total / count;
         },
       };
     };

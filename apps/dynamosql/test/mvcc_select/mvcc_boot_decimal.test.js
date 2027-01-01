@@ -12,4 +12,9 @@ describe('mvcc boot decimal', function () {
     path.join(__dirname, 'mvcc_boot_decimal_error.sql'),
     { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
   );
+  runTests(
+    'mvcc_boot_decimal_wide.sql',
+    path.join(__dirname, 'mvcc_boot_decimal_wide.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
 });

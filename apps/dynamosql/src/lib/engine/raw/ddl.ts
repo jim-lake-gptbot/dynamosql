@@ -4,6 +4,7 @@ import { COLLATIONS } from '@/constants/mysql';
 import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
 import { SQLError } from '@/error';
 import { ensureDynamodb } from '@/lib/engine/helpers/ensure_dynamodb';
+import { isWideKeyColumn } from '@/lib/helpers/key_type_convert';
 import type { MysqlType } from '@/lib/types/value_type';
 import { NEVER_ABORT } from '@/tools/never_abort';
 
@@ -165,6 +166,9 @@ export async function createTable(params: CreateTableParams): Promise<void> {
     const column = params.column_list.find((c) => c.name === name);
     if (!column) {
       throw new SQLError({ err: 'ER_KEY_COLUMN_DOES_NOT_EXITS', args: [name] });
+    }
+    if (isWideKeyColumn(column)) {
+      throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
     }
     return { name: column.name, type: _dynamoKeyType(column.mysqlType) };
   });

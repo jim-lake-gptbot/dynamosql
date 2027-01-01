@@ -10,6 +10,11 @@ import type { MysqlValue } from '@/lib/types/value_type';
 
 import { getExprMysqlType } from '../mysql_type';
 
+import {
+  isWideDecimal,
+  roundToPlaces,
+  toExact,
+} from './decimal_arith';
 import { getValue } from './get_value';
 
 import type { GetValueResult, RowFunc } from '../evaluate';
@@ -166,6 +171,17 @@ export const MathAdvancedFunctions: Record<string, FunctionHandler> = {
       });
     }
     const scale = info.type === 'DECIMAL' ? info.scale : undefined;
+    if (isWideDecimal(info)) {
+      const argInfo = getExprMysqlType(expr.args.value[0], state);
+      return compileArgs(expr, state, 2, 2, ([value, places]) => {
+        const exact = toExact(value ?? null, argInfo);
+        const decimals = convertNum(places);
+        if (exact === null || decimals === null) {
+          return null;
+        }
+        return roundToPlaces(exact, Math.round(decimals), false);
+      });
+    }
     return compileArgs(expr, state, 2, 2, ([value, places]) => {
       const num = convertNum(value);
       const decimals = convertNum(places);

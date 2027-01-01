@@ -4,17 +4,22 @@ import {
   convertBigInt,
   convertNum,
   numericConverter,
-  roundDecimalText,
 } from '@/lib/helpers/sql_conversion';
+import { SQLDecimal } from '@/lib/types/sql_decimal';
 
 import { isStrictWrite } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
 
 import { BasicAggregateFunctions, createDistinctKey } from './aggregates_basic';
 import { ExtraAggregateFunctions } from './aggregates_extra';
+import { createDecimalTotal, decimalUnits } from './decimal_arith';
 import { numericOperandValue } from './leaf_values';
 
-import type { AccumulatorFactory, EvaluationState } from '../evaluate';
+import type {
+  AccumulatorFactory,
+  EvaluationState,
+  RowFunc,
+} from '../evaluate';
 import type { AggregateFunction, CompileState } from './types';
 import type { AggrFunc } from 'node-sql-parser/build/mysql';
 
@@ -23,9 +28,36 @@ function sum(expr: AggrFunc, state: CompileState): AccumulatorFactory {
     throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
   }
   const info = getExprMysqlType(expr, state);
+  const argInfo = getExprMysqlType(expr.args.expr, state);
+  const exact = info.type === 'DECIMAL';
   const arg = numericOperandValue(expr.args.expr, state, 'DOUBLE');
+  const readRaw: RowFunc = arg.kind === 'static' ? () => arg.value : arg.func;
   if (expr.args.distinct) {
     const keyOf = createDistinctKey([expr.args.expr], state);
+    if (exact) {
+      return () => {
+        const seen = new Map<string, number | bigint>();
+        return {
+          add(runState, row) {
+            const key = keyOf(runState, row);
+            const units = decimalUnits(readRaw(runState, row), argInfo);
+            if (key !== null && units !== null) {
+              seen.set(key, units);
+            }
+          },
+          result() {
+            if (seen.size === 0) {
+              return null;
+            }
+            const total = createDecimalTotal(argInfo);
+            for (const units of seen.values()) {
+              total.add(units);
+            }
+            return new SQLDecimal(total.result(), info.scale ?? 0);
+          },
+        };
+      };
+    }
     const readNum: (
       runState: EvaluationState,
       row: SourceRow
@@ -33,7 +65,6 @@ function sum(expr: AggrFunc, state: CompileState): AccumulatorFactory {
       arg.kind === 'static'
         ? () => convertNum(arg.value)
         : (runState, row) => convertNum(arg.func(runState, row));
-    const scale = info.type === 'DECIMAL' ? info.scale : undefined;
     return () => {
       const seen = new Map<string, number>();
       return {
@@ -52,12 +83,12 @@ function sum(expr: AggrFunc, state: CompileState): AccumulatorFactory {
           for (const value of seen.values()) {
             total += value;
           }
-          return scale === undefined ? total : roundDecimalText(total, scale);
+          return total;
         },
       };
     };
   }
-  if (getExprMysqlType(expr.args.expr, state).type === 'BIGINT') {
+  if (argInfo.type === 'BIGINT') {
     const constantInt = arg.kind === 'static' ? convertBigInt(arg.value) : null;
     const readInt: (
       runState: EvaluationState,
@@ -78,12 +109,31 @@ function sum(expr: AggrFunc, state: CompileState): AccumulatorFactory {
           }
         },
         result() {
-          return count === 0 ? null : Number(total);
+          return count === 0 ? null : new SQLDecimal(total, 0);
         },
       };
     };
   }
-  const scale = info.type === 'DECIMAL' ? info.scale : undefined;
+  if (exact) {
+    return () => {
+      const total = createDecimalTotal(argInfo);
+      let count = 0;
+      return {
+        add(runState, row) {
+          const units = decimalUnits(readRaw(runState, row), argInfo);
+          if (units !== null) {
+            total.add(units);
+            count++;
+          }
+        },
+        result() {
+          return count === 0
+            ? null
+            : new SQLDecimal(total.result(), info.scale ?? 0);
+        },
+      };
+    };
+  }
   const convertArg = numericConverter(isStrictWrite(state), 'DOUBLE');
   const constant = arg.kind === 'static' ? convertArg(arg.value) : null;
   const readArg: (runState: EvaluationState, row: SourceRow) => number | null =
@@ -102,10 +152,7 @@ function sum(expr: AggrFunc, state: CompileState): AccumulatorFactory {
         }
       },
       result() {
-        if (count === 0) {
-          return null;
-        }
-        return scale === undefined ? total : roundDecimalText(total, scale);
+        return count === 0 ? null : total;
       },
     };
   };

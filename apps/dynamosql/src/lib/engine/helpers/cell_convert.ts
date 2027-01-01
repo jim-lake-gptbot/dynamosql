@@ -2,13 +2,16 @@ import { COLLATIONS } from '@/constants/mysql';
 import { SQLError } from '@/error';
 import { foldString } from '@/lib/helpers/collation';
 import {
+  decimalFromValue,
+  MAX_NARROW_PRECISION,
+} from '@/lib/helpers/exact_decimal';
+import {
   convertDate,
   convertDateTime,
   convertTime,
-  exactDecimalCoefficient,
-  exactDecimalText,
 } from '@/lib/helpers/sql_conversion';
 import { SQLDateTime } from '@/lib/types/sql_datetime';
+import { SQLDecimal } from '@/lib/types/sql_decimal';
 import { SQLJson } from '@/lib/types/sql_json';
 import { SQLTime } from '@/lib/types/sql_time';
 import type { MysqlType } from '@/lib/types/value_type';
@@ -207,13 +210,10 @@ export function cellConvert(
         if (strict) {
           throw new SQLError({ err: 'ER_WARN_DATA_OUT_OF_RANGE' });
         }
-        return 0;
+        return precision > MAX_NARROW_PRECISION ? new SQLDecimal(0n, scale) : 0;
       }
-      if (precision > 15 && typeof value === 'string') {
-        const coefficient = exactDecimalCoefficient(value, precision, scale);
-        if (coefficient !== null) {
-          return exactDecimalText(coefficient, scale);
-        }
+      if (precision > MAX_NARROW_PRECISION) {
+        return decimalFromValue(value, precision, scale, strict);
       }
       if (
         typeof value === 'number' &&

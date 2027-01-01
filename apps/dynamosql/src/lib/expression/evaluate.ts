@@ -2,6 +2,7 @@ import type { COLLATIONS } from '@/constants/mysql';
 import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
 import type { Session } from '@/session';
 
+import { decimalFromValue, MAX_NARROW_PRECISION } from '../helpers/exact_decimal';
 import { exactDecimalCoefficient } from '../helpers/sql_conversion';
 import { SQLJson } from '../types/sql_json';
 
@@ -111,6 +112,19 @@ export function createValueEqual(
   if (mysqlType === 'DECIMAL' || mysqlType === 'NUMERIC') {
     const precision = column.precision ?? 10;
     const scale = column.scale ?? 0;
+    if (precision > MAX_NARROW_PRECISION) {
+      return (a, b) => {
+        if (a === b) {
+          return true;
+        }
+        if (a === null || b === null || a === undefined || b === undefined) {
+          return false;
+        }
+        const left = decimalFromValue(a, precision, scale, false);
+        const right = decimalFromValue(b, precision, scale, false);
+        return left.coefficient === right.coefficient;
+      };
+    }
     return (a, b) => {
       if (a === b) {
         return true;

@@ -2,6 +2,7 @@ import type { COLLATIONS } from '@/constants/mysql';
 import { Types } from '@/types';
 import type { FieldInfo } from '@/types';
 
+import { SQLDecimal } from '../types/sql_decimal';
 import { SQLJson } from '../types/sql_json';
 
 import { stringCompare } from './collation';
@@ -120,6 +121,11 @@ export function ascCompare(
     }
   } else if (a instanceof SQLJson && b instanceof SQLJson) {
     return jsonCompare(a.node, b.node);
+  } else if (a instanceof SQLDecimal && b instanceof SQLDecimal) {
+    const scale = Math.max(a.scale, b.scale);
+    const x = a.coefficient * 10n ** BigInt(scale - a.scale);
+    const y = b.coefficient * 10n ** BigInt(scale - b.scale);
+    return x === y ? 0 : x < y ? -1 : 1;
   } else if (
     (typeof column === 'object' && column.type === Types.NEWDECIMAL) ||
     column === 'number'

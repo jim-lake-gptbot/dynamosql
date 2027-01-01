@@ -15,6 +15,7 @@ import {
 } from '@/lib/helpers/duplicate_update';
 import type { DuplicateUpdatePlan } from '@/lib/helpers/duplicate_update';
 import { staticCell } from '@/lib/helpers/run_value';
+import { SQLDecimal } from '@/lib/types/sql_decimal';
 import { SQLJson } from '@/lib/types/sql_json';
 import type {
   ItemRecord,
@@ -827,6 +828,9 @@ export function toJsonNative(value: unknown): unknown {
     Array.isArray(node.data)
   ) {
     return Buffer.from(node.data);
+  }
+  if (node instanceof SQLDecimal) {
+    throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
   }
   if (typeof node !== 'string' || value instanceof SQLJson) {
     return node;

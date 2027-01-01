@@ -3,7 +3,7 @@ import { FAMILY_BY_MYSQL_TYPE, INTEGER_FAMILIES } from '@/constants/mysql_type';
 import { getExprCollation } from '../expression/collation';
 import { getExprMysqlType } from '../expression/mysql_type';
 
-import { createConvertKeyNullable } from './convert_key_nullable';
+import { createKeyConverterNullable } from './convert_key_wide';
 import { createHashDistinctMakeKey } from './hash_distinct_index';
 import { getKeyTypes } from './key_type_convert';
 
@@ -43,7 +43,7 @@ export async function* dedupRows<T extends SourceRow>(
       : column;
   });
   const keyTypes = getKeyTypes(keyColumns);
-  const convertKey = createConvertKeyNullable(keyColumns, keyTypes);
+  const convertKey = createKeyConverterNullable(keyColumns, keyTypes);
   const makeKey = createHashDistinctMakeKey(keyTypes);
   const seen = new Set<string>();
   for await (const batch of iter) {

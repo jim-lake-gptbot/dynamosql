@@ -7,6 +7,7 @@ import {
 } from '@/lib/helpers/sql_conversion';
 import { SQLDate } from '@/lib/types/sql_date';
 import { SQLDateTime } from '@/lib/types/sql_datetime';
+import { SQLDecimal } from '@/lib/types/sql_decimal';
 import { SQLTime } from '@/lib/types/sql_time';
 import type { ItemRecord } from '@/tools/dynamodb_helper';
 
@@ -45,7 +46,7 @@ function encodeValue(
     case 'BIT':
       return { N: integerText(column, value) };
     case 'DECIMAL':
-      return decimalAttr(column, String(value));
+      return decimalAttr(column, value instanceof SQLDecimal ? value : String(value));
     case 'FLOAT':
       return floatAttr(column, Number(value));
     case 'DOUBLE':
@@ -150,8 +151,11 @@ export function doubleFromOrderedBytes(bytes: Uint8Array): number {
   return restored.readDoubleBE(0);
 }
 
-function decimalAttr(column: ColumnDef, text: string): AttributeValue {
-  const coefficient = decimalCoefficient(column, text);
+function decimalAttr(
+  column: ColumnDef,
+  value: string | SQLDecimal
+): AttributeValue {
+  const coefficient = decimalCoefficient(column, value);
   if (declaredPrecision(column) <= 15) {
     return { N: decimalText(column, coefficient) };
   }
@@ -162,7 +166,11 @@ export function fitsDecimalExactly(
   column: ColumnDef,
   value: CellValue
 ): boolean {
-  if (typeof value !== 'string' && typeof value !== 'number') {
+  if (
+    typeof value !== 'string' &&
+    typeof value !== 'number' &&
+    !(value instanceof SQLDecimal)
+  ) {
     return false;
   }
   const precision = column.precision;
@@ -203,11 +211,26 @@ function declaredFsp(column: ColumnDef): number {
   return column.fsp;
 }
 
-export function decimalCoefficient(column: ColumnDef, text: string): bigint {
+export function decimalCoefficient(
+  column: ColumnDef,
+  value: string | SQLDecimal
+): bigint {
+  const precision = declaredPrecision(column);
+  const scale = declaredScale(column);
+  if (value instanceof SQLDecimal && value.scale === scale) {
+    const limit = 10n ** BigInt(precision) - 1n;
+    if (value.coefficient > limit || value.coefficient < -limit) {
+      throw new SQLError({
+        err: 'ER_DATA_OUT_OF_RANGE',
+        args: [column.column_name],
+      });
+    }
+    return value.coefficient;
+  }
   const coefficient = exactDecimalCoefficient(
-    text,
-    declaredPrecision(column),
-    declaredScale(column)
+    String(value),
+    precision,
+    scale
   );
   if (coefficient === null) {
     throw new SQLError({

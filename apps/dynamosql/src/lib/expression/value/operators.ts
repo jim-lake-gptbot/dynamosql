@@ -9,6 +9,7 @@ import {
 } from '@/lib/helpers/sql_conversion';
 import type { SQLDate } from '@/lib/types/sql_date';
 import type { SQLDateTime } from '@/lib/types/sql_datetime';
+import { SQLDecimal } from '@/lib/types/sql_decimal';
 import { createSQLInterval } from '@/lib/types/sql_interval';
 import type { SQLInterval } from '@/lib/types/sql_interval';
 import type { SQLTime } from '@/lib/types/sql_time';
@@ -17,6 +18,12 @@ import type { MysqlValue } from '@/lib/types/value_type';
 import { isStrictWrite } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
 
+import {
+  alignTo,
+  divisionByZero,
+  exactOperation,
+  usesExactArithmetic,
+} from './decimal_arith';
 import {
   andOperator,
   inOperator,
@@ -58,6 +65,12 @@ const UINT64_MAX = 2n ** 64n - 1n;
 type Num = bigint | number;
 
 function plus(expr: Binary, state: CompileState): GetValueResult {
+  if (usesExactArithmetic(expr, state)) {
+    return exactOperation(expr, state, (a, b) => {
+      const scale = Math.max(a.scale, b.scale);
+      return new SQLDecimal(alignTo(a, scale) + alignTo(b, scale), scale);
+    });
+  }
   const info = getExprMysqlType(expr, state);
   const convertNumber = numericConverter(isStrictWrite(state), 'DOUBLE');
   const leftInterval =
@@ -189,6 +202,12 @@ function plus(expr: Binary, state: CompileState): GetValueResult {
 }
 
 function minus(expr: Binary, state: CompileState): GetValueResult {
+  if (usesExactArithmetic(expr, state)) {
+    return exactOperation(expr, state, (a, b) => {
+      const scale = Math.max(a.scale, b.scale);
+      return new SQLDecimal(alignTo(a, scale) - alignTo(b, scale), scale);
+    });
+  }
   const info = getExprMysqlType(expr, state);
   const convertNumber = numericConverter(isStrictWrite(state), 'DOUBLE');
   const rightInterval =
@@ -308,6 +327,13 @@ function minus(expr: Binary, state: CompileState): GetValueResult {
 }
 
 function multiply(expr: Binary, state: CompileState): GetValueResult {
+  if (usesExactArithmetic(expr, state)) {
+    return exactOperation(
+      expr,
+      state,
+      (a, b) => new SQLDecimal(a.coefficient * b.coefficient, a.scale + b.scale)
+    );
+  }
   const info = getExprMysqlType(expr, state);
   if (
     ['DATE', 'DATETIME', 'TIME', 'TIMESTAMP'].includes(info.type) ||
@@ -408,6 +434,25 @@ function divide(expr: Binary, state: CompileState): GetValueResult {
   }
   const failOnZero = isStrictWrite(state);
   const scale = info.type === 'DECIMAL' ? info.scale : undefined;
+  if (usesExactArithmetic(expr, state)) {
+    const resultScale = info.scale ?? 0;
+    return exactOperation(expr, state, (a, b) => {
+      if (b.coefficient === 0n) {
+        return divisionByZero(failOnZero);
+      }
+      const exponent = resultScale + b.scale - a.scale;
+      const shifted = 10n ** BigInt(Math.abs(exponent));
+      const numerator = exponent >= 0 ? a.coefficient * shifted : a.coefficient;
+      const denominator = exponent >= 0 ? b.coefficient : b.coefficient * shifted;
+      const magnitude = numerator < 0n ? -numerator : numerator;
+      const divisor = denominator < 0n ? -denominator : denominator;
+      const quotient = magnitude / divisor;
+      const rounded =
+        (magnitude % divisor) * 2n >= divisor ? quotient + 1n : quotient;
+      const negative = numerator < 0n !== denominator < 0n;
+      return new SQLDecimal(negative ? -rounded : rounded, resultScale);
+    });
+  }
   function quotientOf(a: Num, b: Num): Num | null {
     if (Number(b) === 0) {
       if (failOnZero) {
@@ -488,6 +533,22 @@ function intDivide(expr: Binary, state: CompileState): GetValueResult {
     throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
   }
   const failOnZero = isStrictWrite(state);
+  if (usesExactArithmetic(expr, state)) {
+    const min = info.unsigned ? 0n : INT64_MIN;
+    const max = info.unsigned ? UINT64_MAX : INT64_MAX;
+    return exactOperation(expr, state, (a, b) => {
+      const scale = Math.max(a.scale, b.scale);
+      const divisor = alignTo(b, scale);
+      if (divisor === 0n) {
+        return divisionByZero(failOnZero);
+      }
+      const quotient = alignTo(a, scale) / divisor;
+      if (quotient < min || quotient > max) {
+        throw new SQLError({ err: 'ER_DATA_OUT_OF_RANGE' });
+      }
+      return quotient;
+    });
+  }
   let convert: (value: MysqlValue | undefined) => Num | null;
   let quotientOf: (a: Num, b: Num) => Num | null;
   const fractionalOperand = [expr.left, expr.right].some((operand) => {
@@ -623,6 +684,16 @@ function modulo(expr: Binary, state: CompileState): GetValueResult {
     throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
   }
   const failOnZero = isStrictWrite(state);
+  if (usesExactArithmetic(expr, state)) {
+    return exactOperation(expr, state, (a, b) => {
+      const scale = Math.max(a.scale, b.scale);
+      const divisor = alignTo(b, scale);
+      if (divisor === 0n) {
+        return divisionByZero(failOnZero);
+      }
+      return new SQLDecimal(alignTo(a, scale) % divisor, scale);
+    });
+  }
   let convert: (value: MysqlValue | undefined) => Num | null;
   let remainderOf: (a: Num, b: Num) => Num | null;
   if (info.type === 'BIGINT') {

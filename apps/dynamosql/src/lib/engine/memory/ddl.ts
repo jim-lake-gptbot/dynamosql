@@ -3,8 +3,7 @@ import BTree from 'sorted-btree';
 import { COLLATIONS } from '@/constants/mysql';
 import { SQLError } from '@/error';
 import { foldString } from '@/lib/helpers/collation';
-import { createConvertKey } from '@/lib/helpers/convert_key';
-import { createConvertKeyNullable } from '@/lib/helpers/convert_key_nullable';
+import { createKeyConverter, createKeyConverterNullable } from '@/lib/helpers/convert_key_wide';
 import { createHashNonuniqueMakeKey } from '@/lib/helpers/hash_nonunique_index';
 import { createHashNullableMakeKey } from '@/lib/helpers/hash_nullable_index';
 import { createHashUniqueMakeKey } from '@/lib/helpers/hash_unique_index';
@@ -248,7 +247,7 @@ export function makePrimaryKey(
       makeKey: createHashUniqueMakeKey(key_types),
       convertKey: _mapMemberKeys(
         key_column_list,
-        createConvertKey(typed_columns, key_types)
+        createKeyConverter(typed_columns, key_types)
       ),
     },
     primaryKeyType: getPrimaryKeyType(key_types),
@@ -339,7 +338,7 @@ export function buildIndex(
     const makeKey = createOrderedUniqueMakeKey(key_types);
     const convertKey = _mapMemberKeys(
       keyColumnList,
-      createConvertKey(typed_columns, key_types)
+      createKeyConverter(typed_columns, key_types)
     );
     const compare = createOrderedUniqueKeyComparator(key_types);
     return {
@@ -358,7 +357,7 @@ export function buildIndex(
       : createOrderedNonuniqueKeyComparator(key_types);
     const convertKey = _mapMemberKeys(
       keyColumnList,
-      createConvertKeyNullable(typed_columns, key_types)
+      createKeyConverterNullable(typed_columns, key_types)
     );
     return {
       keyOf: (row, pk) => makeKey(convertKey(_cellList(row, column_list)), pk),
@@ -371,7 +370,7 @@ export function buildIndex(
     const makeKey = createHashUniqueMakeKey(key_types);
     const convertKey = _mapMemberKeys(
       keyColumnList,
-      createConvertKey(typed_columns, key_types)
+      createKeyConverter(typed_columns, key_types)
     );
     return {
       keyOf: (row) => makeKey(convertKey(_cellList(row, column_list))),
@@ -383,7 +382,7 @@ export function buildIndex(
     : createHashNonuniqueMakeKey(key_types, primaryKeyType);
   const convertKey = _mapMemberKeys(
     keyColumnList,
-    createConvertKeyNullable(typed_columns, key_types)
+    createKeyConverterNullable(typed_columns, key_types)
   );
   return {
     keyOf: (row, pk) => makeKey(convertKey(_cellList(row, column_list)), pk),

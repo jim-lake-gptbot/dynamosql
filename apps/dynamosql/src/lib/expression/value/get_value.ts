@@ -2,6 +2,10 @@ import { SQLError } from '@/error';
 import type { SourceRow } from '@/lib/handler_types';
 import { getFunctionName, isSelectSubquery } from '@/lib/helpers/ast_helper';
 import {
+  decimalFromValue,
+  MAX_NARROW_PRECISION,
+} from '@/lib/helpers/exact_decimal';
+import {
   convertDate,
   convertDateTime,
   convertString,
@@ -177,6 +181,14 @@ function compileNode(expr: unknown, state: CompileState): GetValueResult {
     case 'number': {
       if (!('value' in expr)) {
         throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
+      }
+      const text = String(expr.value);
+      const [whole = '', fraction = ''] = text.replace(/^[+-]/, '').split('.');
+      const isDecimal = text.includes('.') && !/e/i.test(text);
+      const precision = Math.max(1, whole.length) + fraction.length;
+      if (isDecimal && precision > MAX_NARROW_PRECISION) {
+        const value = decimalFromValue(text, precision, fraction.length, false);
+        return { kind: 'static', value };
       }
       return { kind: 'static', value: Number(expr.value) };
     }

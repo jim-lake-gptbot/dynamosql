@@ -28,11 +28,18 @@ import { getExprCollation } from '../collation';
 import { isStrictWrite } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
 
+import {
+  alignTo,
+  isWideDecimal,
+  toExact,
+  usesExactDecimal,
+} from './decimal_arith';
 import { getValue } from './get_value';
 import { numericOperandValue } from './leaf_values';
 
 import type { ExprArgument } from '../collation';
 import type { GetValueResult } from '../evaluate';
+import type { MysqlTypeInfo } from '../mysql_type/mysql_type_expression';
 import type { CompileState, SyncGetValueResult } from './types';
 import type {
   Binary,
@@ -127,6 +134,8 @@ function _jsonNode(value: unknown): unknown {
   return value instanceof SQLJson ? value.node : value;
 }
 
+const TEXT_AS_DECIMAL: MysqlTypeInfo = { type: 'DECIMAL' };
+
 export function chooseCompare(
   leftExpr: ExprArgument,
   rightExpr: ExprArgument,
@@ -160,6 +169,26 @@ export function chooseCompare(
         return null;
       }
       return left === right ? 0 : left < right ? -1 : 1;
+    };
+  }
+  const leftInfo = getExprMysqlType(leftExpr, state);
+  const rightInfo = getExprMysqlType(rightExpr, state);
+  const wideAgainstText =
+    (isWideDecimal(leftInfo) && TEXT_FAMILIES.has(rightFamily)) ||
+    (isWideDecimal(rightInfo) && TEXT_FAMILIES.has(leftFamily));
+  if (usesExactDecimal(leftExpr, rightExpr, state) || wideAgainstText) {
+    const leftExact = TEXT_FAMILIES.has(leftFamily) ? TEXT_AS_DECIMAL : leftInfo;
+    const rightExact = TEXT_FAMILIES.has(rightFamily) ? TEXT_AS_DECIMAL : rightInfo;
+    return (a, b) => {
+      const left = toExact(a, leftExact);
+      const right = toExact(b, rightExact);
+      if (left === null || right === null) {
+        return null;
+      }
+      const scale = Math.max(left.scale, right.scale);
+      const x = alignTo(left, scale);
+      const y = alignTo(right, scale);
+      return x === y ? 0 : x < y ? -1 : 1;
     };
   }
   if (NUMERIC_FAMILIES.has(leftFamily) || NUMERIC_FAMILIES.has(rightFamily)) {

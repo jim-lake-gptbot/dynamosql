@@ -1,8 +1,19 @@
+import { MAX_NARROW_PRECISION } from './exact_decimal';
+
 import type { ColumnDef } from '../engine';
 import type {
   HashUniqueKeyType,
   HashUniquePrimaryKeyType,
 } from './hash_unique_index';
+
+export function isWideKeyColumn(
+  column: Pick<ColumnDef, 'mysqlType'> & { precision?: number | null }
+): boolean {
+  return (
+    (column.mysqlType === 'DECIMAL' || column.mysqlType === 'NUMERIC') &&
+    (column.precision ?? 10) > MAX_NARROW_PRECISION
+  );
+}
 
 export function getPrimaryKeyType(
   keyTypes: HashUniqueKeyType[]
@@ -15,6 +26,9 @@ export function getPrimaryKeyType(
 
 export function getKeyTypes(columns: ColumnDef[]): HashUniqueKeyType[] {
   return columns.map((column): HashUniqueKeyType => {
+    if (isWideKeyColumn(column)) {
+      return 'bigint';
+    }
     switch (column.mysqlType) {
       case 'BIGINT':
         return 'bigint';

@@ -1,4 +1,6 @@
+import { SQLError } from '@/error';
 import type { CellValue } from '@/lib/engine/index';
+import { SQLDecimal } from '@/lib/types/sql_decimal';
 import type { AttributeValue, NativeType } from '@/tools/dynamodb';
 import { nativeToValue, valueToNative } from '@/tools/dynamodb_helper';
 
@@ -28,6 +30,8 @@ export function toAttribute(cell: unknown): AttributeValue {
     return { B: cell };
   } else if (typeof cell === 'number' || typeof cell === 'bigint') {
     return { N: String(cell) };
+  } else if (cell instanceof SQLDecimal) {
+    throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
   } else if (typeof cell === 'object') {
     return nativeToValue(cell as NativeType);
   }

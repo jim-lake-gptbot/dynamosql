@@ -9,10 +9,10 @@ import {
   convertNum,
   convertString,
   convertTime,
-  roundDecimalText,
 } from '@/lib/helpers/sql_conversion';
 import type { SQLDate } from '@/lib/types/sql_date';
 import type { SQLDateTime } from '@/lib/types/sql_datetime';
+import type { SQLDecimal } from '@/lib/types/sql_decimal';
 import type { SQLJson } from '@/lib/types/sql_json';
 import type { SQLTime } from '@/lib/types/sql_time';
 import type { MysqlValue } from '@/lib/types/value_type';
@@ -20,6 +20,14 @@ import type { MysqlValue } from '@/lib/types/value_type';
 import { getExprCollation } from '../collation/collation_expression';
 import { getExprMysqlType } from '../mysql_type';
 
+import {
+  alignTo,
+  createDecimalTotal,
+  decimalMean,
+  decimalUnits,
+  isWideDecimal,
+  toExact,
+} from './decimal_arith';
 import { getValue } from './get_value';
 
 import type { AccumulatorFactory, EvaluationState, RowFunc } from '../evaluate';
@@ -50,6 +58,11 @@ export function createDistinctKey(
       toKey = (value) => {
         const num = convertBigInt(value);
         return num === null ? null : String(num);
+      };
+    } else if (isWideDecimal(info)) {
+      toKey = (value) => {
+        const exact = toExact(value, info);
+        return exact === null ? null : String(alignTo(exact, info.scale ?? 0));
       };
     } else if (family === 'decimal' || family === 'double') {
       toKey = (value) => {
@@ -136,8 +149,55 @@ function count(expr: AggrFunc, state: CompileState): AccumulatorFactory {
 
 function avg(expr: AggrFunc, state: CompileState): AccumulatorFactory {
   const info = getExprMysqlType(expr, state);
-  const scale = info.type === 'DECIMAL' ? info.scale : undefined;
   const operand = getValue(expr.args.expr, state);
+  if (info.type === 'DECIMAL') {
+    const argInfo = getExprMysqlType(expr.args.expr, state);
+    const readRaw: RowFunc =
+      operand.kind === 'static' ? () => operand.value : operand.func;
+    if (expr.args.distinct) {
+      const keyOf = createDistinctKey([expr.args.expr], state);
+      return () => {
+        const seen = new Map<string, number | bigint>();
+        return {
+          add(runState, row) {
+            const key = keyOf(runState, row);
+            const units = decimalUnits(readRaw(runState, row), argInfo);
+            if (key !== null && units !== null) {
+              seen.set(key, units);
+            }
+          },
+          result() {
+            if (seen.size === 0) {
+              return null;
+            }
+            const total = createDecimalTotal(argInfo);
+            for (const units of seen.values()) {
+              total.add(units);
+            }
+            return decimalMean(total.result(), seen.size, argInfo, info);
+          },
+        };
+      };
+    }
+    return () => {
+      const total = createDecimalTotal(argInfo);
+      let nonNull = 0;
+      return {
+        add(runState, row) {
+          const units = decimalUnits(readRaw(runState, row), argInfo);
+          if (units !== null) {
+            total.add(units);
+            nonNull++;
+          }
+        },
+        result() {
+          return nonNull === 0
+            ? null
+            : decimalMean(total.result(), nonNull, argInfo, info);
+        },
+      };
+    };
+  }
   const constant = operand.kind === 'static' ? convertNum(operand.value) : null;
   const readNum: (runState: EvaluationState, row: SourceRow) => number | null =
     operand.kind === 'static'
@@ -163,8 +223,7 @@ function avg(expr: AggrFunc, state: CompileState): AccumulatorFactory {
           for (const value of seen.values()) {
             total += value;
           }
-          const mean = total / seen.size;
-          return scale === undefined ? mean : roundDecimalText(mean, scale);
+          return total / seen.size;
         },
       };
     };
@@ -181,11 +240,7 @@ function avg(expr: AggrFunc, state: CompileState): AccumulatorFactory {
         }
       },
       result() {
-        if (cnt === 0) {
-          return null;
-        }
-        const mean = total / cnt;
-        return scale === undefined ? mean : roundDecimalText(mean, scale);
+        return cnt === 0 ? null : total / cnt;
       },
     };
   };
@@ -248,6 +303,14 @@ export function minMaxComparison(
       pickGreater
         ? (candidate as bigint) > (best as bigint)
         : (candidate as bigint) < (best as bigint);
+  } else if (isWideDecimal(info)) {
+    const scale = info.scale ?? 0;
+    convert = (value) => toExact(value, info);
+    better = (candidate, best) => {
+      const a = alignTo(candidate as SQLDecimal, scale);
+      const b = alignTo(best as SQLDecimal, scale);
+      return pickGreater ? a > b : a < b;
+    };
   } else if (
     (family && INTEGER_FAMILIES.has(family)) ||
     family === 'decimal' ||
