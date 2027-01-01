@@ -1,4 +1,5 @@
 import * as churn from './churn';
+import * as decimal from './decimal';
 import * as deleteScenario from './delete';
 import * as derived from './derived';
 import * as insert from './insert';
@@ -28,6 +29,7 @@ const SCENARIOS: Record<string, CaseDef[]> = {
   update: update.cases,
   delete: deleteScenario.cases,
   churn: churn.cases,
+  decimal: decimal.cases,
 };
 
 export function allCases(): BenchCase[] {
