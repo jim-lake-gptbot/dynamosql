@@ -91,12 +91,7 @@ function chooseTemporalCompare(
         if (left === null || right === null) {
           return null;
         }
-        return sign(
-          left.getTime() +
-            left.getFraction() -
-            right.getTime() -
-            right.getFraction()
-        );
+        return sign(left.getTime() - right.getTime());
       };
     }
     function compareAsText(a: MysqlValue, b: MysqlValue): number | null {
@@ -115,12 +110,7 @@ function chooseTemporalCompare(
       if (left === null || right === null) {
         return compareAsText(a, b);
       }
-      return sign(
-        left.getTime() +
-          left.getFraction() -
-          right.getTime() -
-          right.getFraction()
-      );
+      return sign(left.getTime() - right.getTime());
     };
   }
   return (a, b) => {

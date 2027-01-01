@@ -69,4 +69,21 @@ INSERT INTO _dynamodb.raw_odku (id, other, comment) SELECT 'odku_c11', 0, '"t"' 
 SELECT other = 2 AS assert_other, comment IS NULL AS assert_comment FROM _dynamodb.raw_odku WHERE id = 'odku_c11';
 INSERT INTO _dynamodb.raw_odku (id, other, comment) SELECT 'odku_c11', 0, '"t"' ON DUPLICATE KEY UPDATE other = other + 1, comment = IFNULL(comment, '"fb"');
 SELECT other = 3 AS assert_other, comment = 'fb' AS assert_comment FROM _dynamodb.raw_odku WHERE id = 'odku_c11';
+-- changed-only writes: COUNT_UPDATE deltas for the read-modify-write fallback
+INSERT INTO _dynamodb.raw_odku (id, other, comment) VALUES ('odku_w1', 1, '"x"');
+INSERT INTO _dynamodb.raw_odku (id, other, comment) VALUES ('odku_w2', '"z"', '"z"');
+INSERT INTO _dynamodb.raw_odku (id, comment) VALUES ('odku_w3', '"f"');
+SET @cu0 = (SELECT COUNT_UPDATE FROM performance_schema.table_io_waits_summary_by_table WHERE OBJECT_SCHEMA = '_dynamodb' AND OBJECT_NAME = 'raw_odku');
+INSERT INTO _dynamodb.raw_odku (id, other, comment) VALUES ('odku_w1', 5, '"p"'), ('odku_w1', 6, '"q"') ON DUPLICATE KEY UPDATE other = other, comment = comment;
+SELECT COUNT_UPDATE - @cu0 = 0 AS assert_delta FROM performance_schema.table_io_waits_summary_by_table WHERE OBJECT_SCHEMA = '_dynamodb' AND OBJECT_NAME = 'raw_odku';
+SELECT other = 1 AS assert_other, comment = 'x' AS assert_comment FROM _dynamodb.raw_odku WHERE id = 'odku_w1';
+SET @cu1 = (SELECT COUNT_UPDATE FROM performance_schema.table_io_waits_summary_by_table WHERE OBJECT_SCHEMA = '_dynamodb' AND OBJECT_NAME = 'raw_odku');
+INSERT INTO _dynamodb.raw_odku (id, other, comment) VALUES ('odku_w3', 7, '"g"') ON DUPLICATE KEY UPDATE other = comment, other = IFNULL(NULL, NULL);
+SELECT COUNT_UPDATE - @cu1 = 0 AS assert_delta FROM performance_schema.table_io_waits_summary_by_table WHERE OBJECT_SCHEMA = '_dynamodb' AND OBJECT_NAME = 'raw_odku';
+SELECT other IS NULL AS assert_other, comment = 'f' AS assert_comment FROM _dynamodb.raw_odku WHERE id = 'odku_w3';
+SET @cu2 = (SELECT COUNT_UPDATE FROM performance_schema.table_io_waits_summary_by_table WHERE OBJECT_SCHEMA = '_dynamodb' AND OBJECT_NAME = 'raw_odku');
+INSERT INTO _dynamodb.raw_odku (id, other, comment) VALUES ('odku_w1', 9, '"n"'), ('odku_w2', 9, '"o"'), ('odku_w2', 8, '"p"') ON DUPLICATE KEY UPDATE other = comment, comment = comment;
+SELECT COUNT_UPDATE - @cu2 = 1 AS assert_delta FROM performance_schema.table_io_waits_summary_by_table WHERE OBJECT_SCHEMA = '_dynamodb' AND OBJECT_NAME = 'raw_odku';
+SELECT other = 'x' AS assert_other, comment = 'x' AS assert_comment FROM _dynamodb.raw_odku WHERE id = 'odku_w1';
+SELECT other = 'z' AS assert_other, comment = 'z' AS assert_comment FROM _dynamodb.raw_odku WHERE id = 'odku_w2';
 DROP TABLE _dynamodb.raw_odku;

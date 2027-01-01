@@ -123,3 +123,52 @@ INSERT INTO mvcc_boot.typed (id, TI, Vc) VALUES (9099, 9, 'u') ON DUPLICATE KEY 
 SELECT ROW_COUNT() AS affected;
 SELECT id, ti, vc FROM mvcc_boot.typed WHERE id = 9099;
 DELETE FROM mvcc_boot.typed WHERE id = 9099;
+-- Fractional TIME values stay distinct: writes, comparisons and MIN/MAX use the stored fraction
+DELETE FROM mvcc_boot.typed WHERE id BETWEEN 9341.00 AND 9341.99;
+INSERT INTO mvcc_boot.typed (id, t, dc) VALUES (9341.00, '00:00:00.500', '9007199254740993.0000000000');
+SELECT t, CAST(dc AS CHAR) AS dc_text FROM mvcc_boot.typed WHERE id = 9341.00;
+UPDATE mvcc_boot.typed SET t = '00:00:01.000' WHERE id = 9341.00;
+SELECT ROW_COUNT() AS affected;
+SELECT t, CAST(dc AS CHAR) AS dc_text FROM mvcc_boot.typed WHERE id = 9341.00;
+UPDATE mvcc_boot.typed SET t = '00:00:00.500' WHERE id = 9341.00;
+SELECT ROW_COUNT() AS affected;
+SELECT t FROM mvcc_boot.typed WHERE id = 9341.00;
+-- A spelling of the same instant is not a change
+UPDATE mvcc_boot.typed SET t = '0:0:0.5' WHERE id = 9341.00;
+SELECT ROW_COUNT() AS affected;
+SELECT t FROM mvcc_boot.typed WHERE id = 9341.00;
+-- Digits beyond TIME(3) that round back to the stored value are not a change
+UPDATE mvcc_boot.typed SET t = '00:00:00.5004' WHERE id = 9341.00;
+SELECT ROW_COUNT() AS affected;
+SELECT t FROM mvcc_boot.typed WHERE id = 9341.00;
+-- ON DUPLICATE KEY UPDATE counts a real fractional change as two affected rows
+INSERT INTO mvcc_boot.typed (id, t) VALUES (9341.00, '00:00:09.000') ON DUPLICATE KEY UPDATE t = '00:00:09.500';
+SELECT ROW_COUNT() AS affected;
+SELECT t FROM mvcc_boot.typed WHERE id = 9341.00;
+INSERT INTO mvcc_boot.typed (id, t) VALUES (9341.00, '00:00:00.000') ON DUPLICATE KEY UPDATE t = '0:0:9.5';
+SELECT ROW_COUNT() AS affected;
+SELECT t FROM mvcc_boot.typed WHERE id = 9341.00;
+-- Negative fractional times
+UPDATE mvcc_boot.typed SET t = '-12:34:56.789' WHERE id = 9341.00;
+SELECT ROW_COUNT() AS affected;
+SELECT t FROM mvcc_boot.typed WHERE id = 9341.00;
+UPDATE mvcc_boot.typed SET t = '-00:00:00.500' WHERE id = 9341.00;
+SELECT ROW_COUNT() AS affected;
+SELECT t FROM mvcc_boot.typed WHERE id = 9341.00;
+UPDATE mvcc_boot.typed SET t = '-00:00:01.000' WHERE id = 9341.00;
+SELECT ROW_COUNT() AS affected;
+SELECT t FROM mvcc_boot.typed WHERE id = 9341.00;
+-- Direct comparisons must not equate distinct fractions
+UPDATE mvcc_boot.typed SET t = '00:00:00.500' WHERE id = 9341.00;
+SELECT ROW_COUNT() AS affected;
+SELECT t = '00:00:01.000' AS eq_whole, t = '00:00:00.500' AS eq_half, t <=> '-00:00:01.000' AS eq_neg, t < '00:00:01.000' AS lt, t > '00:00:00.400' AS gt FROM mvcc_boot.typed WHERE id = 9341.00;
+SELECT id FROM mvcc_boot.typed WHERE t = '00:00:01.000' AND id = 9341.00;
+SELECT id FROM mvcc_boot.typed WHERE t = CAST('00:00:01.000' AS TIME) AND id = 9341.00;
+SELECT id FROM mvcc_boot.typed WHERE t < '00:00:01.000' AND id = 9341.00;
+-- MIN, MAX and ORDER BY over times that differ only in the fraction
+UPDATE mvcc_boot.typed SET t = '00:00:00.250' WHERE id = 9341.00;
+INSERT INTO mvcc_boot.typed (id, t) VALUES (9341.20, '00:00:00.500'), (9341.30, '00:00:01.000');
+SELECT MIN(t) AS mn, MAX(t) AS mx FROM mvcc_boot.typed WHERE id IN (9341.20, 9341.30);
+SELECT id, t FROM mvcc_boot.typed WHERE id BETWEEN 9341.00 AND 9341.99 ORDER BY t;
+DELETE FROM mvcc_boot.typed WHERE id BETWEEN 9341.00 AND 9341.99;
+SELECT id, t FROM mvcc_boot.typed ORDER BY id;

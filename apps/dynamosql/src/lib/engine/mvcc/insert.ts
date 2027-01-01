@@ -29,7 +29,7 @@ import {
   tableEncoders,
 } from './storage';
 import { stageStatement } from './transaction';
-import { encodeRow, fitsDecimalExactly } from './values';
+import { encodeRow } from './values';
 import {
   commitPinnedWrite,
   declaredDataKey,
@@ -384,17 +384,7 @@ export async function insertRowList(
       const cellRow: CellRow = {};
       for (const column of engineColumns) {
         const value = given[column.name.toLowerCase()];
-        const mvccColumn = table.columns.find(
-          (col) => col.column_name === column.name
-        );
-        if (
-          value !== undefined &&
-          mvccColumn !== undefined &&
-          mvccColumn.mysql_type === 'DECIMAL' &&
-          fitsDecimalExactly(mvccColumn, value)
-        ) {
-          cellRow[column.name] = String(value);
-        } else if (value !== undefined) {
+        if (value !== undefined) {
           cellRow[column.name] = convertAssigned(value, column, {
             strict: session.strictMode,
             singleRow: params.single_row ?? false,

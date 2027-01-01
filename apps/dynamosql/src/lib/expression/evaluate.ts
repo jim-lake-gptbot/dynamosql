@@ -2,6 +2,7 @@ import type { COLLATIONS } from '@/constants/mysql';
 import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
 import type { Session } from '@/session';
 
+import { exactDecimalCoefficient } from '../helpers/sql_conversion';
 import { SQLJson } from '../types/sql_json';
 
 import { chooseCompare } from './value/func_comparison';
@@ -107,6 +108,24 @@ export function createValueEqual(
   };
   const compare = chooseCompare(ref, ref, state);
   const isJson = mysqlType === 'JSON';
+  if (mysqlType === 'DECIMAL' || mysqlType === 'NUMERIC') {
+    const precision = column.precision ?? 10;
+    const scale = column.scale ?? 0;
+    return (a, b) => {
+      if (a === b) {
+        return true;
+      }
+      if (a === null || b === null || a === undefined || b === undefined) {
+        return false;
+      }
+      const left = exactDecimalCoefficient(String(a), precision, scale);
+      const right = exactDecimalCoefficient(String(b), precision, scale);
+      if (left !== null && right !== null) {
+        return left === right;
+      }
+      return compare(a, b) === 0;
+    };
+  }
   return (a, b) => {
     if (a === b) {
       return true;

@@ -53,5 +53,25 @@ SELECT id, other, comment FROM _dynamodb.foo WHERE id IN ("odku_m", "odku_n") OR
 INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("odku_m", '9', '"x"') ON DUPLICATE KEY UPDATE comment = JSON_ARRAY(other), comment = JSON_ARRAY(comment);
 SELECT id, other, comment FROM _dynamodb.foo WHERE id IN ("odku_m", "odku_n") ORDER BY id;
 
+-- RMW fallback: a repeated key in the batch forces read-modify-write
+INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("odku_p1", '1', '"x"'), ("odku_p1", '5', '"q"') ON DUPLICATE KEY UPDATE other = other, comment = comment;
+SELECT id, other, comment FROM _dynamodb.foo WHERE id = "odku_p1";
+-- change then reversal within one input: net zero, row keeps its stored values
+INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("odku_p2", '"x"', '1');
+INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("odku_p2", '"z"', '9') ON DUPLICATE KEY UPDATE other = comment, other = CONCAT('"', 'x', '"');
+SELECT id, other, comment FROM _dynamodb.foo WHERE id = "odku_p2";
+-- mixed changed and unchanged attributes: other becomes [1], comment stays 'x'
+INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("odku_p3", '1', '"x"');
+INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("odku_p3", '9', '"n"') ON DUPLICATE KEY UPDATE other = JSON_ARRAY(other), comment = comment;
+SELECT id, other, comment FROM _dynamodb.foo WHERE id = "odku_p3";
+-- repeated keys, later input a no-op: the earlier change survives
+INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("odku_p4", '1', '"x"');
+INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("odku_p4", '7', '"a"'), ("odku_p4", '7', '"b"') ON DUPLICATE KEY UPDATE other = VALUES(other);
+SELECT id, other, comment FROM _dynamodb.foo WHERE id = "odku_p4";
+-- repeated keys, later input a reversal: final state is the last net result
+INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("odku_p5", '1', '"x"');
+INSERT INTO _dynamodb.foo (id, other, comment) VALUES ("odku_p5", '7', '"a"'), ("odku_p5", '1', '"b"') ON DUPLICATE KEY UPDATE other = VALUES(other);
+SELECT id, other, comment FROM _dynamodb.foo WHERE id = "odku_p5";
+
 DELETE FROM _dynamodb.foo WHERE id LIKE "odku_%";
 SELECT id, other, comment FROM _dynamodb.foo WHERE id LIKE "odku_%" ORDER BY id;

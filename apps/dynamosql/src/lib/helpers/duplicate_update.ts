@@ -10,6 +10,7 @@ import type {
   CellRow,
   CellValue,
   ColumnDef,
+  Engine,
   EngineValue,
   Row,
   TableInfoMap,
@@ -241,8 +242,9 @@ export function prepareDuplicateUpdate(params: {
   set: SetList[];
   columns: readonly ColumnDef[];
   isIgnore?: boolean;
+  storeCell?: NonNullable<Engine['storeCell']>;
 }): DuplicateUpdatePlan {
-  const { session, signal, set, columns, isIgnore } = params;
+  const { session, signal, set, columns, isIgnore, storeCell } = params;
   const convertFlags: CellConvertFlags = {
     strict: session.strictMode,
     singleRow: false,
@@ -288,7 +290,7 @@ export function prepareDuplicateUpdate(params: {
         const carried =
           column === undefined || item === lastItem
             ? raw
-            : cellConvert(raw, column, convertFlags);
+            : (storeCell ?? cellConvert)(raw, column, convertFlags);
         working[item.name_lc] = carried;
         values.push({ column: item.column, value: raw });
       }

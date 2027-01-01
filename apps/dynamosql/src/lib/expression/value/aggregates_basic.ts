@@ -239,7 +239,7 @@ export function minMaxComparison(
     better = (candidate, best) => {
       const a = candidate as SQLTime;
       const b = best as SQLTime;
-      const cmp = a.getTime() + a.getFraction() - b.getTime() - b.getFraction();
+      const cmp = a.getTime() - b.getTime();
       return pickGreater ? cmp > 0 : cmp < 0;
     };
   } else if (info.type === 'BIGINT' || info.type === 'BIT') {

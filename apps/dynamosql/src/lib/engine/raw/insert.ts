@@ -180,7 +180,12 @@ export async function insertRowList(
     });
     const state = new Map<
       string,
-      { cur: CellRow; changed: CellRow; key: RowKey | null }
+      {
+        cur: CellRow;
+        original: CellRow;
+        touched: Set<string>;
+        key: RowKey | null;
+      }
     >();
     for await (const batch of sourceMap.get(from) ?? []) {
       signal.throwIfAborted();
@@ -188,7 +193,8 @@ export async function insertRowList(
         const { [ROW_KEY]: row_key, ...cur } = item;
         state.set(_keyOf(cur, primary_key), {
           cur,
-          changed: {},
+          original: { ...cur },
+          touched: new Set<string>(),
           key: row_key ?? null,
         });
       }
@@ -202,7 +208,8 @@ export async function insertRowList(
       if (!entry) {
         state.set(_keyOf(row, primary_key), {
           cur: { ...row },
-          changed: {},
+          original: {},
+          touched: new Set<string>(),
           key: null,
         });
         affectedRows += 1;
@@ -223,8 +230,8 @@ export async function insertRowList(
         if (!(attr in before)) {
           before[attr] = entry.cur[attr];
         }
+        entry.touched.add(attr);
         entry.cur[attr] = value;
-        entry.changed[attr] = value;
       }
       const changed = Object.entries(before).some(
         ([attr, old]) => !isSameCell(old, entry.cur[attr])
@@ -234,14 +241,17 @@ export async function insertRowList(
 
     const update_list: UpdateItem[] = [];
     for (const entry of state.values()) {
-      if (entry.key !== null && Object.keys(entry.changed).length > 0) {
-        update_list.push({
-          key: entry.key,
-          set_list: Object.entries(entry.changed).map(([column, value]) => ({
-            column,
-            value,
-          })),
-        });
+      if (entry.key === null) {
+        continue;
+      }
+      const set_list = [...entry.touched].flatMap((attr) => {
+        const value = entry.cur[attr];
+        return value !== undefined && !isSameCell(entry.original[attr], value)
+          ? [{ column: attr, value }]
+          : [];
+      });
+      if (set_list.length > 0) {
+        update_list.push({ key: entry.key, set_list });
       }
     }
     if (update_list.length > 0) {

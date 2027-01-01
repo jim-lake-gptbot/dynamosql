@@ -5,6 +5,8 @@ import {
   convertDate,
   convertDateTime,
   convertTime,
+  exactDecimalCoefficient,
+  exactDecimalText,
 } from '@/lib/helpers/sql_conversion';
 import { SQLDateTime } from '@/lib/types/sql_datetime';
 import { SQLJson } from '@/lib/types/sql_json';
@@ -206,6 +208,12 @@ export function cellConvert(
           throw new SQLError({ err: 'ER_WARN_DATA_OUT_OF_RANGE' });
         }
         return 0;
+      }
+      if (precision > 15 && typeof value === 'string') {
+        const coefficient = exactDecimalCoefficient(value, precision, scale);
+        if (coefficient !== null) {
+          return exactDecimalText(coefficient, scale);
+        }
       }
       if (
         typeof value === 'number' &&

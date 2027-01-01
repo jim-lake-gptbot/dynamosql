@@ -36,13 +36,30 @@ const TEMPORAL_ZERO: Partial<Record<string, string>> = {
   TIMESTAMP: '0000-00-00 00:00:00',
 };
 
+// Stored zero dates are plain strings; re-converting them yields null, so recognize every spelling before conversion.
+const ZERO_TEXT_RE = /^0000-00-00([ T]00:00:00(\.0+)?)?$/;
+
+function zeroCell(zero_value: string, column: ColumnDef): string {
+  const fsp = column.fsp ?? 0;
+  return fsp > 0 && column.mysqlType !== 'DATE'
+    ? `${zero_value}.${'0'.repeat(fsp)}`
+    : zero_value;
+}
+
 export function storeCell(
   cell: CellValue,
   column: ColumnDef,
   flags: CellConvertFlags
 ): CellValue {
-  const converted = cellConvert(cell, column, flags);
   const zero_value = TEMPORAL_ZERO[column.mysqlType];
+  if (
+    zero_value !== undefined &&
+    typeof cell === 'string' &&
+    ZERO_TEXT_RE.test(cell)
+  ) {
+    return zeroCell(zero_value, column);
+  }
+  const converted = cellConvert(cell, column, flags);
   if (zero_value === undefined || converted !== null) {
     return converted;
   }
@@ -52,11 +69,7 @@ export function storeCell(
   if (flags.strict && !flags.ignore) {
     throw new SQLError({ err: 'ER_TRUNCATED_WRONG_VALUE' });
   }
-  const fsp = column.fsp ?? 0;
-  if (fsp > 0 && column.mysqlType !== 'DATE') {
-    return `${zero_value}.${'0'.repeat(fsp)}`;
-  }
-  return zero_value;
+  return zeroCell(zero_value, column);
 }
 
 export interface PrimaryKey {
@@ -227,6 +240,14 @@ export function lookupKeyOf(
     );
     if (!column || !temporal || cell === null) {
       return cell;
+    }
+    const zero_value = TEMPORAL_ZERO[column.mysqlType];
+    if (
+      zero_value !== undefined &&
+      typeof cell === 'string' &&
+      ZERO_TEXT_RE.test(cell)
+    ) {
+      return zeroCell(zero_value, column);
     }
     return cellConvert(cell, column, {
       strict: false,

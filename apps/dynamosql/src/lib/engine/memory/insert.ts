@@ -190,6 +190,7 @@ export async function insertRowList(
           set: on_duplicate_update,
           columns: view.data.column_list,
           isIgnore: is_ignore,
+          storeCell: Storage.storeCell,
         });
         const evaluated = duplicatePlan.evaluate(old_row, cellRow);
         const sets = evaluated instanceof Promise ? await evaluated : evaluated;

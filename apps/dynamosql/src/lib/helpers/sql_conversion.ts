@@ -83,6 +83,42 @@ export function convertNum(value: MysqlValue | undefined): number | null {
   }
   return null;
 }
+const DECIMAL_COEFFICIENT = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/;
+export function exactDecimalCoefficient(
+  text: string,
+  precision: number,
+  scale: number
+): bigint | null {
+  const match = DECIMAL_COEFFICIENT.exec(text.trim());
+  if (!match || !/\d/.test(`${match[2]}${match[3]}`)) {
+    return null;
+  }
+  const [, sign = '', whole = '', fraction = '', exp = ''] = match;
+  const significant = `${whole}${fraction}`.replace(/^0+/, '');
+  if (significant === '') {
+    return 0n;
+  }
+  const exponent = exp === '' ? 0 : Number(exp);
+  const shift = exponent - fraction.length + scale;
+  if (shift < 0 || !Number.isSafeInteger(shift)) {
+    return null;
+  }
+  if (significant.length + shift > precision) {
+    return null;
+  }
+  const magnitude = BigInt(significant) * 10n ** BigInt(shift);
+  return sign === '-' ? -magnitude : magnitude;
+}
+export function exactDecimalText(coefficient: bigint, scale: number): string {
+  const negative = coefficient < 0n;
+  const digits = (negative ? -coefficient : coefficient)
+    .toString()
+    .padStart(scale + 1, '0');
+  const split = digits.length - scale;
+  const body =
+    scale === 0 ? digits : `${digits.slice(0, split)}.${digits.slice(split)}`;
+  return (negative ? '-' : '') + body;
+}
 export function roundDecimalText(value: number, scale: number): number {
   if (value === 0 || !Number.isFinite(value)) {
     return value;

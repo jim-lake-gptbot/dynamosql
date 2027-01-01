@@ -225,6 +225,34 @@ SELECT Id, V, CAST(Stamp AS CHAR) AS cs FROM ou_mixed ORDER BY Id;
 REPLACE INTO ou_mixed (Id, V) VALUES (1, 4);
 SELECT Id, V, CAST(Stamp AS CHAR) AS cs FROM ou_mixed ORDER BY Id;
 DROP TABLE ou_mixed;
+-- Fractional TIME changes drive the automatic timestamp
+CREATE TEMPORARY TABLE ou_time (
+  id INT PRIMARY KEY,
+  t TIME(3) NOT NULL DEFAULT '00:00:00.000',
+  stamp DATETIME NOT NULL DEFAULT '2001-01-01 00:00:00' ON UPDATE CURRENT_TIMESTAMP
+);
+INSERT INTO ou_time VALUES (1, '00:00:00.500', '2001-01-01 00:00:00'), (2, '00:00:00.500', '2001-01-01 00:00:00'), (3, '-00:00:00.500', '2001-01-01 00:00:00');
+-- A real fractional change stamps
+SET TIMESTAMP = 1700004000;
+UPDATE ou_time SET t = '00:00:01.000' WHERE id = 1;
+SELECT ROW_COUNT() AS affected;
+SELECT id, CAST(t AS CHAR) AS ct, CAST(stamp AS CHAR) AS cs FROM ou_time ORDER BY id;
+-- The same instant in another spelling is not a change and does not stamp
+SET TIMESTAMP = 1700004100;
+UPDATE ou_time SET t = '0:0:0.5' WHERE id = 2;
+SELECT ROW_COUNT() AS affected;
+SELECT id, CAST(t AS CHAR) AS ct, CAST(stamp AS CHAR) AS cs FROM ou_time ORDER BY id;
+-- t = t leaves the timestamp alone
+SET TIMESTAMP = 1700004200;
+UPDATE ou_time SET t = t WHERE id = 1;
+SELECT ROW_COUNT() AS affected;
+SELECT id, CAST(t AS CHAR) AS ct, CAST(stamp AS CHAR) AS cs FROM ou_time ORDER BY id;
+-- A negative fractional transition stamps
+SET TIMESTAMP = 1700004300;
+UPDATE ou_time SET t = '-00:00:01.000' WHERE id = 3;
+SELECT ROW_COUNT() AS affected;
+SELECT id, CAST(t AS CHAR) AS ct, CAST(stamp AS CHAR) AS cs FROM ou_time ORDER BY id;
+DROP TABLE ou_time;
 SET TIMESTAMP = DEFAULT;
 USE _dynamodb;
 DROP DATABASE b5_upd;

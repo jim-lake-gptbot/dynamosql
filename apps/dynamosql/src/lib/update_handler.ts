@@ -155,6 +155,16 @@ async function _multipleUpdate(
 
   for (const object of ast.table ?? []) {
     const found = result_list.find((result) => result.from === object);
+    const objectEngine = isBaseFrom(object)
+      ? await SchemaManager.getEngine({
+          dynamodb,
+          session,
+          database: object.db ?? undefined,
+          table: object.table,
+          signal,
+        })
+      : undefined;
+    const cellRule = objectEngine?.storeCell ?? cellConvert;
     const updateList: { key: RowKey; set_list: SetListWithValue[] }[] = [];
     const setItems = ast.set.filter(
       (entry) => setListMap.get(entry) === object
@@ -285,7 +295,7 @@ async function _multipleUpdate(
           const converted =
             column === undefined
               ? value
-              : cellConvert(value, column, updateConvertFlags);
+              : cellRule(value, column, updateConvertFlags);
           finalCells?.set(plan.name_lc, converted);
           if (working) {
             working[plan.carried] = converted;

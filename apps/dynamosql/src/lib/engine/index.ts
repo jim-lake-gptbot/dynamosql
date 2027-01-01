@@ -18,6 +18,7 @@ import type {
 import type { ColumnRefInfo } from '../helpers/column_ref_helper';
 import type { Transaction } from '../transaction_manager';
 import type { MysqlType, MysqlValue } from '../types/value_type';
+import type { CellConvertFlags } from './helpers/cell_convert';
 import type {
   Join,
   ColumnRef,
@@ -348,6 +349,11 @@ export interface RowTrackResult {
 }
 
 export interface Engine {
+  storeCell?: (
+    cell: CellValue,
+    column: ColumnDef,
+    flags: CellConvertFlags
+  ) => CellValue;
   lockRows?(params: LockRowsParams): Promise<LockRowsResult>;
   unlockRows?(params: UnlockRowsParams): void;
   commit(params: CommitParams): Promise<void>;

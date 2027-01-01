@@ -14,6 +14,7 @@ export * from './delete';
 export * from './insert';
 export { lockRows, unlockRows } from './row_lock';
 export * from './select';
+export { storeCell } from './storage';
 export { startRowTrack } from './row_track';
 export * from './update';
 

@@ -1,6 +1,10 @@
 import { zstdCompressSync } from 'node:zlib';
 
 import { SQLError } from '@/error';
+import {
+  exactDecimalCoefficient,
+  exactDecimalText,
+} from '@/lib/helpers/sql_conversion';
 import { SQLDate } from '@/lib/types/sql_date';
 import { SQLDateTime } from '@/lib/types/sql_datetime';
 import { SQLTime } from '@/lib/types/sql_time';
@@ -161,15 +165,12 @@ export function fitsDecimalExactly(
   if (typeof value !== 'string' && typeof value !== 'number') {
     return false;
   }
-  try {
-    decimalCoefficient(column, String(value));
-    return true;
-  } catch (error) {
-    if (error instanceof SQLError) {
-      return false;
-    }
-    throw error;
+  const precision = column.precision;
+  const scale = column.scale;
+  if (precision === null || scale === null) {
+    return false;
   }
+  return exactDecimalCoefficient(String(value), precision, scale) !== null;
 }
 
 function declaredPrecision(column: ColumnDef): number {
@@ -203,25 +204,12 @@ function declaredFsp(column: ColumnDef): number {
 }
 
 export function decimalCoefficient(column: ColumnDef, text: string): bigint {
-  const scale = declaredScale(column);
-  const match = /^(-?)(\d*)\.?(\d*)$/.exec(text);
-  if (!match || !/\d/.test(`${match[2]}${match[3]}`)) {
-    throw new SQLError({
-      err: 'ER_DATA_OUT_OF_RANGE',
-      args: [column.column_name],
-    });
-  }
-  const [, sign = '', whole = '', fraction = ''] = match;
-  if (fraction.length > scale) {
-    throw new SQLError({
-      err: 'ER_DATA_OUT_OF_RANGE',
-      args: [column.column_name],
-    });
-  }
-  const magnitude = BigInt((whole || '0') + fraction.padEnd(scale, '0'));
-  const coefficient = sign === '-' ? -magnitude : magnitude;
-  const limit = 10n ** BigInt(declaredPrecision(column)) - 1n;
-  if (coefficient > limit || coefficient < -limit) {
+  const coefficient = exactDecimalCoefficient(
+    text,
+    declaredPrecision(column),
+    declaredScale(column)
+  );
+  if (coefficient === null) {
     throw new SQLError({
       err: 'ER_DATA_OUT_OF_RANGE',
       args: [column.column_name],
@@ -231,15 +219,7 @@ export function decimalCoefficient(column: ColumnDef, text: string): bigint {
 }
 
 export function decimalText(column: ColumnDef, coefficient: bigint): string {
-  const scale = declaredScale(column);
-  const negative = coefficient < 0n;
-  const digits = (negative ? -coefficient : coefficient)
-    .toString()
-    .padStart(scale + 1, '0');
-  const split = digits.length - scale;
-  const body =
-    scale === 0 ? digits : `${digits.slice(0, split)}.${digits.slice(split)}`;
-  return (negative ? '-' : '') + body;
+  return exactDecimalText(coefficient, declaredScale(column));
 }
 
 export function decimalWidth(column: ColumnDef): number {

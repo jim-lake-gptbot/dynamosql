@@ -467,6 +467,16 @@ describe('Temp', function () {
     path.join(__dirname, 'memory_store_convert_error.sql'),
     { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
   );
+  runTests(
+    'memory_zero_date_chain.sql',
+    path.join(__dirname, 'memory_zero_date_chain.sql'),
+    { checkChanged: true, verify_field_types: true }
+  );
+  runTests(
+    'memory_zero_date_chain_error.sql',
+    path.join(__dirname, 'memory_zero_date_chain_error.sql'),
+    { allowedErrors: 'SAME_CODE', checkChanged: true, verify_field_types: true }
+  );
   runTests('memory_enum.sql', path.join(__dirname, 'memory_enum.sql'), {
     checkChanged: true,
     verify_field_types: true,
