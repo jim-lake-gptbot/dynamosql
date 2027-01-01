@@ -130,16 +130,22 @@ for (const sql of ALL) {
 // Route check: a counted copy of the candidate bundle must take the fast path for a plain WINDOW
 // select and for USER(), with no Peggy call.
 const bundle = readFileSync(candidatePath(), 'utf8')
-const RESTART_NEEDLE = 'if (body !== RESTART) {'
+// Bundle shape: control tests an intermediate `body`; the direct-AST build (experiment A) binds the
+// final SelectAst as `ast` at the same spot. Exactly one shape may match (count pinned below).
+const RESTART_NEEDLE_CTRL = 'if (body !== RESTART) {'
+const RESTART_NEEDLE_DIRECT = 'if (ast !== RESTART) {'
+const restartDirect = bundle.split(RESTART_NEEDLE_DIRECT).length - 1
+assert.equal(restartDirect + (bundle.split(RESTART_NEEDLE_CTRL).length - 1), 1, 'one astOnly select branch expected')
+const RESTART_NEEDLE = restartDirect === 1 ? RESTART_NEEDLE_DIRECT : RESTART_NEEDLE_CTRL
+const RESTART_VAR = restartDirect === 1 ? 'ast' : 'body'
 const FAST_CALL = '      const fast = finishPrepared(prepared, void 0, false);\n      if (fast !== UNSUPPORTED) return fast.ast;'
 const PEGGY_ASTONLY = '  const result = peggyParse(input, parseOptions);\n  return result && result.ast;'
-assert.equal(bundle.split(RESTART_NEEDLE).length - 1, 1, 'one astOnly select branch expected')
 assert.equal(bundle.split(FAST_CALL).length - 1, 1, 'one astOnly fast call expected')
 assert.equal(bundle.split(PEGGY_ASTONLY).length - 1, 1, 'one astOnly Peggy fallback expected')
 const dir = mkdtempSync(path.join(os.tmpdir(), 'windows-functions-'))
 const file = path.join(dir, 'windows-functions-counted.mjs')
 writeFileSync(file, bundle
-  .replace(RESTART_NEEDLE, `globalThis.__win?.('select-ast-only', body === RESTART); ${RESTART_NEEDLE}`)
+  .replace(RESTART_NEEDLE, `globalThis.__win?.('select-ast-only', ${RESTART_VAR} === RESTART); ${RESTART_NEEDLE}`)
   .replace(FAST_CALL, `      const fast = finishPrepared(prepared, void 0, false);\n      globalThis.__win?.(fast !== UNSUPPORTED ? 'fast-astify' : 'unsupported-astify');\n      if (fast !== UNSUPPORTED) return fast.ast;`)
   .replace(PEGGY_ASTONLY, `  globalThis.__win?.('peggy-astify');\n${PEGGY_ASTONLY}`))
 const mod = (await import(pathToFileURL(file).href)) as { Parser: new () => ParserLike }

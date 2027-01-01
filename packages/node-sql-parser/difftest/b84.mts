@@ -18,7 +18,8 @@ import { pathToFileURL } from 'node:url'
 import { CANDIDATE_BUILD } from './build-candidate.mts'
 import { loadReference } from '../bench/select.mjs'
 
-const NEEDLE = 'if (body !== RESTART) {'
+const NEEDLE_CTRL = 'if (body !== RESTART) {'
+const NEEDLE_DIRECT = 'if (ast !== RESTART) {'
 
 function sha256(file: string): string {
   return createHash('sha256').update(readFileSync(file)).digest('hex')
@@ -29,10 +30,15 @@ console.log(`candidate sha256 (start): ${startHash}`)
 // Route counter: a copy of the candidate with one hook at the RESTART test inside the AST-only function.
 // The copy lives in a fresh temp directory and is removed after it is imported.
 const bundle = readFileSync(CANDIDATE_BUILD, 'utf8')
-assert.equal(bundle.split(NEEDLE).length - 1, 1, 'expected exactly one RESTART test in the candidate bundle')
+// Bundle shape: control tests an intermediate `body`; the direct-AST build (experiment A) binds the
+// final SelectAst as `ast` at the same spot. Exactly one shape may match (count pinned below).
+const b84Direct = bundle.split(NEEDLE_DIRECT).length - 1
+assert.equal(b84Direct + (bundle.split(NEEDLE_CTRL).length - 1), 1, 'expected exactly one RESTART test in the candidate bundle')
+const NEEDLE = b84Direct === 1 ? NEEDLE_DIRECT : NEEDLE_CTRL
+const NEEDLE_VAR = b84Direct === 1 ? 'ast' : 'body'
 const countedDir = mkdtempSync(path.join(os.tmpdir(), 'b84-counted-'))
 const COUNTED_BUILD = path.join(countedDir, 'b84-counted.mjs')
-writeFileSync(COUNTED_BUILD, bundle.replace(NEEDLE, `globalThis.__b84Route?.(body === RESTART ? 'restart' : 'ast'); ${NEEDLE}`))
+writeFileSync(COUNTED_BUILD, bundle.replace(NEEDLE, `globalThis.__b84Route?.(${NEEDLE_VAR} === RESTART ? 'restart' : 'ast'); ${NEEDLE}`))
 assert.equal(readFileSync(COUNTED_BUILD, 'utf8').split('__b84Route?.(').length - 1, 1, 'hook must appear exactly once')
 
 interface ParserLike {

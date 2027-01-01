@@ -1,5 +1,6 @@
-import { NO_MATCH, QSEP, assignNode, entryQualSegment, escData, isDerived, isDual, isGroup, isJsonTable, selectAst, unescData, varNode } from './ast'
+import { NO_MATCH, QSEP, assignNode, entryQualSegment, escData, isDerived, isDual, isGroup, isJsonTable, selectAst, soleLeadingGroup, unescData, varNode } from './ast'
 import type { SelectInto, WindowClause } from './ast'
+import type { OptimizerHintItem } from './hints'
 import type {
   CollateNode, ColumnNode, ColumnRefNode, CteNode, DerivedNode, ExprResult, Expr, FromItem, FromNode, GroupByModifier, GroupByNode, GroupNode, JoinKeyword,
   JsonOnClause, JsonPath, JsonTableColumn, JsonTableNode,
@@ -227,7 +228,11 @@ export class FastSelectParser extends ParseContext {
   }
 
   parseSelect(inDerived = false, parenClose = false): SelectBody | SelectParse | NoMatch {
-    return parseSelectStatement(this, inDerived, parenClose)
+    // The direct-SelectAst exits of parseSelectBlock only fire for the top-level AST-only route
+    // (`collectMeta=false && !inDerived && !parenClose`), which calls parseSelectStatement directly
+    // (see parseSelectAstOnly). Every route through this method has collectMeta on or parses a
+    // derived/parenthesized body, so it never yields a bare SelectAst here.
+    return parseSelectStatement(this, inDerived, parenClose) as SelectBody | SelectParse | NoMatch
   }
 }
 
@@ -2763,16 +2768,19 @@ function isBareIdentText(text: string): boolean {
   return true
 }
 
-function parseSelectStatement(p: FastSelectParser, inDerived = false, parenClose = false): SelectBody | SelectParse | NoMatch {
+function parseSelectStatement(p: FastSelectParser, inDerived = false, parenClose = false): SelectAst | SelectBody | SelectParse | NoMatch {
   if (p.code() !== C_SELECT) return p.failAt('not-select', p.index)
   // The hint comment belongs to this query block. It is read before any modifier, as in Peggy.
   const hints = p.stream.readHints(p.index)
-  const body = parseSelectBlock(p, inDerived, parenClose)
-  if (hints !== null && body !== NO_MATCH) body.optimizer_hints = hints
+  const body = parseSelectBlock(p, inDerived, parenClose, hints)
+  // The top-level AST-only exits return the FINAL SelectAst and place `optimizer_hints` inside it
+  // (after collate, before pendingTail keys). A SelectBody/SelectParse has no `type` key, so this
+  // attach still covers the derived, union-branch and full-route bodies exactly as before.
+  if (hints !== null && body !== NO_MATCH && !('type' in body)) body.optimizer_hints = hints
   return body
 }
 
-function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: boolean): SelectBody | SelectParse | NoMatch {
+function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: boolean, hints: OptimizerHintItem[] | null = null): SelectAst | SelectBody | SelectParse | NoMatch {
   p.index += 1
   // The set quantifier (DISTINCT, DISTINCTROW, ALL) is recorded as the uppercase keyword, the
   // same value the grammar's distinct action returns. Peggy reads it before the columns.
@@ -2851,23 +2859,32 @@ function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: b
   // Derived and parenthesized bodies are excluded: their close-paren token is not end-of-input, so
   // the general path must still reject an unclosed body (inDerived/parenClose gate keeps that).
   if (!p.collectMeta && !inDerived && !parenClose && (p.code() === C_EOF || p.code() === C_FAIL)) {
-    return {
+    // Experiment A: build the FINAL SelectAst here. This mirrors selectAst (ast.ts) field by field
+    // and in its exact key order: with (always null at top level), type, options (normalized to
+    // null when empty), distinct, columns, into (fresh `{ position: null }` when absent), from
+    // (null: the column clause consumed the input), where..collate (all null on this shape), then
+    // optimizer_hints only when the block has hints. No pendingTail: its readers run below this
+    // exit. The intermediate SelectBody, the dummy columnList/tableList arrays and the selectAst
+    // conversion do not happen on this exit; only the returned node is allocated (plus `into`).
+    const ast: SelectAst = {
+      with         : null,
+      type         : 'select',
+      options      : options.length > 0 ? options : null,
       distinct,
-      options,
       columns,
-      from: null,
-      where: null,
-      groupby: null,
-      having: null,
-      orderby: null,
-      limit: null,
-      into,
-      window: null,
-      locking_read: null,
-      collate: null,
-      columnList: [],
-      tableList: [],
+      into         : into ?? { position: null },
+      from         : null,
+      where        : null,
+      groupby      : null,
+      having       : null,
+      orderby      : null,
+      limit        : null,
+      locking_read : null,
+      window       : null,
+      collate      : null,
     }
+    if (hints !== null) ast.optimizer_hints = hints
+    return ast
   }
   // Operand tables read so far (a column-clause scalar subquery) register in the grammar before
   // any FROM name; names read after FROM (a WHERE or HAVING operand) register after the derived
@@ -3040,6 +3057,40 @@ function parseSelectBlock(p: FastSelectParser, inDerived: boolean, parenClose: b
   if (!p.collectMeta) {
     // finishColumnList's alias-conflict decline depends only on the FROM items, so it runs here.
     if (buildAliasMap(p, from, true) === NO_MATCH) return NO_MATCH
+    if (!inDerived && !parenClose) {
+      // Experiment A: build the FINAL SelectAst from the clause locals, mirroring selectAst
+      // (ast.ts:390-439) in its exact key order: the 15 base keys, with null at top level, options
+      // normalized to null when empty, into a fresh `{ position: null }` when absent, from through
+      // soleLeadingGroup (a sole parenthesized join group stays a bare object, as Peggy gives it);
+      // then optimizer_hints (only when the block has hints), then the pendingTail keys _orderby /
+      // _limit / _locking_read. parentheses_symbol and the chain marks never exist on a top-level
+      // AST-only block, so their branches are not reproduced. No intermediate body, no dummy
+      // columnList/tableList, no spread temp: only the returned node (and `into`) is allocated.
+      const ast: SelectAst = {
+        with         : null,
+        type         : 'select',
+        options      : options.length > 0 ? options : null,
+        distinct,
+        columns,
+        into         : into ?? { position: null },
+        from         : soleLeadingGroup(from),
+        where,
+        groupby,
+        having,
+        orderby,
+        limit,
+        locking_read : lockingRead,
+        window,
+        collate      : stmtCollate,
+      }
+      if (hints !== null) ast.optimizer_hints = hints
+      if (pendingTail !== undefined) {
+        ast._orderby = pendingTail.orderby
+        if (pendingTail.limit !== null) ast._limit = pendingTail.limit
+        if (pendingTail.lock !== null) ast._locking_read = pendingTail.lock
+      }
+      return ast
+    }
     return { distinct, options, columns, from, where, groupby, having, orderby, limit, into, window, locking_read: lockingRead, collate: stmtCollate, ...(pendingTail !== undefined ? { pendingTail } : {}), columnList: [], tableList: [] }
   }
   const allFrom: FromItem[] = [...p.chainFrom, ...(from ?? [])]
@@ -4393,12 +4444,18 @@ export function startsWithParen(input: string): boolean {
 // The list-driven checks that still run are finishColumnList alias conflicts (buildAliasMap
 // repeats them from the FROM items) and the prototype-name check on a first name part, which
 // declines with reason `ast-only` when collectMeta is off (parseColumnRef, parseStarItem).
-export function parseSelectAstOnly(input: string): SelectBody | typeof RESTART {
+export function parseSelectAstOnly(input: string): SelectAst | typeof RESTART {
   const stream = new TokenStream(input)
   const parser = new FastSelectParser(stream)
   parser.collectMeta = false
-  const result = parser.parseSelect()
-  if (result === NO_MATCH || !('columnList' in result)) return RESTART
+  // Direct call (not parser.parseSelect): on this route parseSelectBlock completes by building the
+  // final SelectAst at its two top-level exits, so the typed gate replaces the old `'columnList' in
+  // result` test. Only NO_MATCH (a decline/fail before completion) can come back otherwise: the
+  // union-branch stop needs p.unionMember (chain routes only), the derived stop needs inDerived, and
+  // the full-route return needs collectMeta — none reachable for this fresh top-level parser. The
+  // `'type' in result` check is the type-guard for that proof, never taken at runtime.
+  const result = parseSelectStatement(parser)
+  if (result === NO_MATCH || !('type' in result)) return RESTART
   if (stream.streamFailedAfterDrain() !== null) return RESTART
   return result
 }

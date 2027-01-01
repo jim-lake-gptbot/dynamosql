@@ -59,11 +59,16 @@ export function parseExpression(p: ParseContext): ExprResult {
   const code = p.code()
   if (code === C_NOT) return parseOr(p)
   if (code === C_INTERVAL && p.peekCode(1) !== C_LP) return parseOr(p)
-  if (atIntervalLead(p)) return parseOr(p)
-  const first = parseUnary(p)
+  if (atIntervalLead(p, code)) return parseOr(p)
+  // B (survey-B §4): the head code read above is still the code at p.index here (nothing consumed),
+  // so it threads down the operand spine instead of being re-read at each level (R1).
+  const first = parseUnary(p, code)
   if (first === NO_MATCH) return NO_MATCH
-  if (!mayExtendAt(p, p.index)) return first
-  return climbLoop(p, first, 1)
+  // B R2: ONE read of the post-operand continuation ordinal feeds both the mayExtendAt table test
+  // and the first climbLoop iteration, which used to read the same ordinal twice.
+  const cont = p.code()
+  if (!mayExtendAt(p, p.index, cont)) return first
+  return climbLoop(p, first, 1, 11, cont)
 }
 
 // Words that continue an expression at some level: the logical operators, the comparison
@@ -82,8 +87,7 @@ const COMPARISON_CODES: Uint8Array = tableForOps(COMPARISON_OPS)
 // the end of input stops every loop. (The old `mayExtend(token)` over the stream: C_EOF/C_FAIL
 // are neither word nor op codes, so the old `token === undefined` branch is reproduced with a
 // false result.)
-function mayExtendAt(p: ParseContext, index: number): boolean {
-  const code = index === p.index ? p.code() : p.stream.codeAt(index)
+function mayExtendAt(p: ParseContext, index: number, code = index === p.index ? p.code() : p.stream.codeAt(index)): boolean {
   if (CODE_IS_WORD[code] === 1) return EXTENDS_WORD[code] === 1 || (code === C_WORD && p.stream.upperAt(index) === 'SOUNDS')
   if (CODE_IS_OP[code] === 1) return code !== C_COMMA && code !== C_RP
   return false
@@ -147,7 +151,10 @@ function rhsHead(p: ParseContext, level: number): ExprResult {
 // these dedicated codes. Short-circuit order: the head reads p.code() (the old first level head's
 // read), and the SOUNDS/NOT overflow peeks happen exactly where the old comparisonFrom chain ran
 // them (SOUNDS: upper before peek; NOT: BETWEEN, IN, LIKE, then REGEXP/RLIKE peeks).
-function climbLoop(p: ParseContext, left: Expr, minLevel: number, startCap = 11): ExprResult {
+// B R2: headCode is the code at p.index as of entry, valid ONLY while p.index does not move. Every
+// consuming path re-reads it at the loop top before the next test; a caller passes it only when its
+// own last read was at the current ordinal (parseExpression's `cont`).
+function climbLoop(p: ParseContext, left: Expr, minLevel: number, startCap = 11, headCode = p.code()): ExprResult {
   const stream = p.stream
   // M3 (difftest b44/b45/b73/b79/replay-t22): the old climbFrom ran each level's chainFrom loop
   // EXACTLY ONCE in strict order 10→1, so after a level L operator was folded, any tighter-level
@@ -164,8 +171,13 @@ function climbLoop(p: ParseContext, left: Expr, minLevel: number, startCap = 11)
   // (cap 11). Without the wrapper start cap, `NOT x MEMBER OF (1) DIV 2` folded `DIV` over the
   // NOT node (the old ladder declined at `DIV` with a trailing token).
   let cap = startCap
+  let code = headCode
+  let first = true
   for (;;) {
-    const code = p.code()
+    // The threaded head code covers only the entry ordinal; after any consumed operator the loop
+    // re-reads (every `continue` path below moved p.index).
+    if (first) first = false
+    else code = p.code()
     let level = BIN_LEVEL[code]
     if (level === 0) {
       // SOUNDS is codebook overflow; only the comparison level continues on it. Read order matches
@@ -440,7 +452,7 @@ function parseLikeRight(p: ParseContext, left: Expr, operator: string): ExprResu
       return binaryNode(operator, left, { type: 'null', value: null, escape } as unknown as Expr)
     }
     if (nextCode !== C_EOF && nextCode !== C_FAIL && !ends &&
-      (mayExtendAt(p, nextIndex) || nextCode === C_COLLATE || nextCode === C_ESCAPE)) {
+      (mayExtendAt(p, nextIndex, nextCode) || nextCode === C_COLLATE || nextCode === C_ESCAPE)) {
       return p.failAt('like-operand', nextIndex)
     }
   }
@@ -453,7 +465,7 @@ function parseLikeRight(p: ParseContext, left: Expr, operator: string): ExprResu
     const nextIndex = p.index + 2
     const nextCode = stream.codeAt(nextIndex)
     const passes = nextCode === C_AND || nextCode === C_OR || nextCode === C_OR2 || nextCode === C_XOR || nextCode === C_AND2
-    if (nextCode !== C_EOF && nextCode !== C_FAIL && !passes && mayExtendAt(p, nextIndex)) return p.failAt('like-operand', nextIndex)
+    if (nextCode !== C_EOF && nextCode !== C_FAIL && !passes && mayExtendAt(p, nextIndex, nextCode)) return p.failAt('like-operand', nextIndex)
   }
   if (patternCode !== C_STR && patternCode !== C_DQ) {
     const operand = parseLikeOperand(p, operator === 'SOUNDS LIKE')
@@ -510,7 +522,7 @@ function parseLikeEscape(p: ParseContext): LikeEscape | NoMatch {
   const nextCode = stream.codeAt(nextIndex)
   const ends = nextCode === C_AND || nextCode === C_OR || nextCode === C_OR2 || nextCode === C_XOR || nextCode === C_AND2
   if (nextCode !== C_EOF && nextCode !== C_FAIL && !ends &&
-    (nextCode === C_STR || nextCode === C_DQ || nextCode === C_COLLATE || mayExtendAt(p, nextIndex))) {
+    (nextCode === C_STR || nextCode === C_DQ || nextCode === C_COLLATE || mayExtendAt(p, nextIndex, nextCode))) {
     return p.failAt('like-escape', nextIndex)
   }
   p.index += 2
@@ -560,7 +572,8 @@ function finishLikeOperand(p: ParseContext, operand: Expr): Expr | NoMatch {
     return { ...operand, escape } as unknown as Expr
   }
   if (nextCode === C_AND || nextCode === C_OR || nextCode === C_OR2 || nextCode === C_XOR || nextCode === C_AND2) return operand
-  if (mayExtendAt(p, p.index)) return p.failAt('like-operand', p.index)
+  // nextCode is p.code() from the top of this function; nothing consumed since (survey-B §4).
+  if (mayExtendAt(p, p.index, nextCode)) return p.failAt('like-operand', p.index)
   return operand
 }
 
@@ -584,7 +597,8 @@ function parseRegexpOperand(p: ParseContext): Expr | NoMatch {
   } else if (tokenCode !== C_STR && tokenCode !== C_DQ && tokenCode !== C_QIDENT) {
     return p.failAt('regexp-operand', tokenIndex)
   }
-  const node = parsePrimary(p)
+  // The guard above already read the head code at p.index === tokenIndex and consumed nothing.
+  const node = parsePrimary(p, tokenCode)
   if (node === NO_MATCH) return NO_MATCH
   const typed = node as unknown as { type: string, collate?: unknown, suffix?: unknown }
   if (!REGEXP_OPERAND_TYPES.has(typed.type)) return p.failAt('regexp-operand', tokenIndex)
@@ -626,16 +640,19 @@ const UNARY_CODES: Uint8Array = tableForOps(UNARY_OPS)
 
 // additive_expr. A leading INTERVAL term and the right operands of + and - are handled below.
 export function parseAdditive(p: ParseContext): ExprResult {
+  // B (survey-B §4): one read of the head code, shared by the INTERVAL test and atIntervalLead's
+  // first probe (they used to read the same ordinal twice).
+  const firstCode = p.code()
   // A leading INTERVAL is the first operand of the additive_expr, as in `INTERVAL 1 DAY + NOW()`.
   // INTERVAL( is the function, so it takes the normal path.
-  if (p.code() === C_INTERVAL && p.peekCode(1) !== C_LP) {
+  if (firstCode === C_INTERVAL && p.peekCode(1) !== C_LP) {
     const leading = parseIntervalOperand(p)
     if (leading === NO_MATCH) return NO_MATCH
     return chainAfterLeadingInterval(p, leading)
   }
   // A unary operator run before a bare INTERVAL is the grammar's interval_lead, allowed only as
   // the additive_expr head operand (`-INTERVAL 1 DAY + NOW()`).
-  if (atIntervalLead(p)) {
+  if (atIntervalLead(p, firstCode)) {
     const leading = parseIntervalLead(p)
     if (leading === NO_MATCH) return NO_MATCH
     return chainAfterLeadingInterval(p, leading)
@@ -648,11 +665,12 @@ export function parseAdditive(p: ParseContext): ExprResult {
 // True when the current position starts an interval_lead: one or more unary operators, then the
 // INTERVAL word (not the INTERVAL function). MySQL takes the run only as an additive head, so
 // every other position declines it and this probe never matches there.
-function atIntervalLead(p: ParseContext): boolean {
+function atIntervalLead(p: ParseContext, firstCode = p.stream.codeAt(p.index)): boolean {
   const stream = p.stream
   let i = 0
   for (;;) {
-    const code = stream.codeAt(p.index + i)
+    // B: the i=0 probe is the caller's already-read head code; later probes are new ordinals.
+    const code = i === 0 ? firstCode : stream.codeAt(p.index + i)
     if (CODE_IS_OP[code] === 1 && UNARY_CODES[code] === 1) {
       i += 1
       continue
@@ -744,9 +762,8 @@ function parseBitXor(p: ParseContext): ExprResult {
 
 // unary_expr_or_primary. A sign directly before digits belongs to the literal.
 // A sign followed by a space or by a non-digit is a unary operator.
-function parseUnary(p: ParseContext): ExprResult {
+function parseUnary(p: ParseContext, code = p.code()): ExprResult {
   const stream = p.stream
-  const code = p.code()
   if (code === C_DASH || code === C_PLUS) {
     const signIndex = p.index
     const nextIndex = signIndex + 1
@@ -777,9 +794,15 @@ function parseUnary(p: ParseContext): ExprResult {
     if (operand === NO_MATCH) return NO_MATCH
     return unaryNode('BINARY', operand)
   }
-  const primary = parsePrimary(p)
-  if (primary === NO_MATCH || arrowText(p.code()) === null) return primary
-  return arrowChain(p, primary)
+  // The head code is unchanged through the sign/unary/BINARY tests above (nothing consumed), so
+  // it threads into parsePrimary (survey-B §4 item 2).
+  const primary = parsePrimary(p, code)
+  if (primary === NO_MATCH) return NO_MATCH
+  // B R2: one read of the post-primary continuation ordinal feeds both the arrowText test here and
+  // the first arrowChain iteration (arrowChain:806 used to re-read the same ordinal on hit).
+  const contCode = p.code()
+  if (arrowText(contCode) === null) return primary
+  return arrowChain(p, primary, contCode)
 }
 
 // The JSON path operators. Peggy's jsonb_expr takes them between primaries, below the unary
@@ -795,15 +818,20 @@ function arrowText(code: number): string | null {
 // strings and any other operand decline. A COLLATE directly after the path is literal_basic's own
 // collate_expr: it attaches to the path string node as `suffix: { collate }` (corpus
 // memory/memory_json_collation.sql#78), and the chain continues after it.
-function arrowChain(p: ParseContext, first: Expr): ExprResult {
+function arrowChain(p: ParseContext, first: Expr, headCode = p.code()): ExprResult {
   const stream = p.stream
   const head = first as unknown as { type: string, collate: unknown, parentheses?: boolean }
   if (head.type !== 'column_ref' || head.collate !== null || head.parentheses) {
     return p.failAt('arrow-operand', p.index)
   }
   let left: Expr = first
+  // The threaded headCode covers the entry ordinal only; every loop-back consumed tokens.
+  let code = headCode
+  let entry = true
   for (;;) {
-    const operator = arrowText(p.code())
+    if (entry) entry = false
+    else code = p.code()
+    const operator = arrowText(code)
     if (operator === null) return left
     const operandIndex = p.index + 1
     const operandCode = stream.codeAt(operandIndex)
@@ -830,9 +858,8 @@ function arrowChain(p: ParseContext, first: Expr): ExprResult {
   }
 }
 
-function parsePrimary(p: ParseContext): ExprResult {
+function parsePrimary(p: ParseContext, code = p.code()): ExprResult {
   const stream = p.stream
-  const code = p.code()
   if (code === C_EOF || code === C_FAIL) return p.fail('unexpected-end', null)
   const tokenIndex = p.index
   if (code === C_NUM) {
@@ -846,10 +873,10 @@ function parsePrimary(p: ParseContext): ExprResult {
   if (code === C_STR) return parseStringRun(p)
   if (code === C_DQ) return doubleQuoteRunAt(p, stream.valueAt(tokenIndex))
   if (code === C_HEX || code === C_BIT) return parseHexOrBitAt(p, code, tokenIndex)
-  if (code === C_QIDENT) return parseColumnRef(p)
+  if (code === C_QIDENT) return parseColumnRef(p, code)
   if (code === C_VAR) return parseVariableAt(p, tokenIndex)
   if (code === C_PARAM) return parseParamMarkerAt(p)
-  if (CODE_IS_WORD[code] === 1) return parseWordPrimaryAt(p, tokenIndex)
+  if (CODE_IS_WORD[code] === 1) return parseWordPrimaryAt(p, tokenIndex, code)
   if (code === C_LP) return parseParenthesized(p)
   return p.failAt('unexpected-token', tokenIndex)
 }
@@ -997,9 +1024,10 @@ const INTRODUCER_CHARSETS: ReadonlyMap<string, string> = new Map([
 // corpus expression/collation_charset_mismatch_error.sql#5-6 pin this). _BINARY takes any COLLATE
 // too; a second COLLATE lands on a direct `collate` key, as jsonb_expr attaches it. Other forms
 // return null and fall through to the normal word handling.
-function parseIntroducerAt(p: ParseContext, index: number): ExprResult | null {
+// B R1: wordCode threads from parseWordPrimaryAt (its head code, read at the same ordinal p.index
+// === index); the default keeps every other entry correct by re-reading.
+function parseIntroducerAt(p: ParseContext, index: number, wordCode = p.code()): ExprResult | null {
   const stream = p.stream
-  const wordCode = p.code()
   const litIndex = index + 1
   const litCode = stream.codeAt(litIndex)
   if (litCode === C_EOF || litCode === C_FAIL) return null
@@ -1140,13 +1168,15 @@ function parseQuantifiedTableAt(p: ParseContext, index: number): ExprResult {
   } as unknown as Expr
 }
 
-function parseWordPrimaryAt(p: ParseContext, index: number): ExprResult {
+// B R1: `code` is the head code at `index` (== p.index at entry); callers thread it (survey-B §4
+// item 3), following the parseHexOrBitAt(p, code, index) precedent.
+function parseWordPrimaryAt(p: ParseContext, index: number, code = p.code()): ExprResult {
   const stream = p.stream
-  const code = p.code()
   if (code === C_N || code === C_WORD) {
     // Every introducer spelling except `N` is a codebook-overflow word, so no other dedicated
     // code can produce an introducer node — the probe (and its `index + 1` read) runs only here.
-    const introducer = parseIntroducerAt(p, index)
+    // p.index still equals `index` here (nothing consumed), so the same code threads (R1).
+    const introducer = parseIntroducerAt(p, index, code)
     if (introducer !== null) return introducer
   }
   const cls = WP_CLASS[code]
@@ -1252,6 +1282,7 @@ function parseWordPrimaryAt(p: ParseContext, index: number): ExprResult {
       : ({ type: 'null', value: null, collate: suffix } as unknown as Expr)
   }
   if (stream.reservedCodeAt(code, index)) {
+    // (head code at `code`/`index` is the current ordinal: nothing on the fall-through path consumed)
     // proc_func_name's parts are raw ident_names, so a reserved word is a legal schema qualifier
     // for a generic call: `schema.myfunc(id)` is a function node, not the reserved-word decline.
     if (stream.codeAt(index + 1) === C_DOT) {
@@ -1271,17 +1302,20 @@ function parseWordPrimaryAt(p: ParseContext, index: number): ExprResult {
     }
     return p.failAt('reserved-word', index)
   }
-  return parseColumnRef(p)
+  // Fall-through here consumes nothing, so the head code at `index` is still p.code() (B R1).
+  return parseColumnRef(p, code)
 }
 
 // A column reference: name, t.name, or d.t.name. Each part is an unquoted word or a
 // backtick identifier. Words after a dot may be keywords, as in the grammar. Only
 // the forms the grammar accepts with these exact shapes are returned. A trailing
 // dot or a fourth part declines.
-export function parseColumnRef(p: ParseContext): ExprResult {
+// B R1: firstCode threads from parsePrimary (C_QIDENT branch) and parseWordPrimaryAt's bare-word
+// tail (both at an unmoved p.index; survey-B §4 item 5). The default keeps the external
+// other-dml.ts caller correct by re-reading.
+export function parseColumnRef(p: ParseContext, firstCode = p.code()): ExprResult {
   const stream = p.stream
   const firstIndex = p.index
-  const firstCode = p.code()
   // Single bare-word fast path: one name, no following dot, no following `(` (the general loop
   // declines that as a function). Skips the parts array and its per-part objects. A bare word
   // is never `*`, so quotedStarField adds nothing here, exactly as the general path finds.

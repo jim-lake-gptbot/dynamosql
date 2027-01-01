@@ -836,9 +836,11 @@ function astOnlyBody(input: unknown, parseOptions: unknown, peggyParse: PeggyPar
       const stripped = prepared.stripped
       if (prepared.lead === 'SELECT') {
         resetStreamWindow(stripped.start)
-        const body = parseSelectAstOnly(stripped.text)
-        if (body !== RESTART) {
-          const ast = selectAst(body)
+        const ast = parseSelectAstOnly(stripped.text)
+        if (ast !== RESTART) {
+          // Experiment A: parseSelectAstOnly returns the FINAL SelectAst built once at its own
+          // exit; the selectAst(body) conversion no longer runs on this path. The [ast] /
+          // terminatedShape wrappers stay outside, exactly as before.
           if (!stripped.terminated) return ast
           const shape = terminatedShape(prepared.expanded, currentStreamBase(), currentTailPos(), stripped.start + stripped.text.length)
           if (shape === SEMI_TERMINATES) return [ast]

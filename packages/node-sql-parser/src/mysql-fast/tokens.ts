@@ -174,6 +174,16 @@ export class TokenStream {
   private scanPos = 0
   private done = false
   failed: DeclineInfo | null = null
+  // B (bench-results/ast2/survey-B.md §4 arm 2): one-slot (ordinal → code) memo. Ordinals never
+  // change once published, so the memo is valid for any index the caller re-reads — repeated
+  // same-ordinal reads across the precedence levels hit here instead of the bounds+array path.
+  // Cleared wherever an ordinal's IDENTITY can change: seekTo (truncates and re-scans from
+  // `index`) and compactKeepLast (shifts every live ordinal). Appends (push) and lazy payload fills
+  // never touch a published ordinal, so they need no invalidation; past-EOF/C_FAIL reads are not
+  // memoized, so a later fill at the same ordinal re-reads. The NaN sentinel can never equal a
+  // numeric index, so even a theoretical negative read cannot false-hit before the first store.
+  private codeMemoIndex: number = Number.NaN
+  private codeMemoCode = 0
   // Lazy payload caches, ordinal-aligned with the buffers. `undefined` means "not computed"; a
   // computed empty string is a real value and never confuses the sentinel.
   private uppers: (string | undefined)[] = []
@@ -380,9 +390,15 @@ export class TokenStream {
   // The v2 code read for ported grammar modules: fills on demand, returns the codebook code, or
   // C_EOF past the end / C_FAIL past a scan failure. Never allocates.
   codeAt(index: number): number {
-    if (index >= this.count) this.fillTo(index)
-    if (index >= this.count) return this.failed !== null ? C_FAIL : C_EOF
-    return this.rawCode(index)
+    if (index === this.codeMemoIndex) return this.codeMemoCode
+    if (index >= this.count) {
+      this.fillTo(index)
+      if (index >= this.count) return this.failed !== null ? C_FAIL : C_EOF
+    }
+    const code = this.rawCode(index)
+    this.codeMemoIndex = index
+    this.codeMemoCode = code
+    return code
   }
 
   // Raw source span of a resolved token, -1 past EOF/failure.
@@ -573,6 +589,7 @@ export class TokenStream {
       shiftCache(this.vars, drop)
       shiftCache(this.toks, drop)
       this.count = 1
+      this.codeMemoIndex = Number.NaN // every live ordinal shifted (B memo invalidation)
     }
     return drop > 0 ? drop : 0
   }
@@ -583,6 +600,7 @@ export class TokenStream {
   // every payload and bridge cache entry, so no stale ordinal is reachable. `pos` must be the
   // start of the next token; the kept buffer tail stays the resolver's prev context.
   seekTo(index: number, pos: number): void {
+    this.codeMemoIndex = Number.NaN // ordinals at/after `index` get re-scanned (B memo invalidation)
     if (this.count > index) {
       this.count = index
       this.uppers.length = index

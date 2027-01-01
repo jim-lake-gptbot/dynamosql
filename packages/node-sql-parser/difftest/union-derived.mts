@@ -17,19 +17,25 @@ import { pathToFileURL } from 'node:url'
 import { CANDIDATE_BUILD } from './build-candidate.mts'
 import { BASELINE_BUILD } from './build-candidate.mts'
 
-const RESTART_NEEDLE = 'if (body !== RESTART) {'
+const RESTART_NEEDLE_CTRL = 'if (body !== RESTART) {'
+const RESTART_NEEDLE_DIRECT = 'if (ast !== RESTART) {'
 const PEGGY_ASTONLY = '  const result = peggyParse(input, parseOptions);'
 const PEGGY_PARSE = 'if (result === UNSUPPORTED) return peggyParse(input, parseOptions);'
 
 const bundle = readFileSync(CANDIDATE_BUILD, 'utf8')
-assert.equal(bundle.split(RESTART_NEEDLE).length - 1, 1, 'one RESTART test expected')
+// Bundle shape: control tests an intermediate `body`; the direct-AST build (experiment A) binds the
+// final SelectAst as `ast` at the same spot. Exactly one shape may match (count pinned below).
+const restartDirect = bundle.split(RESTART_NEEDLE_DIRECT).length - 1
+assert.equal(restartDirect + (bundle.split(RESTART_NEEDLE_CTRL).length - 1), 1, 'one RESTART test expected')
+const RESTART_NEEDLE = restartDirect === 1 ? RESTART_NEEDLE_DIRECT : RESTART_NEEDLE_CTRL
+const RESTART_VAR = restartDirect === 1 ? 'ast' : 'body'
 assert.equal(bundle.split(PEGGY_ASTONLY).length - 1, 1, 'one astOnly Peggy fallback expected')
 assert.equal(bundle.split(PEGGY_PARSE).length - 1, 1, 'one parse Peggy fallback expected')
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'union-derived-'))
 const file = path.join(dir, 'union-derived-counted.mjs')
 writeFileSync(file, bundle
-  .replace(RESTART_NEEDLE, `globalThis.__ud?.('restart', body === RESTART); ${RESTART_NEEDLE}`)
+  .replace(RESTART_NEEDLE, `globalThis.__ud?.('restart', ${RESTART_VAR} === RESTART); ${RESTART_NEEDLE}`)
   .replace(PEGGY_ASTONLY, `globalThis.__ud?.('peggy-astify'); ${PEGGY_ASTONLY}`)
   .replace(PEGGY_PARSE, `globalThis.__ud?.('peggy-parse'); ${PEGGY_PARSE}`))
 

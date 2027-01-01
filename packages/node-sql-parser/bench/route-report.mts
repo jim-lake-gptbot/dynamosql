@@ -9,7 +9,8 @@
 //
 // The report does not read src/. It copies the built bundle, applies small text patches to the
 // copy, and calls the public Parser.astify entry for every occurrence.
-// Each patch anchor must match exactly once, or the run stops. Two patch sets exist:
+// Each patch anchor must match exactly once, or the run stops. Two patch sets exist (plus the
+// SELECT-shape pair below, control `body`/selectAst vs direct-AST `ast`, chosen by presence):
 //   candidate  bundles whose astOnly calls finishPrepared(..., false) for writes and restarted
 //              SELECTs (the shared prepared input of the fast route)
 //   control    the release bundle, whose astOnly sends those calls through parse (the tryFast wrapper)
@@ -58,7 +59,8 @@ type Patch = [string, string]
 const TRACE_INIT = 'var __routeTrace = { final: null, writes: 0, restart: false };\n'
 const TRACE_EXPORT = '\nexport { __routeTrace };\n'
 
-// Both patch sets: the SELECT attempt and the ast-only success.
+// Both patch sets: the SELECT attempt and the ast-only success. Control shape: astOnlyBody holds an
+// intermediate body and converts it with selectAst(body) inside the success branch.
 const SHARED: Patch[] = [
   [
     '        const body = parseSelectAstOnly(stripped.text);',
@@ -67,6 +69,19 @@ const SHARED: Patch[] = [
   [
     '        if (body !== RESTART) {\n          const ast = selectAst(body);',
     '        if (body !== RESTART) {\n          __routeTrace.final = "ast-only";\n          __routeTrace.writes += 1;\n          const ast = selectAst(body);',
+  ],
+]
+
+// Direct-AST shape (experiment A): parseSelectAstOnly returns the final SelectAst, bound as `ast` at
+// the same place, and the selectAst(body) conversion line is gone.
+const SHARED_DIRECT: Patch[] = [
+  [
+    '        const ast = parseSelectAstOnly(stripped.text);',
+    '        const ast = parseSelectAstOnly(stripped.text);\n        if (ast === RESTART) __routeTrace.restart = true;',
+  ],
+  [
+    '        if (ast !== RESTART) {',
+    '        if (ast !== RESTART) {\n          __routeTrace.final = "ast-only";\n          __routeTrace.writes += 1;',
   ],
 ]
 
@@ -98,7 +113,11 @@ function instrumentBundle(build: string, text: string): string {
   if (candidateCount > 1) throw new Error(`candidate anchor matched ${candidateCount} times`)
   const set = candidateCount === 1 ? CANDIDATE : CONTROL
   const label = candidateCount === 1 ? 'candidate' : 'control'
-  const patched = applyPatches(`${label} (${path.basename(build)})`, text, [...SHARED, ...set])
+  // SELECT-shape selection: use the direct-AST anchors only when that shape is present; a bundle in
+  // neither shape still stops, because applyPatches requires its anchor to match exactly once.
+  const directCount = text.split(SHARED_DIRECT[0][0]).length - 1
+  const shared = directCount === 1 ? SHARED_DIRECT : SHARED
+  const patched = applyPatches(`${label} (${path.basename(build)})`, text, [...shared, ...set])
   return `${TRACE_INIT}${patched}${TRACE_EXPORT}`
 }
 

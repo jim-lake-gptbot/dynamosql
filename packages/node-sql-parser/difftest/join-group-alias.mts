@@ -126,14 +126,20 @@ for (const sql of ALL) {
 // are only pinned if these stay native). The suite INSERT/REPLACE statements are excluded: two
 // of them decline to Peggy on purpose (bug 3), the others ride the DML fast routes.
 const bundle = readFileSync(candidatePath(), 'utf8')
-const SELECT_FAST = '        const body = parseSelectAstOnly(stripped.text);\n        if (body !== RESTART) {'
+// Bundle shape: control binds an intermediate `body` and converts it; the direct-AST build (experiment A)
+// binds the final SelectAst as `ast`. Exactly one shape may match (count pinned below).
+const SELECT_FAST_CTRL = '        const body = parseSelectAstOnly(stripped.text);\n        if (body !== RESTART) {'
+const SELECT_FAST_DIRECT = '        const ast = parseSelectAstOnly(stripped.text);\n        if (ast !== RESTART) {'
 const PEGGY_ASTONLY = '  const result = peggyParse(input, parseOptions);\n  return result && result.ast;'
-assert.equal(bundle.split(SELECT_FAST).length - 1, 1, 'one SELECT astOnly branch expected')
+const selectDirect = bundle.split(SELECT_FAST_DIRECT).length - 1
+assert.equal(selectDirect + (bundle.split(SELECT_FAST_CTRL).length - 1), 1, 'one SELECT astOnly branch expected')
+const SELECT_FAST = selectDirect === 1 ? SELECT_FAST_DIRECT : SELECT_FAST_CTRL
+const SELECT_VAR = selectDirect === 1 ? 'ast' : 'body'
 assert.equal(bundle.split(PEGGY_ASTONLY).length - 1, 1, 'one astOnly Peggy fallback expected')
 const dir = mkdtempSync(path.join(os.tmpdir(), 'join-group-alias-'))
 const file = path.join(dir, 'counted.mjs')
 writeFileSync(file, bundle
-  .replace(SELECT_FAST, `        const body = parseSelectAstOnly(stripped.text);\n        globalThis.__jga?.(body === RESTART ? 'select-restart' : 'select-fast');\n        if (body !== RESTART) {`)
+  .replace(SELECT_FAST, `        const ${SELECT_VAR} = parseSelectAstOnly(stripped.text);\n        globalThis.__jga?.(${SELECT_VAR} === RESTART ? 'select-restart' : 'select-fast');\n        if (${SELECT_VAR} !== RESTART) {`)
   .replace(PEGGY_ASTONLY, `  globalThis.__jga?.('peggy-astify');\n${PEGGY_ASTONLY}`))
 const mod = (await import(pathToFileURL(file).href)) as { Parser: new () => ParserLike }
 rmSync(dir, { recursive: true, force: true })

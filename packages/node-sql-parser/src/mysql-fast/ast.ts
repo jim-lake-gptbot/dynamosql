@@ -381,7 +381,7 @@ export interface SelectAst {
 
 // A FROM list that is one parenthesized join group, with its trailing joins. The ODBC `{ OJ }` group
 // keeps the list form, as before. Peggy's `from` is the group object itself.
-function soleLeadingGroup(from: FromItem[] | null): FromItem[] | GroupNode | null {
+export function soleLeadingGroup(from: FromItem[] | null): FromItem[] | GroupNode | null {
   if (from === null || from.length !== 1) return from
   const only = from[0]
   return isGroup(only) && only.parentheses !== undefined ? only : from
