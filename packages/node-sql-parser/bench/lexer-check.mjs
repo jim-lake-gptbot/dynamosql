@@ -21,7 +21,7 @@ async function loadParser(root) {
   const TokenStream = tokens.TokenStream ?? tokens.default.TokenStream
   // Declines are observable here. Public output and Peggy parity belong to the release gate.
   const parse = wrap(() => undefined)
-  return { parse, astOnly: parse.astOnly, stream: TokenStream.prototype }
+  return { parse, astOnly: parse.astOnly, TokenStream, stream: TokenStream.prototype }
 }
 
 const inputs = []
@@ -40,7 +40,7 @@ function compare(actual, expected, id) {
 }
 
 // Count calls including first allocation. Never use this patched process for timing.
-function countGrowth(parser) {
+function countGrowth(parser, cases = inputs) {
   const { stream, astOnly } = parser
   const original = stream.grow
   assert.equal(typeof original, 'function', 'Update the counter if TokenStream.grow changes')
@@ -50,7 +50,7 @@ function countGrowth(parser) {
     return original.apply(this, args)
   }
   try {
-    for (const { sql } of inputs) astOnly(sql, options)
+    for (const { sql } of cases) astOnly(sql, options)
     return grows
   } finally {
     stream.grow = original
@@ -103,4 +103,16 @@ interrupt(() => compare(candidate.parse('SELECT 1'), control.parse('SELECT 1'), 
 const stop = new Error('interrupted stream')
 assert.throws(() => interrupt(() => { throw stop }), error => error === stop)
 compare(candidate.astOnly(outer), outerExpected, 'after exception')
+
+// Direct grammar callers can keep streams alive beyond a wrapped parse. They
+// must neither reserve both pool slots forever nor alias a later parse.
+const direct = [new candidate.TokenStream(variable), new candidate.TokenStream(outer)]
+const expectedCode = direct[0].codeAt(1)
+assert.equal(direct[1].codeAt(1), expectedCode)
+const short = [{ sql: 'SELECT 1' }, { sql: 'SELECT 1' }]
+assert.equal(countGrowth(candidate, short), 0, 'Direct streams exhausted the pool')
+for (const stream of direct) {
+  assert.equal(stream.codeAt(1), expectedCode, 'Direct stream overwritten by pooled parse')
+  assert.equal(stream.textAt(1), '@1')
+}
 console.log(JSON.stringify({ fixtures: inputs.length, native, growth }))

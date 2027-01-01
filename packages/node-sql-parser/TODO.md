@@ -1,31 +1,21 @@
-# MySQL astify toward 100× — reuse token buffers and scan each value once
+# MySQL astify toward 100× — build the AST once and reduce grammar work
 
-Implement this round in `packages/node-sql-parser/` on `fast-parser`, Node 24. Follow package instructions. Change the shared lexer, its consumers and tests. Leave this brief in place and create a short, fresh `TODO_STATUS.md` with results. Keep only measured improvements.
+Implement and measure production changes on `fast-parser`, only in `packages/node-sql-parser/`. Read package instructions. Leave this brief intact. Create one short `TODO_STATUS.md` with reproducible results. Time public `Parser.astify(sql, { database: 'MySQL' })`. Preserve both APIs.
 
-Time public `Parser.astify(sql, { database: 'MySQL' })` across the frozen workload. Measure progress against the starting parser `a7c1b27`. The targets remain **100× vs 8764fcb** and **5.5× vs 89e3dba**. Time each available control on the same host and report missing comparisons. Never multiply ratios from different runs. The last loaded ARM run reported 15.19× and 1.067× respectively. With ~26.5% of sampled time in token handling, even eliminating that share would yield only ~1.36× if everything else stayed fixed. Save a new profile for the next workstream.
+**Targets** are 100× vs the pinned `8764fcb` baseline and 5.5× vs `89e3dba`. Also measure the incremental gain over the starting tree including this handoff's pool fix. Use the same host and candidate for each comparison. Report missing controls. Never multiply ratios across runs.
 
-## Evidence and first decision
+The previous release (`88bff02`) reported 284.7 ms per 28,142 calls vs 6,130 ms baseline, about 21.5×. At that baseline the budget is 61.3 ms or 2.18 µs/call. Closing the gap requires eliminating ~78% of current time. The scanner and stream accounted for ~31.5% of sampled self time. Look across the entire parse. Keep meaningful partial wins.
 
-Start with **two reusable 128-token buffers**. The current stream already stores byte codes and 32-bit start/end offsets. Its first push allocates three typed arrays and later growth replaces all three. In a scratch replay of 4,351 trimmed fixtures, 4,431 of 5,003 growth calls were first allocations. Reuse cut total growth calls to 78, 14 and 13 for capacities 32, 128 and 512 respectively. Two 128-slot sets take 2,304 bytes of typed storage.
+**Correct the starting assumptions.** The 373,907 token objects and 1.79M `isWord`/`isOp` calls were measured on the old `89e3dba` control. The grammar already reads numeric codes. A separate 4,351-fixture replay on `88bff02` saw 46,719 pushes and 920 materializations. Discard old counters. Keep byte codes, offsets and two 128-slot buffers. This handoff prevents direct streams outside a parse scope from permanently occupying them. Don't repeat string encoding, offset keyword tests or JS cache pooling without new evidence.
 
-| Scratch variant vs a7c1b27 | Run 1 | Reversed order |
-| --- | ---: | ---: |
-| Unchanged second copy | 0.994× | 0.966× |
-| Reuse only | 1.120× | 1.064× |
-| Reuse + keep decoded values + keyword dispatch | 1.102× | 1.051× |
-| Above + more word tests by offset | 1.107× | 1.050× |
-| Above + one reused payload array + variable access by index | 1.059× | 1.040× |
+## 1. Save a control before edits
 
-Node 24.24.0 Linux x64, source `wrapMysql(...).astOnly`, 3,726 native fixtures, 128-input interleaved blocks, 12 warmups and 32 paired passes per process. Entries are median paired speedups. Earlier whole-pass fixture runs varied from 0.927× to 1.089× for pooling. These are exploratory results. Extra changes have yet to beat reuse alone consistently. All 11 prototypes matched both internal entry points on the fixtures and 27 boundary probes, including declines. Public performance and full correctness still need verification.
-
-## 1. Freeze the starting parser before editing
-
-Use Bash in the package directory. Reuse matching dependencies or run `npm ci`. Clear forced builds, traps and reference overrides. Reuse a validated export via `CORPUS` if available. Keep experiments and logs under ignored `bench-results/`.
+Use Bash in the package directory on Node 24. Reuse matching dependencies or run `npm ci`. Clear forced bundles, traps and reference overrides. Put experiments under ignored `bench-results/`. Prefer an existing validated export in `CORPUS`.
 
 ```bash
 set -euo pipefail
 mkdir -p bench-results
-export CONTROL_DIR="$(mktemp -d "$PWD/bench-results/control-a7c1b27.XXXXXX")"
+export CONTROL_DIR="$(mktemp -d "$PWD/bench-results/control-ast-start.XXXXXX")"
 c="$CONTROL_DIR"
 if [[ -z ${CORPUS:-} ]]; then
   mkdir "$c/test"
@@ -46,23 +36,34 @@ node bench/dml-subsets.mjs --corpus "$CORPUS" --route-subsets "$c/routes/subsets
 node bench/verify.mjs --level exhaustive --plan
 ```
 
-Save the exports across shells. Require manifest `114df6c9b652…`, 28,142 calls, 24,941 distinct. Leave manifests, expectations, baseline, standalone reference and Peggy grammar unchanged. Run `node --import tsx bench/lexer-check.mjs` now and after each major change. This untimed check compares both native routes to the saved source, counts growth and probes reuse, nested parsing and exceptions. Update its hooks if stream internals change.
+Save exports and hashes across shells. Require manifest `114df6c9b652…`, 28,142 calls and 24,941 distinct. Leave the manifest, expectations, baseline, standalone reference and Peggy grammar unchanged. Run `node --import tsx bench/lexer-check.mjs` on the control and finalist. Verify 14 growth calls on the initial replay, including recovery after direct calls. Check the source hash for every profile and counter file before using it.
 
-## 2. Implement and measure each layer separately
+## 2. Resolve the expression-heavy INSERT uncertainty first
 
-Use one demand-driven scanner for all 15 stream construction sites. Preserve the existing grammar and routing. No SQL-shape shortcuts, extra passes, new restarts or fallbacks, result caches, lazy ASTs or shared mutable output. Keep the byte encoding. The previous string and interleaved-span experiments lost.
+The 10k-row `expr` test reported 0.888× vs pre-pooling `a7c1b27`. A same-file comparison gave 0.939×. A separate source replay was slower in 9/12 pairs with wide dispersion. Treat this as unresolved. A comparison against the starting tree alone cannot detect an inherited regression.
 
-1. **Reuse typed storage.** In `src/mysql-fast.ts` scope leases to each synchronous entry, including diagnostic rechecks. At entry save the pool cursor. In `mysql-fast/tokens.ts` lend each new stream a distinct set of `Uint8Array` codes and two `Int32Array` offsets, advancing the cursor. Restore the mark in `finally`. Start each stream empty and overwrite slots before publishing count. Skip bulk zeroing. Preserve leases through WITH seeds, lookahead and nested consumers. Give escaping streams independent storage. Support direct and reentrant calls. Keep window base, tail, raw scratch and version marks correct across calls.
-2. **Bound retention.** When the pool is busy, allocate ordinary independent storage. When full, copy live slots to temporary geometrically grown buffers and discard those buffers at release. Never cap SQL, size by a lookahead index or force a decline. Compare 32/128/512 slots and fresh equal-sized arrays to isolate sizing from reuse. Measure spills, peak live streams, allocated bytes, GC and retained heap after huge then tiny statements.
-3. **Decode once.** In `scanner.ts`, `scanRaw` discards results that `partsAt`, `valueAt` and `varAt` recompute. Fixture counts showed second scans for 2,099/2,101 numbers, 1,097/1,190 quoted tokens and 316/318 variables. First retain existing results by ordinal. Then compare validating spans only and decoding once on demand. For plain integers test direct digit accumulation only where exact. Preserve signs, precision, spelling, exponents, escapes, empty values and malformed boundaries. Never postpone lexical failure.
-4. **Use offsets for user text.** Read `input[start..end)` in UTF-16 units relative to the stream slice. Compare in place by length, folded ASCII initial and full spelling. Handle non-ASCII per existing semantics. Materialize identifiers, variable names and members only when needed. Keep original case and quoting. Compare direct operator dispatch and keyword lookup with current code. Test generic reserved words, DIV/MOD prefixes, introducers and function predicates without eager uppercase. All 256 codes are occupied. Keep generic words and check collisions. If changing generated `codes.ts`, check in a deterministic generator and regeneration test. The old generator lived under ignored results.
-5. **Reduce remaining allocations.** Compare lazy side arrays and one typed union payload array indexed by ordinal against today's five arrays. Clear all references on release, including discarded suffixes. Keep mutable variable members owned by the output. Replace unnecessary `at()` materialization in `select.ts` `parseItemAssign` with indexed reads. Count remaining bridge calls by reason. Preserve `seekTo`, `compactKeepLast`, rewind, drain, hints and the direct VALUES cursor.
+- Locate the saved `a7c1b27` bundle (SHA-256 prefix `971e6f45`), or rebuild its package in a separate scratch tree. Compare to the starting build. Also run the starting build against itself. Keep Peggy validation. Run serially on an idle host, swap order, and keep every sample. Set `OLD` to each control in turn and choose a unique `LABEL` for each run.
 
-## 3. Reject regressions early
+```bash
+INSERT_CONTROL="${OLD:?path to control mysql.mjs}" node bench/insert-values.mjs \
+  expr 10000 astify 12 --vs-control > "$c/${LABEL:?comparison name}.json"
+```
 
-Compare token traces, spans, decoded payloads and first decline reason, token and position. Exercise capacity ±1, offsets above 65,535, nested statements, long INSERTs, comments, hints, malformed input, Unicode, ALTER MODIFY, scoped SET, MATCH and LOCK modes. Check ordered keys, absent/undefined/null fields, metadata, options, overrides and caller mutation. Validate new fixture SQL against MySQL 8.4. During iteration use affected tests and a fixed mixed sample with separate held-out files. Profile allocations separately from timing.
+- Report per-pair ratios, median of the middle two for even counts, spread, wins and batch sizes. If noisy, repeat with longer warmed batches in a scratch harness and compare `varied` as the matched literal case. Separate GC and CPU profiles from timings. Compare pool enabled/disabled in otherwise identical builds. Trace `generalCell`, `hybridCell`, `seekTo`, `compactKeepLast` and expression reads per row in `insert.ts` and `tokens.ts`. Fix a reproducible regression at its source and retest. Report inconclusive results explicitly.
 
-Compare the control, reuse alone, each change independently and the combination with each change removed. Rank by milliseconds saved per full pass and by family. Rebuild uninstrumented finalists and alternate fresh processes serially on an idle host. Use at least six pairs plus a same-file noise control. Set `BUNDLE` to each .mjs and `PASSES` to at least max(4, ceil(750 / fastest pilot ms per pass)).
+## 3. Find disposable work, then eliminate it across the grammar
+
+Profile a mixed control pass first. Use disjoint family IDs in manifest order and reconcile milliseconds per pass with total time. Include SELECT with and without FROM, nested/set queries, writes, CREATE/CTAS, other DDL and rejects. Take a fixed small development sample and separate held-out files. Count allocations by site, distinguish nodes reachable from returned ASTs from discarded intermediates, and count repeated code reads by ordinal and rule. Use scratch instrumentation only. Rank changes by measured total cost. Implement the following as independently removable experiments.
+
+1. **Build final nodes once.** Trace `parseSelectBlock` → `parseSelectAstOnly` → `selectAst` and equivalent nested builders. Measure intermediate bodies, wrappers, empty options/lists and object spreads. Try constructing final nodes in public key order while reading clauses, with private bookkeeping kept separately. Preserve sole join groups, INTO defaults, query options, hints, parentheses and set chains. Extend winning construction patterns to common expression, function, column and row builders. Avoid copying just-built nodes for suffixes where ownership and key order permit.
+2. **Remove discarded metadata.** Audit `ParseContext`, `FastSelectParser`, `finishPrepared` and statement readers. Delay empty scratch lists until first write. Trace where `collectMeta` and `buildTableList` still produce entries for astify. Separate alias validation and qualifier checks from public list formatting. Skip work only when no grammar decision observes it. Preserve nested scope, CTE merges, duplicate handling, first decline and full parse metadata.
+3. **Reduce repeated traversal.** Inspect `parseExpression`, `mayExtendAt`, `climbLoop`, `parsePrimary`, `parseWordPrimaryAt` and function readers. Existing precedence and word-class tables already dispatch by code. Pass already-read codes through stable positions, combine duplicated classification and remove temporary option objects where profiles justify it. Invalidate on movement, seek, rewind and compaction. Preserve operator grouping, NOT, INTERVAL, COLLATE, comparisons, unary signs, numeric precision, subqueries and SUBSTRING nesting complexity.
+
+Use one grammar. No statement-shape shortcuts, SQL/result caches, deferred output, shared mutable nodes, extra restarts, speculative reparsing or new fallbacks. Preserve ordered keys, omitted vs undefined/null fields, array properties, spelling, options and overrides. Mutate returned trees and verify isolation. Compare both APIs and native routing independently. Validate new SQL against MySQL 8.4. Iterate with affected tests and short samples only.
+
+## 4. Keep reproducible gains and verify once
+
+Measure individual changes and the combination with each removed. Compare uninstrumented finalists in alternating fresh processes, at least six pairs plus a same-file control. Set `BUNDLE` per arm and `PASSES` to max(4, ceil(750 / fastest pilot ms per pass)) or higher.
 
 ```bash
 id=$(node -p "require('./bench/manifest.identity.json').identitySha256")
@@ -71,11 +72,9 @@ node bench/mysql.mjs --worker --manifest-identity "$id" --corpus "$CORPUS" \
   --warmup-passes 3 --samples 3 --passes-per-sample "${PASSES:?set from pilot}"
 ```
 
-Keep gains that repeat above noise without material family regressions. Remove losing variants, switches and instrumentation. If none win, restore production sources and record the limiting costs.
+Require gains above noise without material family regressions. Revert losing variants and remove switches and instrumentation. Preserve existing route-report and difftest bundle anchors. If no winner, retain the handoff fix and report measured bottlenecks.
 
-## 4. Verify once and score
-
-Freeze sources. Run `npm run verify:mysql:exhaustive` once, including types and all 30 stages. If the pilot predicts timing-smoke below 500 ms/sample, increase only its pass count. Preserve all checks and route instrumentation anchors. Run these supplemental checks once. On failure fix and rerun only failed or invalidated stages.
+Freeze sources. Run `npm run verify:mysql:exhaustive` once, including types and all 30 stages. If timing-smoke would fall below 500 ms/sample, raise only its pass count. Run the following supplemental checks once. On failure fix and rerun only failed or invalidated stages.
 
 ```bash
 node --import tsx bench/corpus-types.mts
@@ -88,9 +87,7 @@ node bench/dml-routes.mjs --require-native > "$c/dml.json"
 node bench/dml-audit.mjs --corpus "$CORPUS" --control "$c" --out "$c/audit"
 ```
 
-Require 4,351 fixture round trips per API, 2,373 native DML fixtures, 28,134 native accepts and the same eight trapped rejects per API. Verify control and release hashes, no skipped comparisons or control substitution, and empty `unexpectedReleaseThrows`, `parityDiffs` and `peggyNondet`.
-
-Check that the verified build matches the measured finalist. If missing, generate the original speed sidecar with `node bench/mysql.mjs --oracle-baseline --corpus "$CORPUS"`. Run serially.
+Require 4,351 fixture round trips per API, 2,373 native DML fixtures, 28,134 native accepts and the same eight trapped rejects per API. Check for skipped comparisons, control substitution, and nonempty `unexpectedReleaseThrows`, `parityDiffs` or `peggyNondet`. Verify hashes match the measured finalist. Generate a missing baseline sidecar with `node bench/mysql.mjs --oracle-baseline --corpus "$CORPUS"`. Score serially.
 
 ```bash
 node bench/mysql.mjs --corpus "$CORPUS" --pairs 6 --expect baseline \
@@ -104,4 +101,4 @@ for shape in varied numbers params late; do
 done
 ```
 
-Report host, hashes, commands, raw sample paths, paired medians and spread, gate results, INSERT regressions, remaining time budget and highest-cost shared operation. Claim 100× only on a green release with `target.met` true. Report 5.5× independently.
+Report host, commands, hashes, raw sample paths, gate results, family deltas, INSERT findings, allocation changes, paired ratios and remaining budget. Claim 100× only on a green release with `target.met` true. Report 5.5× separately. Finish with the largest remaining measured cost and one concrete next experiment.

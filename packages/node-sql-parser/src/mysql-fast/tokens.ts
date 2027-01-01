@@ -137,10 +137,15 @@ interface SlotSet {
 // the next slot to lease; endPoolScope rewinds it (the typed arrays hold no object references, so
 // rewinding is the whole release — nothing else needs cleanup).
 const pool: (SlotSet | undefined)[] = new Array(POOL_SETS)
-let poolCursor = 0
+// Direct grammar calls can create streams without a surrounding tryFast/astOnly.
+// They must own their buffers because no scope will release a lease for them.
+const NO_SCOPE = -1
+let poolCursor = NO_SCOPE
 
 export function beginPoolScope(): number {
-  return poolCursor
+  const mark = poolCursor
+  if (mark === NO_SCOPE) poolCursor = 0
+  return mark
 }
 
 export function endPoolScope(mark: number): void {
@@ -182,9 +187,9 @@ export class TokenStream {
   constructor(input: string, mode: StreamMode = null) {
     this.input = input
     this.mode = mode
-    if (poolCursor < POOL_SETS) {
+    if (poolCursor !== NO_SCOPE && poolCursor < POOL_SETS) {
       // Lease pool slot `poolCursor`: the slot's 128-slot buffers are created on first use and
-      // reused, so most streams allocate nothing at all. The arrays are not zeroed — the stream
+      // reused, so most streams allocate no typed arrays. The arrays are not zeroed — the stream
       // starts empty (count = 0, set by the field initializers) and every element is written by
       // push before its ordinal becomes observable.
       let slot = pool[poolCursor]
@@ -202,8 +207,8 @@ export class TokenStream {
       this.capacity = POOL_CAPACITY
       poolCursor += 1
     } else {
-      // Pool busy (more than POOL_SETS live streams in this scope): today's construction exactly —
-      // shared empty arrays, capacity 0, independent lazy buffers from the first grow.
+      // Outside a scope or out of slots, start with shared empty arrays.
+      // The first grow allocates independent storage.
       this.codes = EMPTY_U8
       this.starts = EMPTY_I32
       this.ends = EMPTY_I32
