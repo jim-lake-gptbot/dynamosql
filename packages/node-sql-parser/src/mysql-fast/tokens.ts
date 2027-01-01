@@ -111,11 +111,41 @@ export function currentTailPos(): number {
 
 const INIT_CAPACITY = 16
 
-// Shared zero-length buffers so a stream that lexes no token (empty input, immediate failure)
-// allocates nothing at construction. Every read of a buffer element happens only for an ordinal
-// below `count`, and an ordinal exists only after `push`, which has allocated (see grow()).
+// Shared zero-length buffers for a stream that cannot lease a pool slot (see the constructor's
+// spill branch): construction stays allocation-free and the real buffers appear at the first push.
 const EMPTY_I32 = new Int32Array(0)
 const EMPTY_U8 = new Uint8Array(0)
+
+// Token-buffer pooling (L1+L2): POOL_SETS reusable slot sets of POOL_CAPACITY slots each. A
+// top-level entry opens a scope (beginPoolScope/endPoolScope); the first POOL_SETS streams
+// constructed inside it lease slots in order instead of allocating, and release them when the
+// scope ends. Staleness is safe by the same invariant as the lazy buffers: every element read is
+// guarded by `index < count`, and push overwrites a slot before its ordinal becomes observable, so
+// a recycled buffer's leftover bytes are never read. A stream that outgrows its slot detaches in
+// grow() — grow already replaces this.codes/starts/ends with fresh arrays, leaving the slot's
+// 128-length buffers intact for the next lease — and spilled streams keep the old lazy path.
+const POOL_SETS = 2
+const POOL_CAPACITY = 128
+
+interface SlotSet {
+  codes: Uint8Array
+  starts: Int32Array
+  ends: Int32Array
+}
+
+// Slot arrays are allocated lazily on first lease and never reallocated in place. `poolCursor` is
+// the next slot to lease; endPoolScope rewinds it (the typed arrays hold no object references, so
+// rewinding is the whole release — nothing else needs cleanup).
+const pool: (SlotSet | undefined)[] = new Array(POOL_SETS)
+let poolCursor = 0
+
+export function beginPoolScope(): number {
+  return poolCursor
+}
+
+export function endPoolScope(mark: number): void {
+  poolCursor = mark
+}
 
 // compactKeepLast keeps only ordinal `keep` (count-1). The plain copyWithin shift is wrong here:
 // these caches are lazily filled and can be SHORTER than the buffer (never-materialized ordinals
@@ -152,12 +182,32 @@ export class TokenStream {
   constructor(input: string, mode: StreamMode = null) {
     this.input = input
     this.mode = mode
-    // Allocation-free construction (M1, attribution profile: the eager buffers cost 5.4% of the
-    // dev pass — most streams lex only a handful of tokens). The real buffers appear at the
-    // first push, sized INIT_CAPACITY, then double.
-    this.codes = EMPTY_U8
-    this.starts = EMPTY_I32
-    this.ends = EMPTY_I32
+    if (poolCursor < POOL_SETS) {
+      // Lease pool slot `poolCursor`: the slot's 128-slot buffers are created on first use and
+      // reused, so most streams allocate nothing at all. The arrays are not zeroed — the stream
+      // starts empty (count = 0, set by the field initializers) and every element is written by
+      // push before its ordinal becomes observable.
+      let slot = pool[poolCursor]
+      if (slot === undefined) {
+        slot = {
+          codes: new Uint8Array(POOL_CAPACITY),
+          starts: new Int32Array(POOL_CAPACITY),
+          ends: new Int32Array(POOL_CAPACITY),
+        }
+        pool[poolCursor] = slot
+      }
+      this.codes = slot.codes
+      this.starts = slot.starts
+      this.ends = slot.ends
+      this.capacity = POOL_CAPACITY
+      poolCursor += 1
+    } else {
+      // Pool busy (more than POOL_SETS live streams in this scope): today's construction exactly —
+      // shared empty arrays, capacity 0, independent lazy buffers from the first grow.
+      this.codes = EMPTY_U8
+      this.starts = EMPTY_I32
+      this.ends = EMPTY_I32
+    }
   }
 
   private rawCode(index: number): number {

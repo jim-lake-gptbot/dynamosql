@@ -15,7 +15,7 @@ import { parseSelectWithoutFrom, parseSelectAstOnly, parseParenUnion, parseSetOp
 import { parseAlterTable, parseOptimizeTable, parseDescTable } from './mysql-fast/alter'
 import { publicColumnList } from './mysql-fast/ast'
 import { isSpace, skipSpaceComments } from './mysql-fast/scanner'
-import { currentStreamBase, currentTailPos, noteStreamSlice, resetStreamWindow } from './mysql-fast/tokens'
+import { beginPoolScope, currentStreamBase, currentTailPos, endPoolScope, noteStreamSlice, resetStreamWindow } from './mysql-fast/tokens'
 import { expandVersionComments } from './version-comments.js'
 import type { AlterTableParse, OptimizeParse, DescParse } from './mysql-fast/alter'
 import type { CallParse, CreateParse, DeleteParse, DropIndexParse, DropDatabaseParse, DropParse, InsertParse, LoadDataParse, SetParse, ShowParse, TableParse, TransactionParse, UpdateParse, UseParse, ValuesParse } from './mysql-fast/parser'
@@ -332,8 +332,13 @@ function terminatedShape(expanded: string, textBase: number, tail: number, semiP
 // Scratch decline position for the tail check; the return value is what matters here.
 const SKIP_DECLINE = { pos: 0 }
 
+// Top-level entries own a token-buffer pool scope: the streams built by this call (and by nested
+// route calls inside it) lease pooled buffers that are released here, once no consumer can still
+// hold a stream over them. Reentrant entries nest correctly through the mark save/restore.
 export function tryFast(input: unknown, parseOptions?: unknown, diag?: Diag): FastResult | TerminatedResult | Unsupported {
-  return tryFastRoute(input, parseOptions, diag, true)
+  const mark = beginPoolScope()
+  try { return tryFastRoute(input, parseOptions, diag, true) }
+  finally { endPoolScope(mark) }
 }
 
 // Shared body of tryFast. With publicLists false, the top-level columnList keeps its internal
@@ -809,6 +814,19 @@ function tryLoadData(input: string, diag?: Diag): LoadDataResult | Unsupported {
 // every input the AST-only route cannot finish, goes through the full `parse` unchanged, so the
 // result is always the `ast` that `parse` would return.
 function astOnly(input: unknown, parseOptions: unknown, peggyParse: PeggyParser['parse']): unknown {
+  // Top-level pool scope (see tryFast): streams built by this call, including the re-routed
+  // finishPrepared, lease from it and release here. The scope lives in this thin wrapper because
+  // bench and difftest scripts anchor on exact source text inside the astOnly body as it appears
+  // in the built bundle; a try/finally around that body would shift every anchor by one indent.
+  const mark = beginPoolScope()
+  try {
+    return astOnlyBody(input, parseOptions, peggyParse)
+  } finally {
+    endPoolScope(mark)
+  }
+}
+
+function astOnlyBody(input: unknown, parseOptions: unknown, peggyParse: PeggyParser['parse']): unknown {
   if (typeof input === 'string' && isDefaultOptions(parseOptions)) {
     // The expansion, the client wrapping strip and the verb are computed once and shared by the
     // AST-only SELECT branch and the full route below. `tryFastRoute` keeps the untouched original
@@ -838,7 +856,6 @@ function astOnly(input: unknown, parseOptions: unknown, peggyParse: PeggyParser[
   const result = peggyParse(input as string, parseOptions) as { ast?: unknown } | null | undefined
   return result && result.ast
 }
-
 // Test-only fast-only trap. When this environment variable is non-empty, every entry into Peggy
 // throws FastOnlyTrap instead of parsing. The check runs only inside the Peggy fallback, so the
 // fast path never reads the environment. Nothing here is exported from the package types or docs.
