@@ -271,9 +271,21 @@ function scanQuotedVarName(input: string, start: number, quote: number): { name:
   return null
 }
 
+// The decoded variable payload: the VarScan shape the stream caches plus the token end the raw
+// scan needs. One result object serves both, so seeding the stream cache from the scan keeps
+// varAt returns identical by construction.
+export interface VarScanResult {
+  prefix: '@' | '@@'
+  name: string
+  members: string[]
+  varForm: 'name' | 'numeric' | 'quoted'
+  quote: string
+  end: number
+}
+
 // Exported for the stream bridge: scanRaw only records the variable span, and tokenAt materializes
 // the name/members payload through this same function on demand.
-export function scanVariable(input: string, start: number): { prefix: '@' | '@@', name: string, members: string[], varForm: 'name' | 'numeric' | 'quoted', quote: string, end: number } | null {
+export function scanVariable(input: string, start: number): VarScanResult | null {
   const len = input.length
   let pos = start + 1
   let prefix: '@' | '@@' = '@'
@@ -574,14 +586,18 @@ function scanPrefixedLiteral(input: string, pos: number, out: RawOut): RawResult
 // the slot over the resolved code buffers in the resolver instead of in the scan.
 export type SplitSlot = 'none' | 'modify' | 'name'
 
-// Scratch written by scanRaw for one token: the codebook code, the raw source span, and the
-// resolver flags. Single-threaded use only, like DECLINE_POS: the stream reads the fields
-// immediately after a RAW_OK return, before the next scan.
+// Scratch written by scanRaw for one token: the codebook code, the raw source span, the resolver
+// flags, and the payload the scan already decoded for the five kinds that decode during the scan
+// (C_STR/C_DQ/C_QIDENT: the string value, C_NUM: the numeric parts, C_VAR: the whole variable
+// scan). Every other kind leaves payload undefined. The stream seeds its lazy caches from it so
+// the accessors never re-run the scanner. Single-threaded use only, like DECLINE_POS: the stream
+// reads the fields immediately after a RAW_OK return, before the next scan.
 export interface RawOut {
   code: number
   start: number
   end: number
   flags: number
+  payload: string | NumericParts | VarScanResult | undefined
 }
 
 export type RawResult = 1 | typeof LEX_END | typeof LEX_FAIL
@@ -603,6 +619,7 @@ export const F_DIVMOD = 1
 export function scanRaw(input: string, from: number, out: RawOut): RawResult {
   const len = input.length
   out.flags = 0
+  out.payload = undefined
   let pos = from
   let code = input.charCodeAt(pos)
   // Fast path: no whitespace and no comment introducer at the scan position. The four skipped
@@ -629,6 +646,7 @@ export function scanRaw(input: string, from: number, out: RawOut): RawResult {
     out.code = C_STR
     out.start = pos
     out.end = str.end
+    out.payload = str.value
     return RAW_OK
   }
   if (isDigit(code) || (code === 46 && isDigit(next))) {
@@ -637,6 +655,7 @@ export function scanRaw(input: string, from: number, out: RawOut): RawResult {
     out.code = C_NUM
     out.start = pos
     out.end = scanned.end
+    out.payload = scanned.parts
     return RAW_OK
   }
   if (code === 96) {
@@ -645,6 +664,7 @@ export function scanRaw(input: string, from: number, out: RawOut): RawResult {
     out.code = C_QIDENT
     out.start = pos
     out.end = quoted.end
+    out.payload = quoted.value
     return RAW_OK
   }
   if (code === 34) {
@@ -653,6 +673,7 @@ export function scanRaw(input: string, from: number, out: RawOut): RawResult {
     out.code = C_DQ
     out.start = pos
     out.end = dq.end
+    out.payload = dq.value
     return RAW_OK
   }
   if (code === 64) {
@@ -661,6 +682,7 @@ export function scanRaw(input: string, from: number, out: RawOut): RawResult {
     out.code = C_VAR
     out.start = pos
     out.end = variable.end
+    out.payload = variable
     return RAW_OK
   }
   if (code === 36) {

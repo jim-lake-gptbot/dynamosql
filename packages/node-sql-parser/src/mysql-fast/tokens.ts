@@ -57,7 +57,7 @@ const LOCK_IN_RE = /\bLOCK\s+IN\s+$/i
 const IN_NATURAL_RE = /\bIN\s+(NATURAL\s+)?$/i
 
 // Raw-scan scratch (see scanner.ts scanRaw). Single-threaded use only, like DECLINE_POS.
-const RAW: RawOut = { code: 0, start: 0, end: 0, flags: 0 }
+const RAW: RawOut = { code: 0, start: 0, end: 0, flags: 0, payload: undefined }
 
 // Bridge token builder. Every token object is built here so all kinds share ONE V8 hidden class:
 // a fixed key order in a single literal, exactly the one the old scanner.tok() produced.
@@ -358,7 +358,21 @@ export class TokenStream {
       return
     }
     const flags = RAW.flags
+    const payload = RAW.payload
+    // The scratch must never retain an object/string reference past this call (ast4 §8.4);
+    // clearing before the resolver gate covers the ambiguous-word decline path too.
+    RAW.payload = undefined
     if (flags !== 0 && this.resolveDivMod(RAW.code, RAW.start, RAW.end)) return
+    const n = this.count
+    if (payload !== undefined) {
+      // Seed the ordinal's payload cache from the scan-time decode so the accessor's
+      // `cached !== undefined` sentinel hits: the second scan of §4 never runs.
+      switch (RAW.code) {
+        case C_NUM: this.nums[n] = payload as NumericParts; break
+        case C_STR: case C_DQ: case C_QIDENT: this.values[n] = payload as string; break
+        case C_VAR: this.vars[n] = payload as VarScan; break
+      }
+    }
     this.push(RAW.code, RAW.start, RAW.end)
     this.scanPos = RAW.end
   }
