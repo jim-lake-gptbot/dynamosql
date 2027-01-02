@@ -107,7 +107,7 @@ export const joinedTarget: DeleteTargets = { ...explicit, table: [joinedName] };
 export const partitionedTarget: DeleteTargets = { ...explicit, table: [partitionedName] };
 
 // Optimizer hints: narrowing on the literal `name` exposes that hint's fields without casts.
-import type { OptimizerHint } from './mysql';
+import type { OptimizerGenericHint, OptimizerHint } from './mysql';
 
 export function queryBlockOf(hint: OptimizerHint): string | undefined {
   if (hint.name === 'QB_NAME') return hint.queryBlock;
@@ -168,11 +168,11 @@ import type { readHintBody } from '../../../src/optimizer-hints';
 
 type ReaderHint = NonNullable<ReturnType<typeof readHintBody>>[number];
 
-export function readerToPublic(item: ReaderHint): OptimizerHint {
+export function readerToPublic(item: ReaderHint): OptimizerHint | OptimizerGenericHint {
   return item;
 }
 
-export function publicToReader(hint: OptimizerHint): ReaderHint {
+export function publicToReader(hint: OptimizerHint | OptimizerGenericHint): ReaderHint {
   return hint;
 }
 

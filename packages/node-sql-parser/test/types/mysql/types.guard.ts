@@ -2,7 +2,7 @@
  * Generated type guards for "mysql.d.ts".
  * WARNING: Do not manually change this file.
  */
-import { With, Location, LocationRange, ParseOptions, Option, TableColumnAst, NestedQueryAst, IndexHint, BaseFrom, Join, Values, TableExpr, JoinGroup, LeftmostJoinGroup, OdbcOuterJoinGroup, Dual, From, LimitValue, Limit, OrderBy, LikeEscape, ValueExprCommon, StringValueExpr, NumberValueExpr, BoolValueExpr, NullValueExpr, ValueExpr, StringValue, OriginValue, DefaultValue, QuotedName, NamePart, NumberValue, IntervalExprValue, SeparatorValue, SortDirection, ColumnRefItem, ColumnRef, IndexKeyPart, SetList, InsertReplaceValue, Star, Case, CastTarget, CastCharsetSuffix, Cast, AggrFunc, FunctionNameValue, FunctionName, Function, JsonOnClause, JsonTable, JsonTableColumn, FulltextSearch, Column, Interval, Var, Assign, Binary, Unary, Expr, ExtractFunc, ParamMarker, ExpressionValue, PredicateExpr, ExprList, DateIntervalArgs, PartitionBy, WindowSpec, WindowFrameBound, WindowFrameBetween, WindowFrameClause, AsWindowSpec, NamedWindowExpr, WindowExpr, OptimizerHintTable, OptimizerHintValue, OptimizerHint, Select, Insert_Replace, Update, DeleteTableRef, DeleteTableRefList, DeleteTargetNameList, DeleteImplicitTargetList, DeleteSingleFrom, DeleteSingleFromAliased, DeleteSingleFromPartitioned, DeleteSingleFromList, DeleteUsingFromList, DeleteLimitValueList, DeleteTargetNamePairList, DeletePriority, DeleteTargetName, DeleteImplicitTarget, DeleteSingleTableNoUsing, DeleteSingleTableAliased, DeleteSingleTableUsing, DeleteSingleTable, DeleteLimit, DeleteTargets, DeleteFromTargets, Delete, Alter, AlterIndexVisibility, AlterExpr, AlterSetColumnDefault, AlterSetDefault, AlterDropColumnDefault, AlterDropDefault, AlterAddColumnList, AlterKeysSwitch, AlterOrderBy, AlterForce, AlterTablespace, AlterColumnPosition, AlterAddColumn, AlterDropColumn, AlterModifyColumn, AlterChangeColumn, AlterRenameTable, AlterRenameIndex, AlterColumnVisibility, AlterRenameColumn, AlterAddIndex, AlterDropIndex, AlterDropKey, AlterAddConstraint, AlterDropConstraint, AlterEnforcedConstraint, AlterAddPartition, AlterDropPartition, PartitionAll, PartitionItem, AlterOperatePartition, AlterCoalescePartition, TablePartitionBy, TablePartitionByHash, TablePartitionByKey, TablePartitionByRange, TablePartitionByList, PartitionInDefinition, PartitionDefinition, AlterPartitionBy, AlterRemovePartitioning, AlterReorganizePartition, AlterExchangePartition, AlterAddPartitionCount, AlterAlgorithm, AlterLock, AlterCharsetValue, AlterConvertCharset, AlterTableOption, StatsPersistentValue, StatsAutoRecalcValue, PackKeysValue, Use, KeywordComment, CollateExpr, MysqlType, ConvertDataType, DataType, OnUpdateCurrentTimestamp, LiteralNotNull, LiteralNull, ColumnConstraint, ColumnDefinitionOptList, ReferenceDefinition, OnReference, ReferenceOptionValue, CreateColumnDefinition, IndexType, IndexOption, CreateIndexDefinition, FulltextSpatialIndexOption, CreateFulltextSpatialIndexDefinition, ConstraintName, CreateConstraintPrimary, CreateConstraintUnique, CreateConstraintForeign, CreateConstraintCheck, CreateConstraintDefinition, CreateDefinition, CreateTable, DatabaseOption, CreateDatabase, CreateSchema, CreateIndex, CreateView, CreateTrigger, AlterUser, AlterUserAuthOption, AlterUserAuth, CreateUser, Create, TriggerEvent, UserAuthOption, RequireTlsString, RequireTlsList, RequireTlsOrigin, RequireOption, ResourceOption, PasswordOption, TableOption, TableCharsetValue, DropTable, DropDatabase, DropView, DropIndex, DropTrigger, Drop, ShowLogs, ShowStatus, ShowTables, ShowVariables, ShowSimple, ShowProfile, ShowWarningsErrors, ShowProcedureFunctionStatus, ShowBinlogEvents, ShowCharacterSet, ShowCollationDatabases, ShowColumnsIndexes, ShowCreateTable, ShowCreateView, ShowCreateEvent, ShowCreateTrigger, ShowCreateProcedure, ShowCreateDatabase, ShowGrants, Show, Desc, Explain, Call, SetAssign, SetStatement, SetNames, SetCharset, SetTransaction, SetPassword, SetPasswordValue, Lock, LockTable, Unlock, GrantUser, Grant, LoadData, LoadDataField, LoadDataLine, Truncate, Optimize, Rename, Transaction, AST } from "./mysql";
+import { With, Location, LocationRange, ParseOptions, Option, TableColumnAst, NestedQueryAst, IndexHint, BaseFrom, Join, Values, TableExpr, JoinGroup, LeftmostJoinGroup, OdbcOuterJoinGroup, Dual, From, LimitValue, Limit, OrderBy, LikeEscape, ValueExprCommon, StringValueExpr, NumberValueExpr, BoolValueExpr, NullValueExpr, ValueExpr, StringValue, OriginValue, DefaultValue, QuotedName, NamePart, NumberValue, IntervalExprValue, SeparatorValue, SortDirection, ColumnRefItem, ColumnRef, IndexKeyPart, SetList, InsertReplaceValue, Star, Case, CastTarget, CastCharsetSuffix, Cast, AggrFunc, FunctionNameValue, FunctionName, Function, JsonOnClause, JsonTable, JsonTableColumn, FulltextSearch, Column, Interval, Var, Assign, Binary, Unary, Expr, ExtractFunc, ParamMarker, ExpressionValue, PredicateExpr, ExprList, DateIntervalArgs, PartitionBy, WindowSpec, WindowFrameBound, WindowFrameBetween, WindowFrameClause, AsWindowSpec, NamedWindowExpr, WindowExpr, OptimizerHintTable, OptimizerHintValue, OptimizerHint, OptimizerGenericHint, Select, Insert_Replace, Update, DeleteTableRef, DeleteTableRefList, DeleteTargetNameList, DeleteImplicitTargetList, DeleteSingleFrom, DeleteSingleFromAliased, DeleteSingleFromPartitioned, DeleteSingleFromList, DeleteUsingFromList, DeleteLimitValueList, DeleteTargetNamePairList, DeletePriority, DeleteTargetName, DeleteImplicitTarget, DeleteSingleTableNoUsing, DeleteSingleTableAliased, DeleteSingleTableUsing, DeleteSingleTable, DeleteLimit, DeleteTargets, DeleteFromTargets, Delete, Alter, AlterIndexVisibility, AlterExpr, AlterSetColumnDefault, AlterSetDefault, AlterDropColumnDefault, AlterDropDefault, AlterAddColumnList, AlterKeysSwitch, AlterOrderBy, AlterForce, AlterTablespace, AlterColumnPosition, AlterAddColumn, AlterDropColumn, AlterModifyColumn, AlterChangeColumn, AlterRenameTable, AlterRenameIndex, AlterColumnVisibility, AlterRenameColumn, AlterAddIndex, AlterDropIndex, AlterDropKey, AlterAddConstraint, AlterDropConstraint, AlterEnforcedConstraint, AlterAddPartition, AlterDropPartition, PartitionAll, PartitionItem, AlterOperatePartition, AlterCoalescePartition, TablePartitionBy, TablePartitionByHash, TablePartitionByKey, TablePartitionByRange, TablePartitionByList, PartitionInDefinition, PartitionDefinition, AlterPartitionBy, AlterRemovePartitioning, AlterReorganizePartition, AlterExchangePartition, AlterAddPartitionCount, AlterAlgorithm, AlterLock, AlterCharsetValue, AlterConvertCharset, AlterTableOption, StatsPersistentValue, StatsAutoRecalcValue, PackKeysValue, Use, KeywordComment, CollateExpr, MysqlType, ConvertDataType, DataType, OnUpdateCurrentTimestamp, LiteralNotNull, LiteralNull, ColumnConstraint, ColumnDefinitionOptList, ReferenceDefinition, OnReference, ReferenceOptionValue, CreateColumnDefinition, IndexType, IndexOption, CreateIndexDefinition, FulltextSpatialIndexOption, CreateFulltextSpatialIndexDefinition, ConstraintName, CreateConstraintPrimary, CreateConstraintUnique, CreateConstraintForeign, CreateConstraintCheck, CreateConstraintDefinition, CreateDefinition, CreateTable, DatabaseOption, CreateDatabase, CreateSchema, CreateIndex, CreateView, CreateTrigger, AlterUser, AlterUserAuthOption, AlterUserAuth, CreateUser, Create, TriggerEvent, UserAuthOption, RequireTlsString, RequireTlsList, RequireTlsOrigin, RequireOption, ResourceOption, PasswordOption, TableOption, TableCharsetValue, DropTable, DropDatabase, DropView, DropIndex, DropTrigger, Drop, ShowLogs, ShowStatus, ShowTables, ShowVariables, ShowSimple, ShowProfile, ShowWarningsErrors, ShowProcedureFunctionStatus, ShowBinlogEvents, ShowCharacterSet, ShowCollationDatabases, ShowColumnsIndexes, ShowCreateTable, ShowCreateView, ShowCreateEvent, ShowCreateTrigger, ShowCreateProcedure, ShowCreateDatabase, ShowGrants, Show, Desc, Explain, Call, SetAssign, SetStatement, SetNames, SetCharset, SetTransaction, SetPassword, SetPasswordValue, Lock, LockTable, Unlock, GrantUser, Grant, LoadData, LoadDataField, LoadDataLine, Truncate, Optimize, Rename, Transaction, AST } from "./mysql";
 
 export function isWith(obj: unknown): obj is With {
     const typedObj = obj as With
@@ -2153,6 +2153,18 @@ export function isOptimizerHint(obj: unknown): obj is OptimizerHint {
     )
 }
 
+export function isOptimizerGenericHint(obj: unknown): obj is OptimizerGenericHint {
+    const typedObj = obj as OptimizerGenericHint
+    return (
+        (typedObj !== null &&
+            typeof typedObj === "object" ||
+            typeof typedObj === "function") &&
+        typeof typedObj["name"] === "string" &&
+        (typedObj["raw"] === null ||
+            typeof typedObj["raw"] === "string")
+    )
+}
+
 export function isSelect(obj: unknown): obj is Select {
     const typedObj = obj as Select
     return (
@@ -2183,7 +2195,104 @@ export function isSelect(obj: unknown): obj is Select {
         (typeof typedObj["optimizer_hints"] === "undefined" ||
             Array.isArray(typedObj["optimizer_hints"]) &&
             typedObj["optimizer_hints"].every((e: any) =>
-                isOptimizerHint(e) as boolean
+            ((e !== null &&
+                typeof e === "object" ||
+                typeof e === "function") &&
+                (e["name"] === "JOIN_PREFIX" ||
+                    e["name"] === "JOIN_ORDER" ||
+                    e["name"] === "JOIN_SUFFIX" ||
+                    e["name"] === "BKA" ||
+                    e["name"] === "NO_BKA" ||
+                    e["name"] === "BNL" ||
+                    e["name"] === "NO_BNL" ||
+                    e["name"] === "HASH_JOIN" ||
+                    e["name"] === "NO_HASH_JOIN" ||
+                    e["name"] === "MERGE" ||
+                    e["name"] === "NO_MERGE" ||
+                    e["name"] === "DERIVED_CONDITION_PUSHDOWN" ||
+                    e["name"] === "NO_DERIVED_CONDITION_PUSHDOWN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["tables"]) &&
+                e["tables"].every((e: any) =>
+                    isOptimizerHintTable(e) as boolean
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "INDEX" ||
+                    e["name"] === "NO_INDEX" ||
+                    e["name"] === "INDEX_MERGE" ||
+                    e["name"] === "NO_INDEX_MERGE" ||
+                    e["name"] === "MRR" ||
+                    e["name"] === "NO_MRR" ||
+                    e["name"] === "SKIP_SCAN" ||
+                    e["name"] === "NO_SKIP_SCAN" ||
+                    e["name"] === "JOIN_INDEX" ||
+                    e["name"] === "NO_JOIN_INDEX" ||
+                    e["name"] === "GROUP_INDEX" ||
+                    e["name"] === "NO_GROUP_INDEX" ||
+                    e["name"] === "ORDER_INDEX" ||
+                    e["name"] === "NO_ORDER_INDEX" ||
+                    e["name"] === "NO_ICP" ||
+                    e["name"] === "NO_RANGE_OPTIMIZATION") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                isOptimizerHintTable(e["table"]) as boolean &&
+                Array.isArray(e["indexes"]) &&
+                e["indexes"].every((e: any) =>
+                    typeof e === "string"
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "JOIN_FIXED_ORDER" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "SEMIJOIN" ||
+                    e["name"] === "NO_SEMIJOIN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["strategies"]) &&
+                e["strategies"].every((e: any) =>
+                (e === "FIRSTMATCH" ||
+                    e === "LOOSESCAN" ||
+                    e === "MATERIALIZATION" ||
+                    e === "DUPSWEEDOUT")
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SUBQUERY" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                (e["strategy"] === "MATERIALIZATION" ||
+                    e["strategy"] === "INTOEXISTS") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "QB_NAME" &&
+                typeof e["queryBlock"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "RESOURCE_GROUP" &&
+                typeof e["group"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "MAX_EXECUTION_TIME" &&
+                typeof e["value"] === "number" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SET_VAR" &&
+                typeof e["variable"] === "string" &&
+                isOptimizerHintValue(e["value"]) as boolean ||
+                isOptimizerGenericHint(e) as boolean)
             )) &&
         Array.isArray(typedObj["columns"]) &&
         typedObj["columns"].every((e: any) =>
@@ -2314,7 +2423,104 @@ export function isInsert_Replace(obj: unknown): obj is Insert_Replace {
         (typeof typedObj["optimizer_hints"] === "undefined" ||
             Array.isArray(typedObj["optimizer_hints"]) &&
             typedObj["optimizer_hints"].every((e: any) =>
-                isOptimizerHint(e) as boolean
+            ((e !== null &&
+                typeof e === "object" ||
+                typeof e === "function") &&
+                (e["name"] === "JOIN_PREFIX" ||
+                    e["name"] === "JOIN_ORDER" ||
+                    e["name"] === "JOIN_SUFFIX" ||
+                    e["name"] === "BKA" ||
+                    e["name"] === "NO_BKA" ||
+                    e["name"] === "BNL" ||
+                    e["name"] === "NO_BNL" ||
+                    e["name"] === "HASH_JOIN" ||
+                    e["name"] === "NO_HASH_JOIN" ||
+                    e["name"] === "MERGE" ||
+                    e["name"] === "NO_MERGE" ||
+                    e["name"] === "DERIVED_CONDITION_PUSHDOWN" ||
+                    e["name"] === "NO_DERIVED_CONDITION_PUSHDOWN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["tables"]) &&
+                e["tables"].every((e: any) =>
+                    isOptimizerHintTable(e) as boolean
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "INDEX" ||
+                    e["name"] === "NO_INDEX" ||
+                    e["name"] === "INDEX_MERGE" ||
+                    e["name"] === "NO_INDEX_MERGE" ||
+                    e["name"] === "MRR" ||
+                    e["name"] === "NO_MRR" ||
+                    e["name"] === "SKIP_SCAN" ||
+                    e["name"] === "NO_SKIP_SCAN" ||
+                    e["name"] === "JOIN_INDEX" ||
+                    e["name"] === "NO_JOIN_INDEX" ||
+                    e["name"] === "GROUP_INDEX" ||
+                    e["name"] === "NO_GROUP_INDEX" ||
+                    e["name"] === "ORDER_INDEX" ||
+                    e["name"] === "NO_ORDER_INDEX" ||
+                    e["name"] === "NO_ICP" ||
+                    e["name"] === "NO_RANGE_OPTIMIZATION") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                isOptimizerHintTable(e["table"]) as boolean &&
+                Array.isArray(e["indexes"]) &&
+                e["indexes"].every((e: any) =>
+                    typeof e === "string"
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "JOIN_FIXED_ORDER" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "SEMIJOIN" ||
+                    e["name"] === "NO_SEMIJOIN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["strategies"]) &&
+                e["strategies"].every((e: any) =>
+                (e === "FIRSTMATCH" ||
+                    e === "LOOSESCAN" ||
+                    e === "MATERIALIZATION" ||
+                    e === "DUPSWEEDOUT")
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SUBQUERY" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                (e["strategy"] === "MATERIALIZATION" ||
+                    e["strategy"] === "INTOEXISTS") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "QB_NAME" &&
+                typeof e["queryBlock"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "RESOURCE_GROUP" &&
+                typeof e["group"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "MAX_EXECUTION_TIME" &&
+                typeof e["value"] === "number" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SET_VAR" &&
+                typeof e["variable"] === "string" &&
+                isOptimizerHintValue(e["value"]) as boolean ||
+                isOptimizerGenericHint(e) as boolean)
             )) &&
         (isBaseFrom(typedObj["table"]) as boolean ||
             isJoin(typedObj["table"]) as boolean ||
@@ -2414,7 +2620,104 @@ export function isUpdate(obj: unknown): obj is Update {
         (typeof typedObj["optimizer_hints"] === "undefined" ||
             Array.isArray(typedObj["optimizer_hints"]) &&
             typedObj["optimizer_hints"].every((e: any) =>
-                isOptimizerHint(e) as boolean
+            ((e !== null &&
+                typeof e === "object" ||
+                typeof e === "function") &&
+                (e["name"] === "JOIN_PREFIX" ||
+                    e["name"] === "JOIN_ORDER" ||
+                    e["name"] === "JOIN_SUFFIX" ||
+                    e["name"] === "BKA" ||
+                    e["name"] === "NO_BKA" ||
+                    e["name"] === "BNL" ||
+                    e["name"] === "NO_BNL" ||
+                    e["name"] === "HASH_JOIN" ||
+                    e["name"] === "NO_HASH_JOIN" ||
+                    e["name"] === "MERGE" ||
+                    e["name"] === "NO_MERGE" ||
+                    e["name"] === "DERIVED_CONDITION_PUSHDOWN" ||
+                    e["name"] === "NO_DERIVED_CONDITION_PUSHDOWN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["tables"]) &&
+                e["tables"].every((e: any) =>
+                    isOptimizerHintTable(e) as boolean
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "INDEX" ||
+                    e["name"] === "NO_INDEX" ||
+                    e["name"] === "INDEX_MERGE" ||
+                    e["name"] === "NO_INDEX_MERGE" ||
+                    e["name"] === "MRR" ||
+                    e["name"] === "NO_MRR" ||
+                    e["name"] === "SKIP_SCAN" ||
+                    e["name"] === "NO_SKIP_SCAN" ||
+                    e["name"] === "JOIN_INDEX" ||
+                    e["name"] === "NO_JOIN_INDEX" ||
+                    e["name"] === "GROUP_INDEX" ||
+                    e["name"] === "NO_GROUP_INDEX" ||
+                    e["name"] === "ORDER_INDEX" ||
+                    e["name"] === "NO_ORDER_INDEX" ||
+                    e["name"] === "NO_ICP" ||
+                    e["name"] === "NO_RANGE_OPTIMIZATION") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                isOptimizerHintTable(e["table"]) as boolean &&
+                Array.isArray(e["indexes"]) &&
+                e["indexes"].every((e: any) =>
+                    typeof e === "string"
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "JOIN_FIXED_ORDER" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "SEMIJOIN" ||
+                    e["name"] === "NO_SEMIJOIN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["strategies"]) &&
+                e["strategies"].every((e: any) =>
+                (e === "FIRSTMATCH" ||
+                    e === "LOOSESCAN" ||
+                    e === "MATERIALIZATION" ||
+                    e === "DUPSWEEDOUT")
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SUBQUERY" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                (e["strategy"] === "MATERIALIZATION" ||
+                    e["strategy"] === "INTOEXISTS") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "QB_NAME" &&
+                typeof e["queryBlock"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "RESOURCE_GROUP" &&
+                typeof e["group"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "MAX_EXECUTION_TIME" &&
+                typeof e["value"] === "number" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SET_VAR" &&
+                typeof e["variable"] === "string" &&
+                isOptimizerHintValue(e["value"]) as boolean ||
+                isOptimizerGenericHint(e) as boolean)
             )) &&
         (typedObj["table"] === null ||
             Array.isArray(typedObj["table"]) &&
@@ -2691,7 +2994,104 @@ export function isDeleteSingleTableNoUsing(obj: unknown): obj is DeleteSingleTab
         (typeof typedObj["optimizer_hints"] === "undefined" ||
             Array.isArray(typedObj["optimizer_hints"]) &&
             typedObj["optimizer_hints"].every((e: any) =>
-                isOptimizerHint(e) as boolean
+            ((e !== null &&
+                typeof e === "object" ||
+                typeof e === "function") &&
+                (e["name"] === "JOIN_PREFIX" ||
+                    e["name"] === "JOIN_ORDER" ||
+                    e["name"] === "JOIN_SUFFIX" ||
+                    e["name"] === "BKA" ||
+                    e["name"] === "NO_BKA" ||
+                    e["name"] === "BNL" ||
+                    e["name"] === "NO_BNL" ||
+                    e["name"] === "HASH_JOIN" ||
+                    e["name"] === "NO_HASH_JOIN" ||
+                    e["name"] === "MERGE" ||
+                    e["name"] === "NO_MERGE" ||
+                    e["name"] === "DERIVED_CONDITION_PUSHDOWN" ||
+                    e["name"] === "NO_DERIVED_CONDITION_PUSHDOWN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["tables"]) &&
+                e["tables"].every((e: any) =>
+                    isOptimizerHintTable(e) as boolean
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "INDEX" ||
+                    e["name"] === "NO_INDEX" ||
+                    e["name"] === "INDEX_MERGE" ||
+                    e["name"] === "NO_INDEX_MERGE" ||
+                    e["name"] === "MRR" ||
+                    e["name"] === "NO_MRR" ||
+                    e["name"] === "SKIP_SCAN" ||
+                    e["name"] === "NO_SKIP_SCAN" ||
+                    e["name"] === "JOIN_INDEX" ||
+                    e["name"] === "NO_JOIN_INDEX" ||
+                    e["name"] === "GROUP_INDEX" ||
+                    e["name"] === "NO_GROUP_INDEX" ||
+                    e["name"] === "ORDER_INDEX" ||
+                    e["name"] === "NO_ORDER_INDEX" ||
+                    e["name"] === "NO_ICP" ||
+                    e["name"] === "NO_RANGE_OPTIMIZATION") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                isOptimizerHintTable(e["table"]) as boolean &&
+                Array.isArray(e["indexes"]) &&
+                e["indexes"].every((e: any) =>
+                    typeof e === "string"
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "JOIN_FIXED_ORDER" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "SEMIJOIN" ||
+                    e["name"] === "NO_SEMIJOIN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["strategies"]) &&
+                e["strategies"].every((e: any) =>
+                (e === "FIRSTMATCH" ||
+                    e === "LOOSESCAN" ||
+                    e === "MATERIALIZATION" ||
+                    e === "DUPSWEEDOUT")
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SUBQUERY" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                (e["strategy"] === "MATERIALIZATION" ||
+                    e["strategy"] === "INTOEXISTS") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "QB_NAME" &&
+                typeof e["queryBlock"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "RESOURCE_GROUP" &&
+                typeof e["group"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "MAX_EXECUTION_TIME" &&
+                typeof e["value"] === "number" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SET_VAR" &&
+                typeof e["variable"] === "string" &&
+                isOptimizerHintValue(e["value"]) as boolean ||
+                isOptimizerGenericHint(e) as boolean)
             )) &&
         isDeleteImplicitTargetList(typedObj["table"]) as boolean &&
         isDeleteUsingFromList(typedObj["from"]) as boolean &&
@@ -2751,7 +3151,104 @@ export function isDeleteSingleTableAliased(obj: unknown): obj is DeleteSingleTab
         (typeof typedObj["optimizer_hints"] === "undefined" ||
             Array.isArray(typedObj["optimizer_hints"]) &&
             typedObj["optimizer_hints"].every((e: any) =>
-                isOptimizerHint(e) as boolean
+            ((e !== null &&
+                typeof e === "object" ||
+                typeof e === "function") &&
+                (e["name"] === "JOIN_PREFIX" ||
+                    e["name"] === "JOIN_ORDER" ||
+                    e["name"] === "JOIN_SUFFIX" ||
+                    e["name"] === "BKA" ||
+                    e["name"] === "NO_BKA" ||
+                    e["name"] === "BNL" ||
+                    e["name"] === "NO_BNL" ||
+                    e["name"] === "HASH_JOIN" ||
+                    e["name"] === "NO_HASH_JOIN" ||
+                    e["name"] === "MERGE" ||
+                    e["name"] === "NO_MERGE" ||
+                    e["name"] === "DERIVED_CONDITION_PUSHDOWN" ||
+                    e["name"] === "NO_DERIVED_CONDITION_PUSHDOWN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["tables"]) &&
+                e["tables"].every((e: any) =>
+                    isOptimizerHintTable(e) as boolean
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "INDEX" ||
+                    e["name"] === "NO_INDEX" ||
+                    e["name"] === "INDEX_MERGE" ||
+                    e["name"] === "NO_INDEX_MERGE" ||
+                    e["name"] === "MRR" ||
+                    e["name"] === "NO_MRR" ||
+                    e["name"] === "SKIP_SCAN" ||
+                    e["name"] === "NO_SKIP_SCAN" ||
+                    e["name"] === "JOIN_INDEX" ||
+                    e["name"] === "NO_JOIN_INDEX" ||
+                    e["name"] === "GROUP_INDEX" ||
+                    e["name"] === "NO_GROUP_INDEX" ||
+                    e["name"] === "ORDER_INDEX" ||
+                    e["name"] === "NO_ORDER_INDEX" ||
+                    e["name"] === "NO_ICP" ||
+                    e["name"] === "NO_RANGE_OPTIMIZATION") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                isOptimizerHintTable(e["table"]) as boolean &&
+                Array.isArray(e["indexes"]) &&
+                e["indexes"].every((e: any) =>
+                    typeof e === "string"
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "JOIN_FIXED_ORDER" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "SEMIJOIN" ||
+                    e["name"] === "NO_SEMIJOIN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["strategies"]) &&
+                e["strategies"].every((e: any) =>
+                (e === "FIRSTMATCH" ||
+                    e === "LOOSESCAN" ||
+                    e === "MATERIALIZATION" ||
+                    e === "DUPSWEEDOUT")
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SUBQUERY" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                (e["strategy"] === "MATERIALIZATION" ||
+                    e["strategy"] === "INTOEXISTS") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "QB_NAME" &&
+                typeof e["queryBlock"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "RESOURCE_GROUP" &&
+                typeof e["group"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "MAX_EXECUTION_TIME" &&
+                typeof e["value"] === "number" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SET_VAR" &&
+                typeof e["variable"] === "string" &&
+                isOptimizerHintValue(e["value"]) as boolean ||
+                isOptimizerGenericHint(e) as boolean)
             )) &&
         isDeleteImplicitTargetList(typedObj["table"]) as boolean &&
         isDeleteSingleFromList(typedObj["from"]) as boolean &&
@@ -2811,7 +3308,104 @@ export function isDeleteSingleTableUsing(obj: unknown): obj is DeleteSingleTable
         (typeof typedObj["optimizer_hints"] === "undefined" ||
             Array.isArray(typedObj["optimizer_hints"]) &&
             typedObj["optimizer_hints"].every((e: any) =>
-                isOptimizerHint(e) as boolean
+            ((e !== null &&
+                typeof e === "object" ||
+                typeof e === "function") &&
+                (e["name"] === "JOIN_PREFIX" ||
+                    e["name"] === "JOIN_ORDER" ||
+                    e["name"] === "JOIN_SUFFIX" ||
+                    e["name"] === "BKA" ||
+                    e["name"] === "NO_BKA" ||
+                    e["name"] === "BNL" ||
+                    e["name"] === "NO_BNL" ||
+                    e["name"] === "HASH_JOIN" ||
+                    e["name"] === "NO_HASH_JOIN" ||
+                    e["name"] === "MERGE" ||
+                    e["name"] === "NO_MERGE" ||
+                    e["name"] === "DERIVED_CONDITION_PUSHDOWN" ||
+                    e["name"] === "NO_DERIVED_CONDITION_PUSHDOWN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["tables"]) &&
+                e["tables"].every((e: any) =>
+                    isOptimizerHintTable(e) as boolean
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "INDEX" ||
+                    e["name"] === "NO_INDEX" ||
+                    e["name"] === "INDEX_MERGE" ||
+                    e["name"] === "NO_INDEX_MERGE" ||
+                    e["name"] === "MRR" ||
+                    e["name"] === "NO_MRR" ||
+                    e["name"] === "SKIP_SCAN" ||
+                    e["name"] === "NO_SKIP_SCAN" ||
+                    e["name"] === "JOIN_INDEX" ||
+                    e["name"] === "NO_JOIN_INDEX" ||
+                    e["name"] === "GROUP_INDEX" ||
+                    e["name"] === "NO_GROUP_INDEX" ||
+                    e["name"] === "ORDER_INDEX" ||
+                    e["name"] === "NO_ORDER_INDEX" ||
+                    e["name"] === "NO_ICP" ||
+                    e["name"] === "NO_RANGE_OPTIMIZATION") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                isOptimizerHintTable(e["table"]) as boolean &&
+                Array.isArray(e["indexes"]) &&
+                e["indexes"].every((e: any) =>
+                    typeof e === "string"
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "JOIN_FIXED_ORDER" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "SEMIJOIN" ||
+                    e["name"] === "NO_SEMIJOIN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["strategies"]) &&
+                e["strategies"].every((e: any) =>
+                (e === "FIRSTMATCH" ||
+                    e === "LOOSESCAN" ||
+                    e === "MATERIALIZATION" ||
+                    e === "DUPSWEEDOUT")
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SUBQUERY" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                (e["strategy"] === "MATERIALIZATION" ||
+                    e["strategy"] === "INTOEXISTS") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "QB_NAME" &&
+                typeof e["queryBlock"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "RESOURCE_GROUP" &&
+                typeof e["group"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "MAX_EXECUTION_TIME" &&
+                typeof e["value"] === "number" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SET_VAR" &&
+                typeof e["variable"] === "string" &&
+                isOptimizerHintValue(e["value"]) as boolean ||
+                isOptimizerGenericHint(e) as boolean)
             )) &&
         isDeleteImplicitTargetList(typedObj["table"]) as boolean &&
         isDeleteUsingFromList(typedObj["from"]) as boolean &&
@@ -2889,7 +3483,104 @@ export function isDeleteTargets(obj: unknown): obj is DeleteTargets {
         (typeof typedObj["optimizer_hints"] === "undefined" ||
             Array.isArray(typedObj["optimizer_hints"]) &&
             typedObj["optimizer_hints"].every((e: any) =>
-                isOptimizerHint(e) as boolean
+            ((e !== null &&
+                typeof e === "object" ||
+                typeof e === "function") &&
+                (e["name"] === "JOIN_PREFIX" ||
+                    e["name"] === "JOIN_ORDER" ||
+                    e["name"] === "JOIN_SUFFIX" ||
+                    e["name"] === "BKA" ||
+                    e["name"] === "NO_BKA" ||
+                    e["name"] === "BNL" ||
+                    e["name"] === "NO_BNL" ||
+                    e["name"] === "HASH_JOIN" ||
+                    e["name"] === "NO_HASH_JOIN" ||
+                    e["name"] === "MERGE" ||
+                    e["name"] === "NO_MERGE" ||
+                    e["name"] === "DERIVED_CONDITION_PUSHDOWN" ||
+                    e["name"] === "NO_DERIVED_CONDITION_PUSHDOWN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["tables"]) &&
+                e["tables"].every((e: any) =>
+                    isOptimizerHintTable(e) as boolean
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "INDEX" ||
+                    e["name"] === "NO_INDEX" ||
+                    e["name"] === "INDEX_MERGE" ||
+                    e["name"] === "NO_INDEX_MERGE" ||
+                    e["name"] === "MRR" ||
+                    e["name"] === "NO_MRR" ||
+                    e["name"] === "SKIP_SCAN" ||
+                    e["name"] === "NO_SKIP_SCAN" ||
+                    e["name"] === "JOIN_INDEX" ||
+                    e["name"] === "NO_JOIN_INDEX" ||
+                    e["name"] === "GROUP_INDEX" ||
+                    e["name"] === "NO_GROUP_INDEX" ||
+                    e["name"] === "ORDER_INDEX" ||
+                    e["name"] === "NO_ORDER_INDEX" ||
+                    e["name"] === "NO_ICP" ||
+                    e["name"] === "NO_RANGE_OPTIMIZATION") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                isOptimizerHintTable(e["table"]) as boolean &&
+                Array.isArray(e["indexes"]) &&
+                e["indexes"].every((e: any) =>
+                    typeof e === "string"
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "JOIN_FIXED_ORDER" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "SEMIJOIN" ||
+                    e["name"] === "NO_SEMIJOIN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["strategies"]) &&
+                e["strategies"].every((e: any) =>
+                (e === "FIRSTMATCH" ||
+                    e === "LOOSESCAN" ||
+                    e === "MATERIALIZATION" ||
+                    e === "DUPSWEEDOUT")
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SUBQUERY" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                (e["strategy"] === "MATERIALIZATION" ||
+                    e["strategy"] === "INTOEXISTS") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "QB_NAME" &&
+                typeof e["queryBlock"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "RESOURCE_GROUP" &&
+                typeof e["group"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "MAX_EXECUTION_TIME" &&
+                typeof e["value"] === "number" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SET_VAR" &&
+                typeof e["variable"] === "string" &&
+                isOptimizerHintValue(e["value"]) as boolean ||
+                isOptimizerGenericHint(e) as boolean)
             )) &&
         isDeleteTargetNameList(typedObj["table"]) as boolean &&
         (isLeftmostJoinGroup(typedObj["from"]) as boolean ||
@@ -2945,7 +3636,104 @@ export function isDeleteFromTargets(obj: unknown): obj is DeleteFromTargets {
         (typeof typedObj["optimizer_hints"] === "undefined" ||
             Array.isArray(typedObj["optimizer_hints"]) &&
             typedObj["optimizer_hints"].every((e: any) =>
-                isOptimizerHint(e) as boolean
+            ((e !== null &&
+                typeof e === "object" ||
+                typeof e === "function") &&
+                (e["name"] === "JOIN_PREFIX" ||
+                    e["name"] === "JOIN_ORDER" ||
+                    e["name"] === "JOIN_SUFFIX" ||
+                    e["name"] === "BKA" ||
+                    e["name"] === "NO_BKA" ||
+                    e["name"] === "BNL" ||
+                    e["name"] === "NO_BNL" ||
+                    e["name"] === "HASH_JOIN" ||
+                    e["name"] === "NO_HASH_JOIN" ||
+                    e["name"] === "MERGE" ||
+                    e["name"] === "NO_MERGE" ||
+                    e["name"] === "DERIVED_CONDITION_PUSHDOWN" ||
+                    e["name"] === "NO_DERIVED_CONDITION_PUSHDOWN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["tables"]) &&
+                e["tables"].every((e: any) =>
+                    isOptimizerHintTable(e) as boolean
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "INDEX" ||
+                    e["name"] === "NO_INDEX" ||
+                    e["name"] === "INDEX_MERGE" ||
+                    e["name"] === "NO_INDEX_MERGE" ||
+                    e["name"] === "MRR" ||
+                    e["name"] === "NO_MRR" ||
+                    e["name"] === "SKIP_SCAN" ||
+                    e["name"] === "NO_SKIP_SCAN" ||
+                    e["name"] === "JOIN_INDEX" ||
+                    e["name"] === "NO_JOIN_INDEX" ||
+                    e["name"] === "GROUP_INDEX" ||
+                    e["name"] === "NO_GROUP_INDEX" ||
+                    e["name"] === "ORDER_INDEX" ||
+                    e["name"] === "NO_ORDER_INDEX" ||
+                    e["name"] === "NO_ICP" ||
+                    e["name"] === "NO_RANGE_OPTIMIZATION") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                isOptimizerHintTable(e["table"]) as boolean &&
+                Array.isArray(e["indexes"]) &&
+                e["indexes"].every((e: any) =>
+                    typeof e === "string"
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "JOIN_FIXED_ORDER" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                (e["name"] === "SEMIJOIN" ||
+                    e["name"] === "NO_SEMIJOIN") &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                Array.isArray(e["strategies"]) &&
+                e["strategies"].every((e: any) =>
+                (e === "FIRSTMATCH" ||
+                    e === "LOOSESCAN" ||
+                    e === "MATERIALIZATION" ||
+                    e === "DUPSWEEDOUT")
+                ) ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SUBQUERY" &&
+                (typeof e["queryBlock"] === "undefined" ||
+                    typeof e["queryBlock"] === "string") &&
+                (e["strategy"] === "MATERIALIZATION" ||
+                    e["strategy"] === "INTOEXISTS") ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "QB_NAME" &&
+                typeof e["queryBlock"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "RESOURCE_GROUP" &&
+                typeof e["group"] === "string" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "MAX_EXECUTION_TIME" &&
+                typeof e["value"] === "number" ||
+                (e !== null &&
+                    typeof e === "object" ||
+                    typeof e === "function") &&
+                e["name"] === "SET_VAR" &&
+                typeof e["variable"] === "string" &&
+                isOptimizerHintValue(e["value"]) as boolean ||
+                isOptimizerGenericHint(e) as boolean)
             )) &&
         typedObj["table"] === null &&
         isDeleteTargetNamePairList(typedObj["from"]) as boolean &&

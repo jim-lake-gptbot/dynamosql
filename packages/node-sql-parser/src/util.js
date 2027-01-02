@@ -257,7 +257,8 @@ function hintArgs(hint) {
 
 // Writes one hint as NAME(args). Throws if the text would close the optimizer hint comment early.
 function hintToSQL(hint) {
-  const text = `${hint.name}(${hintArgs(hint)})`
+  const args = 'raw' in hint ? hint.raw : hintArgs(hint)
+  const text = args === null ? hint.name : `${hint.name}(${args})`
   if (text.includes('*/')) {
     throw new Error(`Optimizer hint "${text}" cannot contain a comment terminator`)
   }

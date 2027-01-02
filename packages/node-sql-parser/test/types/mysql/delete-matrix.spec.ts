@@ -34,7 +34,7 @@ function check(ast: unknown, c: DeleteCase) {
   assert.equal(targets[0].as, c.alias ?? null, 'target alias');
   const form = ast.using !== null ? 'using' : isDeleteTargets(ast) ? 'explicit' : 'single';
   assert.equal(form, c.form ?? 'single', 'statement form');
-  assert.deepEqual(ast.optimizer_hints, c.hint ? [{ name: 'QB_NAME', queryBlock: c.hint }] : undefined, 'hint');
+  assert.deepEqual(ast.optimizer_hints, c.hints ?? (c.hint ? [{ name: 'QB_NAME', queryBlock: c.hint }] : undefined), 'hint');
   assert.equal(ast.with?.[0].name.value, c.cte, 'CTE');
   const modifiers = (c.modifiers ?? []).map(m => m.toLowerCase());
   assert.deepEqual(new Set(ast.priority), new Set(modifiers.filter(m => m !== 'ignore')), 'priority');

@@ -133,7 +133,22 @@ test('placement: a malformed body keeps the valid prefix', () => {
 
 test('placement: a bad first hint leaves no optimizer_hints field', () => {
   assert.equal(hintsOf('SELECT /*+ QB_NAME */ 1'), undefined)
-  assert.equal(hintsOf('SELECT /*+ UNKNOWN_HINT(a) */ 1'), undefined)
+})
+
+test('an unknown hint name passes through as a generic entry', () => {
+  assert.deepStrictEqual(hintsOf('SELECT /*+ UNKNOWN_HINT(a) */ 1'), [{ name: 'UNKNOWN_HINT', raw: 'a' }])
+  assert.deepStrictEqual(hintsOf('SELECT /*+ CONSISTENT() */ 1'), [{ name: 'CONSISTENT', raw: '' }])
+  assert.deepStrictEqual(hintsOf('SELECT /*+ CONSISTENT */ 1'), [{ name: 'CONSISTENT', raw: null }])
+  assert.deepStrictEqual(hintsOf('SELECT /*+ FOO(a(b)) */ 1'), [{ name: 'FOO', raw: 'a(b)' }])
+})
+
+test('an unknown hint name with no closing parenthesis is a syntax error', () => {
+  assert.equal(hintsOf('SELECT /*+ FOO(a */ 1'), undefined)
+})
+
+test('CONSISTENT() in a UNION is on the top node', () => {
+  const ast = parser.astify('SELECT /*+ CONSISTENT() */ 1 UNION SELECT 2', opts) as Node
+  assert.deepStrictEqual(ast.optimizer_hints, [{ name: 'CONSISTENT', raw: '' }])
 })
 
 test('placement: a hint after a valid prefix that MySQL rejects stops the list', () => {
@@ -166,6 +181,13 @@ test('sqlify writes hints with backticked identifiers and reparses to the same h
   const ast = parser.astify(sql, opts)
   const printed = parser.sqlify(ast, opts)
   assert.deepStrictEqual((parser.astify(printed, opts) as Node).optimizer_hints, (ast as Node).optimizer_hints, printed)
+})
+
+test('sqlify writes generic hints back as NAME(raw), NAME() or NAME', () => {
+  for (const sql of ['SELECT /*+ UNKNOWN(x) */ 1', 'SELECT /*+ CONSISTENT() */ 1', 'SELECT /*+ CONSISTENT */ 1']) {
+    const printed = parser.sqlify(parser.astify(sql, opts), opts)
+    assert.equal(printed, sql, printed)
+  }
 })
 
 test('editing a table, an index and a value then sqlify and reparse keeps the edits, and the input is not mutated', () => {
@@ -394,19 +416,35 @@ test('required separators: a missing space or comma between names stops the hint
 
 // ---- Negative placement and recovery cases. ----
 
-test('an unknown hint stops the list and keeps the valid prefix', () => {
+test('an unknown hint passes through in order', () => {
   const sql = 'SELECT /*+ QB_NAME( q ) UNKNOWN(x) INDEX(t i) */ 1 FROM t'
-  assert.deepStrictEqual(hintsOf(sql), [{ name: 'QB_NAME', queryBlock: 'q' }], sql)
+  assert.deepStrictEqual(hintsOf(sql), [
+    { name: 'QB_NAME', queryBlock: 'q' },
+    { name: 'UNKNOWN', raw: 'x' },
+    { name: 'INDEX', table: { table: 't' }, indexes: ['i'] },
+  ], sql)
+  bothBuilds(sql)
+})
+
+test('an unknown hint before a known one is kept, with the unknown one first', () => {
+  const sql = 'SELECT /*+ UNKNOWN(x) QB_NAME(q) */ 1'
+  assert.deepStrictEqual(hintsOf(sql), [
+    { name: 'UNKNOWN', raw: 'x' },
+    { name: 'QB_NAME', queryBlock: 'q' },
+  ], sql)
   bothBuilds(sql)
 })
 
 test('a bad first hint leaves no own optimizer_hints property', () => {
-  for (const sql of ['SELECT /*+ UNKNOWN(x) QB_NAME(q) */ 1', 'SELECT /*+ QB_NAME */ 1']) {
-    for (const p of [parser, peggy]) {
-      const ast = p.astify(sql, opts) as Node
-      assert.equal(Object.prototype.hasOwnProperty.call(ast, 'optimizer_hints'), false, sql)
-    }
-  }
+  const ast = peggy.astify('SELECT /*+ QB_NAME */ 1', opts) as Node
+  assert.equal(Object.prototype.hasOwnProperty.call(ast, 'optimizer_hints'), false)
+  const parsed = parser.astify('SELECT /*+ QB_NAME */ 1', opts) as Node
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, 'optimizer_hints'), false)
+})
+
+test('CONSISTENT() on UPDATE and DELETE is on the statement node', () => {
+  assert.deepStrictEqual((parser.astify('UPDATE /*+ CONSISTENT() */ t SET a=1 WHERE id=1', opts) as Node).optimizer_hints, [{ name: 'CONSISTENT', raw: '' }])
+  assert.deepStrictEqual((parser.astify('DELETE /*+ CONSISTENT() */ FROM t WHERE id=1', opts) as Node).optimizer_hints, [{ name: 'CONSISTENT', raw: '' }])
 })
 
 test('a comma between hint calls stops the list', () => {
