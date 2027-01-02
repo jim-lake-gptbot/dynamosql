@@ -67,6 +67,32 @@ for (const api of Object.keys(native)) {
   }
 }
 
+// The VALUES cursor can discard a buffered token and reuse its ordinal for a
+// later token of the same kind. Exercise both a decoded and an unread replacement
+// when compacting. The control reads the same source offsets without seeking.
+const replacements = [
+  ["'old'", "''"],
+  ['"old"', '"new"'],
+  ['`old`', '`a``b`'],
+  ['12', '3.40e-2'],
+  ['@a', '@b.c'],
+]
+for (const [first, next] of replacements) {
+  const sql = '(' + first + ',' + next + ')'
+  const expected = new control.TokenStream(sql).at(3)
+  assert.ok(expected, sql)
+  for (const readBeforeCompact of [false, true]) {
+    const stream = new candidate.TokenStream(sql)
+    assert.ok(stream.at(1), sql)
+    stream.seekTo(1, first.length + 2)
+    stream.codeAt(1)
+    if (readBeforeCompact) compare(stream.at(1), expected, 'after seek ' + sql)
+    assert.equal(stream.compactKeepLast(), 1, sql)
+    compare(stream.at(0), expected, 'after compact ' + sql)
+    assert.strictEqual(stream.at(0), stream.at(0), sql)
+  }
+}
+
 // Keep an AST live over more calls than there are pooled buffers, then mutate a
 // caller-owned array. Both recycling and handing a previous caller's array back fail here.
 const variable = 'SELECT @1'
@@ -84,9 +110,7 @@ const outerExpected = control.astOnly(outer)
 assert(outerExpected)
 function interrupt(callback) {
   const { stream } = candidate
-  // §4 fused fill: TokenStream.push is gone (scanRaw writes the slot directly), so the
-  // interruption hook sits on fillOne — its 2nd call is the 2nd published ordinal, the point
-  // the old push hook fired.
+  // For this input the second fill publishes the variable token.
   const original = stream.fillOne
   assert.equal(typeof original, 'function', 'Update the counter if TokenStream.fillOne changes')
   let fills = 0
