@@ -21,6 +21,20 @@ export function decimalFromValue(
   scale: number,
   strict: boolean
 ): SQLDecimal {
+  if (
+    typeof value === 'number' &&
+    precision <= MAX_NARROW_PRECISION &&
+    scale <= precision
+  ) {
+    const units = Math.round(value * 10 ** scale);
+    const isExact =
+      Number.isSafeInteger(units) &&
+      Math.abs(units) < 10 ** precision &&
+      units / 10 ** scale === value;
+    if (isExact) {
+      return new SQLDecimal(BigInt(units), scale);
+    }
+  }
   const isExactText =
     value instanceof SQLDecimal ||
     typeof value === 'string' ||

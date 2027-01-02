@@ -112,6 +112,8 @@ DynamoDB declares only the key attributes of a table, so only key columns have a
 
 Key rows do not carry MySQL's nullability, default, or comment from the table definition.
 
+A DECIMAL or NUMERIC key column with precision above 15 fails `CREATE TABLE` with `ER_NOT_SUPPORTED_YET`. DynamoDB stores key numbers as N, which the raw engine reads as DOUBLE, so a wider key would lose digits. A wide DECIMAL value written to a non-key column fails with `ER_NOT_SUPPORTED_YET` instead of being stored as a rounded number. Narrow DECIMAL values (precision 15 or less) are stored as numbers.
+
 Non-key columns are not declared or listed anywhere. They do not appear in `SHOW COLUMNS` or `information_schema.COLUMNS`. A non-key type in `CREATE TABLE` is ignored. See [JSON](#json) for how non-key values are stored.
 
 ## JSON
