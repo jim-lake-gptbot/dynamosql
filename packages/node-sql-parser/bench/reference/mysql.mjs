@@ -184,7 +184,8 @@ function hintArgs(hint) {
   }
 }
 function hintToSQL(hint) {
-  const text = `${hint.name}(${hintArgs(hint)})`;
+  const args = "raw" in hint ? hint.raw : hintArgs(hint);
+  const text = args === null ? hint.name : `${hint.name}(${args})`;
   if (text.includes("*/")) {
     throw new Error(`Optimizer hint "${text}" cannot contain a comment terminator`);
   }
@@ -53887,25 +53888,6 @@ function peg$parse(input, options) {
     BACKSLASH  : 92, UNDERSCORE : 95, BACKTICK   : 96, LOWER_A    : 97, LOWER_Z    : 122,
   };
 
-  // Hint name to argument family. Names are the SQL spellings from the manual.
-  const HINT_FAMILY = new Map([
-    ['JOIN_PREFIX', 'table'], ['JOIN_ORDER', 'table'], ['JOIN_SUFFIX', 'table'],
-    ['BKA', 'table'], ['NO_BKA', 'table'], ['BNL', 'table'], ['NO_BNL', 'table'],
-    ['HASH_JOIN', 'table'], ['NO_HASH_JOIN', 'table'], ['MERGE', 'table'], ['NO_MERGE', 'table'],
-    ['DERIVED_CONDITION_PUSHDOWN', 'table'], ['NO_DERIVED_CONDITION_PUSHDOWN', 'table'],
-    ['INDEX', 'index'], ['NO_INDEX', 'index'], ['INDEX_MERGE', 'index'], ['NO_INDEX_MERGE', 'index'],
-    ['MRR', 'index'], ['NO_MRR', 'index'], ['SKIP_SCAN', 'index'], ['NO_SKIP_SCAN', 'index'],
-    ['JOIN_INDEX', 'index'], ['NO_JOIN_INDEX', 'index'], ['GROUP_INDEX', 'index'], ['NO_GROUP_INDEX', 'index'],
-    ['ORDER_INDEX', 'index'], ['NO_ORDER_INDEX', 'index'], ['NO_ICP', 'index'], ['NO_RANGE_OPTIMIZATION', 'index'],
-    ['JOIN_FIXED_ORDER', 'fixed_order'],
-    ['SEMIJOIN', 'semijoin'], ['NO_SEMIJOIN', 'semijoin'],
-    ['SUBQUERY', 'subquery'],
-    ['QB_NAME', 'qb_name'],
-    ['RESOURCE_GROUP', 'resource_group'],
-    ['MAX_EXECUTION_TIME', 'max_execution_time'],
-    ['SET_VAR', 'set_var'],
-  ]);
-
   function isSpaceCode(code) {
     return code === CODE.SPACE || code === CODE.TAB || code === CODE.LF || code === CODE.CR
   }
@@ -54214,24 +54196,54 @@ function peg$parse(input, options) {
     return { name, variable, value }
   }
 
-  function readHint(scan, name) {
-    switch (HINT_FAMILY.get(name)) {
-      case 'table': return readTableList(scan, name)
-      case 'index': return readIndex(scan, name)
-      case 'fixed_order': return readFixedOrder(scan, name)
-      case 'semijoin': return readSemijoin(scan, name)
-      case 'subquery': return readSubquery(scan, name)
-      case 'qb_name': return readQbName(scan, name)
-      case 'resource_group': return readResourceGroup(scan, name)
-      case 'max_execution_time': return readMaxExecutionTime(scan, name)
-      case 'set_var': return readSetVar(scan, name)
-      default: return null
+  function readGenericHint(scan, name) {
+    if (!consumeCode(scan, CODE.LPAREN)) return { name, raw: null }
+    const start = scan.pos;
+    let depth = 1;
+    while (scan.pos < scan.end && depth > 0) {
+      const code = scan.input.charCodeAt(scan.pos);
+      // Quoted parentheses are data. Keep the original bytes in the final raw slice.
+      if (code === CODE.SQUOTE || code === CODE.DQUOTE || code === CODE.BACKTICK) {
+        if (readQuoted(scan, code, code !== CODE.BACKTICK) === null) return null
+        continue
+      }
+      if (code === CODE.LPAREN) depth += 1;
+      else if (code === CODE.RPAREN) depth -= 1;
+      scan.pos += 1;
     }
+    if (depth > 0) return null
+    return { name, raw: scan.input.slice(start, scan.pos - 1) }
+  }
+
+  const TABLE_HINTS = [
+    'JOIN_PREFIX', 'JOIN_ORDER', 'JOIN_SUFFIX', 'BKA', 'NO_BKA', 'BNL', 'NO_BNL', 'HASH_JOIN', 'NO_HASH_JOIN',
+    'MERGE', 'NO_MERGE', 'DERIVED_CONDITION_PUSHDOWN', 'NO_DERIVED_CONDITION_PUSHDOWN',
+  ];
+  const INDEX_HINTS = [
+    'INDEX', 'NO_INDEX', 'INDEX_MERGE', 'NO_INDEX_MERGE', 'MRR', 'NO_MRR', 'SKIP_SCAN', 'NO_SKIP_SCAN',
+    'JOIN_INDEX', 'NO_JOIN_INDEX', 'GROUP_INDEX', 'NO_GROUP_INDEX', 'ORDER_INDEX', 'NO_ORDER_INDEX',
+    'NO_ICP', 'NO_RANGE_OPTIMIZATION',
+  ];
+  const HINT_READERS = new Map([
+    ...TABLE_HINTS.map(name => [name, readTableList]),
+    ...INDEX_HINTS.map(name => [name, readIndex]),
+    ['JOIN_FIXED_ORDER', readFixedOrder],
+    ['SEMIJOIN', readSemijoin], ['NO_SEMIJOIN', readSemijoin],
+    ['SUBQUERY', readSubquery],
+    ['QB_NAME', readQbName],
+    ['RESOURCE_GROUP', readResourceGroup],
+    ['MAX_EXECUTION_TIME', readMaxExecutionTime],
+    ['SET_VAR', readSetVar],
+  ]);
+
+  function readHint(scan, name) {
+    const reader = HINT_READERS.get(name) ?? readGenericHint;
+    return reader(scan, name)
   }
 
   // Reads the hints in input[start, end), where end is the offset of the first `*/`. Hints are
-  // separated by whitespace or nothing at all. Reading stops at the first syntax error or unknown
-  // name, and the hints before it are kept. Returns null when there is no valid first hint.
+  // separated by whitespace or nothing at all. Reading stops at the first syntax error, and the hints
+  // before it are kept. Returns null when there is no valid first hint.
   function readHintBody(input, start, end) {
     const scan = { input, pos: start, end };
     const hints = [];
@@ -54241,7 +54253,6 @@ function peg$parse(input, options) {
       const word = readName(scan);
       if (word === null) break
       const name = word.toUpperCase();
-      if (!HINT_FAMILY.has(name)) break
       const hint = readHint(scan, name);
       if (hint === null) break
       hints.push(hint);

@@ -1,18 +1,18 @@
 {
   "schema": "node-sql-parser-reference/v1",
-  "sourceRevision": "3fd2d7bfa73a70d979b610c342ee589f6e9ca2e1",
+  "sourceRevision": "778b0782c8235a1486db24c9ba3c8f58446ae129",
   "bundle": {
     "file": "mysql.mjs",
-    "sha256": "c675d27b177bb33a87f7ac3e4c915e849273d9e571acd1758147275f2335a6f1",
-    "bytes": 1496173
+    "sha256": "b2d739e9fe60a753544ebb1112ac7e4e98a6b4ca8e183c53d9d20b17100afc3c",
+    "bytes": 1496215
   },
   "oracle": {
     "file": "oracle.jsonl.gz",
     "schema": "node-sql-parser-oracle/v1",
     "compression": "gzip level 9 (zlib, header mtime 0)",
-    "gzipSha256": "c9b862f94b08f7c3e63af6526e2fe5cb131bccb5035a6223e2dd33286d1de42f",
-    "gzipBytes": 592928,
-    "sha256": "a96b47db13cca8ffa07e5f2a8574abb25ae33a93bc8a2ead22f74c72f37d6efd",
+    "gzipSha256": "cb67ef9d31cebbfab7498578788e263801ea57129343a7c5b8e5a714879c0e36",
+    "gzipBytes": 592930,
+    "sha256": "287b14a6ae0a6afb00b380e2f7342cf5a6fd4f7795eebd24891fc868e5b50992",
     "bodySha256": "e6a267d84f5e4f7b6d799260677101996efc47b1a5b31061ac04b775d53c23a6",
     "bytes": 23788019,
     "lines": 28142
@@ -34,12 +34,12 @@
     "file": "bench/fixture-manifest.json",
     "identitySha256": "de5c283a423d52c408ac3720a7b3a6e6aab3e516c965654319beec44466cf837",
     "referenceFile": "bench/reference/mysql.mjs",
-    "referenceSha256": "c675d27b177bb33a87f7ac3e4c915e849273d9e571acd1758147275f2335a6f1",
+    "referenceSha256": "b2d739e9fe60a753544ebb1112ac7e4e98a6b4ca8e183c53d9d20b17100afc3c",
     "calls": 4351
   },
   "grammar": {
     "entry": "pegjs/mysql.pegjs",
-    "expandedSha256": "530adad77d70c584833333798b2f10895eaf0b69b8950d8eda9c1a845dbd8279",
+    "expandedSha256": "68d3d517638a9cc1705ab0e040733fe6ab5d22eb320f28ab22d93f19f41dedf4",
     "inputs": [
       {
         "path": "pegjs/common/datatype/binary.pegjs",
@@ -133,7 +133,7 @@
     "inputsSha256": "5750e29f67a485eda2c1bce5a4d3a0428f40d37246725e2a2dcb95865edaeef4"
   },
   "toolchain": {
-    "node": "v24.22.1",
+    "node": "v24.24.0",
     "rollup": "4.67.5",
     "rollupPluginPeggy": "6.2.0",
     "peggy": "5.1.1"

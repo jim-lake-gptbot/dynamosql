@@ -6,7 +6,7 @@
   "splitRule": "content.split(';\\n').filter((s) => s.trim().length > 0), files sorted by name",
   "reference": {
     "file": "bench/reference/mysql.mjs",
-    "sha256": "c675d27b177bb33a87f7ac3e4c915e849273d9e571acd1758147275f2335a6f1"
+    "sha256": "b2d739e9fe60a753544ebb1112ac7e4e98a6b4ca8e183c53d9d20b17100afc3c"
   },
   "speedControl": {
     "file": "bench/baseline/mysql.mjs",
