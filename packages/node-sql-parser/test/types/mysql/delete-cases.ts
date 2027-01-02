@@ -7,6 +7,7 @@ interface Expected {
   alias?: string;
   modifiers?: string[];
   hint?: string;
+  hints?: { name: string; queryBlock?: string; raw?: string }[];
   where?: boolean;
   operator?: string;
   subtract?: boolean;
@@ -208,13 +209,16 @@ for (const [form, body] of [
   for (const [opening, hint] of [
     ['DELETE/*+ QB_NAME(d) */', 'd'], ['DeLeTe\n/*+ qB_nAmE( d ) */', 'd'],
     ['DELETE /*+ QB_NAME(d) */ /*+ QB_NAME(extra) */', 'd'],
-    ['DELETE /*+ QB_NAME(d) UNKNOWN(x) QB_NAME(extra) */', 'd'],
     ['DELETE /* ordinary */ /*+ QB_NAME(late) */', undefined],
     ['DELETE -- gap\n /*+ QB_NAME(late) */', undefined],
     ['DELETE /*+ BAD( */', undefined],
   ] as const) {
     accept('hint window', opening + ' ' + body + ' WHERE a.id=?', { form, hint, where: true, params: 1 });
   }
+  accept('hint window', 'DELETE /*+ QB_NAME(d) UNKNOWN(x) QB_NAME(extra) */ ' + body + ' WHERE a.id=?', {
+    form, hints: [{ name: 'QB_NAME', queryBlock: 'd' }, { name: 'UNKNOWN', raw: 'x' }, { name: 'QB_NAME', queryBlock: 'extra' }],
+    where: true, params: 1,
+  });
 }
 
 for (const name of ['(a,b)', '(a)', 'a x', 'a AS x', 'a PARTITION(p0)', 'a USE INDEX (PRIMARY)',

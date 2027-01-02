@@ -623,8 +623,8 @@ export type OptimizerHintValue =
 
 /**
  * One optimizer hint, keyed on the uppercase `name`. Narrowing on `name` gives the fields for that
- * hint. Hints in a `/*+ ... *\/` comment keep their source order. A hint that is not in this union is
- * not produced by the parser.
+ * hint. Hints in a `/*+ ... *\/` comment keep their source order. A name without a structured
+ * reader is an `OptimizerGenericHint` instead.
  */
 export type OptimizerHint =
   /** JOIN_PREFIX, JOIN_ORDER, JOIN_SUFFIX and the table-level hints (BKA, MERGE, etc.). */
@@ -658,6 +658,16 @@ export type OptimizerHint =
   | { name: "MAX_EXECUTION_TIME"; value: number }
   /** SET_VAR. `variable` is the system variable name and `value` is its typed value. */
   | { name: "SET_VAR"; variable: string; value: OptimizerHintValue };
+
+/**
+ * A hint whose name has no structured reader, uppercased. `raw` is the text between the outer
+ * parentheses, or null when there are none.
+ */
+export interface OptimizerGenericHint {
+  name: string;
+  raw: string | null;
+}
+
 export interface Select {
   with: With[] | null;
   type: "select";
@@ -665,8 +675,8 @@ export interface Select {
   options: ("SQL_CALC_FOUND_ROWS" | "SQL_NO_CACHE" | "SQL_SMALL_RESULT" | "SQL_BIG_RESULT" | "SQL_BUFFER_RESULT" | "HIGH_PRIORITY" | "STRAIGHT_JOIN")[] | null;
   /** Set quantifier as written in uppercase. `ALL` and `DISTINCTROW` are emitted as their own values. */
   distinct: "DISTINCT" | "DISTINCTROW" | "ALL" | null;
-  /** Structured hints from the `/*+ ... *\/` comment right after this SELECT. Each entry has a literal uppercase `name` and typed fields, not the raw comment text. Absent when there is none. */
-  optimizer_hints?: OptimizerHint[];
+  /** Structured hints from the `/*+ ... *\/` comment right after this SELECT. Each entry has structured fields or generic `raw` arguments. Absent when there is none. */
+  optimizer_hints?: (OptimizerHint | OptimizerGenericHint)[];
   columns: Column[];
   into: {
     /** `INTO @var` writes "var"; OUTFILE/DUMPFILE writes the keyword as typed; bare `INTO x` has null. */
@@ -698,7 +708,7 @@ export interface Select {
 export interface Insert_Replace {
   type: "replace" | "insert";
   /** Hints from the `/*+ ... *\/` comment right after INSERT or REPLACE. Absent when there is none. */
-  optimizer_hints?: OptimizerHint[];
+  optimizer_hints?: (OptimizerHint | OptimizerGenericHint)[];
   table: From[] | From;
   columns: string[] | null;
   values?: {
@@ -735,7 +745,7 @@ export interface Update {
   /** Set when the statement is `UPDATE IGNORE`. */
   ignore?: "ignore" | null;
   /** Hints from the `/*+ ... *\/` comment right after UPDATE. Absent when there is none. */
-  optimizer_hints?: OptimizerHint[];
+  optimizer_hints?: (OptimizerHint | OptimizerGenericHint)[];
   table: From[] | LeftmostJoinGroup | null;
   set: SetList[];
   where: PredicateExpr | FulltextSearch | null;
@@ -843,7 +853,7 @@ export interface DeleteSingleTableNoUsing {
   quick?: null;
   ignore?: "ignore" | null;
   /** Hints from the `/*+ ... *\/` comment right after DELETE. Absent when there is none. */
-  optimizer_hints?: OptimizerHint[];
+  optimizer_hints?: (OptimizerHint | OptimizerGenericHint)[];
   /** The implicit target, which copies `from[0]` without partition. */
   table: DeleteImplicitTargetList;
   /** The table after FROM, a plain name with no alias or partition. */
@@ -863,7 +873,7 @@ export interface DeleteSingleTableAliased {
   priority?: DeletePriority[];
   quick?: null;
   ignore?: "ignore" | null;
-  optimizer_hints?: OptimizerHint[];
+  optimizer_hints?: (OptimizerHint | OptimizerGenericHint)[];
   /** The implicit target, which copies `from[0]` without partition. */
   table: DeleteImplicitTargetList;
   /** The table after FROM, with an alias, a PARTITION clause, or both. */
@@ -886,7 +896,7 @@ export interface DeleteSingleTableUsing {
   priority?: DeletePriority[];
   quick?: null;
   ignore?: "ignore" | null;
-  optimizer_hints?: OptimizerHint[];
+  optimizer_hints?: (OptimizerHint | OptimizerGenericHint)[];
   table: DeleteImplicitTargetList;
   from: DeleteUsingFromList;
   /** Tables listed after USING. A parenthesized join after USING is a LeftmostJoinGroup. */
@@ -921,7 +931,7 @@ export interface DeleteTargets {
   priority?: DeletePriority[];
   quick?: null;
   ignore?: "ignore" | null;
-  optimizer_hints?: OptimizerHint[];
+  optimizer_hints?: (OptimizerHint | OptimizerGenericHint)[];
   table: DeleteTargetNameList;
   /** The table or join list. A parenthesized leftmost group, such as `FROM (a JOIN b ON ...)`, is a LeftmostJoinGroup. */
   from: DeleteTableRefList | LeftmostJoinGroup;
@@ -943,7 +953,7 @@ export interface DeleteFromTargets {
   priority?: DeletePriority[];
   quick?: null;
   ignore?: "ignore" | null;
-  optimizer_hints?: OptimizerHint[];
+  optimizer_hints?: (OptimizerHint | OptimizerGenericHint)[];
   table: null;
   from: DeleteTargetNamePairList;
   /** Tables listed after USING. A parenthesized join is a LeftmostJoinGroup. */
