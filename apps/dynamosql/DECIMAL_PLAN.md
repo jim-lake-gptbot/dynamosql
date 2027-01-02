@@ -1,48 +1,43 @@
-# Finish exact DECIMAL support
+# Exact DECIMAL follow-up
 
-Work on `exact-decimal` in `apps/dynamosql`. Read both AGENTS.md files. Implement the fixes below, add regression tests and measure the result. Keep this file as the only DECIMAL checklist. Put the final measurements here.
+Work in `apps/dynamosql` on `exact-decimal`. Read root and package AGENTS.md. Preserve the existing number/SQLDecimal split at precision 15, expression interfaces, storage formats and client options. Paths below are relative to this package.
 
-## Keep the current architecture
+**Report workflow.** This file is the brief. Create a fresh `DECIMAL_STATUS.md` for this run and include it with the implementation. Record results there. The reviewer removes that report when preparing the next brief.
 
-- Precision ≤ 15 stays a JS number in SQL units. Wider DECIMAL values use immutable `SQLDecimal(coefficient: bigint, scale: number)` through the existing `MysqlValue` interface. Keep the checked narrow conversion in `helpers/exact_decimal.ts`. Leave `GetValueResult`, async slots, the parser and MVCC storage formats alone.
-- Preserve MySQL type promotion, strict write errors, NULL behavior, evaluation order, constant folding and field metadata. Keep fixed-scale string output by default and the existing `decimalNumbers` option. Keep exact AVG and the raw engine limits documented in `RAW_ENGINE.md`.
-- Paths below are relative to `src/lib`. Capture baseline A1 from the last section first. Use focused tests and benchmark cases during development.
+## 1. Reproduce and fix the remaining numeric errors
 
-## 1. Add regression cases before fixing the code
+Collect A1 as described below before starting. Add SQL regressions to the existing decimal fixtures first. The review used isolated handlers. Confirm each case end to end against MySQL 8.4, including field metadata and exact text where relevant. Test both literals and columns.
 
-Extend the existing SQL fixtures and register any new fixtures. Compare against MySQL. Check exact output text and metadata. Exercise both constant expressions and column operands. Reproduce these examples through the SQL engine before changing the handlers.
+| Case | Expected |
+| --- | --- |
+| `SET SESSION div_precision_increment = 0` then `SELECT 7 / 0.07, 14 / 0.07, 7 / -0.07` | 100, 200, −100 |
+| `SELECT 0.3 DIV 0.1, -0.3 DIV 0.1, 0.3 DIV -0.1` | 3, −3, −3 |
+| `SELECT CAST('1.00499999999999999' AS DECIMAL(5,2))` | 1.00 |
+| `SELECT CAST('-1.00499999999999999' AS DECIMAL(5,2))` | −1.00 |
 
-| Expression | Expected numeric value |
-| --- | ---: |
-| `MOD(9007199254740993.0, 2)` | 1 |
-| `MOD(0.3, 0.1)` | 0 |
-| `ABS(-9007199254740993.0)` | 9007199254740993 |
-| `ROUND(1.00499999999999999, 2)` | 1.00 |
-| `CAST(1.00499999999999999 AS DECIMAL(5,2))` | 1.00 |
-| `TRUNCATE(1.99999999999999999, 2)` | 1.99 |
-| `CAST(9007199254740993.0 AS SIGNED)` | 9007199254740993 |
+- [ ] In `src/lib/expression/value/operators.ts`, narrow `/` at scale zero and decimal `DIV` can truncate a floating quotient just below an integer. Divide aligned coefficients for exact operands. Bound intermediate shifts before choosing number arithmetic. Use bigint when necessary. Keep approximate arithmetic separate. Test exact multiples, values just either side, nonzero scales, signs, zero divisors, NULL and BIGINT overflow. Restore the original session setting.
+- [ ] In `cast.ts`, narrow DECIMAL casts still pass numeric text through `Number(text)`. Round from source digits once, then convert the bounded coefficient to a number. Preserve strict errors, exponent handling, numeric prefixes and clamping. Test below, at and above a tie, including carry into overflow. Compare quoted text, DECIMAL literals and VARCHAR columns.
+- [ ] In `func_compare.ts`, `coerceResult` skips conversion when decimal scales match, even across the precision cutoff. Test `COALESCE(n,w)` with `n DECIMAL(10,7)`, `w DECIMAL(20,7)` and rows `(0.0000001,NULL)`, `(NULL,0.0000001)`. The current keys can be `1e-7` and `0.0000001`. Require one GROUP BY group of two and a window partition count of two on each row. Include CASE, negative values, adjacent unequal values and NULL. Normalize at the result boundary using inferred precision and scale. Check `src/lib/helpers/stage_keys.ts` for consistent equality and ordering. Keep the existing trailing-zero regressions.
 
-- [ ] In `expression/value/func_math_basic.ts`, `func_math_advanced.ts`, `cast.ts` and `convert.ts`, use the input precision when choosing exact conversion. Round or truncate the coefficient before narrowing the result. Handle ABS, FLOOR, CEIL, signed/unsigned casts, negative places and values just below, at and above both signs of a tie.
-- [ ] Share remainder semantics across `MOD(a,b)`, `a MOD b` and `a % b`. Test negative operands, differing scales, fractional divisors and zero. Verify `/`, `DIV`, `div_precision_increment`, overflow and rounding against MySQL. Check inferred and actual precision/scale together for products exceeding 65 digits or 30 fractional places. Preserve intermediate precision until the required rounding step.
-- [ ] In `expression/value/func_compare.ts`, use exact comparisons for decimal/integer IN, NOT IN, NULLIF and simple CASE. Check FIELD separately against MySQL's conversion rules. Use adjacent `9007199254740992.0` and `9007199254740993.0`, equal values with different scales, and NULL. Check mixed-width CASE and COALESCE arms with equal scale. Reuse the numeric comparison logic from `func_comparison.ts` where semantics agree.
-- [ ] Fix `helpers/stage_keys.ts` and `helpers/window.ts`. Object comparisons can order 10 before 2. Compare coefficients numerically for window ordering and peer detection. Normalize equal decimal partition and group keys. Test ROW_NUMBER, RANK and sliding SUM/AVG over DECIMAL(20,2) values −10, −2, 2, 10, duplicate 2 and NULL. Include a deterministic tiebreaker for row frames and leave ties intact for RANK.
-- [ ] Verify raw rejection of wide primary keys, secondary index keys, non-key writes and duplicate-key updates without partial writes. Confirm narrow writes still work. Retain existing wide join, MIN/MAX, DISTINCT, index lookup and MVCC round-trip coverage.
+## 2. Recover performance on existing queries
 
-## 2. Restore performance without losing precision
+- [ ] In `src/lib/helpers/sort.ts`, all in-memory sorts allocate a wrapper and key array per row, plus a second output array. Peak heap grew roughly 60–67% in several ordinary sorts. Compare the original direct comparator with selective key precomputation. Keep cheap native keys inexpensive and preserve the wide-sort speedup where possible. Measure time, peak heap and GC together.
+- [ ] In `func_comparison.ts` and `decimal_arith.ts`, convert static operands once and precompute scale adjustments when both scales are fixed. The benchmark predicate is `c30 >= -5000.5 AND c16 <> c30`. Avoid per-row conversion of the constant. Keep equal-scale comparisons direct and variable scales correct.
+- [ ] Reuse operand and result metadata within each compiled operator. Check the early exits in `usesExactArithmetic`, `narrowAligned` and `unitDigits` for repeated type walks on INT, BIGINT and DOUBLE. Preserve the gains in narrow addition, multiplication and nested expressions. Profile remaining slowdowns before changing unrelated code.
 
-- [ ] **Start with SUM(INT).** The stock scan and grouping cases slowed 33–47%. They use INT columns, but SUM returns DECIMAL. In `expression/value/decimal_arith.ts`, `decimalUnits` sends INT through `toExact`, constructs a decimal and aligns scale zero on every row. Select the accumulator by input type at compile time in `aggregates.ts`, `aggregates_basic.ts` and window handlers. Use checked or bounded number subtotals for native integer inputs, flushing safely to bigint before precision loss. Accumulate BIGINT and same-scale wide coefficients directly. Preserve DISTINCT, signed cancellation, NULL counts, sliding removal, empty frames and final partial batches. Test overflow across the safe integer boundary.
-- [ ] **Optimize comparisons and sorting.** Wide comparison and sort slowed 88% and 76%. Share one exact comparator across predicates, ordering and windows. Compare equal-scale coefficients directly. Precompute fixed scale factors and constant operands once. Handle genuinely variable scales separately. Avoid converting keys on every sort comparison. In `helpers/convert_key_wide.ts` and `expression/evaluate.ts`, avoid formatting and reparsing already validated same-scale values. Preserve range checks for untrusted inputs.
-- [ ] **Finish small arithmetic.** In `expression/value/operators.ts`, specialize safe +, −, × and remainder at compile time. Recover units with `Math.round(value * factor)` only for already quantized small values. Prove alignment, intermediate arithmetic and result bounds before choosing number operations. Widen before unsafe operations. Avoid string rounding, BigInt and decimal wrappers on safe paths. Avoid repeated type inference and string splitting for ordinary integer literals. Profile wide projection and grouped SUM if regressions remain.
+## 3. Run a controlled comparison
 
-## 3. Measure and validate
+Use the existing harness. **A1 and A2 must both run on `1d9ec0e33ed44b3f362842c4e2e01f4269cd075e`.** B1 and B2 must use the identical finished implementation. Use `ef5f2302` only as a separately labeled reference for targeted comparisons. Never substitute it or `2a8f2a4b` for A2.
 
-Use separate worktrees with identical Node versions, dependencies (including package-local mysql2), machine and heap. Run commands from `apps/dynamosql`. A is `1d9ec0e3`, the original benchmark harness before engine changes. Use `2a8f2a4b` as the additional reference for targeted comparisons with this branch. B is the finished implementation. Keep the same queries and inputs throughout.
+- [ ] Use separate worktrees. From each package directory check `git rev-parse HEAD`, `node -v` and `node -p "require('mysql2/package.json').version"`. Match dependencies, including package-local mysql2, hardware, heap and flags. Record any uncommitted source diff fingerprint as well as HEAD. Use fresh output paths.
+- [ ] Run A1, B1, B2, A2 sequentially, changing the output name each time. Use the same command from the corresponding worktree.
 
 ```sh
 npm run bench -- --target=dynamosql-memory --scenario=decimal,select_point,select_scan,join,select_group,sort,insert,update --scale=small --rounds=7 --out=/tmp/decimal-A1.json
+npm run bench:compare -- /tmp/decimal-A1.json /tmp/decimal-B1.json
+npm run bench:compare -- /tmp/decimal-A2.json /tmp/decimal-B2.json
 ```
 
-- [ ] During iteration restrict `--scenario` to affected cases, starting with `select_scan/aggregate,select_group,decimal/small_sum_avg,decimal/wide_comparison,decimal/wide_sort`. Use fresh output filenames. Run focused tests with complete fixture names, e.g. `npm test -- --grep 'decimal_wide_arith.sql|memory_decimal_sum.sql|memory_decimal_wide.sql'`, so setup and teardown run.
-- [ ] Run `npm run ts:check && npm run lint && npm test` as the final gate. Run affected slow coverage once at the end using `npm run test:slow -- --grep '<full fixture names>'`. Record pass, failure, skip and blocked counts. Keep fixtures repeatable.
-- [ ] Finish the sequential A1, B1, B2, A2 comparison using the command above in the matching worktrees with distinct output names. Run `npm run bench:compare -- /tmp/decimal-A1.json /tmp/decimal-B1.json` and repeat for A2/B2. Check statuses and row counts. Benchmark counts alone cannot verify numeric results.
-- [ ] Report commit IDs, environment, commands and per-case results by size, including both runs, median wall time, percent change, throughput, peak heap delta and GC time. Keep raw logs outside the repo. Investigate every repeatable regression, especially ≥5%, with larger targeted runs. Resolve slowdowns in existing and small-decimal workloads before declaring success. Report remaining wide costs separately, along with any unresolved correctness failures or missing measurements.
+- [ ] Verify report revisions, case statuses and per-round counts. Read `gcMs` from the JSON. Repeat regressions ≥5% and material heap increases at larger sizes using targeted `--scenario` cases and `--scale=default`. Prioritize both integer grouping cases, DOUBLE arithmetic, wide comparison/projection/sort/grouped SUM and non-decimal sorts. Measure variation per case. If B changes, rerun affected comparisons on the final version.
+- [ ] Iterate with focused npm tests using complete fixture names. At the end run `npm run ts:check && npm run lint && npm test` and `npm run test:slow` once each. Report failures, skips and blockers explicitly.
+- [ ] In the new report summarize fixes and test counts, then give before/after medians for both pairs, percentage changes, throughput, peak heap and GC for the targeted workloads and remaining regressions. Identify revisions, environment and commands. Keep raw output in /tmp. Distinguish confirmed regressions from inconclusive measurements. Aim for no reproducible slowdown on ordinary or narrow-decimal queries.
