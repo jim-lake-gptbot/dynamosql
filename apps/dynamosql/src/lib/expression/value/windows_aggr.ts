@@ -6,7 +6,7 @@ import { getExprMysqlType } from '../mysql_type';
 
 import { minMaxComparison } from './aggregates_basic';
 import { createBitReader } from './aggregates_extra';
-import { createDecimalTotal, decimalMean, decimalUnits } from './decimal_arith';
+import { createUnitTotal, createUnitReader, decimalMean } from './decimal_arith';
 import { resolveFrame } from './frame';
 import { getValue } from './get_value';
 
@@ -286,13 +286,14 @@ export const WindowAggregateFunctions: Record<string, WindowFunction> = {
       operand.kind === 'static' ? () => operand.value : operand.func;
     if (info.type === 'DECIMAL') {
       const argInfo = getExprMysqlType(expr.args.expr, state);
+      const unitsOf = createUnitReader(argInfo);
       return () => {
-        const total = createDecimalTotal(argInfo);
+        const total = createUnitTotal();
         let count = 0;
         const entered = createQueue<number | bigint | null>();
         return {
           add(runState, row) {
-            const units = decimalUnits(read(runState, row), argInfo);
+            const units = unitsOf(read(runState, row));
             if (sliding) {
               entered.push(units);
             }

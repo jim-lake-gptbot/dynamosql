@@ -171,15 +171,16 @@ export const MathAdvancedFunctions: Record<string, FunctionHandler> = {
       });
     }
     const scale = info.type === 'DECIMAL' ? info.scale : undefined;
-    if (isWideDecimal(info)) {
-      const argInfo = getExprMysqlType(expr.args.value[0], state);
+    const argInfo = getExprMysqlType(expr.args.value[0], state);
+    if (isWideDecimal(argInfo)) {
       return compileArgs(expr, state, 2, 2, ([value, places]) => {
         const exact = toExact(value ?? null, argInfo);
         const decimals = convertNum(places);
         if (exact === null || decimals === null) {
           return null;
         }
-        return roundToPlaces(exact, Math.round(decimals), false);
+        const truncated = roundToPlaces(exact, Math.round(decimals), false);
+        return isWideDecimal(info) ? truncated : truncated.toNumber();
       });
     }
     return compileArgs(expr, state, 2, 2, ([value, places]) => {

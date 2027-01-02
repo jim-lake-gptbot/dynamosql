@@ -1,6 +1,6 @@
 import { createConvertKey } from './convert_key';
 import { createConvertKeyNullable } from './convert_key_nullable';
-import { decimalFromValue } from './exact_decimal';
+import { exactCoefficient } from './exact_decimal';
 import { isWideKeyColumn } from './key_type_convert';
 
 import type { ColumnDef } from '../engine';
@@ -19,8 +19,7 @@ function keyPart(
     return (value) =>
       value === null
         ? null
-        : decimalFromValue(value as MysqlValue, precision, scale, false)
-            .coefficient;
+        : exactCoefficient(value as MysqlValue, precision, scale);
   }
   const convert = createConvertKeyNullable([column], typeList);
   return (value) => convert([value])[0] ?? null;

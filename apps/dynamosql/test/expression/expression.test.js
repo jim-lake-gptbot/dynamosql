@@ -895,6 +895,11 @@ describe('Expression', function () {
     path.join(__dirname, 'decimal_wide_arith.sql'),
     { verify_field_types: true }
   );
+  runTests(
+    'decimal_narrow_arith.sql',
+    path.join(__dirname, 'decimal_narrow_arith.sql'),
+    { verify_field_types: true }
+  );
   runTests('round_decimal.sql', path.join(__dirname, 'round_decimal.sql'), {
     verify_field_types: true,
   });
@@ -985,6 +990,9 @@ describe('Expression', function () {
     verify_field_types: true,
   });
   runTests('aggregate_extra.sql', path.join(__dirname, 'aggregate_extra.sql'), {
+    verify_field_types: true,
+  });
+  runTests('sum_int_accum.sql', path.join(__dirname, 'sum_int_accum.sql'), {
     verify_field_types: true,
   });
   runTests(

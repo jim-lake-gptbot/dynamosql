@@ -2,6 +2,7 @@ import type { COLLATIONS } from '@/constants/mysql';
 import { Types } from '@/types';
 import type { FieldInfo } from '@/types';
 
+import { compareDecimals } from '../expression/value/decimal_arith';
 import { SQLDecimal } from '../types/sql_decimal';
 import { SQLJson } from '../types/sql_json';
 
@@ -40,10 +41,14 @@ export async function* sort(
       rows.push(row);
     }
   }
-  rows.sort((a, b) => {
-    for (const key of keys) {
-      const valueA = _sortValue(key, key.value(a));
-      const valueB = _sortValue(key, key.value(b));
+  const keyed = rows.map((row) => ({
+    row,
+    values: keys.map((key) => _sortValue(key, key.value(row))),
+  }));
+  keyed.sort((a, b) => {
+    for (const [index, key] of keys.entries()) {
+      const valueA = a.values[index];
+      const valueB = b.values[index];
       const result = key.descending
         ? ascCompare(valueB, valueA, key.type, key.collation)
         : ascCompare(valueA, valueB, key.type, key.collation);
@@ -53,7 +58,7 @@ export async function* sort(
     }
     return 0;
   });
-  yield rows;
+  yield keyed.map(({ row }) => row);
 }
 
 function _sortValue(key: SortKey, value: unknown): unknown {
@@ -122,10 +127,7 @@ export function ascCompare(
   } else if (a instanceof SQLJson && b instanceof SQLJson) {
     return jsonCompare(a.node, b.node);
   } else if (a instanceof SQLDecimal && b instanceof SQLDecimal) {
-    const scale = Math.max(a.scale, b.scale);
-    const x = a.coefficient * 10n ** BigInt(scale - a.scale);
-    const y = b.coefficient * 10n ** BigInt(scale - b.scale);
-    return x === y ? 0 : x < y ? -1 : 1;
+    return compareDecimals(a, b);
   } else if (
     (typeof column === 'object' && column.type === Types.NEWDECIMAL) ||
     column === 'number'

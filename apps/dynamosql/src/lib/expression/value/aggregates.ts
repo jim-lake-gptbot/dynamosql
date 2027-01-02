@@ -12,7 +12,7 @@ import { getExprMysqlType } from '../mysql_type';
 
 import { BasicAggregateFunctions, createDistinctKey } from './aggregates_basic';
 import { ExtraAggregateFunctions } from './aggregates_extra';
-import { createDecimalTotal, decimalUnits } from './decimal_arith';
+import { createUnitReader, createUnitTotal } from './decimal_arith';
 import { numericOperandValue } from './leaf_values';
 
 import type {
@@ -30,6 +30,7 @@ function sum(expr: AggrFunc, state: CompileState): AccumulatorFactory {
   const info = getExprMysqlType(expr, state);
   const argInfo = getExprMysqlType(expr.args.expr, state);
   const exact = info.type === 'DECIMAL';
+  const unitsOf = createUnitReader(argInfo);
   const arg = numericOperandValue(expr.args.expr, state, 'DOUBLE');
   const readRaw: RowFunc = arg.kind === 'static' ? () => arg.value : arg.func;
   if (expr.args.distinct) {
@@ -40,7 +41,7 @@ function sum(expr: AggrFunc, state: CompileState): AccumulatorFactory {
         return {
           add(runState, row) {
             const key = keyOf(runState, row);
-            const units = decimalUnits(readRaw(runState, row), argInfo);
+            const units = unitsOf(readRaw(runState, row));
             if (key !== null && units !== null) {
               seen.set(key, units);
             }
@@ -49,7 +50,7 @@ function sum(expr: AggrFunc, state: CompileState): AccumulatorFactory {
             if (seen.size === 0) {
               return null;
             }
-            const total = createDecimalTotal(argInfo);
+            const total = createUnitTotal();
             for (const units of seen.values()) {
               total.add(units);
             }
@@ -116,11 +117,11 @@ function sum(expr: AggrFunc, state: CompileState): AccumulatorFactory {
   }
   if (exact) {
     return () => {
-      const total = createDecimalTotal(argInfo);
+      const total = createUnitTotal();
       let count = 0;
       return {
         add(runState, row) {
-          const units = decimalUnits(readRaw(runState, row), argInfo);
+          const units = unitsOf(readRaw(runState, row));
           if (units !== null) {
             total.add(units);
             count++;

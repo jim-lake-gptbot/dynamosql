@@ -334,8 +334,9 @@ async function _insertRowList(params: InsertParams): Promise<AffectedResult> {
           if (!value) {
             return undefined;
           }
+          const setValue = toJsonNative(value.value);
           return isSameCell(inserted, value.value)
-            ? { column: item.column, set: toJsonNative(value.value) }
+            ? { column: item.column, set: setValue }
             : undefined;
         }
         const expr = item.value as Binary;

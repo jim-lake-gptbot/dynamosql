@@ -13,6 +13,7 @@ import { getExprCollation } from '../collation';
 import { getExprMysqlType } from '../mysql_type';
 
 import { coerceValue } from './convert';
+import { isExactFamily } from './decimal_arith';
 import { chooseCompare } from './func_comparison';
 import { getValueAsync, getValue } from './get_value';
 import { numericOperandValue } from './leaf_values';
@@ -93,9 +94,10 @@ function compileEquals(
   state: CompileState,
   numericAll: boolean
 ): (a: MysqlValue, b: MysqlValue) => boolean {
-  const families = [leftExpr, rightExpr].map(
-    (operand) => FAMILY_BY_MYSQL_TYPE[getExprMysqlType(operand, state).type]
+  const infos = [leftExpr, rightExpr].map((operand) =>
+    getExprMysqlType(operand, state)
   );
+  const families = infos.map((info) => FAMILY_BY_MYSQL_TYPE[info.type]);
   if (families.includes('json')) {
     return (a, b) =>
       jsonCompare(
@@ -103,12 +105,10 @@ function compileEquals(
         b instanceof SQLJson ? b.node : b
       ) === 0;
   }
-  const numeric =
-    numericAll ||
-    families.some(
-      (family) => family !== undefined && NUMERIC_FAMILIES.has(family)
-    );
-  if (numeric) {
+  const numeric = families.some(
+    (family) => family !== undefined && NUMERIC_FAMILIES.has(family)
+  );
+  if (numericAll || (numeric && !infos.every(isExactFamily))) {
     return (a, b) => {
       const num = convertNum(a);
       return num !== null && num === convertNum(b);
@@ -313,7 +313,15 @@ export function caseHandler(expr: Case, state: CompileState): GetValueResult {
           info === null ? undefined : FAMILY_BY_MYSQL_TYPE[info.type];
         return family !== undefined && NUMERIC_FAMILIES.has(family);
       });
-      if (numeric) {
+      const exact =
+        operandInfo !== null &&
+        isExactFamily(operandInfo) &&
+        isExactFamily(whenInfo);
+      if (exact) {
+        const equals = compileEquals(operandExpr, whenArg.cond, state, false);
+        key = (value) => value;
+        compare = (a, b) => a !== null && b !== null && equals(a, b);
+      } else if (numeric) {
         key = convertNum;
         compare = (a, b) => b !== null && a !== null && convertNum(a) === b;
       } else {
@@ -582,10 +590,14 @@ export function notInOperator(
 function fieldHandler(expr: FunctionExpr, state: CompileState): GetValueResult {
   assertArgCount(expr, 2, Infinity);
   const [searchExpr, ...itemExprs] = expr.args.value;
-  const numericAll = expr.args.value.some((arg) => {
-    const family = FAMILY_BY_MYSQL_TYPE[getExprMysqlType(arg, state).type];
+  const infos = expr.args.value
+    .map((arg) => getExprMysqlType(arg, state))
+    .filter((info) => info.type !== 'NULL');
+  const hasNumeric = infos.some((info) => {
+    const family = FAMILY_BY_MYSQL_TYPE[info.type];
     return family !== undefined && NUMERIC_FAMILIES.has(family);
   });
+  const numericAll = hasNumeric && !infos.every(isExactFamily);
   return compileSearch(
     searchExpr,
     itemExprs.map((itemExpr) => ({

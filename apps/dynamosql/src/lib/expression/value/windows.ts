@@ -7,7 +7,7 @@ import { SQLDecimal } from '@/lib/types/sql_decimal';
 import { getExprCollation } from '../collation';
 import { getExprMysqlType } from '../mysql_type';
 
-import { createDecimalTotal, decimalUnits } from './decimal_arith';
+import { createUnitReader, createUnitTotal } from './decimal_arith';
 import { getWindowSpecification, isWindowOver, resolveFrame } from './frame';
 import { feedAccumulator, getValue, getValueAsync } from './get_value';
 import { WindowAggregateFunctions } from './windows_aggr';
@@ -45,16 +45,17 @@ function sum(
   if (info.type === 'DECIMAL') {
     const argInfo = getExprMysqlType(expr.args.expr, state);
     const readRaw: RowFunc = arg.kind === 'static' ? () => arg.value : arg.func;
+    const unitsOf = createUnitReader(argInfo);
     return {
       frame,
       create: () => {
-        const total = createDecimalTotal(argInfo);
+        const total = createUnitTotal();
         let count = 0;
         const entered: (number | bigint | null)[] = [];
         let oldest = 0;
         return {
           add(runState, row) {
-            const units = decimalUnits(readRaw(runState, row), argInfo);
+            const units = unitsOf(readRaw(runState, row));
             if (sliding) {
               entered.push(units);
             }

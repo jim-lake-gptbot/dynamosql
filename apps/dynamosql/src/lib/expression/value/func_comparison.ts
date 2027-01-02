@@ -29,7 +29,7 @@ import { isStrictWrite } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
 
 import {
-  alignTo,
+  compareDecimals,
   isWideDecimal,
   toExact,
   usesExactDecimal,
@@ -185,10 +185,7 @@ export function chooseCompare(
       if (left === null || right === null) {
         return null;
       }
-      const scale = Math.max(left.scale, right.scale);
-      const x = alignTo(left, scale);
-      const y = alignTo(right, scale);
-      return x === y ? 0 : x < y ? -1 : 1;
+      return compareDecimals(left, right);
     };
   }
   if (NUMERIC_FAMILIES.has(leftFamily) || NUMERIC_FAMILIES.has(rightFamily)) {

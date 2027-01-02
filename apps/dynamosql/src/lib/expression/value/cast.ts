@@ -18,6 +18,7 @@ import {
   numericConverter,
   roundDecimalText,
 } from '@/lib/helpers/sql_conversion';
+import { SQLDecimal } from '@/lib/types/sql_decimal';
 import { SQLJson } from '@/lib/types/sql_json';
 import type { MysqlValue } from '@/lib/types/value_type';
 
@@ -27,6 +28,7 @@ import {
   getUsingCharset,
 } from '../mysql_type/mysql_type_expression';
 
+import { roundToPlaces } from './decimal_arith';
 import { compileNode } from './func_json_common';
 import { bytesOf } from './func_string_encoding';
 import { getValue } from './get_value';
@@ -115,6 +117,9 @@ export function castHandler(
             const exact = convertBigInt(value.node.trim());
             return exact === null ? null : wrap(exact, UINT_MAX);
           }
+          if (value instanceof SQLDecimal) {
+            return wrap(roundToPlaces(value, 0, true).coefficient, top);
+          }
           const num = convertNum(value) ?? 0;
           if (isDouble && num < -9223372036854775808) {
             throw new SQLError({ err: 'ER_DATA_OUT_OF_RANGE' });
@@ -143,6 +148,9 @@ export function castHandler(
         }
         if (precision > MAX_NARROW_PRECISION) {
           return decimalFromValue(value, precision, scale, strict);
+        }
+        if (value instanceof SQLDecimal) {
+          return decimalFromValue(value, precision, scale, strict).toNumber();
         }
         const text = typeof value === 'string' ? value.trim() : '';
         const isNumericText = text !== '' && NUMERIC_STRING.test(text);

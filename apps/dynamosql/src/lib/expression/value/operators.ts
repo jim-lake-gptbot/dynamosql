@@ -1,4 +1,6 @@
+import { FAMILY_BY_MYSQL_TYPE, MAX_DECIMAL_SCALE } from '@/constants/mysql_type';
 import { SQLError } from '@/error';
+import { MAX_NARROW_PRECISION } from '@/lib/helpers/exact_decimal';
 import {
   convertBigInt,
   convertDateTimeOrDate,
@@ -22,7 +24,12 @@ import {
   alignTo,
   divisionByZero,
   exactOperation,
+  exactRemainder,
+  isWideDecimal,
+  pairOperation,
+  roundToPlaces,
   usesExactArithmetic,
+  usesExactRemainder,
 } from './decimal_arith';
 import {
   andOperator,
@@ -54,6 +61,7 @@ import { soundsLikeOperator } from './func_string_encoding';
 import { notRegexpOperator, regexpOperator } from './func_string_regexp';
 import { bitIntegerConverter, numericOperandValue } from './leaf_values';
 
+import type { ExprArgument } from '../collation';
 import type { GetValueResult } from '../evaluate';
 import type { CompileState, OperatorHandler } from './types';
 import type { Binary } from 'node-sql-parser/build/mysql';
@@ -61,15 +69,69 @@ import type { Binary } from 'node-sql-parser/build/mysql';
 const INT64_MIN = -(2n ** 63n);
 const INT64_MAX = 2n ** 63n - 1n;
 const UINT64_MAX = 2n ** 64n - 1n;
+const INT_FAMILY_DIGITS = 10;
 
 type Num = bigint | number;
 
+function unitDigits(
+  operand: ExprArgument,
+  state: CompileState,
+  unitScale: number
+): number | undefined {
+  const info = getExprMysqlType(operand, state);
+  const family = FAMILY_BY_MYSQL_TYPE[info.type];
+  if (family === 'int') {
+    return INT_FAMILY_DIGITS + unitScale;
+  }
+  if (family === 'decimal' && info.precision !== undefined) {
+    return info.precision - (info.scale ?? 0) + unitScale;
+  }
+  return undefined;
+}
+
+function scaledUnits(value: MysqlValue, scale: number): number | null {
+  const num = convertNum(value);
+  return num === null ? null : Math.round(num * 10 ** scale);
+}
+
+function narrowAligned(
+  expr: Binary,
+  state: CompileState,
+  combine: (x: number, y: number) => number | null
+): GetValueResult | null {
+  const info = getExprMysqlType(expr, state);
+  if (info.type !== 'DECIMAL' || isWideDecimal(info)) {
+    return null;
+  }
+  const scale = info.scale ?? 0;
+  const left = unitDigits(expr.left, state, scale);
+  const right = unitDigits(expr.right, state, scale);
+  if (
+    left === undefined ||
+    right === undefined ||
+    left > MAX_NARROW_PRECISION ||
+    right > MAX_NARROW_PRECISION
+  ) {
+    return null;
+  }
+  return pairOperation(expr.left, expr.right, state, (a, b) => {
+    const x = scaledUnits(a, scale);
+    const y = scaledUnits(b, scale);
+    const units = x === null || y === null ? null : combine(x, y);
+    return units === null ? null : (units / 10 ** scale) || 0;
+  });
+}
+
 function plus(expr: Binary, state: CompileState): GetValueResult {
   if (usesExactArithmetic(expr, state)) {
-    return exactOperation(expr, state, (a, b) => {
+    return exactOperation(expr.left, expr.right, state, (a, b) => {
       const scale = Math.max(a.scale, b.scale);
       return new SQLDecimal(alignTo(a, scale) + alignTo(b, scale), scale);
     });
+  }
+  const narrow = narrowAligned(expr, state, (x, y) => x + y);
+  if (narrow) {
+    return narrow;
   }
   const info = getExprMysqlType(expr, state);
   const convertNumber = numericConverter(isStrictWrite(state), 'DOUBLE');
@@ -203,10 +265,14 @@ function plus(expr: Binary, state: CompileState): GetValueResult {
 
 function minus(expr: Binary, state: CompileState): GetValueResult {
   if (usesExactArithmetic(expr, state)) {
-    return exactOperation(expr, state, (a, b) => {
+    return exactOperation(expr.left, expr.right, state, (a, b) => {
       const scale = Math.max(a.scale, b.scale);
       return new SQLDecimal(alignTo(a, scale) - alignTo(b, scale), scale);
     });
+  }
+  const narrow = narrowAligned(expr, state, (x, y) => x - y);
+  if (narrow) {
+    return narrow;
   }
   const info = getExprMysqlType(expr, state);
   const convertNumber = numericConverter(isStrictWrite(state), 'DOUBLE');
@@ -328,13 +394,31 @@ function minus(expr: Binary, state: CompileState): GetValueResult {
 
 function multiply(expr: Binary, state: CompileState): GetValueResult {
   if (usesExactArithmetic(expr, state)) {
-    return exactOperation(
-      expr,
-      state,
-      (a, b) => new SQLDecimal(a.coefficient * b.coefficient, a.scale + b.scale)
-    );
+    return exactOperation(expr.left, expr.right, state, (a, b) => {
+      const scale = a.scale + b.scale;
+      const product = new SQLDecimal(a.coefficient * b.coefficient, scale);
+      return roundToPlaces(product, Math.min(MAX_DECIMAL_SCALE, scale), true);
+    });
   }
   const info = getExprMysqlType(expr, state);
+  const leftScale = getExprMysqlType(expr.left, state).scale ?? 0;
+  const rightScale = getExprMysqlType(expr.right, state).scale ?? 0;
+  const leftDigits = unitDigits(expr.left, state, leftScale);
+  const rightDigits = unitDigits(expr.right, state, rightScale);
+  if (
+    info.type === 'DECIMAL' &&
+    !isWideDecimal(info) &&
+    leftDigits !== undefined &&
+    rightDigits !== undefined &&
+    leftDigits + rightDigits <= MAX_NARROW_PRECISION
+  ) {
+    const resultScale = leftScale + rightScale;
+    return pairOperation(expr.left, expr.right, state, (a, b) => {
+      const x = scaledUnits(a, leftScale);
+      const y = scaledUnits(b, rightScale);
+      return x === null || y === null ? null : (x * y) / 10 ** resultScale || 0;
+    });
+  }
   if (
     ['DATE', 'DATETIME', 'TIME', 'TIMESTAMP'].includes(info.type) ||
     ('type' in expr.right && expr.right.type === 'interval')
@@ -436,7 +520,7 @@ function divide(expr: Binary, state: CompileState): GetValueResult {
   const scale = info.type === 'DECIMAL' ? info.scale : undefined;
   if (usesExactArithmetic(expr, state)) {
     const resultScale = info.scale ?? 0;
-    return exactOperation(expr, state, (a, b) => {
+    return exactOperation(expr.left, expr.right, state, (a, b) => {
       if (b.coefficient === 0n) {
         return divisionByZero(failOnZero);
       }
@@ -447,8 +531,8 @@ function divide(expr: Binary, state: CompileState): GetValueResult {
       const magnitude = numerator < 0n ? -numerator : numerator;
       const divisor = denominator < 0n ? -denominator : denominator;
       const quotient = magnitude / divisor;
-      const rounded =
-        (magnitude % divisor) * 2n >= divisor ? quotient + 1n : quotient;
+      const roundsUp = resultScale > 0 && (magnitude % divisor) * 2n >= divisor;
+      const rounded = roundsUp ? quotient + 1n : quotient;
       const negative = numerator < 0n !== denominator < 0n;
       return new SQLDecimal(negative ? -rounded : rounded, resultScale);
     });
@@ -464,7 +548,14 @@ function divide(expr: Binary, state: CompileState): GetValueResult {
     if (!Number.isFinite(quotient)) {
       throw new SQLError({ err: 'ER_DATA_OUT_OF_RANGE' });
     }
-    return scale === undefined ? quotient : roundDecimalText(quotient, scale);
+    if (scale === undefined) {
+      return quotient;
+    }
+    if (scale === 0) {
+      const truncated = Math.trunc(quotient);
+      return truncated === 0 ? 0 : truncated;
+    }
+    return roundDecimalText(quotient, scale);
   }
 
   const left = numericOperandValue(expr.left, state, 'DOUBLE');
@@ -536,7 +627,7 @@ function intDivide(expr: Binary, state: CompileState): GetValueResult {
   if (usesExactArithmetic(expr, state)) {
     const min = info.unsigned ? 0n : INT64_MIN;
     const max = info.unsigned ? UINT64_MAX : INT64_MAX;
-    return exactOperation(expr, state, (a, b) => {
+    return exactOperation(expr.left, expr.right, state, (a, b) => {
       const scale = Math.max(a.scale, b.scale);
       const divisor = alignTo(b, scale);
       if (divisor === 0n) {
@@ -684,15 +775,16 @@ function modulo(expr: Binary, state: CompileState): GetValueResult {
     throw new SQLError({ err: 'ER_NOT_SUPPORTED_YET' });
   }
   const failOnZero = isStrictWrite(state);
-  if (usesExactArithmetic(expr, state)) {
-    return exactOperation(expr, state, (a, b) => {
-      const scale = Math.max(a.scale, b.scale);
-      const divisor = alignTo(b, scale);
-      if (divisor === 0n) {
-        return divisionByZero(failOnZero);
-      }
-      return new SQLDecimal(alignTo(a, scale) % divisor, scale);
-    });
+  const narrow = narrowAligned(expr, state, (x, y) =>
+    y === 0 ? divisionByZero(failOnZero) : x % y
+  );
+  if (narrow) {
+    return narrow;
+  }
+  if (usesExactRemainder(expr.left, expr.right, state)) {
+    return exactOperation(expr.left, expr.right, state, (a, b) =>
+      exactRemainder(a, b, failOnZero, info)
+    );
   }
   let convert: (value: MysqlValue | undefined) => Num | null;
   let remainderOf: (a: Num, b: Num) => Num | null;

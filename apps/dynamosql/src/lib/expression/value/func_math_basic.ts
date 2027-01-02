@@ -6,16 +6,19 @@ import {
   numericConverter,
   roundDecimalText,
 } from '@/lib/helpers/sql_conversion';
-import type { SQLDecimal } from '@/lib/types/sql_decimal';
+import { SQLDecimal } from '@/lib/types/sql_decimal';
 import type { MysqlValue } from '@/lib/types/value_type';
 
 import { isStrictWrite } from '../evaluate';
 import { getExprMysqlType } from '../mysql_type';
 
 import {
+  exactOperation,
+  exactRemainder,
   isWideDecimal,
   roundToPlaces,
   toExact,
+  usesExactRemainder,
 } from './decimal_arith';
 import { getValue } from './get_value';
 import { numericOperandValue } from './leaf_values';
@@ -160,7 +163,19 @@ function roundHalfEven(value: number): number {
 function absHandler(expr: FunctionExpr, state: CompileState): GetValueResult {
   assertArgCount(expr, 1);
   const info = getExprMysqlType(expr, state);
+  const argInfo = getExprMysqlType(expr.args.value[0], state);
   const operand = numericOperandValue(expr.args.value[0], state, 'DOUBLE');
+  if (isWideDecimal(argInfo)) {
+    return compileUnary(
+      operand,
+      (value) => toExact(value ?? null, argInfo),
+      (exact: SQLDecimal) =>
+        new SQLDecimal(
+          exact.coefficient < 0n ? -exact.coefficient : exact.coefficient,
+          exact.scale
+        )
+    );
+  }
   if (info.type === 'BIGINT') {
     const max = info.unsigned ? UINT64_MAX : INT64_MAX;
     return compileUnary(operand, convertBigInt, (value: bigint) => {
@@ -181,15 +196,39 @@ function absHandler(expr: FunctionExpr, state: CompileState): GetValueResult {
 function compileIntegerRounding(
   expr: FunctionExpr,
   state: CompileState,
-  roundTo: (value: number) => number
+  direction: 'floor' | 'ceil'
 ): GetValueResult {
   assertArgCount(expr, 1);
   const info = getExprMysqlType(expr, state);
+  const argInfo = getExprMysqlType(expr.args.value[0], state);
   const operand = getValue(expr.args.value[0], state);
+  if (isWideDecimal(argInfo)) {
+    return compileUnary(
+      operand,
+      (value) => toExact(value ?? null, argInfo),
+      (exact: SQLDecimal) => {
+        const divisor = 10n ** BigInt(exact.scale);
+        const quotient = exact.coefficient / divisor;
+        const hasFraction = exact.coefficient % divisor !== 0n;
+        const isNegative = exact.coefficient < 0n;
+        const needsAdjust =
+          hasFraction && (direction === 'floor' ? isNegative : !isNegative);
+        const integer = needsAdjust
+          ? quotient + (direction === 'floor' ? -1n : 1n)
+          : quotient;
+        if (info.type === 'BIGINT') {
+          return integer;
+        }
+        return new SQLDecimal(integer, 0);
+      }
+    );
+  }
+  function roundTo(value: number): number {
+    return direction === 'floor' ? Math.floor(value) : Math.ceil(value);
+  }
   if (info.type !== 'BIGINT') {
     return compileUnary(operand, convertNum, roundTo);
   }
-  const argInfo = getExprMysqlType(expr.args.value[0], state);
   if (argInfo.type === 'DECIMAL') {
     return compileUnary(operand, convertNum, (value: number) =>
       BigInt(roundTo(value))
@@ -232,15 +271,17 @@ function roundHandler(expr: FunctionExpr, state: CompileState): GetValueResult {
       }
     );
   }
-  if (isWideDecimal(info)) {
-    const argInfo = getExprMysqlType(expr.args.value[0], state);
+  const argInfo = getExprMysqlType(expr.args.value[0], state);
+  if (isWideDecimal(argInfo)) {
     return compileBinary(
       operand,
       digits,
       (value) => toExact(value ?? null, argInfo),
       convertNum,
-      (value: SQLDecimal, rawPlaces: number) =>
-        roundToPlaces(value, Math.round(rawPlaces), true)
+      (value: SQLDecimal, rawPlaces: number) => {
+        const rounded = roundToPlaces(value, Math.round(rawPlaces), true);
+        return isWideDecimal(info) ? rounded : rounded.toNumber();
+      }
     );
   }
   if (info.type === 'DECIMAL') {
@@ -287,8 +328,14 @@ function modHandler(expr: FunctionExpr, state: CompileState): GetValueResult {
   assertArgCount(expr, 2);
   const info = getExprMysqlType(expr, state);
   const failOnZero = isStrictWrite(state);
-  const left = getValue(expr.args.value[0], state);
-  const right = getValue(expr.args.value[1], state);
+  const [leftExpr, rightExpr] = expr.args.value;
+  if (usesExactRemainder(leftExpr, rightExpr, state)) {
+    return exactOperation(leftExpr, rightExpr, state, (a, b) =>
+      exactRemainder(a, b, failOnZero, info)
+    );
+  }
+  const left = getValue(leftExpr, state);
+  const right = getValue(rightExpr, state);
   if (info.type === 'BIGINT') {
     return compileBinary(
       left,
@@ -334,9 +381,9 @@ function powHandler(expr: FunctionExpr, state: CompileState): GetValueResult {
 
 export const MathBasicFunctions: Record<string, FunctionHandler> = {
   abs: absHandler,
-  ceil: (expr, state) => compileIntegerRounding(expr, state, Math.ceil),
-  ceiling: (expr, state) => compileIntegerRounding(expr, state, Math.ceil),
-  floor: (expr, state) => compileIntegerRounding(expr, state, Math.floor),
+  ceil: (expr, state) => compileIntegerRounding(expr, state, 'ceil'),
+  ceiling: (expr, state) => compileIntegerRounding(expr, state, 'ceil'),
+  floor: (expr, state) => compileIntegerRounding(expr, state, 'floor'),
   round: roundHandler,
   mod: modHandler,
   pow: powHandler,

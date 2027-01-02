@@ -853,12 +853,12 @@ function _binaryMysqlType(
       lp === undefined || rp === undefined
         ? undefined
         : op === '*'
-          ? lp + rp
+          ? Math.min(MAX_DECIMAL_PRECISION, lp + rp)
           : Math.max(lp - ls, rp - rs) + Math.max(ls, rs) + 1;
     return {
       type: 'DECIMAL',
       precision,
-      scale: op === '*' ? ls + rs : Math.max(ls, rs),
+      scale: op === '*' ? Math.min(MAX_DECIMAL_SCALE, ls + rs) : Math.max(ls, rs),
     };
   }
   const isUnsigned =

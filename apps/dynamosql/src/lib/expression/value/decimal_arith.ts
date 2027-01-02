@@ -3,6 +3,7 @@ import { SQLError } from '@/error';
 import {
   decimalFromValue,
   MAX_NARROW_PRECISION,
+  powerOfTen,
 } from '@/lib/helpers/exact_decimal';
 import { convertBigInt, convertNum } from '@/lib/helpers/sql_conversion';
 import { SQLDate } from '@/lib/types/sql_date';
@@ -36,15 +37,21 @@ export function usesExactDecimal(
     return false;
   }
   const infos = [getExprMysqlType(left, state), getExprMysqlType(right, state)];
-  return (
-    infos.every((info) => {
-      const family = FAMILY_BY_MYSQL_TYPE[info.type];
-      return (
-        family !== undefined &&
-        (family === 'decimal' || INTEGER_FAMILIES.has(family))
-      );
-    }) && infos.some(isWideDecimal)
-  );
+  return infos.every(isExactFamily) && infos.some(isWideDecimal);
+}
+
+export function usesExactRemainder(
+  left: ExprArgument,
+  right: ExprArgument,
+  state: CompileState
+): boolean {
+  const infos = [getExprMysqlType(left, state), getExprMysqlType(right, state)];
+  return infos.every(isExactFamily) && infos.some((info) => info.type === 'DECIMAL');
+}
+
+export function isExactFamily(info: MysqlTypeInfo): boolean {
+  const family = FAMILY_BY_MYSQL_TYPE[info.type];
+  return family !== undefined && (family === 'decimal' || INTEGER_FAMILIES.has(family));
 }
 
 export function usesExactArithmetic(
@@ -65,7 +72,17 @@ export function isWideDecimal(info: MysqlTypeInfo): boolean {
 }
 
 export function alignTo(value: SQLDecimal, scale: number): bigint {
-  return value.coefficient * 10n ** BigInt(scale - value.scale);
+  if (scale === value.scale) {
+    return value.coefficient;
+  }
+  return value.coefficient * powerOfTen(scale - value.scale);
+}
+
+export function compareDecimals(a: SQLDecimal, b: SQLDecimal): number {
+  const scale = Math.max(a.scale, b.scale);
+  const x = alignTo(a, scale);
+  const y = alignTo(b, scale);
+  return x === y ? 0 : x < y ? -1 : 1;
 }
 
 export function toExact(
@@ -97,37 +114,52 @@ export function toExact(
   return integer === null ? null : new SQLDecimal(integer, 0);
 }
 
-export function decimalUnits(
-  value: MysqlValue,
+export function createUnitReader(
   argInfo: MysqlTypeInfo
-): number | bigint | null {
+): (value: MysqlValue) => number | bigint | null {
   const scale = argInfo.scale ?? 0;
   if (argInfo.type === 'DECIMAL' && !isWideDecimal(argInfo)) {
-    const num = convertNum(value);
-    return num === null ? null : Math.round(num * 10 ** scale);
+    return (value) => {
+      const num = convertNum(value);
+      return num === null ? null : Math.round(num * 10 ** scale);
+    };
   }
-  const exact = toExact(value, argInfo);
-  return exact === null ? null : alignTo(exact, scale);
+  function exactUnits(value: MysqlValue): bigint | null {
+    const exact = toExact(value, argInfo);
+    return exact === null ? null : alignTo(exact, scale);
+  }
+  const family = FAMILY_BY_MYSQL_TYPE[argInfo.type];
+  if (family === undefined || !INTEGER_FAMILIES.has(family)) {
+    return exactUnits;
+  }
+  return (value) => {
+    if (typeof value === 'bigint' || (typeof value === 'number' && Number.isSafeInteger(value))) {
+      return value;
+    }
+    const units = exactUnits(value);
+    if (units === null) {
+      return null;
+    }
+    const num = Number(units);
+    return Number.isSafeInteger(num) ? num : units;
+  };
 }
 
-export function createDecimalTotal(argInfo: MysqlTypeInfo) {
-  const precision = argInfo.precision ?? MAX_NARROW_PRECISION;
-  const batchLimit = Math.floor(Number.MAX_SAFE_INTEGER / (10 ** precision - 1));
+export function createUnitTotal() {
   let total = 0n;
   let subtotal = 0;
-  let pending = 0;
   function apply(units: number | bigint, sign: 1 | -1): void {
     if (typeof units === 'bigint') {
       total += sign === 1 ? units : -units;
       return;
     }
-    subtotal += sign * units;
-    pending++;
-    if (pending === batchLimit) {
-      total += BigInt(subtotal);
-      subtotal = 0;
-      pending = 0;
+    const next = subtotal + sign * units;
+    if (Number.isSafeInteger(next)) {
+      subtotal = next;
+      return;
     }
+    total += BigInt(subtotal) + BigInt(sign * units);
+    subtotal = 0;
   }
   return {
     add(units: number | bigint) {
@@ -195,20 +227,44 @@ export function divisionByZero(failOnZero: boolean): null {
   return null;
 }
 
+export function exactRemainder(
+  a: SQLDecimal,
+  b: SQLDecimal,
+  failOnZero: boolean,
+  resultInfo: MysqlTypeInfo
+): MysqlValue {
+  const scale = Math.max(a.scale, b.scale);
+  const divisor = alignTo(b, scale);
+  if (divisor === 0n) {
+    return divisionByZero(failOnZero);
+  }
+  const remainder = new SQLDecimal(alignTo(a, scale) % divisor, scale);
+  return isWideDecimal(resultInfo) ? remainder : remainder.toNumber();
+}
+
 export function exactOperation(
-  expr: Binary,
+  leftExpr: ExprArgument,
+  rightExpr: ExprArgument,
   state: CompileState,
   combine: (a: SQLDecimal, b: SQLDecimal) => MysqlValue
 ): GetValueResult {
-  const leftInfo = getExprMysqlType(expr.left, state);
-  const rightInfo = getExprMysqlType(expr.right, state);
-  const left = numericOperandValue(expr.left, state, 'DOUBLE');
-  const right = numericOperandValue(expr.right, state, 'DOUBLE');
-  function apply(a: MysqlValue, b: MysqlValue): MysqlValue {
+  const leftInfo = getExprMysqlType(leftExpr, state);
+  const rightInfo = getExprMysqlType(rightExpr, state);
+  return pairOperation(leftExpr, rightExpr, state, (a, b) => {
     const x = toExact(a, leftInfo);
     const y = toExact(b, rightInfo);
     return x === null || y === null ? null : combine(x, y);
-  }
+  });
+}
+
+export function pairOperation(
+  leftExpr: ExprArgument,
+  rightExpr: ExprArgument,
+  state: CompileState,
+  apply: (a: MysqlValue, b: MysqlValue) => MysqlValue
+): GetValueResult {
+  const left = numericOperandValue(leftExpr, state, 'DOUBLE');
+  const right = numericOperandValue(rightExpr, state, 'DOUBLE');
   if (left.kind === 'static') {
     if (right.kind === 'static') {
       try {

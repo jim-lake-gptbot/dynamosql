@@ -14,6 +14,28 @@ export const MAX_NARROW_PRECISION = 15;
 
 const MAX_EXPONENT = 400;
 const DECIMAL_PREFIX = /^\s*([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?/;
+const POWERS_OF_TEN: bigint[] = Array.from(
+  { length: 101 },
+  (_, exponent) => 10n ** BigInt(exponent)
+);
+
+export function powerOfTen(exponent: number): bigint {
+  return POWERS_OF_TEN[exponent] ?? 10n ** BigInt(exponent);
+}
+
+export function exactCoefficient(
+  value: MysqlValue,
+  precision: number,
+  scale: number
+): bigint {
+  if (value instanceof SQLDecimal && value.scale === scale) {
+    const limit = powerOfTen(precision) - 1n;
+    if (value.coefficient <= limit && value.coefficient >= -limit) {
+      return value.coefficient;
+    }
+  }
+  return decimalFromValue(value, precision, scale, false).coefficient;
+}
 
 export function decimalFromValue(
   value: MysqlValue,

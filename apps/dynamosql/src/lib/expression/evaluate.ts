@@ -2,7 +2,7 @@ import type { COLLATIONS } from '@/constants/mysql';
 import { FAMILY_BY_MYSQL_TYPE } from '@/constants/mysql_type';
 import type { Session } from '@/session';
 
-import { decimalFromValue, MAX_NARROW_PRECISION } from '../helpers/exact_decimal';
+import { exactCoefficient, MAX_NARROW_PRECISION } from '../helpers/exact_decimal';
 import { exactDecimalCoefficient } from '../helpers/sql_conversion';
 import { SQLJson } from '../types/sql_json';
 
@@ -120,9 +120,10 @@ export function createValueEqual(
         if (a === null || b === null || a === undefined || b === undefined) {
           return false;
         }
-        const left = decimalFromValue(a, precision, scale, false);
-        const right = decimalFromValue(b, precision, scale, false);
-        return left.coefficient === right.coefficient;
+        return (
+          exactCoefficient(a, precision, scale) ===
+          exactCoefficient(b, precision, scale)
+        );
       };
     }
     return (a, b) => {

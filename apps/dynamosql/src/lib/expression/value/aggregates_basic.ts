@@ -22,9 +22,9 @@ import { getExprMysqlType } from '../mysql_type';
 
 import {
   alignTo,
-  createDecimalTotal,
+  createUnitReader,
+  createUnitTotal,
   decimalMean,
-  decimalUnits,
   isWideDecimal,
   toExact,
 } from './decimal_arith';
@@ -154,6 +154,7 @@ function avg(expr: AggrFunc, state: CompileState): AccumulatorFactory {
     const argInfo = getExprMysqlType(expr.args.expr, state);
     const readRaw: RowFunc =
       operand.kind === 'static' ? () => operand.value : operand.func;
+    const unitsOf = createUnitReader(argInfo);
     if (expr.args.distinct) {
       const keyOf = createDistinctKey([expr.args.expr], state);
       return () => {
@@ -161,7 +162,7 @@ function avg(expr: AggrFunc, state: CompileState): AccumulatorFactory {
         return {
           add(runState, row) {
             const key = keyOf(runState, row);
-            const units = decimalUnits(readRaw(runState, row), argInfo);
+            const units = unitsOf(readRaw(runState, row));
             if (key !== null && units !== null) {
               seen.set(key, units);
             }
@@ -170,7 +171,7 @@ function avg(expr: AggrFunc, state: CompileState): AccumulatorFactory {
             if (seen.size === 0) {
               return null;
             }
-            const total = createDecimalTotal(argInfo);
+            const total = createUnitTotal();
             for (const units of seen.values()) {
               total.add(units);
             }
@@ -180,11 +181,11 @@ function avg(expr: AggrFunc, state: CompileState): AccumulatorFactory {
       };
     }
     return () => {
-      const total = createDecimalTotal(argInfo);
+      const total = createUnitTotal();
       let nonNull = 0;
       return {
         add(runState, row) {
-          const units = decimalUnits(readRaw(runState, row), argInfo);
+          const units = unitsOf(readRaw(runState, row));
           if (units !== null) {
             total.add(units);
             nonNull++;
