@@ -11,12 +11,12 @@
 // The object consumers read (Token) is now a bridge: at(index) materializes the old uniform
 // 14-field tok() object from the code + span, memoized per ordinal in `toks`, so unmodified
 // grammar modules keep working through the exact same shape. Grammar modules port to codeAt() /
-// the lazy payload accessors in step §3; until then every token object exists only for ordinals
+// the payload accessors in step §3; until then every token object exists only for ordinals
 // that were actually asked for.
 
 import {
   LEX_END, LEX_FAIL, lexError,
-  scanRaw, scanQuoted, scanQuotedIdent, scanNumber, scanVariable,
+  scanRaw,
 } from './scanner'
 import type { RawOut, SplitSlot, DeclineInfo, Token, WordToken, OperatorToken } from './scanner'
 import type { NumericParts } from './number'
@@ -153,7 +153,7 @@ export function endPoolScope(mark: number): void {
 }
 
 // compactKeepLast keeps only ordinal `keep` (count-1). The plain copyWithin shift is wrong here:
-// these caches are lazily filled and can be SHORTER than the buffer (never-materialized ordinals
+// these caches are sparse and can be SHORTER than the buffer (never-materialized ordinals
 // are holes), so the move must come from the one index that survives, not from a copy window.
 function shiftCache<T>(arr: (T | undefined)[], keep: number): void {
   const v = arr[keep]
@@ -184,8 +184,8 @@ export class TokenStream {
   // numeric index, so even a theoretical negative read cannot false-hit before the first store.
   private codeMemoIndex: number = Number.NaN
   private codeMemoCode = 0
-  // Lazy payload caches, ordinal-aligned with the buffers. `undefined` means "not computed"; a
-  // computed empty string is a real value and never confuses the sentinel.
+  // fillOne stores numbers, variables and decoded quoted text before publishing the token.
+  // Uppercase words and hex/bit strings are filled on demand. Empty strings are valid values.
   private uppers: (string | undefined)[] = []
   private values: (string | undefined)[] = []
   private nums: (NumericParts | undefined)[] = []
@@ -365,8 +365,6 @@ export class TokenStream {
     if (flags !== 0 && this.resolveDivMod(RAW.code, RAW.start, RAW.end)) return
     const n = this.count
     if (payload !== undefined) {
-      // Seed the ordinal's payload cache from the scan-time decode so the accessor's
-      // `cached !== undefined` sentinel hits: the second scan of §4 never runs.
       switch (RAW.code) {
         case C_NUM: this.nums[n] = payload as NumericParts; break
         case C_STR: case C_DQ: case C_QIDENT: this.values[n] = payload as string; break
@@ -466,27 +464,17 @@ export class TokenStream {
     return RESERVED_CODES[code] === 1
   }
 
-  // Decoded payload of a string/dq/qident/hex/bit ordinal, memoized. The same scanner functions
-  // the old eager token build called, so values are identical by construction.
+  // Quoted text is already decoded. Only hex and bit literals still need a slice.
   valueAt(index: number): string {
     const cached = this.values[index]
     if (cached !== undefined) return cached
+    const code = this.rawCode(index)
+    if (code !== C_HEX && code !== C_BIT) return ''
     const start = this.starts[index]
     const end = this.ends[index]
-    let value: string
-    switch (this.rawCode(index)) {
-      case C_STR: value = (scanQuoted(this.input, start, 39) as { value: string }).value; break
-      case C_DQ: value = (scanQuoted(this.input, start, 34) as { value: string }).value; break
-      case C_QIDENT: value = (scanQuotedIdent(this.input, start) as { value: string }).value; break
-      // Hex digits: X'B1'/B'01' sit between the quotes; 0xB1/0b01 directly after the prefix.
-      case C_HEX: case C_BIT: {
-        value = this.input.charCodeAt(start) === 48
-          ? this.input.slice(start + 2, end)
-          : this.input.slice(start + 2, end - 1)
-        break
-      }
-      default: value = ''
-    }
+    const value = this.input.charCodeAt(start) === 48
+      ? this.input.slice(start + 2, end)
+      : this.input.slice(start + 2, end - 1)
     this.values[index] = value
     return value
   }
@@ -505,24 +493,17 @@ export class TokenStream {
     return plainInt ? parts.intDigits : this.input.slice(start, end)
   }
 
+  // Callers have matched C_NUM or C_VAR. fillOne publishes the corresponding payload first.
   partsAt(index: number): NumericParts {
-    const cached = this.nums[index]
-    if (cached !== undefined) return cached
-    const scanned = scanNumber(this.input, this.starts[index]) as { parts: NumericParts }
-    this.nums[index] = scanned.parts
-    return scanned.parts
+    return this.nums[index]!
   }
 
   varAt(index: number): VarScan {
-    const cached = this.vars[index]
-    if (cached !== undefined) return cached
-    const v = scanVariable(this.input, this.starts[index]) as VarScan
-    this.vars[index] = v
-    return v
+    return this.vars[index]!
   }
 
   // The compatibility bridge: builds today's uniform tok() object (same key order and values)
-  // from the code, span and lazy payloads, and caches it. index must be a published ordinal.
+  // from the code, span and payloads, and caches it. index must be a published ordinal.
   private materialize(index: number): Token {
     const cached = this.toks[index]
     if (cached !== undefined) return cached

@@ -283,8 +283,7 @@ export interface VarScanResult {
   end: number
 }
 
-// Exported for the stream bridge: scanRaw only records the variable span, and tokenAt materializes
-// the name/members payload through this same function on demand.
+// scanRaw passes the decoded variable through to the token stream.
 export function scanVariable(input: string, start: number): VarScanResult | null {
   const len = input.length
   let pos = start + 1
@@ -504,7 +503,7 @@ export function scanNumber(input: string, start: number): { parts: NumericParts,
 
 // Body of a backtick identifier. A doubled backtick is kept as two characters, as the
 // grammar does. Returns null for a backslash, a control character, or an unterminated name.
-// Exported for the stream bridge, which decodes the qident payload on demand.
+// Decode a quoted identifier once when scanRaw recognizes it.
 export function scanQuotedIdent(input: string, start: number): { value: string, end: number } | null {
   let pos = start + 1
   let run = pos
@@ -589,7 +588,7 @@ export type SplitSlot = 'none' | 'modify' | 'name'
 // Scratch written by scanRaw for one token: the codebook code, the raw source span, the resolver
 // flags, and the payload the scan already decoded for the five kinds that decode during the scan
 // (C_STR/C_DQ/C_QIDENT: the string value, C_NUM: the numeric parts, C_VAR: the whole variable
-// scan). Every other kind leaves payload undefined. The stream seeds its lazy caches from it so
+// scan). Every other kind leaves payload undefined. The stream seeds its caches from it so
 // the accessors never re-run the scanner. Single-threaded use only, like DECLINE_POS: the stream
 // reads the fields immediately after a RAW_OK return, before the next scan.
 export interface RawOut {
