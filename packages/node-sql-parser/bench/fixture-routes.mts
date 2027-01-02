@@ -7,8 +7,9 @@
 // fails if it differs from the tracked file, so the order and content of the input are checked.
 //
 // Instrumentation is the same as bench/route-report.mts: text patches on a copy of the build, with the
-// same candidate and control anchor sets. The route-report file is not imported, because it runs its
-// main on import. Anchors are copied here, so a change to one copy must be made in the other.
+// same candidate and control anchor sets. The route-report file is not imported here, only by
+// bench/route-probe-selftest.mts, which exercises both copies. Anchors are copied here, so a change
+// to one copy must be made in the other.
 //
 // Checks, per entry:
 //   route write count is 1, and only Peggy may reject (same as the workload report)
@@ -96,14 +97,19 @@ function applyPatches(label: string, input: string, patches: Patch[]): string {
   return text
 }
 
-function instrumentBundle(build: string, text: string): string {
+export function instrumentBundle(build: string, text: string): string {
   const candidateCount = text.split(CANDIDATE_ANCHOR).length - 1
   if (candidateCount > 1) throw new Error(`candidate anchor matched ${candidateCount} times`)
   const set = candidateCount === 1 ? CANDIDATE : CONTROL
   const label = candidateCount === 1 ? 'candidate' : 'control'
-  // SELECT-shape selection: use the direct-AST anchors only when that shape is present; a bundle in
-  // neither shape still stops, because applyPatches requires its anchor to match exactly once.
+  // SELECT-shape selection: exactly one match in total across both SELECT entry anchors. A bundle in
+  // neither shape, in both shapes, or with a duplicated entry anchor stops here; the kept
+  // applyPatches check still requires every anchor of the selected set to match exactly once.
+  const bodyCount = text.split(SHARED[0][0]).length - 1
   const directCount = text.split(SHARED_DIRECT[0][0]).length - 1
+  if (bodyCount + directCount !== 1) {
+    throw new Error(`${label} (${path.basename(build)}) SELECT entry anchors matched body ${bodyCount}, direct ${directCount}; expected exactly one match in total`)
+  }
   const shared = directCount === 1 ? SHARED_DIRECT : SHARED
   const patched = applyPatches(`${label} (${path.basename(build)})`, text, [...shared, ...set])
   return `${TRACE_INIT}${patched}${TRACE_EXPORT}`

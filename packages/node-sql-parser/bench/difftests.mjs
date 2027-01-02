@@ -163,6 +163,7 @@ const ENTRIES = [
   { group: "b", name: "derived-more", kind: "release", args: ["--import", "tsx", "difftest/derived-more.mts"] },
   { group: "b", name: "window-refs", kind: "release", args: ["--import", "tsx", "difftest/window-refs.mts", "--control", "build/mysql.mjs", "--candidate", "build/mysql.mjs"] },
   { group: "b", name: "set-and-types", kind: "release", args: ["--import", "tsx", "difftest/set-and-types.mts"] },
+  { group: "b", name: "s4-scan-boundary", kind: "release", args: ["--import", "tsx", "difftest/s4-scan-boundary.mts"] },
   { group: "refresh", name: "reference-refresh", kind: "self", args: ["--import", "tsx", "difftest/reference-refresh.mts"] },
 ];
 

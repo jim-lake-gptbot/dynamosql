@@ -84,19 +84,23 @@ const outerExpected = control.astOnly(outer)
 assert(outerExpected)
 function interrupt(callback) {
   const { stream } = candidate
-  const original = stream.push
-  let pushes = 0
-  stream.push = function (...args) {
+  // §4 fused fill: TokenStream.push is gone (scanRaw writes the slot directly), so the
+  // interruption hook sits on fillOne — its 2nd call is the 2nd published ordinal, the point
+  // the old push hook fired.
+  const original = stream.fillOne
+  assert.equal(typeof original, 'function', 'Update the counter if TokenStream.fillOne changes')
+  let fills = 0
+  stream.fillOne = function (...args) {
     const result = original.apply(this, args)
-    if (++pushes === 2) callback()
+    if (++fills === 2) callback()
     return result
   }
   try {
     const result = candidate.astOnly(outer)
-    assert(pushes >= 2, 'Stream interruption did not run')
+    assert(fills >= 2, 'Stream interruption did not run')
     compare(result, outerExpected, 'outer call')
   } finally {
-    stream.push = original
+    stream.fillOne = original
   }
 }
 interrupt(() => compare(candidate.parse('SELECT 1'), control.parse('SELECT 1'), 'nested parse'))

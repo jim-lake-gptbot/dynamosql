@@ -10,7 +10,8 @@
 // The report does not read src/. It copies the built bundle, applies small text patches to the
 // copy, and calls the public Parser.astify entry for every occurrence.
 // Each patch anchor must match exactly once, or the run stops. Two patch sets exist (plus the
-// SELECT-shape pair below, control `body`/selectAst vs direct-AST `ast`, chosen by presence):
+// SELECT-shape pair below, control `body`/selectAst vs direct-AST `ast`, chosen when the two SELECT
+// entry anchors match exactly once in total):
 //   candidate  bundles whose astOnly calls finishPrepared(..., false) for writes and restarted
 //              SELECTs (the shared prepared input of the fast route)
 //   control    the release bundle, whose astOnly sends those calls through parse (the tryFast wrapper)
@@ -108,14 +109,19 @@ function applyPatches(label: string, input: string, patches: Patch[]): string {
   return text
 }
 
-function instrumentBundle(build: string, text: string): string {
+export function instrumentBundle(build: string, text: string): string {
   const candidateCount = text.split(CANDIDATE_ANCHOR).length - 1
   if (candidateCount > 1) throw new Error(`candidate anchor matched ${candidateCount} times`)
   const set = candidateCount === 1 ? CANDIDATE : CONTROL
   const label = candidateCount === 1 ? 'candidate' : 'control'
-  // SELECT-shape selection: use the direct-AST anchors only when that shape is present; a bundle in
-  // neither shape still stops, because applyPatches requires its anchor to match exactly once.
+  // SELECT-shape selection: exactly one match in total across both SELECT entry anchors. A bundle in
+  // neither shape, in both shapes, or with a duplicated entry anchor stops here; the kept
+  // applyPatches check still requires every anchor of the selected set to match exactly once.
+  const bodyCount = text.split(SHARED[0][0]).length - 1
   const directCount = text.split(SHARED_DIRECT[0][0]).length - 1
+  if (bodyCount + directCount !== 1) {
+    throw new Error(`${label} (${path.basename(build)}) SELECT entry anchors matched body ${bodyCount}, direct ${directCount}; expected exactly one match in total`)
+  }
   const shared = directCount === 1 ? SHARED_DIRECT : SHARED
   const patched = applyPatches(`${label} (${path.basename(build)})`, text, [...shared, ...set])
   return `${TRACE_INIT}${patched}${TRACE_EXPORT}`
@@ -336,4 +342,6 @@ async function main(): Promise<void> {
   console.log(`wrote ${path.join(OUT, 'route-report.json')}, subsets.json and instrumented.mjs`)
 }
 
-await main()
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main()
+}
